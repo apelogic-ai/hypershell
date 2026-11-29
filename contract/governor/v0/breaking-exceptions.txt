@@ -1,0 +1,6 @@
+# Pre-release compatibility exception for the backend authority binding.
+# Contract v0 is not released or deployed, and both admission routes were introduced in #7 with no consumers.
+# backendRef is required to isolate authority in multi-backend installations.
+
+POST /api/v1/authority/flow-grants added the new required request property `backendRef`
+POST /api/v1/runs/{run_id}/approval-records added the new required request property `backendRef`
