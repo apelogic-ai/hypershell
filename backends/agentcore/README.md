@@ -1,0 +1,79 @@
+# AgentCore backend
+
+This crate provides the AgentCore REQUEST interceptor and durable Governor
+Lambda handlers. Both handlers build for `arm64` on the `provided.al2023`
+Lambda runtime with `bootstrap` as the handler.
+
+## Enforcement path
+
+The tool Gateway's JWT authorizer authenticates the run token before the
+REQUEST interceptor runs. The interceptor accepts only the authorizer's
+structured `Authorization.claims` value. The required string claims are `run`
+and `envelope`; similarly named MCP arguments are not trusted. The current step
+is not a token claim because offline step changes must not require a new token.
+
+For each `tools/call`, the interceptor reads the held FlowGrant from the
+backend-local DynamoDB table, reads its `current_step`, verifies the grant's
+signature, expiry, and backend binding with `hypershell-governor-core`, and
+checks the requested tool against the `toolsByStep` string array for that step.
+An admitted call gets a
+fresh `_hypershell` argument containing the verified run, step, and envelope,
+overwriting any caller value. A refusal returns an MCP JSON-RPC error without
+calling the target. The enforcement path never calls the control-plane API.
+
+The authority table has a String partition key named `run_id`, no sort key or
+secondary index, and DynamoDB TTL on the Number attribute `expires_at`. The
+signed document is stored as a JSON string in `flow_grant`. The Governor also
+writes the String attribute `current_step`. That attribute is intentionally
+unsigned: only the Governor role can write the item, and the signed FlowGrant
+still bounds the tool set for every step.
+
+## Durable Governor
+
+The durable handler records three steps: hold the signed FlowGrant, invoke the
+configured AgentCore Runtime, and post the Runtime's returned RunEvent batch to
+the Governor API. The Runtime invocation uses the run ID as its session ID and
+sets `X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token` to the run token. The
+Runtime step is checkpointed by `aws-durable-execution-sdk-rust` v1.0.0, so a
+replay does not invoke the agent twice.
+
+The Runtime response must be the RunEvent batch accepted by
+`POST /api/v1/governor/runs/{run_id}/events`; the backend does not embed a
+flow-specific output template.
+
+## Lambda configuration
+
+The interceptor requires:
+
+- `HYPERSHELL_BACKEND_ID`
+- `HYPERSHELL_AUTHORITY_KEYS`
+- `HYPERSHELL_AUTHORITY_TABLE`
+
+The Governor requires:
+
+- `HYPERSHELL_RUNTIME_ARN`
+- `HYPERSHELL_API_URL`
+- `HYPERSHELL_AUTHORITY_TABLE`
+- `HYPERSHELL_GOVERNOR_CREDENTIAL`
+- `HYPERSHELL_GOVERNOR_SESSION`
+- `HYPERSHELL_GOVERNOR_LEASE_GENERATION`
+
+The interceptor role needs `dynamodb:GetItem` on the authority table and log
+write access. The Governor role needs `dynamodb:PutItem` on that table,
+`bedrock-agentcore:InvokeAgentRuntime` on the configured Runtime,
+`lambda:CheckpointDurableExecution`, `lambda:GetDurableExecutionState`, and log
+write access. The Governor API call uses its session credential over HTTPS and
+requires no additional IAM action. No other role needs authority-table access.
+
+## Packaging
+
+With `cargo-lambda` and `zip` installed, run:
+
+```sh
+backends/agentcore/package.sh
+```
+
+It produces these deployment inputs under `backends/agentcore/dist/`:
+
+- `hypershell-agentcore-interceptor.zip`
+- `hypershell-agentcore-governor.zip`

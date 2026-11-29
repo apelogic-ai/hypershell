@@ -1,0 +1,212 @@
+use crate::{
+    governor::{GovernorEffects, GovernorError, RuntimeInvocation},
+    interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
+};
+use aws_sdk_bedrockagentcore::Client as RuntimeClient;
+use aws_sdk_dynamodb::{Client as DynamoClient, types::AttributeValue};
+use aws_smithy_types::Blob;
+use http::{HeaderName, HeaderValue};
+use reqwest::Client as HttpClient;
+use serde_json::Value;
+use std::future::Future;
+
+pub const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
+
+#[derive(Clone)]
+pub struct DynamoAuthorityStore {
+    client: DynamoClient,
+    table_name: String,
+}
+
+impl DynamoAuthorityStore {
+    #[must_use]
+    pub fn new(client: DynamoClient, table_name: impl Into<String>) -> Self {
+        Self {
+            client,
+            table_name: table_name.into(),
+        }
+    }
+}
+
+impl AuthorityStore for DynamoAuthorityStore {
+    fn held_authority(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<HeldRunAuthority>, StoreError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            let output = client
+                .get_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| StoreError)?;
+            let Some(item) = output.item else {
+                return Ok(None);
+            };
+            let source = item
+                .get("flow_grant")
+                .and_then(|value| value.as_s().ok())
+                .ok_or(StoreError)?;
+            let current_step = item
+                .get("current_step")
+                .and_then(|value| value.as_s().ok())
+                .filter(|value| !value.is_empty())
+                .ok_or(StoreError)?;
+            let flow_grant = serde_json::from_str(source).map_err(|_| StoreError)?;
+            Ok(Some(HeldRunAuthority {
+                flow_grant,
+                current_step: current_step.to_owned(),
+            }))
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AwsGovernorEffects {
+    authority_table: String,
+    api_base_url: String,
+    api_credential: String,
+    api_session: String,
+    lease_generation: String,
+    runtime_arn: String,
+    dynamo: DynamoClient,
+    runtime: RuntimeClient,
+    http: HttpClient,
+}
+
+pub struct AwsGovernorConfig {
+    pub authority_table: String,
+    pub api_base_url: String,
+    pub api_credential: String,
+    pub api_session: String,
+    pub lease_generation: String,
+    pub runtime_arn: String,
+}
+
+impl AwsGovernorEffects {
+    #[must_use]
+    pub fn new(config: AwsGovernorConfig, dynamo: DynamoClient, runtime: RuntimeClient) -> Self {
+        Self {
+            authority_table: config.authority_table,
+            api_base_url: config.api_base_url.trim_end_matches('/').to_owned(),
+            api_credential: config.api_credential,
+            api_session: config.api_session,
+            lease_generation: config.lease_generation,
+            runtime_arn: config.runtime_arn,
+            dynamo,
+            runtime,
+            http: HttpClient::new(),
+        }
+    }
+}
+
+impl GovernorEffects for AwsGovernorEffects {
+    fn hold_authority(
+        &self,
+        run_id: &str,
+        flow_grant: &Value,
+        current_step: &str,
+        expires_at: i64,
+    ) -> impl Future<Output = Result<(), GovernorError>> + Send {
+        let client = self.dynamo.clone();
+        let table_name = self.authority_table.clone();
+        let run_id = run_id.to_owned();
+        let flow_grant = flow_grant.to_string();
+        let current_step = current_step.to_owned();
+        async move {
+            // The step is unsigned by design. Only the Governor role may write it;
+            // the signed grant still bounds the tool set of every step.
+            client
+                .put_item()
+                .table_name(table_name)
+                .item("run_id", AttributeValue::S(run_id))
+                .item("expires_at", AttributeValue::N(expires_at.to_string()))
+                .item("flow_grant", AttributeValue::S(flow_grant))
+                .item("current_step", AttributeValue::S(current_step))
+                .send()
+                .await
+                .map_err(|_| GovernorError::authority())?;
+            Ok(())
+        }
+    }
+
+    fn invoke_runtime(
+        &self,
+        invocation: &RuntimeInvocation,
+    ) -> impl Future<Output = Result<Value, GovernorError>> + Send {
+        let client = self.runtime.clone();
+        let runtime_arn = self.runtime_arn.clone();
+        let invocation = invocation.clone();
+        async move {
+            let token = HeaderValue::from_str(&invocation.run_token)
+                .map_err(|_| GovernorError::runtime())?;
+            let payload =
+                serde_json::to_vec(&invocation.payload).map_err(|_| GovernorError::runtime())?;
+            let output = client
+                .invoke_agent_runtime()
+                .agent_runtime_arn(runtime_arn)
+                .runtime_session_id(invocation.run_id)
+                .content_type("application/json")
+                .accept("application/json")
+                .payload(Blob::new(payload))
+                .customize()
+                .mutate_request(move |request| {
+                    request
+                        .headers_mut()
+                        .insert(HeaderName::from_static(RUN_TOKEN_HEADER), token.clone());
+                })
+                .send()
+                .await
+                .map_err(|_| GovernorError::runtime())?;
+            let body = output
+                .response
+                .collect()
+                .await
+                .map_err(|_| GovernorError::runtime())?
+                .into_bytes();
+            serde_json::from_slice(&body).map_err(|_| GovernorError::runtime())
+        }
+    }
+
+    fn report_events(
+        &self,
+        run_id: &str,
+        result: &Value,
+    ) -> impl Future<Output = Result<(), GovernorError>> + Send {
+        let api_base_url = self.api_base_url.clone();
+        let run_id = run_id.to_owned();
+        let request_id = format!("{run_id}-runtime-result");
+        let credential = self.api_credential.clone();
+        let session = self.api_session.clone();
+        let lease_generation = self.lease_generation.clone();
+        let body = result.clone();
+        let client = self.http.clone();
+        async move {
+            let mut url =
+                reqwest::Url::parse(&api_base_url).map_err(|_| GovernorError::reporting())?;
+            url.path_segments_mut()
+                .map_err(|()| GovernorError::reporting())?
+                .extend(["api", "v1", "governor", "runs", &run_id, "events"]);
+            let response = client
+                .post(url)
+                .bearer_auth(credential)
+                .header("X-Request-Id", request_id)
+                .header("X-Governor-Session", session)
+                .header("X-Governor-Lease-Generation", lease_generation)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| GovernorError::reporting())?;
+            if response.status().is_success() {
+                Ok(())
+            } else {
+                Err(GovernorError::reporting())
+            }
+        }
+    }
+}

@@ -1,15 +1,24 @@
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hypershell_agentcore::interceptor::{AuthorityStore, Interceptor, StoreError};
+use hypershell_agentcore::interceptor::{
+    AuthorityStore, HeldRunAuthority, Interceptor, StoreError,
+};
 use hypershell_governor_core::authority::canonicalize_json;
 use serde_json::{Value, json};
 
 #[derive(Clone)]
-struct MemoryStore(Option<Value>);
+struct MemoryStore(Option<HeldRunAuthority>);
 
 impl AuthorityStore for MemoryStore {
-    async fn flow_grant(&self, _run_id: &str) -> Result<Option<Value>, StoreError> {
+    async fn held_authority(&self, _run_id: &str) -> Result<Option<HeldRunAuthority>, StoreError> {
         Ok(self.0.clone())
+    }
+}
+
+fn stored(flow_grant: Value) -> HeldRunAuthority {
+    HeldRunAuthority {
+        flow_grant,
+        current_step: "step-1".to_owned(),
     }
 }
 
@@ -64,7 +73,6 @@ fn call_event(tool: &str) -> Value {
                     "Authorization": {
                         "claims": {
                             "run": "run-1",
-                            "step": "step-1",
                             "envelope": "envelope-1"
                         }
                     }
@@ -93,7 +101,7 @@ fn call_event(tool: &str) -> Value {
 #[tokio::test]
 async fn admits_an_allowed_tool_and_overwrites_trusted_arguments() {
     let (grant, keys) = fixture(json!({ "step-1": ["allowed-tool"] }));
-    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(grant)))
+    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(stored(grant))))
         .expect("valid interceptor configuration");
 
     let output = interceptor
@@ -104,7 +112,10 @@ async fn admits_an_allowed_tool_and_overwrites_trusted_arguments() {
     let body = output
         .pointer("/mcp/transformedGatewayRequest/body")
         .expect("transformed request body");
-    assert_eq!(body.pointer("/params/arguments/text"), Some(&json!("hello")));
+    assert_eq!(
+        body.pointer("/params/arguments/text"),
+        Some(&json!("hello"))
+    );
     assert_eq!(
         body.pointer("/params/arguments/_hypershell"),
         Some(&json!({
@@ -118,7 +129,7 @@ async fn admits_an_allowed_tool_and_overwrites_trusted_arguments() {
 #[tokio::test]
 async fn refuses_a_tool_not_allowed_for_the_verified_step() {
     let (grant, keys) = fixture(json!({ "step-1": ["allowed-tool"] }));
-    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(grant)))
+    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(stored(grant))))
         .expect("valid interceptor configuration");
 
     let output = interceptor
@@ -135,7 +146,7 @@ async fn refuses_a_tool_not_allowed_for_the_verified_step() {
 #[tokio::test]
 async fn refuses_missing_verified_run_claims() {
     let (grant, keys) = fixture(json!({ "step-1": ["allowed-tool"] }));
-    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(grant)))
+    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(stored(grant))))
         .expect("valid interceptor configuration");
     let mut event = call_event("allowed-tool");
     event
@@ -143,7 +154,7 @@ async fn refuses_missing_verified_run_claims() {
         .expect("claims")
         .as_object_mut()
         .expect("claim object")
-        .remove("step");
+        .remove("run");
 
     let output = interceptor.handle(event).await.expect("fails closed");
 
@@ -156,7 +167,7 @@ async fn refuses_tampered_held_authority() {
     *grant
         .pointer_mut("/spec/signed/toolsByStep")
         .expect("toolsByStep") = json!({ "step-1": ["allowed-tool", "other-tool"] });
-    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(grant)))
+    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(stored(grant))))
         .expect("valid interceptor configuration");
 
     let output = interceptor

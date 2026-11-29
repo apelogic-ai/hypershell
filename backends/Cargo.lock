@@ -152,6 +152,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-bedrockagentcore"
+version = "1.90.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fac7c005d1189242d8410a0098294f8810b1dc6447a839142237de70af96552e"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-eventstream",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-dynamodb"
+version = "1.141.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "813b99cf27e4f4f07395e4abdc7e53a9a745f70c01aeeadfdad902cba6fd4e52"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "aws-sdk-lambda"
 version = "1.163.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1032,11 +1083,18 @@ dependencies = [
 name = "hypershell-agentcore"
 version = "0.1.0"
 dependencies = [
+ "aws-config",
  "aws-durable-execution-sdk",
  "aws-lc-rs",
+ "aws-sdk-bedrockagentcore",
+ "aws-sdk-dynamodb",
+ "aws-smithy-types",
  "base64 0.23.1",
+ "http",
  "hypershell-governor-core",
  "jiff",
+ "lambda_runtime",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

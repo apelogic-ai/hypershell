@@ -18,22 +18,18 @@ impl GovernorEffects for RecordingEffects {
         &self,
         run_id: &str,
         _flow_grant: &Value,
+        current_step: &str,
         expires_at: i64,
     ) -> Result<(), GovernorError> {
         assert_eq!(run_id, "run-1");
+        assert_eq!(current_step, "step-1");
         assert!(expires_at > 0);
         self.calls.lock().expect("calls").push("hold".to_owned());
         Ok(())
     }
 
-    async fn invoke_runtime(
-        &self,
-        invocation: &RuntimeInvocation,
-    ) -> Result<Value, GovernorError> {
-        self.calls
-            .lock()
-            .expect("calls")
-            .push("invoke".to_owned());
+    async fn invoke_runtime(&self, invocation: &RuntimeInvocation) -> Result<Value, GovernorError> {
+        self.calls.lock().expect("calls").push("invoke".to_owned());
         self.runtime_invocations
             .lock()
             .expect("invocations")
@@ -41,17 +37,10 @@ impl GovernorEffects for RecordingEffects {
         Ok(json!({ "completed": true }))
     }
 
-    async fn report_events(
-        &self,
-        run_id: &str,
-        result: &Value,
-    ) -> Result<(), GovernorError> {
+    async fn report_events(&self, run_id: &str, result: &Value) -> Result<(), GovernorError> {
         assert_eq!(run_id, "run-1");
         assert_eq!(result, &json!({ "completed": true }));
-        self.calls
-            .lock()
-            .expect("calls")
-            .push("report".to_owned());
+        self.calls.lock().expect("calls").push("report".to_owned());
         Ok(())
     }
 }
@@ -60,6 +49,7 @@ fn input() -> RunInput {
     RunInput {
         run_id: "run-1".to_owned(),
         run_token: "signed-run-token".to_owned(),
+        current_step: "step-1".to_owned(),
         flow_grant: json!({
             "spec": { "signed": { "notAfter": "2099-01-01T00:00:00Z" } }
         }),
