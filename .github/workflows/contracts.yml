@@ -1,0 +1,75 @@
+name: Contracts
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    name: contracts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.9
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate contracts
+        run: pnpm --offline contract:check
+
+      - name: Check the Apache-2.0 license
+        run: |
+          test -f LICENSE
+          grep -Fq 'Apache License' LICENSE
+          grep -Fq 'Version 2.0, January 2004' LICENSE
+
+      - name: Lint the OpenAPI document
+        run: >-
+          pnpm --package=@redocly/cli@2.76.0 dlx redocly lint
+          --extends minimal
+          --skip-rule no-empty-servers
+          --skip-rule security-defined
+          --skip-rule operation-operationId
+          contract/governor/v0/openapi.json
+
+      - name: Check the OpenAPI document for breaking changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          go install github.com/oasdiff/oasdiff@v1.37.0
+          oasdiff_bin="$(go env GOPATH)/bin/oasdiff"
+          contract="contract/governor/v0/openapi.json"
+
+          if git cat-file -e "${BASE_SHA}:${contract}" 2>/dev/null; then
+            base_root="${RUNNER_TEMP}/base"
+            base_contract="${base_root}/${contract}"
+            mkdir -p "$(dirname "${base_contract}")"
+            git show "${BASE_SHA}:${contract}" > "${base_contract}"
+
+            for schema in contract/governor/v0/*.schema.json; do
+              if git cat-file -e "${BASE_SHA}:${schema}" 2>/dev/null; then
+                git show "${BASE_SHA}:${schema}" > "${base_root}/${schema}"
+              fi
+            done
+
+            "${oasdiff_bin}" breaking --fail-on ERR "${base_contract}" "${contract}"
+          else
+            echo "Skipping breaking-change check: ${contract} is new on the event base."
+          fi
