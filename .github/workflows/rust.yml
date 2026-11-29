@@ -1,0 +1,111 @@
+name: Rust
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: rust
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.95.0
+
+      - name: Check generated contract types
+        run: |
+          cargo run --manifest-path backends/Cargo.toml --package hypershell-contract-codegen --locked -- contract/governor/v0 backends/core/src/generated.rs
+          git diff --exit-code -- backends/core/src/generated.rs
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path backends/Cargo.toml --all -- --check
+
+      - name: Lint
+        run: cargo clippy --manifest-path backends/Cargo.toml --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --manifest-path backends/Cargo.toml --workspace --all-targets --locked
+
+      - name: Check Rust dependencies for known vulnerabilities
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo audit --file backends/Cargo.lock
+
+  governor-registration:
+    name: governor registration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18.1-alpine
+        env:
+          POSTGRES_DB: hypershell
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hypershell"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/hypershell
+      ENROLLMENT_TOKEN_TTL_SECONDS: 600
+      GOVERNOR_LEASE_DURATION_SECONDS: 90
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.9
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Register and read a Backend
+        run: |
+          set -euo pipefail
+          pnpm --offline api:migrate
+          enrollment_token="$(pnpm --silent --offline api:enroll)"
+          pnpm --offline api:start > "${RUNNER_TEMP}/api.log" 2>&1 &
+          api_pid=$!
+          trap 'kill "${api_pid}"' EXIT
+
+          ready=false
+          for _ in $(seq 1 30); do
+            if curl --silent --output /dev/null http://127.0.0.1:3000/; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "${ready}" != true ]]; then
+            cat "${RUNNER_TEMP}/api.log"
+            exit 1
+          fi
+
+          HYPERSHELL_API_BASE_URL=http://127.0.0.1:3000 \
+          HYPERSHELL_ENROLLMENT_TOKEN="${enrollment_token}" \
+          HYPERSHELL_BACKEND_IDENTITY="ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            cargo run --manifest-path backends/Cargo.toml --package hypershell-governor-conformance --bin governor-conformance --locked
