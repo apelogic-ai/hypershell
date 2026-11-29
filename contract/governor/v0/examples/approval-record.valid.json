@@ -1,0 +1,28 @@
+{
+  "apiVersion": "v0",
+  "kind": "ApprovalRecord",
+  "metadata": {
+    "id": "approval-1",
+    "generation": 1,
+    "resourceVersion": "version-1"
+  },
+  "spec": {
+    "signed": {
+      "approvalId": "approval-1",
+      "runRef": { "id": "run-1" },
+      "decisionRequestId": "decision-1",
+      "subjectRef": "step-1",
+      "decision": "approved",
+      "notAfter": "2026-12-01T00:00:00Z"
+    },
+    "signature": {
+      "algorithm": "Ed25519",
+      "keyId": "authority-key-1",
+      "value": "AA"
+    }
+  },
+  "status": {
+    "observedGeneration": 0,
+    "conditions": []
+  }
+}

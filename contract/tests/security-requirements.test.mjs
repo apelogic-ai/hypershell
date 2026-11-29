@@ -10,11 +10,28 @@ const requirements = [
   ["post", "/api/v1/connections/{connection_id}/authorization-requests", "UserBearer"],
   ["get", "/api/v1/oauth/callback", "AuthorizationState"],
   ["post", "/api/v1/runs/{run_id}/artifact-access-requests", "UserBearer"],
+  ["post", "/api/v1/authority/flow-grants", "UserBearer"],
+  ["post", "/api/v1/authority/budget-leases", "UserBearer"],
+  ["post", "/api/v1/runs/{run_id}/approval-records", "UserBearer"],
 ];
 
 for (const [method, path, scheme] of requirements) {
   test(`${method.toUpperCase()} ${path} requires ${scheme}`, () => {
     assert.deepEqual(openApi.paths[path][method].security, [{ [scheme]: [] }]);
     assert.ok(openApi.components.securitySchemes[scheme]);
+  });
+}
+
+for (const path of [
+  "/api/v1/authority/flow-grants",
+  "/api/v1/authority/budget-leases",
+  "/api/v1/runs/{run_id}/approval-records",
+]) {
+  test(`POST ${path} requires Idempotency-Key`, () => {
+    assert.ok(
+      openApi.paths[path].post.parameters.some(
+        (parameter) => parameter.$ref === "#/components/parameters/IdempotencyKey",
+      ),
+    );
   });
 }

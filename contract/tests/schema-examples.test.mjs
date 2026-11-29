@@ -29,7 +29,7 @@ async function loadValidator() {
 }
 
 for (const fixture of await readdir(examplesDirectory)) {
-  const match = fixture.match(/^(.*)\.(valid|invalid)\.json$/);
+  const match = fixture.match(/^([^.]+)(?:\.[^.]+)*\.(valid|invalid)\.json$/);
   if (!match) continue;
 
   const [, schemaName, expectation] = match;
