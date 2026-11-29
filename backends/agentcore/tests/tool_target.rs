@@ -29,7 +29,8 @@ fn uses_the_invoked_configured_name_and_trusted_run_identity() {
         json!({
             "called": true,
             "tool": "configured-target___configured-tool",
-            "runId": "run-1"
+            "runId": "run-1",
+            "evidenceRef": "run-1/configured-target___configured-tool"
         })
     );
 }

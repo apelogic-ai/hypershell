@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Default)]
 struct FakeGateway {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
+    refused_reaches_target: bool,
 }
 
 impl GatewayClient for FakeGateway {
@@ -17,26 +18,43 @@ impl GatewayClient for FakeGateway {
             .lock()
             .expect("calls")
             .push((token.to_owned(), request.clone()));
-        let body = match (
-            request.get("method").and_then(Value::as_str),
-            request.pointer("/params/name").and_then(Value::as_str),
-        ) {
-            (Some("tools/list"), _) => json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": { "tools": [] }
-            }),
-            (Some("tools/call"), Some("configured-target___allowed")) => json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "result": { "called": true }
-            }),
-            (Some("tools/call"), Some("configured-target___refused")) => json!({
+        let method = request.get("method").and_then(Value::as_str);
+        let tool = request.pointer("/params/name").and_then(Value::as_str);
+        let body = if tool == Some("configured-target___refused") && self.refused_reaches_target {
+            json!({
                 "jsonrpc": "2.0",
                 "id": 3,
-                "error": { "code": -32001, "message": "This tool call is not authorized." }
-            }),
-            _ => return Err(ProbeError::Gateway),
+                "result": {
+                    "called": true,
+                    "tool": "configured-target___refused",
+                    "runId": "run-1",
+                    "evidenceRef": "run-1/configured-target___refused"
+                }
+            })
+        } else {
+            match (method, tool) {
+                (Some("tools/list"), _) => json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": { "tools": [] }
+                }),
+                (Some("tools/call"), Some("configured-target___allowed")) => json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": {
+                        "called": true,
+                        "tool": "configured-target___allowed",
+                        "runId": "run-1",
+                        "evidenceRef": "run-1/configured-target___allowed"
+                    }
+                }),
+                (Some("tools/call"), Some("configured-target___refused")) => json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "error": { "code": -32001, "message": "This tool call is not authorized." }
+                }),
+                _ => return Err(ProbeError::Gateway),
+            }
         };
         Ok(GatewayReply { status: 200, body })
     }
@@ -64,7 +82,9 @@ fn probe(gateway: FakeGateway) -> Probe<FakeGateway> {
 fn input() -> ProbeInput {
     serde_json::from_value(json!({
         "attemptId": "attempt-1",
-        "policySnapshotRef": { "id": "policy-1" }
+        "policySnapshotRef": { "id": "policy-1" },
+        "stepId": "configured-step",
+        "stepName": "Configured step"
     }))
     .expect("valid probe input")
 }
@@ -94,6 +114,14 @@ async fn calls_configured_tools_in_order_and_returns_ordered_run_events() {
     assert_eq!(batch.pointer("/attemptId"), Some(&json!("attempt-1")));
     assert_eq!(batch.pointer("/events/0/eventType"), Some(&json!("step")));
     assert_eq!(
+        batch.pointer("/events/0/payload/stepId"),
+        Some(&json!("configured-step"))
+    );
+    assert_eq!(
+        batch.pointer("/events/0/payload/name"),
+        Some(&json!("Configured step"))
+    );
+    assert_eq!(
         batch.pointer("/events/0/payload/phase"),
         Some(&json!("completed"))
     );
@@ -108,6 +136,10 @@ async fn calls_configured_tools_in_order_and_returns_ordered_run_events() {
     assert_eq!(
         batch.pointer("/events/1/payload/outcome/status"),
         Some(&json!("succeeded"))
+    );
+    assert_eq!(
+        batch.pointer("/events/1/payload/outcome/outputRef"),
+        Some(&json!("run-1/configured-target___allowed"))
     );
     assert_eq!(
         batch.pointer("/events/2/payload/toolName"),
@@ -125,6 +157,53 @@ async fn calls_configured_tools_in_order_and_returns_ordered_run_events() {
         batch.pointer("/events/2/payload/decision/policySnapshotRef/id"),
         Some(&json!("policy-1"))
     );
+
+    assert_events_match_contract(&batch);
+}
+
+fn assert_events_match_contract(batch: &Value) {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../contract/governor/v0/run-event.schema.json"
+    ))
+    .expect("run event schema");
+    let common: Value = serde_json::from_str(include_str!(
+        "../../../contract/governor/v0/common.schema.json"
+    ))
+    .expect("common schema");
+    let registry = jsonschema::Registry::new()
+        .add("https://contract.example/common.schema.json", &common)
+        .expect("common schema resource")
+        .prepare()
+        .expect("schema registry");
+    let validator = jsonschema::options()
+        .with_registry(&registry)
+        .with_base_uri("https://contract.example/")
+        .build(&schema)
+        .expect("run event validator");
+
+    for event in batch
+        .get("events")
+        .and_then(Value::as_array)
+        .expect("run events")
+    {
+        let errors: Vec<_> = validator
+            .iter_errors(event)
+            .map(|error| error.to_string())
+            .collect();
+        assert!(errors.is_empty(), "invalid run event: {errors:?}");
+    }
+}
+
+#[tokio::test]
+async fn fails_if_the_refused_target_is_reached_after_the_allowed_target() {
+    let gateway = FakeGateway {
+        refused_reaches_target: true,
+        ..FakeGateway::default()
+    };
+
+    let result = probe(gateway).run(&token(), input()).await;
+
+    assert_eq!(result, Err(ProbeError::UnexpectedOutcome));
 }
 
 #[test]

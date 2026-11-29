@@ -27,3 +27,4 @@ tokio.workspace = true
 aws-durable-execution-sdk = { git = "https://github.com/aws/aws-durable-execution-sdk-rust", tag = "v1.0.0", features = ["test-util"] }
 aws-lc-rs.workspace = true
 aws-smithy-http-client.workspace = true
+jsonschema = { version = "=0.63.2", default-features = false }
