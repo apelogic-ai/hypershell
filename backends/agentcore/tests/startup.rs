@@ -1,11 +1,17 @@
-use hypershell_agentcore::startup::{
-    CredentialSource, LeaseClient, LeaseRenewalError, RegistrationSecret, RegistrationSecretWriter,
-    StartupConfig, StartupMode, load_registration_credential, renew_registration,
-    store_registration_secret,
+use hypershell_agentcore::{
+    aws::HttpLeaseClient,
+    startup::{
+        CredentialSource, LeaseClient, LeaseRenewalError, RegistrationSecret,
+        RegistrationSecretWriter, StartupConfig, StartupMode, load_registration_credential,
+        renew_registration, store_registration_secret,
+    },
 };
 use std::{
     collections::HashMap,
+    io::{Read, Write},
+    net::TcpListener,
     sync::{Arc, Mutex},
+    thread,
 };
 
 #[derive(Clone)]
@@ -129,8 +135,35 @@ async fn fenced_renewal_is_surfaced() {
     assert_eq!(result, Err(LeaseRenewalError::SessionFenced));
     assert_eq!(
         result.expect_err("fenced").to_string(),
-        "The Governor session was fenced by a newer registration."
+        "A newer Governor registration has replaced this one."
     );
+}
+
+#[tokio::test]
+async fn fenced_http_response_keeps_its_specific_outcome() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback listener");
+    let address = listener.local_addr().expect("listener address");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("request");
+        let mut request = [0_u8; 4096];
+        let _ = stream.read(&mut request).expect("read request");
+        let body = r#"{"code":"SESSION_FENCED","reason":"A newer registration is active.","retryable":false}"#;
+        write!(
+            stream,
+            "HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("write response");
+    });
+
+    let result = renew_registration(
+        &registration(),
+        HttpLeaseClient::new(format!("http://{address}")),
+    )
+    .await;
+
+    server.join().expect("server exits");
+    assert_eq!(result, Err(LeaseRenewalError::SessionFenced));
 }
 
 #[tokio::test]
