@@ -553,7 +553,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RunEventBatchResponse"];
+                    };
                 };
                 default: components["responses"]["Error"];
             };
@@ -1248,21 +1250,22 @@ export interface components {
             runToken: string;
         };
         RunEventBatch: {
-            attemptId: string;
-            events: {
-                /** @constant */
-                apiVersion: "v0";
-                /** @constant */
-                kind: "RunEvent";
-                eventId: string;
+            attemptId?: string;
+            events?: {
+                apiVersion?: string;
+                kind?: string;
+                eventId?: string;
                 sequence: number;
-                eventType: string;
-                runRef: components["schemas"]["objectReference"];
-                attemptId: string;
+                eventType?: string;
+                runRef?: components["schemas"]["objectReference"];
+                attemptId?: string;
                 /** Format: date-time */
-                occurredAt: string;
-                payload: Record<string, never>;
+                occurredAt?: string;
+                payload?: Record<string, never>;
             }[];
+        };
+        RunEventBatchResponse: {
+            acceptedEventIds: string[];
         };
         AuthorizationCodeResolveRequest: {
             authorizationRequestId?: string;

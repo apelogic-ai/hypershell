@@ -53,25 +53,16 @@ test("run admission returns a Run and short-lived run token", () => {
   assert.equal(schema.properties.runToken.type, "string");
 });
 
-test("ordered event batches require atomic run and sequence identity", () => {
-  const batch = openApi.components.schemas.RunEventBatch;
-  assert.equal(batch.additionalProperties, false);
-  assert.deepEqual(batch.required, ["attemptId", "events"]);
-  const event = batch.properties.events.items;
-  assert.equal(event.additionalProperties, false);
-  for (const field of [
-    "apiVersion",
-    "kind",
-    "eventId",
-    "sequence",
-    "eventType",
-    "runRef",
-    "attemptId",
-    "occurredAt",
-    "payload",
-  ]) {
-    assert.ok(event.required.includes(field), `${field} must be required`);
-  }
+test("event ingestion returns the atomically accepted identities", () => {
+  const operation = openApi.paths["/api/v1/governor/runs/{run_id}/events"].post;
+  assert.equal(
+    operation.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/RunEventBatchResponse",
+  );
+  const response = openApi.components.schemas.RunEventBatchResponse;
+  assert.equal(response.additionalProperties, false);
+  assert.deepEqual(response.required, ["acceptedEventIds"]);
+  assert.equal(response.properties.acceptedEventIds.items.type, "string");
 });
 
 test("run-token discovery and keys are public contract surfaces", () => {

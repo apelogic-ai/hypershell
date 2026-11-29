@@ -848,6 +848,13 @@ pub struct RunEventBatchEventsItem {
     pub run_ref: ::std::option::Option<ObjectReference>,
     pub sequence: ::std::num::NonZeroU64,
 }
+#[doc = "`RunEventBatchResponse`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RunEventBatchResponse {
+    #[serde(rename = "acceptedEventIds")]
+    pub accepted_event_ids: ::std::vec::Vec<::std::string::String>,
+}
 #[doc = "`RunEventEventType`"]
 #[derive(
     :: serde :: Deserialize,
