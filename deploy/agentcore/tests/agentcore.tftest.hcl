@@ -11,28 +11,49 @@ mock_provider "aws" {
   override_data {
     target = data.aws_caller_identity.current
     values = {
-      account_id = "example-account"
+      account_id = "aws"
     }
   }
 
   override_resource {
     target = aws_lambda_function.interceptor
     values = {
-      arn = "arn:aws:lambda:us-east-2:example-account:function:interceptor"
+      arn = "arn:aws:lambda:us-east-2:aws:function:interceptor"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudwatch_log_group.interceptor
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/interceptor"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudwatch_log_group.governor
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/governor"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudwatch_log_group.tool_target
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/tool-target"
     }
   }
 
   override_resource {
     target = aws_lambda_function.tool_target
     values = {
-      arn = "arn:aws:lambda:us-east-2:example-account:function:tool-target"
+      arn = "arn:aws:lambda:us-east-2:aws:function:tool-target"
     }
   }
 
   override_resource {
     target = aws_bedrockagentcore_agent_runtime.agent
     values = {
-      agent_runtime_arn = "arn:aws:bedrock-agentcore:us-east-2:example-account:runtime/example"
+      agent_runtime_arn = "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/example"
       agent_runtime_id  = "runtime-example"
     }
   }
@@ -40,7 +61,7 @@ mock_provider "aws" {
   override_resource {
     target = aws_bedrockagentcore_gateway.tools
     values = {
-      gateway_arn = "arn:aws:bedrock-agentcore:us-east-2:example-account:gateway/example"
+      gateway_arn = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/example"
       gateway_id  = "gateway-example"
       gateway_url = "https://gateway.example.invalid"
     }
@@ -55,7 +76,7 @@ variables {
     gateway_role          = "example-gateway-role"
     gateway_policy        = "example-gateway-policy"
     gateway_target        = "example-tool-target"
-    runtime               = "example-runtime"
+    runtime               = "example_runtime"
     runtime_role          = "example-runtime-role"
     runtime_policy        = "example-runtime-policy"
     interceptor_function  = "example-interceptor"
@@ -75,7 +96,7 @@ variables {
   interceptor_artifact = {
     filename                = "fixtures/interceptor.zip"
     source_code_hash        = "fixture-interceptor-hash"
-    code_signing_config_arn = "arn:aws:lambda:us-east-2:example-account:code-signing-config:csc-example"
+    code_signing_config_arn = "arn:aws:lambda:us-east-2:aws:code-signing-config:csc-example"
   }
 
   governor_artifact = {
@@ -98,7 +119,7 @@ variables {
 
   runtime = {
     container_uri      = "registry.example.invalid/runtime:fixture"
-    ecr_repository_arn = "arn:aws:ecr:us-east-2:example-account:repository/runtime"
+    ecr_repository_arn = "arn:aws:ecr:us-east-2:aws:repository/runtime"
     model_arns         = ["arn:aws:bedrock:us-east-2::foundation-model/example"]
   }
 
@@ -175,6 +196,56 @@ run "scopes_runtime_iam" {
   }
 
   assert {
+    condition = alltrue([
+      for policy in [
+        aws_iam_role_policy.runtime.policy,
+        aws_iam_role_policy.governor.policy,
+        aws_iam_role_policy.interceptor.policy,
+        aws_iam_role_policy.tool_target.policy,
+        aws_iam_role_policy.gateway.policy,
+        ] : !contains(
+        flatten([for statement in jsondecode(policy).Statement : statement.Action]),
+        "bedrock-agentcore:UpdateGateway"
+      )
+    ])
+    error_message = "No execution or Gateway service role may update the Gateway."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in [
+        aws_iam_role_policy.runtime.policy,
+        aws_iam_role_policy.governor.policy,
+        aws_iam_role_policy.interceptor.policy,
+        aws_iam_role_policy.tool_target.policy,
+        aws_iam_role_policy.gateway.policy,
+        ] : !contains(
+        flatten([for statement in jsondecode(policy).Statement : statement.Action]),
+        "bedrock-agentcore:*"
+      )
+    ])
+    error_message = "No execution or Gateway service role may use an AgentCore wildcard action."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.runtime.policy).Statement :
+      statement.Resource == [aws_bedrockagentcore_gateway.tools.gateway_arn]
+      if contains(statement.Action, "bedrock-agentcore:InvokeGateway")
+    ])
+    error_message = "The Runtime role must scope InvokeGateway to this Gateway."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement :
+      statement.Resource == [aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn]
+      if contains(statement.Action, "bedrock-agentcore:InvokeAgentRuntime")
+    ])
+    error_message = "The Governor role must scope InvokeAgentRuntime to this Runtime."
+  }
+
+  assert {
     condition = !contains(
       flatten([for statement in jsondecode(aws_iam_role_policy.runtime.policy).Statement : statement.Action]),
       "bedrock-agentcore:*"
@@ -211,7 +282,7 @@ run "attaches_optional_policy_engine" {
 
   variables {
     policy_engine = {
-      arn  = "arn:aws:bedrock-agentcore:us-east-2:example-account:policy-engine/example"
+      arn  = "arn:aws:bedrock-agentcore:us-east-2:aws:policy-engine/example"
       mode = "ENFORCE"
     }
   }
@@ -241,7 +312,7 @@ run "refuses_invalid_policy_mode" {
 
   variables {
     policy_engine = {
-      arn  = "arn:aws:bedrock-agentcore:us-east-2:example-account:policy-engine/example"
+      arn  = "arn:aws:bedrock-agentcore:us-east-2:aws:policy-engine/example"
       mode = "INVALID"
     }
   }
@@ -255,7 +326,7 @@ run "refuses_missing_model_scope" {
   variables {
     runtime = {
       container_uri      = "registry.example.invalid/runtime:fixture"
-      ecr_repository_arn = "arn:aws:ecr:us-east-2:example-account:repository/runtime"
+      ecr_repository_arn = "arn:aws:ecr:us-east-2:aws:repository/runtime"
       model_arns         = []
     }
   }

@@ -1,0 +1,39 @@
+output "gateway_arn" {
+  description = "ARN of the MCP tool Gateway."
+  value       = aws_bedrockagentcore_gateway.tools.gateway_arn
+}
+
+output "gateway_id" {
+  description = "Identifier of the MCP tool Gateway."
+  value       = aws_bedrockagentcore_gateway.tools.gateway_id
+}
+
+output "gateway_url" {
+  description = "Invocation URL of the MCP tool Gateway."
+  value       = aws_bedrockagentcore_gateway.tools.gateway_url
+}
+
+output "runtime_arn" {
+  description = "ARN of the AgentCore Runtime."
+  value       = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+}
+
+output "runtime_id" {
+  description = "Identifier of the AgentCore Runtime."
+  value       = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_id
+}
+
+output "interceptor_function_arn" {
+  description = "ARN of the Gateway REQUEST interceptor Lambda."
+  value       = aws_lambda_function.interceptor.arn
+}
+
+output "governor_function_arn" {
+  description = "ARN of the durable Governor Lambda."
+  value       = aws_lambda_function.governor.arn
+}
+
+output "tool_function_arn" {
+  description = "ARN of the minimal Lambda tool target."
+  value       = aws_lambda_function.tool_target.arn
+}

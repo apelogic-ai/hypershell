@@ -1,0 +1,72 @@
+# Replace every placeholder before planning or applying this module.
+aws_region = "AWS_REGION"
+
+names = {
+  gateway               = "GATEWAY_NAME"
+  gateway_role          = "GATEWAY_ROLE_NAME"
+  gateway_policy        = "GATEWAY_POLICY_NAME"
+  gateway_target        = "GATEWAY_TARGET_NAME"
+  runtime               = "RUNTIME_NAME"
+  runtime_role          = "RUNTIME_ROLE_NAME"
+  runtime_policy        = "RUNTIME_POLICY_NAME"
+  interceptor_function  = "INTERCEPTOR_FUNCTION_NAME"
+  interceptor_role      = "INTERCEPTOR_ROLE_NAME"
+  interceptor_policy    = "INTERCEPTOR_POLICY_NAME"
+  interceptor_log_group = "INTERCEPTOR_LOG_GROUP_NAME"
+  governor_function     = "GOVERNOR_FUNCTION_NAME"
+  governor_role         = "GOVERNOR_ROLE_NAME"
+  governor_policy       = "GOVERNOR_POLICY_NAME"
+  governor_log_group    = "GOVERNOR_LOG_GROUP_NAME"
+  tool_function         = "TOOL_FUNCTION_NAME"
+  tool_role             = "TOOL_ROLE_NAME"
+  tool_policy           = "TOOL_POLICY_NAME"
+  tool_log_group        = "TOOL_LOG_GROUP_NAME"
+}
+
+interceptor_artifact = {
+  filename                = "SIGNED_INTERCEPTOR_ZIP_PATH"
+  source_code_hash        = "SIGNED_INTERCEPTOR_ZIP_BASE64_SHA256"
+  code_signing_config_arn = "LAMBDA_CODE_SIGNING_CONFIG_ARN"
+}
+
+governor_artifact = {
+  filename         = "GOVERNOR_ZIP_PATH"
+  source_code_hash = "GOVERNOR_ZIP_BASE64_SHA256"
+}
+
+tool_artifact = {
+  filename         = "TOOL_ZIP_PATH"
+  source_code_hash = "TOOL_ZIP_BASE64_SHA256"
+  handler          = "TOOL_LAMBDA_HANDLER"
+  runtime          = "TOOL_LAMBDA_RUNTIME"
+  architecture     = "TOOL_LAMBDA_ARCHITECTURE"
+}
+
+durable_execution = {
+  execution_timeout = DURABLE_EXECUTION_TIMEOUT_SECONDS
+  retention_period  = DURABLE_RETENTION_DAYS
+}
+
+runtime = {
+  container_uri      = "RUNTIME_CONTAINER_URI"
+  ecr_repository_arn = "RUNTIME_ECR_REPOSITORY_ARN"
+  model_arns         = ["MODEL_ARN"]
+}
+
+tools = [
+  {
+    name        = "ALLOWED_TOOL_NAME"
+    description = "ALLOWED_TOOL_DESCRIPTION"
+  },
+  {
+    name        = "REFUSED_TOOL_NAME"
+    description = "REFUSED_TOOL_DESCRIPTION"
+  },
+]
+
+# policy_engine = {
+#   arn  = "POLICY_ENGINE_ARN"
+#   mode = "ENFORCE"
+# }
+
+gateway_pass_request_headers = PASS_REQUEST_HEADERS
