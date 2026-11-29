@@ -379,6 +379,7 @@ run "enforces_sensitive_role_permissions" {
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
                 "kms:Decrypt",
+                "kms:GenerateDataKey",
                 "lambda:CheckpointDurableExecution",
                 "lambda:GetDurableExecutionState",
                 "lambda:InvokeFunction",
@@ -408,6 +409,7 @@ run "enforces_sensitive_role_permissions" {
             "Allow|secretsmanager:PutSecretValue|${var.governor_credential_secret.secret_arn}",
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
+            "Allow|kms:GenerateDataKey|${var.governor_credential_secret.kms_key_arn}",
           ])
           governor_renewal = concat([
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
@@ -487,6 +489,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
                 "kms:Decrypt",
+                "kms:GenerateDataKey",
                 "lambda:CheckpointDurableExecution",
                 "lambda:GetDurableExecutionState",
                 "lambda:InvokeFunction",

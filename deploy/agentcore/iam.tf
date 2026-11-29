@@ -185,8 +185,11 @@ locals {
           },
         ],
         var.governor_credential_secret.kms_key_arn == null ? [] : [{
-          Effect   = "Allow"
-          Action   = ["kms:Decrypt"]
+          Effect = "Allow"
+          Action = [
+            "kms:Decrypt",
+            "kms:GenerateDataKey",
+          ]
           Resource = [var.governor_credential_secret.kms_key_arn]
         }],
       )
