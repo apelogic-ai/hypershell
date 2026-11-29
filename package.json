@@ -10,8 +10,8 @@
     "api:generate:check": "openapi-typescript contract/governor/v0/openapi.json | diff - apps/api/src/generated/governor.ts",
     "api:migrate": "node apps/api/src/migrate.ts",
     "api:start": "node apps/api/src/server.ts",
-    "api:test": "node --test apps/api/test/*.unit.test.ts && node apps/api/src/migrate.ts && node --test apps/api/test/*.integration.test.ts",
-    "api:test:integration": "node apps/api/src/migrate.ts && node --test apps/api/test/*.integration.test.ts",
+    "api:test": "node --test apps/api/test/*.unit.test.ts && node apps/api/src/migrate.ts && node --test --test-concurrency=1 apps/api/test/*.integration.test.ts",
+    "api:test:integration": "node apps/api/src/migrate.ts && node --test --test-concurrency=1 apps/api/test/*.integration.test.ts",
     "api:test:unit": "node --test apps/api/test/*.unit.test.ts",
     "api:typecheck": "tsc --noEmit",
     "contract:check": "node --test contract/tests/*.test.mjs"
