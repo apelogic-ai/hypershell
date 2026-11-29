@@ -1,0 +1,414 @@
+import assert from "node:assert/strict";
+import { constants, generateKeyPairSync, privateDecrypt, randomBytes, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import type { AddressInfo } from "node:net";
+import { after, before, beforeEach, test } from "node:test";
+import { promisify } from "node:util";
+
+import postgres from "postgres";
+
+import {
+  createApiApplication,
+  type ApiApplication,
+  type BackendResource,
+  type RegistrationRequest,
+  type RegistrationResponse,
+  hashSecret,
+} from "../src/api.ts";
+
+const execFileAsync = promisify(execFile);
+const databaseUrl =
+  process.env.TEST_DATABASE_URL ??
+  "postgres://postgres:postgres@127.0.0.1:5432/hypershell";
+const sql = postgres(databaseUrl, { max: 1 });
+const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+});
+const publicKeyJwk = publicKey.export({ format: "jwk" });
+
+let application: ApiApplication;
+let baseUrl: string;
+
+function registrationRequest(overrides: Partial<RegistrationRequest> = {}): RegistrationRequest {
+  return {
+    instanceId: randomUUID(),
+    leaseGeneration: "1",
+    governorVersion: "1.0.0",
+    supportedProtocolVersions: ["1"],
+    supportedResourceApiVersions: ["v0"],
+    capabilities: {
+      supportedFeatures: ["registration"],
+      driver: {
+        interfaceVersion: "v0",
+        kind: "test-driver",
+        version: "1.0.0",
+      },
+      runtimeAdapters: [],
+      connectionKinds: [],
+      webhookSources: [],
+      toolEnforcement: { kind: "runtime" },
+      runtimeContainment: {
+        description: "Runs in an isolated runtime.",
+        controls: [
+          {
+            kind: "isolation",
+            description: "Separates each run.",
+          },
+        ],
+      },
+      modelGateway: {
+        kind: "runtime-gateway",
+        spendLevel: "observed",
+      },
+    },
+    backendEncryptionKeys: [
+      {
+        keyId: "registration-key",
+        algorithm: "RSA-OAEP-256",
+        publicKeyJwk: publicKeyJwk as Record<string, never>,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+async function issueToken(): Promise<string> {
+  const { stdout, stderr } = await execFileAsync(
+    "corepack",
+    ["pnpm", "--silent", "api:enroll"],
+    {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        DATABASE_URL: databaseUrl,
+      },
+    },
+  );
+  assert.equal(stderr, "");
+  const token = stdout.trim();
+  assert.match(token, /^[^.]+\.[^.]+$/);
+  return token;
+}
+
+async function register(
+  token: string,
+  request: RegistrationRequest,
+  requestId = randomUUID(),
+): Promise<Response> {
+  return fetch(`${baseUrl}/api/v1/governor/registration`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      "x-request-id": requestId,
+    },
+    body: JSON.stringify(request),
+  });
+}
+
+function decryptGovernorCredential(response: RegistrationResponse): string {
+  const ciphertext = response.backendCredential?.material?.ciphertext;
+  assert.ok(ciphertext);
+  return privateDecrypt(
+    {
+      key: privateKey,
+      oaepHash: "sha256",
+      padding: constants.RSA_PKCS1_OAEP_PADDING,
+    },
+    Buffer.from(ciphertext, "base64url"),
+  ).toString("utf8");
+}
+
+async function registerBackend(): Promise<{
+  credential: string;
+  enrollmentToken: string;
+  request: RegistrationRequest;
+  response: RegistrationResponse;
+}> {
+  const token = await issueToken();
+  const request = registrationRequest();
+  const result = await register(token, request);
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  const response = (await result.json()) as RegistrationResponse;
+  return {
+    credential: decryptGovernorCredential(response),
+    enrollmentToken: token,
+    request,
+    response,
+  };
+}
+
+async function readBackend(
+  credential: string,
+  response: RegistrationResponse,
+  overrides: Record<string, string> = {},
+): Promise<Response> {
+  return fetch(
+    `${baseUrl}/api/v1/governor/resources/Backend/${response.backendId}`,
+    {
+      headers: {
+        authorization: `Bearer ${credential}`,
+        "x-request-id": randomUUID(),
+        "x-governor-session": response.sessionId ?? "",
+        "x-governor-lease-generation": response.leaseGeneration ?? "",
+        ...overrides,
+      },
+    },
+  );
+}
+
+before(async () => {
+  application = createApiApplication({ databaseUrl, leaseDurationSeconds: 90 });
+  await new Promise<void>((resolve, reject) => {
+    application.server.once("error", reject);
+    application.server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = application.server.address() as AddressInfo;
+  baseUrl = `http://127.0.0.1:${address.port}`;
+});
+
+beforeEach(async () => {
+  await sql`
+    TRUNCATE governor_registration_attempts, governor_credentials,
+             backend_registrations, enrollment_tokens
+  `;
+});
+
+after(async () => {
+  await application.close();
+  await sql.end();
+});
+
+test("registers a backend and reads it as fully observed", async () => {
+  const { credential, enrollmentToken, response } = await registerBackend();
+  const result = await readBackend(credential, response);
+
+  assert.equal(result.status, 200);
+  const backend = (await result.json()) as BackendResource;
+  assert.equal(backend.metadata.id, response.backendId);
+  assert.equal(backend.metadata.generation, backend.status.observedGeneration);
+  assert.deepEqual(backend, response.backend);
+
+  const enrollmentRows = await sql<{ document: string }[]>`
+    SELECT row_to_json(record)::text AS document FROM enrollment_tokens AS record
+  `;
+  const backendRows = await sql<{ document: string }[]>`
+    SELECT row_to_json(record)::text AS document FROM backend_registrations AS record
+  `;
+  const credentialRows = await sql<{ document: string }[]>`
+    SELECT row_to_json(record)::text AS document FROM governor_credentials AS record
+  `;
+  const attemptRows = await sql<{ document: string }[]>`
+    SELECT row_to_json(record)::text AS document
+    FROM governor_registration_attempts AS record
+  `;
+  const storedDocuments = [
+    ...enrollmentRows,
+    ...backendRows,
+    ...credentialRows,
+    ...attemptRows,
+  ].map((row) => row.document);
+  const [, enrollmentSecret] = enrollmentToken.split(".", 2);
+  const [, credentialSecret] = credential.split(".", 2);
+  assert.ok(enrollmentSecret);
+  assert.ok(credentialSecret);
+  assert.equal(storedDocuments.some((document) => document.includes(enrollmentSecret)), false);
+  assert.equal(storedDocuments.some((document) => document.includes(credentialSecret)), false);
+
+  const enrollmentDigests = await sql<{ secret_digest: Buffer }[]>`
+    SELECT secret_digest FROM enrollment_tokens
+  `;
+  const credentialDigests = await sql<{ secret_digest: Buffer }[]>`
+    SELECT secret_digest FROM governor_credentials
+  `;
+  assert.deepEqual(enrollmentDigests[0]?.secret_digest, hashSecret(enrollmentSecret));
+  assert.deepEqual(credentialDigests[0]?.secret_digest, hashSecret(credentialSecret));
+});
+
+test("replays an identical enrollment registration", async () => {
+  const token = await issueToken();
+  const request = registrationRequest();
+  const first = await register(token, request);
+  const second = await register(token, request);
+
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.deepEqual(await second.json(), await first.json());
+});
+
+test("refuses registration without an Authorization header", async () => {
+  const result = await fetch(`${baseUrl}/api/v1/governor/registration`, {
+    method: "PUT",
+    headers: {
+      "content-type": "application/json",
+      "x-request-id": randomUUID(),
+    },
+    body: JSON.stringify(registrationRequest()),
+  });
+  assert.equal(result.status, 401);
+  assert.equal((await result.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+});
+
+test("refuses a malformed bearer credential", async () => {
+  const result = await fetch(`${baseUrl}/api/v1/governor/registration`, {
+    method: "PUT",
+    headers: {
+      authorization: "Bearer malformed",
+      "content-type": "application/json",
+      "x-request-id": randomUUID(),
+    },
+    body: JSON.stringify(registrationRequest()),
+  });
+  assert.equal(result.status, 401);
+  assert.equal((await result.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+});
+
+test("refuses an unknown enrollment token", async () => {
+  const unknownToken = `enr_${randomUUID()}.${randomBytes(32).toString("base64url")}`;
+  const result = await register(unknownToken, registrationRequest());
+  assert.equal(result.status, 401);
+  assert.equal((await result.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+});
+
+test("authenticates an unknown token before validating its request", async () => {
+  const unknownToken = `${randomUUID()}.${randomBytes(32).toString("base64url")}`;
+  const result = await fetch(`${baseUrl}/api/v1/governor/registration`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${unknownToken}`,
+      "content-type": "application/json",
+      "x-request-id": randomUUID(),
+    },
+    body: "{}",
+  });
+  assert.equal(result.status, 401);
+  assert.equal((await result.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+});
+
+test("refuses an expired enrollment token", async () => {
+  const token = await issueToken();
+  const [tokenId] = token.split(".", 1);
+  await sql`
+    UPDATE enrollment_tokens
+    SET expires_at = now() - interval '1 second'
+    WHERE token_id = ${tokenId}
+  `;
+
+  const result = await register(token, registrationRequest());
+  assert.equal(result.status, 401);
+  assert.equal((await result.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+});
+
+test("refuses registration without X-Request-Id", async () => {
+  const token = await issueToken();
+  const result = await fetch(`${baseUrl}/api/v1/governor/registration`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(registrationRequest()),
+  });
+  assert.equal(result.status, 400);
+  assert.equal((await result.json() as { code: string }).code, "INVALID_REQUEST");
+});
+
+test("refuses registration without a common protocol version", async () => {
+  const token = await issueToken();
+  const result = await register(
+    token,
+    registrationRequest({ supportedProtocolVersions: ["unsupported"] }),
+  );
+  assert.equal(result.status, 426);
+  assert.equal((await result.json() as { code: string }).code, "UNSUPPORTED_VERSION");
+});
+
+test("refuses changed content for a consumed enrollment token", async () => {
+  const token = await issueToken();
+  const request = registrationRequest();
+  assert.equal((await register(token, request)).status, 200);
+
+  const result = await register(token, { ...request, governorVersion: "2.0.0" });
+  assert.equal(result.status, 409);
+  assert.equal((await result.json() as { code: string }).code, "IDEMPOTENCY_CONFLICT");
+});
+
+test("refuses an unknown Governor credential", async () => {
+  const { response } = await registerBackend();
+  const unknownCredential = `${randomUUID()}.${randomBytes(32).toString("base64url")}`;
+  const result = await readBackend(unknownCredential, response);
+  assert.equal(result.status, 401);
+  assert.equal((await result.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+});
+
+test("refuses a fenced Governor session", async () => {
+  const { credential, response } = await registerBackend();
+  const result = await readBackend(credential, response, {
+    "x-governor-session": randomUUID(),
+  });
+  assert.equal(result.status, 409);
+  assert.equal((await result.json() as { code: string }).code, "SESSION_FENCED");
+});
+
+test("refuses the wrong lease generation", async () => {
+  const { credential, response } = await registerBackend();
+  const result = await readBackend(credential, response, {
+    "x-governor-lease-generation": "999",
+  });
+  assert.equal(result.status, 409);
+  assert.equal((await result.json() as { code: string }).code, "SESSION_FENCED");
+});
+
+test("refuses a credential scoped to another backend", async () => {
+  const first = await registerBackend();
+  const second = await registerBackend();
+  const result = await readBackend(first.credential, second.response);
+  assert.equal(result.status, 404);
+  assert.equal((await result.json() as { code: string }).code, "RESOURCE_NOT_FOUND");
+});
+
+test("refuses one backend credential registering another backend's process", async () => {
+  const first = await registerBackend();
+  const second = await registerBackend();
+  const result = await register(first.credential, second.request);
+
+  assert.equal(result.status, 409);
+  assert.equal((await result.json() as { code: string }).code, "IDEMPOTENCY_CONFLICT");
+});
+
+test("a later registration fences the prior session", async () => {
+  const first = await registerBackend();
+  const nextRequest = registrationRequest({ leaseGeneration: "2" });
+  const nextResult = await register(first.credential, nextRequest);
+  assert.equal(nextResult.status, 200);
+  const nextResponse = (await nextResult.json()) as RegistrationResponse;
+  assert.notEqual(nextResponse.sessionId, first.response.sessionId);
+
+  const oldRead = await readBackend(first.credential, first.response);
+  assert.equal(oldRead.status, 409);
+  const currentRead = await readBackend(first.credential, nextResponse);
+  assert.equal(currentRead.status, 200);
+});
+
+test("a later registration fences replay of the enrollment response", async () => {
+  const first = await registerBackend();
+  const nextRequest = registrationRequest({ leaseGeneration: "2" });
+  assert.equal((await register(first.credential, nextRequest)).status, 200);
+
+  const replay = await register(first.enrollmentToken, first.request);
+  assert.equal(replay.status, 409);
+  assert.equal((await replay.json() as { code: string }).code, "SESSION_FENCED");
+});
+
+test("a later registration fences replay of an older credential registration", async () => {
+  const first = await registerBackend();
+  const secondRequest = registrationRequest({ leaseGeneration: "2" });
+  assert.equal((await register(first.credential, secondRequest)).status, 200);
+  const thirdRequest = registrationRequest({ leaseGeneration: "3" });
+  assert.equal((await register(first.credential, thirdRequest)).status, 200);
+
+  const replay = await register(first.credential, secondRequest);
+  assert.equal(replay.status, 409);
+  assert.equal((await replay.json() as { code: string }).code, "SESSION_FENCED");
+});
