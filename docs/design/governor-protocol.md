@@ -41,8 +41,10 @@ The repository layout reflects those boundaries:
 - `contract/` is the canonical source for OpenAPI descriptions and generated
   TypeScript and Rust clients.
 - `backends/` is one Rust workspace. `backends/core` contains the Governor
-  core, `backends/agentcore` and `backends/kubernetes` contain backend
-  implementations, and `backends/conformance` tests the shared contract.
+  core, `backends/agentcore` contains a backend implementation, and
+  `backends/conformance` tests the shared contract. `backends/kubernetes` is
+  the planned location for a future backend and is added only with its first
+  real repository-owned content.
 - `deploy/` contains deployment assets when those assets have real consumers.
 
 The Governor and its drivers are not separate repositories, and the
