@@ -44,6 +44,20 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_cloudwatch_log_group.governor_bootstrap
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/governor-bootstrap"
+    }
+  }
+
+  override_resource {
+    target = aws_lambda_function.governor_bootstrap
+    values = {
+      arn = "arn:aws:lambda:us-east-2:aws:function:governor-bootstrap"
+    }
+  }
+
+  override_resource {
     target = aws_cloudwatch_log_group.tool_target
     values = {
       arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/tool-target"
@@ -87,26 +101,30 @@ variables {
   aws_region = "us-east-2"
 
   names = {
-    gateway               = "example-gateway"
-    gateway_role          = "example-gateway-role"
-    gateway_policy        = "example-gateway-policy"
-    gateway_target        = "example-tool-target"
-    authority_table       = "example-authority"
-    runtime               = "example_runtime"
-    runtime_role          = "example-runtime-role"
-    runtime_policy        = "example-runtime-policy"
-    interceptor_function  = "example-interceptor"
-    interceptor_role      = "example-interceptor-role"
-    interceptor_policy    = "example-interceptor-policy"
-    interceptor_log_group = "/aws/lambda/example-interceptor"
-    governor_function     = "example-governor"
-    governor_role         = "example-governor-role"
-    governor_policy       = "example-governor-policy"
-    governor_log_group    = "/aws/lambda/example-governor"
-    tool_function         = "example-tool-function"
-    tool_role             = "example-tool-role"
-    tool_policy           = "example-tool-policy"
-    tool_log_group        = "/aws/lambda/example-tool-function"
+    gateway                      = "example-gateway"
+    gateway_role                 = "example-gateway-role"
+    gateway_policy               = "example-gateway-policy"
+    gateway_target               = "example-tool-target"
+    authority_table              = "example-authority"
+    runtime                      = "example_runtime"
+    runtime_role                 = "example-runtime-role"
+    runtime_policy               = "example-runtime-policy"
+    interceptor_function         = "example-interceptor"
+    interceptor_role             = "example-interceptor-role"
+    interceptor_policy           = "example-interceptor-policy"
+    interceptor_log_group        = "/aws/lambda/example-interceptor"
+    governor_function            = "example-governor"
+    governor_role                = "example-governor-role"
+    governor_policy              = "example-governor-policy"
+    governor_log_group           = "/aws/lambda/example-governor"
+    governor_bootstrap_function  = "example-governor-bootstrap"
+    governor_bootstrap_role      = "example-governor-bootstrap-role"
+    governor_bootstrap_policy    = "example-governor-bootstrap-policy"
+    governor_bootstrap_log_group = "/aws/lambda/example-governor-bootstrap"
+    tool_function                = "example-tool-function"
+    tool_role                    = "example-tool-role"
+    tool_policy                  = "example-tool-policy"
+    tool_log_group               = "/aws/lambda/example-tool-function"
   }
 
   interceptor_artifact = {
@@ -526,6 +544,22 @@ run "scopes_governor_credential_secret" {
 
   assert {
     condition = one([
+      for statement in jsondecode(aws_iam_role_policy.governor_bootstrap.policy).Statement : statement
+      if sort(statement.Action) == sort(["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]) && statement.Resource == [var.governor_credential_secret.secret_arn]
+    ]) != null
+    error_message = "Only the bootstrap may read and replace the configured registration secret."
+  }
+
+  assert {
+    condition = !contains(
+      flatten([for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement : statement.Action]),
+      "secretsmanager:PutSecretValue"
+    )
+    error_message = "The normal Governor must not replace its registration secret."
+  }
+
+  assert {
+    condition = one([
       for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement : statement
       if statement.Action == ["kms:Decrypt"] && statement.Resource == [var.governor_credential_secret.kms_key_arn]
     ]) != null
@@ -544,7 +578,31 @@ run "scopes_governor_credential_secret" {
         "secretsmanager:GetSecretValue"
       )
     ])
-    error_message = "No role other than the Governor may read its credential secret."
+    error_message = "No role other than the Governor and bootstrap may read the registration secret."
+  }
+}
+
+run "bootstraps_registration_once" {
+  command = plan
+
+  assert {
+    condition     = aws_lambda_function.governor_bootstrap.filename == var.governor_artifact.filename && aws_lambda_function.governor_bootstrap.runtime == var.governor_artifact.runtime && aws_lambda_function.governor_bootstrap.handler == var.governor_artifact.handler && contains(aws_lambda_function.governor_bootstrap.architectures, "arm64")
+    error_message = "The one-shot bootstrap must use the Governor artifact contract."
+  }
+
+  assert {
+    condition = aws_lambda_function.governor_bootstrap.environment[0].variables == {
+      HYPERSHELL_API_URL                        = var.handler_contract.api_url
+      HYPERSHELL_BACKEND_IDENTITY               = var.handler_contract.backend_identity
+      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
+      HYPERSHELL_GOVERNOR_MODE                  = "register"
+    }
+    error_message = "The bootstrap must receive only registration coordinates and register mode."
+  }
+
+  assert {
+    condition     = aws_lambda_invocation.governor_bootstrap.function_name == aws_lambda_function.governor_bootstrap.function_name && aws_lambda_invocation.governor_bootstrap.lifecycle_scope == "CREATE_ONLY"
+    error_message = "Registration bootstrap must run once when its invocation resource is created."
   }
 }
 
