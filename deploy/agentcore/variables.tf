@@ -26,6 +26,11 @@ variable "names" {
     governor_bootstrap_role      = string
     governor_bootstrap_policy    = string
     governor_bootstrap_log_group = string
+    governor_renewal_function    = string
+    governor_renewal_role        = string
+    governor_renewal_policy      = string
+    governor_renewal_log_group   = string
+    governor_renewal_schedule    = string
     tool_function                = string
     tool_role                    = string
     tool_policy                  = string
@@ -96,6 +101,16 @@ variable "governor_invoke_runtime" {
   description = "Whether the Governor handler contract requires AgentCore Runtime invocation."
   type        = bool
   default     = false
+}
+
+variable "governor_renewal_interval_minutes" {
+  description = "Lease-relative interval between scheduled Governor renewals."
+  type        = number
+
+  validation {
+    condition     = var.governor_renewal_interval_minutes >= 1 && floor(var.governor_renewal_interval_minutes) == var.governor_renewal_interval_minutes
+    error_message = "governor_renewal_interval_minutes must be a whole number of at least one."
+  }
 }
 
 variable "handler_contract" {

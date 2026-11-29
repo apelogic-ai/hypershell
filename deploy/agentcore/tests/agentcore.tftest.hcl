@@ -602,11 +602,17 @@ run "scopes_governor_credential_secret" {
   }
 
   assert {
-    condition = one([
-      for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement : statement
-      if statement.Action == ["kms:Decrypt"] && statement.Resource == [var.governor_credential_secret.kms_key_arn]
-    ]) != null
-    error_message = "The Governor may decrypt only the configured credential key."
+    condition = alltrue([
+      for policy in [
+        aws_iam_role_policy.governor.policy,
+        aws_iam_role_policy.governor_bootstrap.policy,
+        aws_iam_role_policy.governor_renewal.policy,
+        ] : one([
+          for statement in jsondecode(policy).Statement : statement
+          if statement.Action == ["kms:Decrypt"] && statement.Resource == [var.governor_credential_secret.kms_key_arn]
+      ]) != null
+    ])
+    error_message = "Every registration-secret reader may decrypt only the configured credential key."
   }
 
   assert {
@@ -616,12 +622,12 @@ run "scopes_governor_credential_secret" {
         aws_iam_role_policy.runtime.policy,
         aws_iam_role_policy.tool_target.policy,
         aws_iam_role_policy.gateway.policy,
-        ] : !contains(
-        flatten([for statement in jsondecode(policy).Statement : statement.Action]),
-        "secretsmanager:GetSecretValue"
-      )
+        ] : alltrue([
+          for statement in jsondecode(policy).Statement :
+          !contains(statement.Resource, var.governor_credential_secret.secret_arn)
+      ])
     ])
-    error_message = "No role other than the Governor and bootstrap may read the registration secret."
+    error_message = "No role other than the Governor, bootstrap, and renewal roles may access the registration secret."
   }
 }
 

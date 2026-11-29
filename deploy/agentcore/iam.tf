@@ -182,6 +182,39 @@ resource "aws_iam_role_policy" "governor_bootstrap" {
   })
 }
 
+resource "aws_iam_role" "governor_renewal" {
+  name               = var.names.governor_renewal_role
+  assume_role_policy = local.lambda_assume_role_policy
+  tags               = var.tags
+}
+
+resource "aws_iam_role_policy" "governor_renewal" {
+  name = var.names.governor_renewal_policy
+  role = aws_iam_role.governor_renewal.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(
+      [
+        {
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = ["${aws_cloudwatch_log_group.governor_renewal.arn}:*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["secretsmanager:GetSecretValue"]
+          Resource = [var.governor_credential_secret.secret_arn]
+        },
+      ],
+      var.governor_credential_secret.kms_key_arn == null ? [] : [{
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = [var.governor_credential_secret.kms_key_arn]
+      }],
+    )
+  })
+}
+
 resource "aws_iam_role" "tool_target" {
   name               = var.names.tool_role
   assume_role_policy = local.lambda_assume_role_policy

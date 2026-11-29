@@ -17,6 +17,11 @@ resource "aws_cloudwatch_log_group" "governor_bootstrap" {
   tags = var.tags
 }
 
+resource "aws_cloudwatch_log_group" "governor_renewal" {
+  name = var.names.governor_renewal_log_group
+  tags = var.tags
+}
+
 resource "aws_cloudwatch_log_group" "tool_target" {
   name = var.names.tool_log_group
   tags = var.tags
@@ -127,6 +132,52 @@ resource "aws_lambda_invocation" "governor_bootstrap" {
   function_name   = aws_lambda_function.governor_bootstrap.function_name
   input           = jsonencode({})
   lifecycle_scope = "CREATE_ONLY"
+}
+
+resource "aws_lambda_function" "governor_renewal" {
+  architectures    = ["arm64"]
+  filename         = var.governor_artifact.filename
+  function_name    = var.names.governor_renewal_function
+  handler          = var.governor_artifact.handler
+  role             = aws_iam_role.governor_renewal.arn
+  runtime          = var.governor_artifact.runtime
+  source_code_hash = var.governor_artifact.source_code_hash
+  tags             = var.tags
+
+  environment {
+    variables = {
+      HYPERSHELL_API_URL                        = var.handler_contract.api_url
+      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
+      HYPERSHELL_GOVERNOR_MODE                  = "renew"
+    }
+  }
+
+  depends_on = [
+    aws_cloudwatch_log_group.governor_renewal,
+    aws_iam_role_policy.governor_renewal,
+  ]
+}
+
+resource "aws_cloudwatch_event_rule" "governor_renewal" {
+  name                = var.names.governor_renewal_schedule
+  schedule_expression = "rate(${var.governor_renewal_interval_minutes} ${var.governor_renewal_interval_minutes == 1 ? "minute" : "minutes"})"
+  tags                = var.tags
+}
+
+resource "aws_lambda_permission" "governor_renewal" {
+  statement_id  = "${var.names.governor_renewal_schedule}-invoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.governor_renewal.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.governor_renewal.arn
+}
+
+resource "aws_cloudwatch_event_target" "governor_renewal" {
+  rule  = aws_cloudwatch_event_rule.governor_renewal.name
+  arn   = aws_lambda_function.governor_renewal.arn
+  input = jsonencode({})
+
+  depends_on = [aws_lambda_permission.governor_renewal]
 }
 
 resource "aws_lambda_function" "tool_target" {
