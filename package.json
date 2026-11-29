@@ -1,12 +1,29 @@
 {
   "name": "hypershell",
   "private": true,
+  "type": "module",
   "packageManager": "pnpm@10.34.9",
   "scripts": {
+    "api:check": "pnpm api:generate:check && pnpm api:typecheck && pnpm api:test:unit",
+    "api:enroll": "node apps/api/src/enroll.ts",
+    "api:generate": "openapi-typescript contract/governor/v0/openapi.json -o apps/api/src/generated/governor.ts",
+    "api:generate:check": "openapi-typescript contract/governor/v0/openapi.json | diff - apps/api/src/generated/governor.ts",
+    "api:migrate": "node apps/api/src/migrate.ts",
+    "api:start": "node apps/api/src/server.ts",
+    "api:test": "pnpm api:test:unit && pnpm api:test:integration",
+    "api:test:integration": "node --test apps/api/test/*.integration.test.ts",
+    "api:test:unit": "node --test apps/api/test/*.unit.test.ts",
+    "api:typecheck": "tsc --noEmit",
     "contract:check": "node --test contract/tests/*.test.mjs"
   },
   "devDependencies": {
     "@apidevtools/swagger-parser": "13.1.0",
-    "ajv": "8.20.0"
+    "@types/node": "26.6.11",
+    "ajv": "8.20.0",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "postgres": "4.1.1"
   }
 }
