@@ -5,10 +5,12 @@ use aws_sdk_bedrockagentcore::{
 use aws_sdk_dynamodb::Client as DynamoClient;
 use aws_smithy_http_client::test_util::capture_request;
 use hypershell_agentcore::{
-    aws::{AwsGovernorConfig, AwsGovernorEffects, RUN_TOKEN_HEADER},
+    aws::{AwsGovernorConfig, AwsGovernorEffects},
     governor::{GovernorEffects, RuntimeInvocation},
 };
 use serde_json::json;
+
+const EXPECTED_RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
 
 #[tokio::test]
 async fn runtime_invocation_sends_the_exact_run_token_header() {
@@ -50,8 +52,10 @@ async fn runtime_invocation_sends_the_exact_run_token_header() {
         .await;
 
     let request = request.expect_request();
-    assert_eq!(
-        request.headers().get(RUN_TOKEN_HEADER),
-        Some("signed-run-token")
-    );
+    let run_token = request
+        .headers()
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(EXPECTED_RUN_TOKEN_HEADER))
+        .map(|(_, value)| value);
+    assert_eq!(run_token, Some("signed-run-token"));
 }
