@@ -6,6 +6,7 @@ import canonicalize from "canonicalize";
 
 import {
   authorityDigest,
+  createApiApplication,
   signAuthorityPayload,
   verifyAuthorityResource,
 } from "../src/api.ts";
@@ -65,5 +66,19 @@ test("verifyAuthorityResource refuses a tampered grant", () => {
       "authority-key-1",
     ),
     /signature/,
+  );
+});
+
+test("API startup refuses a missing authority signing key file", () => {
+  assert.throws(
+    () => createApiApplication({
+      databaseUrl: "postgres://postgres:postgres@127.0.0.1:5432/postgres",
+      leaseDurationSeconds: 90,
+      authoritySigningPrivateKeyFile: "/path/that/does/not/exist.pem",
+      authoritySigningKeyId: "authority-key-1",
+      authorityFreshnessValidForSeconds: 60,
+      authorityAdmissionBearerDigest: Buffer.alloc(32),
+    }),
+    /AUTHORITY_SIGNING_PRIVATE_KEY_FILE must contain a readable private key/,
   );
 });

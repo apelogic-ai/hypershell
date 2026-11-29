@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { constants, generateKeyPairSync, privateDecrypt, randomBytes, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { promisify } from "node:util";
 
@@ -25,6 +28,14 @@ const { publicKey, privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
 });
 const publicKeyJwk = publicKey.export({ format: "jwk" });
+const authorityKeyDirectory = mkdtempSync(join(tmpdir(), "hypershell-registration-authority-"));
+const authorityPrivateKeyFile = join(authorityKeyDirectory, "signing-key.pem");
+const authorityKey = generateKeyPairSync("ed25519").privateKey;
+writeFileSync(
+  authorityPrivateKeyFile,
+  authorityKey.export({ format: "pem", type: "pkcs8" }),
+  { mode: 0o600 },
+);
 
 let application: ApiApplication;
 let baseUrl: string;
@@ -81,6 +92,7 @@ async function issueToken(): Promise<string> {
       env: {
         ...process.env,
         DATABASE_URL: databaseUrl,
+        ENROLLMENT_TOKEN_TTL_SECONDS: "600",
       },
     },
   );
@@ -159,7 +171,14 @@ async function readBackend(
 }
 
 before(async () => {
-  application = createApiApplication({ databaseUrl, leaseDurationSeconds: 90 });
+  application = createApiApplication({
+    databaseUrl,
+    leaseDurationSeconds: 90,
+    authoritySigningPrivateKeyFile: authorityPrivateKeyFile,
+    authoritySigningKeyId: "registration-test-key",
+    authorityFreshnessValidForSeconds: 60,
+    authorityAdmissionBearerDigest: hashSecret("registration-admission-token"),
+  });
   await new Promise<void>((resolve, reject) => {
     application.server.once("error", reject);
     application.server.listen(0, "127.0.0.1", resolve);
@@ -170,7 +189,8 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE governor_registration_attempts, governor_credentials,
+    TRUNCATE authority_status_updates, authority_admission_attempts,
+             authority_resources, governor_registration_attempts, governor_credentials,
              backend_registrations, enrollment_tokens
   `;
 });
@@ -178,6 +198,7 @@ beforeEach(async () => {
 after(async () => {
   await application.close();
   await sql.end();
+  rmSync(authorityKeyDirectory, { recursive: true });
 });
 
 test("registers a backend and reads it as fully observed", async () => {
