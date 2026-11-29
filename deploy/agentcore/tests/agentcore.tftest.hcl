@@ -1,0 +1,298 @@
+mock_provider "aws" {
+  override_during = plan
+
+  override_data {
+    target = data.aws_partition.current
+    values = {
+      partition = "aws"
+    }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = {
+      account_id = "example-account"
+    }
+  }
+
+  override_resource {
+    target = aws_lambda_function.interceptor
+    values = {
+      arn = "arn:aws:lambda:us-east-2:example-account:function:interceptor"
+    }
+  }
+
+  override_resource {
+    target = aws_lambda_function.tool_target
+    values = {
+      arn = "arn:aws:lambda:us-east-2:example-account:function:tool-target"
+    }
+  }
+
+  override_resource {
+    target = aws_bedrockagentcore_agent_runtime.agent
+    values = {
+      agent_runtime_arn = "arn:aws:bedrock-agentcore:us-east-2:example-account:runtime/example"
+      agent_runtime_id  = "runtime-example"
+    }
+  }
+
+  override_resource {
+    target = aws_bedrockagentcore_gateway.tools
+    values = {
+      gateway_arn = "arn:aws:bedrock-agentcore:us-east-2:example-account:gateway/example"
+      gateway_id  = "gateway-example"
+      gateway_url = "https://gateway.example.invalid"
+    }
+  }
+}
+
+variables {
+  aws_region = "us-east-2"
+
+  names = {
+    gateway               = "example-gateway"
+    gateway_role          = "example-gateway-role"
+    gateway_policy        = "example-gateway-policy"
+    gateway_target        = "example-tool-target"
+    runtime               = "example-runtime"
+    runtime_role          = "example-runtime-role"
+    runtime_policy        = "example-runtime-policy"
+    interceptor_function  = "example-interceptor"
+    interceptor_role      = "example-interceptor-role"
+    interceptor_policy    = "example-interceptor-policy"
+    interceptor_log_group = "/aws/lambda/example-interceptor"
+    governor_function     = "example-governor"
+    governor_role         = "example-governor-role"
+    governor_policy       = "example-governor-policy"
+    governor_log_group    = "/aws/lambda/example-governor"
+    tool_function         = "example-tool-function"
+    tool_role             = "example-tool-role"
+    tool_policy           = "example-tool-policy"
+    tool_log_group        = "/aws/lambda/example-tool-function"
+  }
+
+  interceptor_artifact = {
+    filename                = "fixtures/interceptor.zip"
+    source_code_hash        = "fixture-interceptor-hash"
+    code_signing_config_arn = "arn:aws:lambda:us-east-2:example-account:code-signing-config:csc-example"
+  }
+
+  governor_artifact = {
+    filename         = "fixtures/governor.zip"
+    source_code_hash = "fixture-governor-hash"
+  }
+
+  tool_artifact = {
+    filename         = "fixtures/tool.zip"
+    source_code_hash = "fixture-tool-hash"
+    handler          = "index.handler"
+    runtime          = "nodejs24.x"
+    architecture     = "arm64"
+  }
+
+  durable_execution = {
+    execution_timeout = 3600
+    retention_period  = 7
+  }
+
+  runtime = {
+    container_uri      = "registry.example.invalid/runtime:fixture"
+    ecr_repository_arn = "arn:aws:ecr:us-east-2:example-account:repository/runtime"
+    model_arns         = ["arn:aws:bedrock:us-east-2::foundation-model/example"]
+  }
+
+  tools = [
+    {
+      name        = "example_allowed_tool"
+      description = "Fixture tool for an allowed request."
+    },
+    {
+      name        = "example_refused_tool"
+      description = "Fixture tool for a refused request."
+    }
+  ]
+}
+
+run "plans_smallest_agentcore_path" {
+  command = plan
+
+  assert {
+    condition     = contains(aws_lambda_function.interceptor.architectures, "arm64")
+    error_message = "The request interceptor must use arm64."
+  }
+
+  assert {
+    condition     = contains(aws_lambda_function.governor.architectures, "arm64")
+    error_message = "The Governor must use arm64."
+  }
+
+  assert {
+    condition     = aws_lambda_function.governor.runtime == "provided.al2023" && aws_lambda_function.governor.handler == "bootstrap"
+    error_message = "The Rust Governor must use the documented custom runtime contract."
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.governor.durable_config) == 1
+    error_message = "The Governor must be configured as a durable Lambda function."
+  }
+
+  assert {
+    condition     = aws_lambda_function.interceptor.code_signing_config_arn == var.interceptor_artifact.code_signing_config_arn
+    error_message = "The interceptor must enforce Lambda code signing."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_gateway.tools.protocol_type == "MCP"
+    error_message = "The tool Gateway must use MCP."
+  }
+
+  assert {
+    condition     = length(aws_bedrockagentcore_gateway.tools.interceptor_configuration) == 1 && length(aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].interception_points) == 1 && contains(aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].interception_points, "REQUEST")
+    error_message = "The Gateway must have exactly one REQUEST interception point."
+  }
+
+  assert {
+    condition     = length(aws_bedrockagentcore_gateway.tools.policy_engine_configuration) == 0
+    error_message = "Policy engine attachment must be off by default."
+  }
+
+  assert {
+    condition     = length(aws_bedrockagentcore_gateway_target.tools.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload) == 2
+    error_message = "The minimal tool target must expose exactly two variable-defined tools."
+  }
+}
+
+run "scopes_runtime_iam" {
+  command = plan
+
+  assert {
+    condition = !contains(
+      flatten([for statement in jsondecode(aws_iam_role_policy.runtime.policy).Statement : statement.Action]),
+      "bedrock-agentcore:UpdateGateway"
+    )
+    error_message = "The Runtime role must never be able to update the Gateway."
+  }
+
+  assert {
+    condition = !contains(
+      flatten([for statement in jsondecode(aws_iam_role_policy.runtime.policy).Statement : statement.Action]),
+      "bedrock-agentcore:*"
+    )
+    error_message = "The Runtime role must not contain an AgentCore wildcard action."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.runtime.policy).Statement :
+      !anytrue([for action in statement.Action : startswith(action, "bedrock-agentcore:")]) ||
+      alltrue([for resource in statement.Resource : resource != "*"])
+    ])
+    error_message = "Every AgentCore action in the Runtime role must use a concrete resource ARN."
+  }
+}
+
+run "scopes_gateway_invocation" {
+  command = plan
+
+  assert {
+    condition = sort([
+      for resource in jsondecode(aws_iam_role_policy.gateway.policy).Statement[0].Resource : resource
+      ]) == sort([
+      aws_lambda_function.interceptor.arn,
+      aws_lambda_function.tool_target.arn,
+    ])
+    error_message = "The Gateway role may invoke only the interceptor and tool target Lambdas."
+  }
+}
+
+run "attaches_optional_policy_engine" {
+  command = plan
+
+  variables {
+    policy_engine = {
+      arn  = "arn:aws:bedrock-agentcore:us-east-2:example-account:policy-engine/example"
+      mode = "ENFORCE"
+    }
+  }
+
+  assert {
+    condition     = length(aws_bedrockagentcore_gateway.tools.policy_engine_configuration) == 1
+    error_message = "A supplied policy engine must be attached."
+  }
+}
+
+run "refuses_unsigned_interceptor" {
+  command = plan
+
+  variables {
+    interceptor_artifact = {
+      filename                = "fixtures/interceptor.zip"
+      source_code_hash        = "fixture-interceptor-hash"
+      code_signing_config_arn = ""
+    }
+  }
+
+  expect_failures = [var.interceptor_artifact]
+}
+
+run "refuses_invalid_policy_mode" {
+  command = plan
+
+  variables {
+    policy_engine = {
+      arn  = "arn:aws:bedrock-agentcore:us-east-2:example-account:policy-engine/example"
+      mode = "INVALID"
+    }
+  }
+
+  expect_failures = [var.policy_engine]
+}
+
+run "refuses_missing_model_scope" {
+  command = plan
+
+  variables {
+    runtime = {
+      container_uri      = "registry.example.invalid/runtime:fixture"
+      ecr_repository_arn = "arn:aws:ecr:us-east-2:example-account:repository/runtime"
+      model_arns         = []
+    }
+  }
+
+  expect_failures = [var.runtime]
+}
+
+run "refuses_wrong_tool_count" {
+  command = plan
+
+  variables {
+    tools = [
+      {
+        name        = "only_one_tool"
+        description = "This must be refused because the exit path requires two tools."
+      }
+    ]
+  }
+
+  expect_failures = [var.tools]
+}
+
+run "refuses_duplicate_tool_names" {
+  command = plan
+
+  variables {
+    tools = [
+      {
+        name        = "duplicate_tool"
+        description = "First fixture."
+      },
+      {
+        name        = "duplicate_tool"
+        description = "Second fixture."
+      }
+    ]
+  }
+
+  expect_failures = [var.tools]
+}
