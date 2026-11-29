@@ -9,6 +9,74 @@
     }
   },
   "paths": {
+    "/.well-known/openid-configuration": {
+      "get": {
+        "summary": "Discover the run-token issuer and public keys",
+        "responses": {
+          "200": {
+            "description": "The run-token issuer metadata is returned.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jwks.json": {
+      "get": {
+        "summary": "Read the run-token public keys",
+        "responses": {
+          "200": {
+            "description": "The current run-token public keys are returned.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs": {
+      "post": {
+        "summary": "Admit a Run from an authenticated CI workflow",
+        "parameters": [
+          { "$ref": "#/components/parameters/IdempotencyKey" }
+        ],
+        "security": [
+          { "CiOidc": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RunAdmissionRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The existing Run is replayed with a fresh short-lived token.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RunAdmissionResponse" }
+              }
+            }
+          },
+          "201": {
+            "description": "The Run is created with a short-lived token.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RunAdmissionResponse" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/governor/registration": {
       "put": {
         "summary": "Register a Governor process",
@@ -710,6 +778,12 @@
         "in": "header",
         "name": "X-Governor-Lease-Generation"
       },
+      "CiOidc": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Short-lived CI identity token verified against the configured issuer and workflow identity."
+      },
       "UserBearer": {
         "type": "http",
         "scheme": "bearer",
@@ -1027,19 +1101,83 @@
           "mediaType": { "type": "string" }
         }
       },
+      "RunAdmissionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "attemptId",
+          "flowGrantRef",
+          "policySnapshotRef",
+          "agentDefinitionRef",
+          "inputs"
+        ],
+        "properties": {
+          "attemptId": { "type": "string", "minLength": 1 },
+          "flowGrantRef": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "resourceVersion", "digest"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "resourceVersion": { "type": "string", "minLength": 1 },
+              "digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            }
+          },
+          "policySnapshotRef": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "sequence"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "sequence": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "agentDefinitionRef": { "$ref": "./common.schema.json#/$defs/objectReference" },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "RunAdmissionResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["run", "runToken"],
+        "properties": {
+          "run": { "$ref": "#/components/schemas/Run" },
+          "runToken": { "type": "string", "minLength": 1 }
+        }
+      },
       "RunEventBatch": {
         "type": "object",
+        "additionalProperties": false,
+        "required": ["attemptId", "events"],
         "properties": {
-          "attemptId": { "type": "string" },
+          "attemptId": { "type": "string", "minLength": 1 },
           "events": {
             "type": "array",
+            "minItems": 1,
             "items": {
               "type": "object",
-              "required": ["sequence"],
+              "additionalProperties": false,
+              "required": [
+                "apiVersion",
+                "kind",
+                "eventId",
+                "sequence",
+                "eventType",
+                "runRef",
+                "attemptId",
+                "occurredAt",
+                "payload"
+              ],
               "properties": {
-                "apiVersion": { "type": "string" },
-                "kind": { "type": "string" },
-                "eventId": { "type": "string" },
+                "apiVersion": { "const": "v0" },
+                "kind": { "const": "RunEvent" },
+                "eventId": { "type": "string", "minLength": 1 },
                 "sequence": { "type": "integer", "minimum": 1 },
                 "eventType": { "type": "string" },
                 "runRef": { "$ref": "./common.schema.json#/$defs/objectReference" },

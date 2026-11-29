@@ -16,6 +16,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { fileURLToPath } from "node:url";
 
 import canonicalize from "canonicalize";
+import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
 import postgres, { type Sql, type TransactionSql } from "postgres";
 
 import type { components } from "./generated/governor.ts";
@@ -36,8 +37,24 @@ export interface ApiConfig {
   authoritySigningKeyId: string;
   authorityFreshnessValidForSeconds: number;
   authorityAdmissionBearerDigest: Buffer;
+  githubOidcIssuer?: string;
+  githubOidcAudience?: string;
+  ciIdentityVerifier?: CiIdentityVerifier;
+  runTokenSigningPrivateKeyFile: string;
+  runTokenSigningKeyId: string;
+  runTokenAudience: string;
+  runTokenValidForSeconds: number;
   supportedProtocolVersions?: readonly string[];
   supportedResourceApiVersions?: readonly string[];
+}
+
+export interface CiIdentity {
+  repositoryId: string;
+  workflowRef: string;
+}
+
+export interface CiIdentityVerifier {
+  verify(token: string): Promise<CiIdentity>;
 }
 
 export interface ApiApplication {
@@ -105,6 +122,11 @@ type AuthorityResource =
 interface AuthorityRuntime {
   privateKey: KeyObject;
   publicKeyPem: string;
+}
+
+interface RunTokenRuntime {
+  privateKey: KeyObject;
+  publicJwk: JsonWebKey & { alg: "ES256"; kid: string; use: "sig" };
 }
 
 interface AuthorityRow {
@@ -428,6 +450,52 @@ function loadAuthorityRuntime(config: ApiConfig): AuthorityRuntime {
   return {
     privateKey,
     publicKeyPem: publicKey.export({ format: "pem", type: "spki" }).toString(),
+  };
+}
+
+export function createGithubCiIdentityVerifier(
+  issuer: string,
+  audience: string,
+): CiIdentityVerifier {
+  const normalizedIssuer = issuer.replace(/\/$/, "");
+  const keys = createRemoteJWKSet(new URL(`${normalizedIssuer}/.well-known/jwks`));
+  return {
+    async verify(token: string): Promise<CiIdentity> {
+      const { payload } = await jwtVerify(token, keys, {
+        issuer: normalizedIssuer,
+        audience,
+        algorithms: ["RS256"],
+      });
+      return {
+        repositoryId: requiredString(payload.repository_id, "repository_id claim"),
+        workflowRef: requiredString(payload.job_workflow_ref, "job_workflow_ref claim"),
+      };
+    },
+  };
+}
+
+function loadRunTokenRuntime(config: ApiConfig): RunTokenRuntime {
+  let privateKey: KeyObject;
+  try {
+    privateKey = createPrivateKey(readFileSync(config.runTokenSigningPrivateKeyFile));
+  } catch {
+    throw new Error("RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE must contain a readable private key.");
+  }
+  if (
+    privateKey.asymmetricKeyType !== "ec" ||
+    privateKey.asymmetricKeyDetails?.namedCurve !== "prime256v1"
+  ) {
+    throw new Error("RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE must contain a P-256 private key.");
+  }
+  const publicJwk = createPublicKey(privateKey).export({ format: "jwk" });
+  return {
+    privateKey,
+    publicJwk: {
+      ...publicJwk,
+      alg: "ES256",
+      kid: config.runTokenSigningKeyId,
+      use: "sig",
+    },
   };
 }
 
@@ -1296,6 +1364,348 @@ class AuthorityStore {
   }
 }
 
+type RunResource = WithoutSchemaDefinitions<components["schemas"]["Run"]>;
+
+interface RunAdmissionInput {
+  attemptId: string;
+  flowGrantRef: { id: string; resourceVersion: string; digest: string };
+  policySnapshotRef: { id: string; sequence: number };
+  agentDefinitionRef: { id: string };
+  inputs: Record<string, unknown>;
+}
+
+interface RunRow {
+  run_id: string;
+  attempt_id: string;
+  backend_id: string;
+  role_ref: string;
+  document: RunResource;
+}
+
+interface RunAdmissionAttemptRow {
+  request_digest: Buffer;
+  run_id: string;
+}
+
+interface RunEventBatchAttemptRow {
+  backend_id: string;
+  run_id: string;
+  request_digest: Buffer;
+  accepted_event_ids: string[];
+}
+
+function validateRunAdmission(value: unknown): RunAdmissionInput {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The Run admission request must be a JSON object.");
+  }
+  exactProperties(
+    input,
+    ["attemptId", "flowGrantRef", "policySnapshotRef", "agentDefinitionRef", "inputs"],
+    "Run admission request",
+  );
+  const flowGrantRef = record(input.flowGrantRef);
+  if (flowGrantRef === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The flowGrantRef field must be an object.");
+  }
+  exactProperties(flowGrantRef, ["id", "resourceVersion", "digest"], "flowGrantRef");
+  const digest = requiredString(flowGrantRef.digest, "flowGrantRef.digest");
+  if (!/^sha256:[0-9a-f]{64}$/.test(digest)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The flowGrantRef.digest field is invalid.");
+  }
+  const policySnapshotRef = record(input.policySnapshotRef);
+  if (policySnapshotRef === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The policySnapshotRef field must be an object.");
+  }
+  exactProperties(policySnapshotRef, ["id", "sequence"], "policySnapshotRef");
+  if (!Number.isInteger(policySnapshotRef.sequence) || (policySnapshotRef.sequence as number) < 1) {
+    throw new ApiError(400, "INVALID_REQUEST", "The policySnapshotRef.sequence field must be positive.");
+  }
+  const agentDefinitionRef = objectReference(input.agentDefinitionRef, "agentDefinitionRef");
+  const inputs = record(input.inputs);
+  if (inputs === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The inputs field must be an object.");
+  }
+  return {
+    attemptId: requiredString(input.attemptId, "attemptId"),
+    flowGrantRef: {
+      id: requiredString(flowGrantRef.id, "flowGrantRef.id"),
+      resourceVersion: requiredString(flowGrantRef.resourceVersion, "flowGrantRef.resourceVersion"),
+      digest,
+    },
+    policySnapshotRef: {
+      id: requiredString(policySnapshotRef.id, "policySnapshotRef.id"),
+      sequence: policySnapshotRef.sequence as number,
+    },
+    agentDefinitionRef,
+    inputs,
+  };
+}
+
+function runRow(value: RunRow | undefined): RunRow {
+  if (value === undefined) {
+    throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested Run was not found.");
+  }
+  return value;
+}
+
+function runToken(
+  runtime: RunTokenRuntime,
+  config: ApiConfig,
+  issuer: string,
+  runId: string,
+  roleRef: string,
+): Promise<string> {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  return new SignJWT({ run: runId, envelope: roleRef })
+    .setProtectedHeader({ alg: "ES256", kid: config.runTokenSigningKeyId, typ: "JWT" })
+    .setIssuer(issuer)
+    .setAudience(config.runTokenAudience)
+    .setIssuedAt(issuedAt)
+    .setExpirationTime(issuedAt + config.runTokenValidForSeconds)
+    .setJti(randomUUID())
+    .sign(runtime.privateKey);
+}
+
+class RunStore {
+  private readonly sql: Sql;
+  private readonly config: ApiConfig;
+  private readonly tokenRuntime: RunTokenRuntime;
+
+  constructor(
+    sql: Sql,
+    config: ApiConfig,
+    tokenRuntime: RunTokenRuntime,
+  ) {
+    this.sql = sql;
+    this.config = config;
+    this.tokenRuntime = tokenRuntime;
+  }
+
+  async admit(
+    identity: CiIdentity,
+    idempotencyKey: string,
+    value: unknown,
+    issuer: string,
+  ): Promise<{ status: number; response: { run: RunResource; runToken: string } }> {
+    const input = validateRunAdmission(value);
+    const digest = hashSecret(canonicalJson({ identity, input }));
+    const result = await this.sql.begin(async (transaction) => {
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${idempotencyKey}, 0))`;
+      const attempts = await transaction<RunAdmissionAttemptRow[]>`
+        SELECT request_digest, run_id
+        FROM run_admission_attempts
+        WHERE idempotency_key = ${idempotencyKey}
+        FOR UPDATE
+      `;
+      const attempt = attempts[0];
+      if (attempt !== undefined) {
+        if (!equalDigest(attempt.request_digest, digest)) {
+          throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The idempotency key was used for different Run data.");
+        }
+        const rows = await transaction<RunRow[]>`
+          SELECT run_id, attempt_id, backend_id, role_ref, document
+          FROM runs WHERE run_id = ${attempt.run_id}
+        `;
+        return { status: 200, row: runRow(rows[0]) };
+      }
+
+      const authority = await authorityRow(transaction, "FlowGrant", input.flowGrantRef.id);
+      if (
+        authority === undefined ||
+        authority.resource_version !== input.flowGrantRef.resourceVersion ||
+        authority.signed_digest !== input.flowGrantRef.digest
+      ) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The referenced FlowGrant was not found.");
+      }
+      validateStoredAuthority(authority);
+      const signed = record(authority.document.spec.signed)!;
+      const principal = record(signed.principal);
+      const repositoryId = requiredString(principal?.repositoryId, "FlowGrant principal repositoryId");
+      const workflowRef = requiredString(principal?.workflowRef, "FlowGrant principal workflowRef");
+      const roleRef = requiredString(principal?.roleRef, "FlowGrant principal roleRef");
+      if (identity.repositoryId !== repositoryId || identity.workflowRef !== workflowRef) {
+        throw new ApiError(403, "AUTHORIZATION_FAILED", "The CI identity does not match the FlowGrant principal.");
+      }
+      validateNotAfter(signed.notAfter);
+      if ((await backendRow(transaction, authority.backend_id)) === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The referenced Backend was not found.");
+      }
+
+      const now = new Date();
+      const runId = randomUUID();
+      const resourceVersion = randomUUID();
+      const document = {
+        apiVersion: "v0",
+        kind: "Run",
+        metadata: {
+          id: runId,
+          generation: 1,
+          resourceVersion,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+        spec: {
+          attemptId: input.attemptId,
+          desiredState: "Active",
+          principal: { roleRef: { id: roleRef } },
+          policySnapshotRef: input.policySnapshotRef,
+          connectionRefs: [],
+          agentDefinitionRef: input.agentDefinitionRef,
+          backendRef: { id: authority.backend_id },
+          inputs: input.inputs,
+        },
+        status: { observedGeneration: 0, conditions: [], phase: "Pending" },
+      } as RunResource;
+      await transaction`
+        INSERT INTO runs (
+          run_id, attempt_id, backend_id, role_ref, flow_grant_id,
+          flow_grant_digest, document, created_at
+        ) VALUES (
+          ${runId}, ${input.attemptId}, ${authority.backend_id}, ${roleRef},
+          ${authority.resource_id}, ${authority.signed_digest}, ${transaction.json(document)}, ${now}
+        )
+      `;
+      await transaction`
+        INSERT INTO run_admission_attempts (idempotency_key, request_digest, run_id)
+        VALUES (${idempotencyKey}, ${digest}, ${runId})
+      `;
+      return {
+        status: 201,
+        row: { run_id: runId, attempt_id: input.attemptId, backend_id: authority.backend_id, role_ref: roleRef, document },
+      };
+    });
+    return {
+      status: result.status,
+      response: {
+        run: result.row.document,
+        runToken: await runToken(
+          this.tokenRuntime,
+          this.config,
+          issuer,
+          result.row.run_id,
+          result.row.role_ref,
+        ),
+      },
+    };
+  }
+
+  async appendEvents(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    requestId: string,
+    pathRunId: string,
+    value: unknown,
+  ): Promise<{ acceptedEventIds: string[] }> {
+    const digest = hashSecret(canonicalJson(value));
+    return this.sql.begin(async (transaction) => {
+      const credential = await credentialRow(transaction, token.id);
+      const backend = credential === undefined
+        ? undefined
+        : await backendRow(transaction, credential.backend_id);
+      const authenticated = validateGovernorSession(
+        credential,
+        backend,
+        token,
+        sessionId,
+        leaseGeneration,
+      );
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${requestId}, 0))`;
+      const attempts = await transaction<RunEventBatchAttemptRow[]>`
+        SELECT backend_id, run_id, request_digest, accepted_event_ids
+        FROM run_event_batches WHERE request_id = ${requestId} FOR UPDATE
+      `;
+      const attempt = attempts[0];
+      if (attempt !== undefined) {
+        if (
+          attempt.backend_id === authenticated.backend_id &&
+          attempt.run_id === pathRunId &&
+          equalDigest(attempt.request_digest, digest)
+        ) {
+          return { acceptedEventIds: attempt.accepted_event_ids };
+        }
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The request identity was used for different event data.");
+      }
+
+      const rows = await transaction<RunRow[]>`
+        SELECT run_id, attempt_id, backend_id, role_ref, document
+        FROM runs WHERE run_id = ${pathRunId} FOR UPDATE
+      `;
+      const run = rows[0];
+      if (run === undefined || run.backend_id !== authenticated.backend_id) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested Run was not found.");
+      }
+      const batch = record(value);
+      if (batch === undefined) {
+        throw new ApiError(400, "INVALID_REQUEST", "The event batch must be a JSON object.");
+      }
+      exactProperties(batch, ["attemptId", "events"], "event batch");
+      const attemptId = requiredString(batch.attemptId, "attemptId");
+      if (attemptId !== run.attempt_id) {
+        throw new ApiError(409, "RUN_IDENTITY_CONFLICT", "The event batch attempt does not match the Run.");
+      }
+      if (!Array.isArray(batch.events) || batch.events.length === 0) {
+        throw new ApiError(400, "INVALID_REQUEST", "The events field must be a non-empty array.");
+      }
+      const maximum = await transaction<{ sequence: number }[]>`
+        SELECT coalesce(max(sequence), 0)::integer AS sequence
+        FROM run_events WHERE run_id = ${pathRunId}
+      `;
+      const firstSequence = maximum[0]!.sequence + 1;
+      const acceptedEventIds: string[] = [];
+      const seenIds = new Set<string>();
+      for (const [index, value] of batch.events.entries()) {
+        const event = record(value);
+        if (event === undefined) {
+          throw new ApiError(400, "INVALID_REQUEST", "Each Run event must be an object.");
+        }
+        exactProperties(
+          event,
+          ["apiVersion", "kind", "eventId", "sequence", "eventType", "runRef", "attemptId", "occurredAt", "payload"],
+          "Run event",
+        );
+        if (event.apiVersion !== "v0" || event.kind !== "RunEvent") {
+          throw new ApiError(400, "INVALID_REQUEST", "The Run event version or kind is invalid.");
+        }
+        const eventId = requiredString(event.eventId, "eventId");
+        if (seenIds.has(eventId)) {
+          throw new ApiError(409, "EVENT_IDENTITY_CONFLICT", "The event identity is duplicated.");
+        }
+        seenIds.add(eventId);
+        if (event.sequence !== firstSequence + index) {
+          throw new ApiError(409, "EVENT_SEQUENCE_CONFLICT", "The event sequence is not contiguous.");
+        }
+        if (objectReference(event.runRef, "runRef").id !== pathRunId || event.attemptId !== attemptId) {
+          throw new ApiError(409, "RUN_IDENTITY_CONFLICT", "The event identity does not match the Run.");
+        }
+        requiredString(event.eventType, "eventType");
+        const occurredAt = new Date(requiredString(event.occurredAt, "occurredAt"));
+        if (!Number.isFinite(occurredAt.getTime()) || record(event.payload) === undefined) {
+          throw new ApiError(400, "INVALID_REQUEST", "The event time or payload is invalid.");
+        }
+        acceptedEventIds.push(eventId);
+        await transaction`
+          INSERT INTO run_events (run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at)
+          VALUES (
+            ${pathRunId}, ${eventId}, ${event.sequence as number}, ${attemptId},
+            ${hashSecret(canonicalJson(event))}, ${transaction.json(event)}, ${occurredAt}
+          )
+        `;
+      }
+      await transaction`
+        INSERT INTO run_event_batches (
+          request_id, backend_id, run_id, request_digest, accepted_event_ids
+        ) VALUES (
+          ${requestId}, ${authenticated.backend_id}, ${pathRunId}, ${digest},
+          ${transaction.json(acceptedEventIds)}
+        )
+      `;
+      return { acceptedEventIds };
+    });
+  }
+}
+
 async function readJson(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) {
@@ -1365,15 +1775,80 @@ function governorRequestIdentity(request: IncomingMessage): {
   };
 }
 
+function jwtBearer(request: IncomingMessage): string {
+  const match = header(request, "authorization")?.match(/^Bearer ([^\s]+)$/i);
+  if (match?.[1] === undefined) {
+    throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+  }
+  return match[1];
+}
+
+function requestOrigin(request: IncomingMessage): string {
+  const forwardedProtocol = header(request, "x-forwarded-proto")?.split(",", 1)[0]?.trim();
+  const protocol = forwardedProtocol ?? "http";
+  if (protocol !== "http" && protocol !== "https") {
+    throw new ApiError(400, "INVALID_REQUEST", "The request protocol is invalid.");
+  }
+  const host = requiredHeader(request, "host", "Host");
+  try {
+    return new URL(`${protocol}://${host}`).origin;
+  } catch {
+    throw new ApiError(400, "INVALID_REQUEST", "The request host is invalid.");
+  }
+}
+
 export function createApiApplication(config: ApiConfig): ApiApplication {
   const authorityRuntime = loadAuthorityRuntime(config);
+  const runTokenRuntime = loadRunTokenRuntime(config);
+  const ciIdentityVerifier = config.ciIdentityVerifier ?? (
+    config.githubOidcIssuer !== undefined && config.githubOidcAudience !== undefined
+      ? createGithubCiIdentityVerifier(config.githubOidcIssuer, config.githubOidcAudience)
+      : undefined
+  );
+  if (ciIdentityVerifier === undefined) {
+    throw new Error("GitHub OIDC issuer and audience are required.");
+  }
   const sql = postgres(config.databaseUrl, { max: 10 });
   const store = new RegistrationStore(sql, config);
   const authorities = new AuthorityStore(sql, config, authorityRuntime);
+  const runs = new RunStore(sql, config, runTokenRuntime);
   const server = createServer(async (request, response) => {
     const requestId = header(request, "x-request-id");
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
+      if (request.method === "GET" && url.pathname === "/.well-known/openid-configuration") {
+        const issuer = requestOrigin(request);
+        sendJson(response, 200, {
+          issuer,
+          jwks_uri: `${issuer}/jwks.json`,
+          id_token_signing_alg_values_supported: ["ES256"],
+        }, { "cache-control": "public, max-age=300" });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/jwks.json") {
+        sendJson(response, 200, { keys: [runTokenRuntime.publicJwk] }, {
+          "cache-control": "public, max-age=300",
+        });
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/v1/runs") {
+        const idempotencyKey = requiredHeader(request, "idempotency-key", "Idempotency-Key");
+        let identity: CiIdentity;
+        try {
+          identity = await ciIdentityVerifier.verify(jwtBearer(request));
+        } catch (error) {
+          if (error instanceof ApiError) throw error;
+          throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+        }
+        const result = await runs.admit(
+          identity,
+          idempotencyKey,
+          await readJson(request),
+          requestOrigin(request),
+        );
+        sendJson(response, result.status, result.response, { "cache-control": "no-store" });
+        return;
+      }
       if (request.method === "PUT" && url.pathname === "/api/v1/governor/registration") {
         requiredHeader(request, "x-request-id", "X-Request-Id");
         const token = bearerToken(header(request, "authorization"));
@@ -1418,6 +1893,22 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           await readJson(request),
         );
         sendJson(response, 200, result, { "cache-control": "no-store" });
+        return;
+      }
+
+      const eventsMatch = url.pathname.match(/^\/api\/v1\/governor\/runs\/([^/]+)\/events$/);
+      if (request.method === "POST" && eventsMatch !== null) {
+        const requestId = requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        const result = await runs.appendEvents(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          requestId,
+          decodeURIComponent(eventsMatch[1]!),
+          await readJson(request),
+        );
+        sendJson(response, 200, result);
         return;
       }
 
@@ -1500,6 +1991,7 @@ export async function migrateDatabase(databaseUrl: string): Promise<void> {
   try {
     await sql.file(fileURLToPath(new URL("../migrations/001_registration.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/002_authority.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/003_runs.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

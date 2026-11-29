@@ -1,0 +1,14 @@
+.git
+.github
+.pnpm-store
+.terraform
+.worktrees
+backends
+contract
+deploy
+docs
+node_modules
+**/node_modules
+**/.terraform
+**/test
+**/tests

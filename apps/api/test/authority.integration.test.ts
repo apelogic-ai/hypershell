@@ -29,9 +29,15 @@ const authorityKeyId = "authority-key-1";
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const keyDirectory = mkdtempSync(join(tmpdir(), "hypershell-authority-"));
 const privateKeyFile = join(keyDirectory, "signing-key.pem");
+const runTokenKeyFile = join(keyDirectory, "run-token-key.pem");
 writeFileSync(privateKeyFile, privateKey.export({ format: "pem", type: "pkcs8" }), {
   mode: 0o600,
 });
+writeFileSync(
+  runTokenKeyFile,
+  generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }),
+  { mode: 0o600 },
+);
 
 const backends = {
   first: {
@@ -190,6 +196,11 @@ before(async () => {
     authoritySigningKeyId: authorityKeyId,
     authorityFreshnessValidForSeconds: 60,
     authorityAdmissionBearerDigest: hashSecret(admissionToken),
+    ciIdentityVerifier: { async verify() { throw new Error("not used"); } },
+    runTokenSigningPrivateKeyFile: runTokenKeyFile,
+    runTokenSigningKeyId: "run-token-key-1",
+    runTokenAudience: "test-gateway",
+    runTokenValidForSeconds: 300,
   });
   await new Promise<void>((resolve, reject) => {
     application.server.once("error", reject);
@@ -201,7 +212,8 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE authority_status_updates, authority_admission_attempts,
+    TRUNCATE run_event_batches, run_events, run_admission_attempts, runs,
+             authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts,
              governor_credentials, backend_registrations, enrollment_tokens
   `;

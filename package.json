@@ -24,7 +24,9 @@
     "typescript": "5.9.3"
   },
   "dependencies": {
+    "@aws-sdk/client-secrets-manager": "3.1180.0",
     "canonicalize": "5.1.0",
+    "jose": "6.2.18",
     "postgres": "4.1.1"
   }
 }

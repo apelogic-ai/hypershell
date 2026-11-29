@@ -8,6 +8,12 @@ export interface ServerConfig {
   authoritySigningKeyId: string;
   authorityFreshnessValidForSeconds: number;
   authorityAdmissionBearerDigest: Buffer;
+  githubOidcIssuer: string;
+  githubOidcAudience: string;
+  runTokenSigningPrivateKeyFile: string;
+  runTokenSigningKeyId: string;
+  runTokenAudience: string;
+  runTokenValidForSeconds: number;
 }
 
 export interface EnrollmentConfig {
@@ -74,6 +80,15 @@ export function readServerConfig(environment: Environment = process.env): Server
       { minimum: 1 },
     ),
     authorityAdmissionBearerDigest: Buffer.from(digest, "hex"),
+    githubOidcIssuer: requiredValue(environment, "GITHUB_OIDC_ISSUER"),
+    githubOidcAudience: requiredValue(environment, "GITHUB_OIDC_AUDIENCE"),
+    runTokenSigningPrivateKeyFile: requiredValue(
+      environment,
+      "RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE",
+    ),
+    runTokenSigningKeyId: requiredValue(environment, "RUN_TOKEN_SIGNING_KEY_ID"),
+    runTokenAudience: requiredValue(environment, "RUN_TOKEN_AUDIENCE"),
+    runTokenValidForSeconds: integer(environment, "RUN_TOKEN_VALID_FOR_SECONDS", { minimum: 1 }),
   };
 }
 

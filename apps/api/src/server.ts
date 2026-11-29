@@ -1,5 +1,8 @@
 import { createApiApplication, migrateDatabase } from "./api.ts";
 import { readServerConfig } from "./config.ts";
+import { prepareRuntimeSecrets } from "./runtime-secrets.ts";
+
+await prepareRuntimeSecrets();
 
 const {
   databaseUrl,
@@ -9,6 +12,12 @@ const {
   authoritySigningKeyId,
   authorityFreshnessValidForSeconds,
   authorityAdmissionBearerDigest,
+  githubOidcIssuer,
+  githubOidcAudience,
+  runTokenSigningPrivateKeyFile,
+  runTokenSigningKeyId,
+  runTokenAudience,
+  runTokenValidForSeconds,
 } = readServerConfig();
 
 await migrateDatabase(databaseUrl);
@@ -19,11 +28,17 @@ const application = createApiApplication({
   authoritySigningKeyId,
   authorityFreshnessValidForSeconds,
   authorityAdmissionBearerDigest,
+  githubOidcIssuer,
+  githubOidcAudience,
+  runTokenSigningPrivateKeyFile,
+  runTokenSigningKeyId,
+  runTokenAudience,
+  runTokenValidForSeconds,
 });
-application.server.listen(port, "127.0.0.1", () => {
+application.server.listen(port, "0.0.0.0", () => {
   const address = application.server.address();
   const listeningPort = typeof address === "object" && address !== null ? address.port : port;
-  console.log(`HyperShell API listening on http://127.0.0.1:${listeningPort}`);
+  console.log(`HyperShell API listening on port ${listeningPort}`);
 });
 
 async function stop(): Promise<void> {

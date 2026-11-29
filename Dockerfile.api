@@ -1,0 +1,18 @@
+FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 AS lambda-adapter
+FROM node:24.11.1-bookworm-slim
+
+COPY --from=lambda-adapter /lambda-adapter /opt/extensions/lambda-adapter
+
+ENV AWS_LWA_PORT=8080 \
+    AWS_LWA_READINESS_CHECK_PATH=/.well-known/openid-configuration \
+    NODE_ENV=production \
+    PORT=8080
+
+WORKDIR /app
+COPY package.json pnpm-lock.yaml ./
+RUN corepack enable && corepack install && pnpm install --prod --frozen-lockfile
+
+COPY apps/api ./apps/api
+
+USER node
+CMD ["node", "apps/api/src/server.ts"]
