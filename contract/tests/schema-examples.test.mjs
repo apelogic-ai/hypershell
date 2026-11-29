@@ -51,6 +51,7 @@ for (const fixture of await readdir(examplesDirectory)) {
       if (authorityKinds.has(document.kind)) {
         assert.doesNotThrow(() => validateAuthorityResource(document, {
           now: new Date("2026-11-10T00:00:00Z"),
+          backendId: "backend-1",
           pathRunId: document.kind === "ApprovalRecord" ? "run-1" : undefined,
           publicKeys: { "authority-key-1": authorityPublicKey },
         }));
@@ -60,6 +61,7 @@ for (const fixture of await readdir(examplesDirectory)) {
         assert.ok(authorityKinds.has(document.kind), `${fixture} unexpectedly passed validation`);
         assert.throws(() => validateAuthorityResource(document, {
           now: new Date("2026-11-10T00:00:00Z"),
+          backendId: fixture.includes("backend-mismatch") ? "backend-other" : "backend-1",
           pathRunId: document.kind === "ApprovalRecord" ? "run-1" : undefined,
           publicKeys: { "authority-key-1": authorityPublicKey },
         }));
