@@ -85,7 +85,10 @@ esac
                     "payload": {
                         "toolName": "configured-target___allowed",
                         "decision": { "effect": "allow" },
-                        "outcome": { "status": "succeeded" }
+                        "outcome": {
+                            "status": "succeeded",
+                            "outputRef": "run-1/configured-target___allowed"
+                        }
                     }
                 },
                 {
@@ -93,7 +96,10 @@ esac
                     "payload": {
                         "toolName": "configured-target___refused",
                         "decision": { "effect": "deny" },
-                        "outcome": { "status": "notExecuted" }
+                        "outcome": {
+                            "status": "notExecuted",
+                            "outputRef": "run-1/configured-target___refused"
+                        }
                     }
                 }
             ]
@@ -122,14 +128,14 @@ esac
             "https://api.example.invalid",
             "--governor-function",
             "configured-governor",
-            "--tool-function",
-            "configured-tool",
             "--run-id",
             "run-1",
             "--attempt-id",
             "attempt-1",
             "--current-step",
             "configured-step",
+            "--step-name",
+            "Configured step",
             "--policy-snapshot-id",
             "policy-1",
             "--run-token-file",

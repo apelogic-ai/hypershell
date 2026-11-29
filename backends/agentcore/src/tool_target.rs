@@ -36,11 +36,13 @@ pub fn execute(
         tool: tool.to_owned(),
         called: true,
     };
+    let evidence_ref = format!("{run_id}/{tool}");
     Ok(ToolInvocation {
         result: json!({
             "called": true,
             "tool": tool,
             "runId": run_id,
+            "evidenceRef": evidence_ref,
         }),
         log,
     })

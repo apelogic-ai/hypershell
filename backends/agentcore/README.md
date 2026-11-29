@@ -75,18 +75,19 @@ a failed invocation and is not retried inside the handler.
 The Rust tool target accepts the tool name supplied by AgentCore Lambda client
 context rather than embedding tool names. It requires the interceptor-owned
 `_hypershell.runId`, returns a neutral result naming the invoked tool and run,
-and writes the same fields as one structured log row. The log is the exit
-runner's evidence that an admitted call reached the target and a refused call
-did not.
+and writes the same fields as one structured log row. The result also contains
+an evidence reference. The probe requires that synchronous target result for
+the allowed call and the interceptor's exact refusal response for the refused
+call, avoiding an eventually consistent negative-log check.
 
 The Rust Runtime probe has no model or agent harness. It serves `GET /ping` and
 `POST /invocations` on port 8080, reads the handed-over run token from
 `X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token`, and calls the MCP Gateway
 in this order: `tools/list`, the configured allowed tool, then the configured
-refused tool. The invocation payload supplies the attempt ID and policy
-snapshot reference required by the canonical events. It returns discovery as a
-`step` event and both calls as `toolCall` events in a `RunEventBatch`; the
-durable Governor posts that batch to the API.
+refused tool. The invocation payload supplies the attempt ID, policy snapshot
+reference, and configured step ID and name required by the canonical events.
+It returns discovery as a `step` event and both calls as `toolCall` events in a
+`RunEventBatch`; the durable Governor posts that batch to the API.
 
 The probe requires:
 
@@ -134,8 +135,7 @@ docker buildx build \
 ```
 
 After deployment, the coordinator runs `exit-run.sh` with the deployed API URL
-and function outputs plus the run, attempt, current step, policy snapshot,
-issued run-token, and signed FlowGrant inputs. The script invokes the durable
-Governor, requires the expected admitted/refused event outcomes, and checks the
-existing tool Lambda log group for exactly one structured hit belonging to the
-allowed tool.
+and Governor function output plus the run, attempt, configured step ID and
+name, policy snapshot, issued run-token, and signed FlowGrant inputs. The script
+invokes the durable Governor and requires the synchronous allowed-target
+evidence, exact refused/not-executed outcome, and accepted event batch.

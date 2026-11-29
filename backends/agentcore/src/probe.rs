@@ -8,6 +8,7 @@ const GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
 const ALLOWED_TOOL_ENV: &str = "HYPERSHELL_ALLOWED_TOOL";
 const REFUSED_TOOL_ENV: &str = "HYPERSHELL_REFUSED_TOOL";
 const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
+const REFUSED_CALL_CODE: i64 = -32001;
 
 #[must_use]
 pub fn run_token_from_headers(headers: &HeaderMap) -> &str {
@@ -70,6 +71,8 @@ impl ProbeConfig {
 pub struct ProbeInput {
     pub attempt_id: String,
     pub policy_snapshot_ref: ObjectReference,
+    pub step_id: String,
+    pub step_name: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -160,7 +163,11 @@ where
 
     pub async fn run(&self, run_token: &str, input: ProbeInput) -> Result<Value, ProbeError> {
         let claims = RunClaims::from_token(run_token)?;
-        if input.attempt_id.is_empty() || input.policy_snapshot_ref.id.is_empty() {
+        if input.attempt_id.is_empty()
+            || input.policy_snapshot_ref.id.is_empty()
+            || input.step_id.is_empty()
+            || input.step_name.is_empty()
+        {
             return Err(ProbeError::Input);
         }
         let discovery = self
@@ -176,7 +183,7 @@ where
                     "tools/call",
                     json!({
                         "name": self.config.allowed_tool,
-                        "arguments": { "probe": "allowed" }
+                        "arguments": {}
                     }),
                 ),
             )
@@ -190,30 +197,37 @@ where
                     "tools/call",
                     json!({
                         "name": self.config.refused_tool,
-                        "arguments": { "probe": "refused" }
+                        "arguments": {}
                     }),
                 ),
             )
             .await?;
+        let allowed_evidence = target_evidence(&allowed, &self.config.allowed_tool, &claims.run_id)
+            .ok_or(ProbeError::UnexpectedOutcome)?;
+        if !discovery_succeeded(&discovery) || !call_was_refused(&refused) {
+            return Err(ProbeError::UnexpectedOutcome);
+        }
         Ok(json!({
             "attemptId": input.attempt_id,
             "events": [
-                discovery_event(&claims.run_id, &input.attempt_id, &discovery),
-                tool_call_event(
+                discovery_event(
                     &claims.run_id,
                     &input.attempt_id,
-                    2,
+                    &input.step_id,
+                    &input.step_name,
+                ),
+                allowed_tool_event(
+                    &claims.run_id,
+                    &input.attempt_id,
                     &self.config.allowed_tool,
                     &input.policy_snapshot_ref,
-                    &allowed,
+                    allowed_evidence,
                 ),
-                tool_call_event(
+                refused_tool_event(
                     &claims.run_id,
                     &input.attempt_id,
-                    3,
                     &self.config.refused_tool,
                     &input.policy_snapshot_ref,
-                    &refused,
                 ),
             ]
         }))
@@ -229,61 +243,108 @@ fn rpc_request(id: u64, method: &str, params: Value) -> Value {
     })
 }
 
-fn discovery_event(run_id: &str, attempt_id: &str, reply: &GatewayReply) -> Value {
-    let succeeded = admitted(reply);
+fn discovery_succeeded(reply: &GatewayReply) -> bool {
+    reply.status < 400
+        && reply.body.get("error").is_none()
+        && reply
+            .body
+            .pointer("/result/tools")
+            .is_some_and(Value::is_array)
+}
+
+fn target_evidence<'a>(reply: &'a GatewayReply, tool_name: &str, run_id: &str) -> Option<&'a str> {
+    (reply.status < 400
+        && reply.body.get("error").is_none()
+        && reply
+            .body
+            .pointer("/result/called")
+            .and_then(Value::as_bool)
+            == Some(true)
+        && reply.body.pointer("/result/tool").and_then(Value::as_str) == Some(tool_name)
+        && reply.body.pointer("/result/runId").and_then(Value::as_str) == Some(run_id))
+    .then(|| {
+        reply
+            .body
+            .pointer("/result/evidenceRef")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+    })
+    .flatten()
+}
+
+fn call_was_refused(reply: &GatewayReply) -> bool {
+    reply.status < 400
+        && reply.body.get("result").is_none()
+        && reply.body.pointer("/error/code").and_then(Value::as_i64) == Some(REFUSED_CALL_CODE)
+}
+
+fn discovery_event(run_id: &str, attempt_id: &str, step_id: &str, step_name: &str) -> Value {
     run_event(
         run_id,
         attempt_id,
         1,
         "step",
         json!({
-            "stepId": "tool-discovery",
-            "name": "Tool discovery",
-            "phase": if succeeded { "completed" } else { "failed" },
-            "reason": if succeeded {
-                "The tool list was returned."
-            } else {
-                "The tool list was not returned."
-            },
+            "stepId": step_id,
+            "name": step_name,
+            "phase": "completed",
+            "reason": "The tool list was returned.",
         }),
     )
 }
 
-fn tool_call_event(
+fn allowed_tool_event(
     run_id: &str,
     attempt_id: &str,
-    sequence: u64,
     tool_name: &str,
     policy_snapshot_ref: &ObjectReference,
-    reply: &GatewayReply,
+    evidence_ref: &str,
 ) -> Value {
-    let admitted = admitted(reply);
     run_event(
         run_id,
         attempt_id,
-        sequence,
+        2,
         "toolCall",
         json!({
-            "callId": format!("{attempt_id}-{sequence}"),
+            "callId": format!("{attempt_id}-2"),
             "toolName": tool_name,
             "decision": {
-                "effect": if admitted { "allow" } else { "deny" },
-                "reason": if admitted {
-                    "The tool call was admitted."
-                } else {
-                    "The tool call was refused."
-                },
+                "effect": "allow",
+                "reason": "The tool call was admitted.",
                 "policySnapshotRef": policy_snapshot_ref,
             },
             "outcome": {
-                "status": if admitted { "succeeded" } else { "notExecuted" },
+                "status": "succeeded",
+                "outputRef": evidence_ref,
             },
         }),
     )
 }
 
-fn admitted(reply: &GatewayReply) -> bool {
-    reply.status < 400 && reply.body.get("error").is_none()
+fn refused_tool_event(
+    run_id: &str,
+    attempt_id: &str,
+    tool_name: &str,
+    policy_snapshot_ref: &ObjectReference,
+) -> Value {
+    run_event(
+        run_id,
+        attempt_id,
+        3,
+        "toolCall",
+        json!({
+            "callId": format!("{attempt_id}-3"),
+            "toolName": tool_name,
+            "decision": {
+                "effect": "deny",
+                "reason": "The tool call was refused.",
+                "policySnapshotRef": policy_snapshot_ref,
+            },
+            "outcome": {
+                "status": "notExecuted",
+            },
+        }),
+    )
 }
 
 fn run_event(
@@ -351,6 +412,7 @@ pub enum ProbeError {
     Gateway,
     Input,
     InvalidRunToken,
+    UnexpectedOutcome,
 }
 
 impl fmt::Display for ProbeError {
@@ -360,6 +422,9 @@ impl fmt::Display for ProbeError {
             Self::Gateway => formatter.write_str("The tool gateway call did not complete."),
             Self::Input => formatter.write_str("The probe invocation is invalid."),
             Self::InvalidRunToken => formatter.write_str("The handed-over run token is invalid."),
+            Self::UnexpectedOutcome => {
+                formatter.write_str("The governed tool outcomes were not the expected outcomes.")
+            }
         }
     }
 }
