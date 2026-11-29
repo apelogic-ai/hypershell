@@ -97,11 +97,15 @@ variables {
     filename                = "fixtures/interceptor.zip"
     source_code_hash        = "fixture-interceptor-hash"
     code_signing_config_arn = "arn:aws:lambda:us-east-2:aws:code-signing-config:csc-example"
+    handler                 = "bootstrap"
+    runtime                 = "provided.al2023"
   }
 
   governor_artifact = {
     filename         = "fixtures/governor.zip"
     source_code_hash = "fixture-governor-hash"
+    handler          = "bootstrap"
+    runtime          = "provided.al2023"
   }
 
   tool_artifact = {
@@ -123,14 +127,32 @@ variables {
     model_arns         = ["arn:aws:bedrock:us-east-2::foundation-model/example"]
   }
 
+  governor_invoke_runtime = true
+
   tools = [
     {
       name        = "example_allowed_tool"
       description = "Fixture tool for an allowed request."
+      input_properties = [
+        {
+          name        = "value"
+          type        = "string"
+          description = "Generic fixture input."
+          required    = false
+        }
+      ]
     },
     {
       name        = "example_refused_tool"
       description = "Fixture tool for a refused request."
+      input_properties = [
+        {
+          name        = "value"
+          type        = "string"
+          description = "Generic fixture input."
+          required    = false
+        }
+      ]
     }
   ]
 }
@@ -149,8 +171,13 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
-    condition     = aws_lambda_function.governor.runtime == "provided.al2023" && aws_lambda_function.governor.handler == "bootstrap"
-    error_message = "The Rust Governor must use the documented custom runtime contract."
+    condition     = aws_lambda_function.interceptor.runtime == var.interceptor_artifact.runtime && aws_lambda_function.interceptor.handler == var.interceptor_artifact.handler
+    error_message = "The interceptor runtime and handler must come from artifact inputs."
+  }
+
+  assert {
+    condition     = aws_lambda_function.governor.runtime == var.governor_artifact.runtime && aws_lambda_function.governor.handler == var.governor_artifact.handler
+    error_message = "The Governor runtime and handler must come from artifact inputs."
   }
 
   assert {
@@ -182,6 +209,14 @@ run "plans_smallest_agentcore_path" {
     condition     = length(aws_bedrockagentcore_gateway_target.tools.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload) == 2
     error_message = "The minimal tool target must expose exactly two variable-defined tools."
   }
+
+  assert {
+    condition = alltrue([
+      for tool in aws_bedrockagentcore_gateway_target.tools.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload :
+      length(tool.input_schema[0].property) == 1
+    ])
+    error_message = "Each tool input schema must come from variables."
+  }
 }
 
 run "scopes_runtime_iam" {
@@ -193,6 +228,14 @@ run "scopes_runtime_iam" {
       "bedrock-agentcore:UpdateGateway"
     )
     error_message = "The Runtime role must never be able to update the Gateway."
+  }
+
+  assert {
+    condition = !contains(
+      flatten([for statement in jsondecode(aws_iam_role_policy.interceptor.policy).Statement : statement.Action]),
+      "lambda:InvokeFunction"
+    )
+    error_message = "The interceptor must not receive an unsettled Lambda invocation permission."
   }
 
   assert {
@@ -263,6 +306,35 @@ run "scopes_runtime_iam" {
   }
 }
 
+run "omits_unsettled_runtime_permissions" {
+  command = plan
+
+  variables {
+    governor_invoke_runtime = false
+    runtime = {
+      container_uri      = "registry.example.invalid/runtime:fixture"
+      ecr_repository_arn = "arn:aws:ecr:us-east-2:aws:repository/runtime"
+      model_arns         = []
+    }
+  }
+
+  assert {
+    condition = !contains(
+      flatten([for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement : statement.Action]),
+      "bedrock-agentcore:InvokeAgentRuntime"
+    )
+    error_message = "The Governor Runtime permission must be omitted when its contract is disabled."
+  }
+
+  assert {
+    condition = !contains(
+      flatten([for statement in jsondecode(aws_iam_role_policy.runtime.policy).Statement : statement.Action]),
+      "bedrock:InvokeModel"
+    )
+    error_message = "Model invocation permissions must be omitted when no model ARNs are supplied."
+  }
+}
+
 run "scopes_gateway_invocation" {
   command = plan
 
@@ -301,6 +373,8 @@ run "refuses_unsigned_interceptor" {
       filename                = "fixtures/interceptor.zip"
       source_code_hash        = "fixture-interceptor-hash"
       code_signing_config_arn = ""
+      handler                 = "bootstrap"
+      runtime                 = "provided.al2023"
     }
   }
 
@@ -320,28 +394,15 @@ run "refuses_invalid_policy_mode" {
   expect_failures = [var.policy_engine]
 }
 
-run "refuses_missing_model_scope" {
-  command = plan
-
-  variables {
-    runtime = {
-      container_uri      = "registry.example.invalid/runtime:fixture"
-      ecr_repository_arn = "arn:aws:ecr:us-east-2:aws:repository/runtime"
-      model_arns         = []
-    }
-  }
-
-  expect_failures = [var.runtime]
-}
-
 run "refuses_wrong_tool_count" {
   command = plan
 
   variables {
     tools = [
       {
-        name        = "only_one_tool"
-        description = "This must be refused because the exit path requires two tools."
+        name             = "only_one_tool"
+        description      = "This must be refused because the exit path requires two tools."
+        input_properties = []
       }
     ]
   }
@@ -355,12 +416,14 @@ run "refuses_duplicate_tool_names" {
   variables {
     tools = [
       {
-        name        = "duplicate_tool"
-        description = "First fixture."
+        name             = "duplicate_tool"
+        description      = "First fixture."
+        input_properties = []
       },
       {
-        name        = "duplicate_tool"
-        description = "Second fixture."
+        name             = "duplicate_tool"
+        description      = "Second fixture."
+        input_properties = []
       }
     ]
   }
