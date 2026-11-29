@@ -13,6 +13,7 @@ import {
   type BackendResource,
   type RegistrationRequest,
   type RegistrationResponse,
+  hashSecret,
 } from "../src/api.ts";
 
 const execFileAsync = promisify(execFile);
@@ -208,8 +209,21 @@ test("registers a backend and reads it as fully observed", async () => {
     ...credentialRows,
     ...attemptRows,
   ].map((row) => row.document);
-  assert.equal(storedDocuments.some((document) => document.includes(enrollmentToken)), false);
-  assert.equal(storedDocuments.some((document) => document.includes(credential)), false);
+  const [, enrollmentSecret] = enrollmentToken.split(".", 2);
+  const [, credentialSecret] = credential.split(".", 2);
+  assert.ok(enrollmentSecret);
+  assert.ok(credentialSecret);
+  assert.equal(storedDocuments.some((document) => document.includes(enrollmentSecret)), false);
+  assert.equal(storedDocuments.some((document) => document.includes(credentialSecret)), false);
+
+  const enrollmentDigests = await sql<{ secret_digest: Buffer }[]>`
+    SELECT secret_digest FROM enrollment_tokens
+  `;
+  const credentialDigests = await sql<{ secret_digest: Buffer }[]>`
+    SELECT secret_digest FROM governor_credentials
+  `;
+  assert.deepEqual(enrollmentDigests[0]?.secret_digest, hashSecret(enrollmentSecret));
+  assert.deepEqual(credentialDigests[0]?.secret_digest, hashSecret(credentialSecret));
 });
 
 test("replays an identical enrollment registration", async () => {
@@ -251,7 +265,7 @@ test("refuses a malformed bearer credential", async () => {
 });
 
 test("refuses an unknown enrollment token", async () => {
-  const unknownToken = `${randomUUID()}.${randomBytes(32).toString("base64url")}`;
+  const unknownToken = `enr_${randomUUID()}.${randomBytes(32).toString("base64url")}`;
   const result = await register(unknownToken, registrationRequest());
   assert.equal(result.status, 401);
   assert.equal((await result.json() as { code: string }).code, "AUTHENTICATION_FAILED");
@@ -352,6 +366,15 @@ test("refuses a credential scoped to another backend", async () => {
   const result = await readBackend(first.credential, second.response);
   assert.equal(result.status, 404);
   assert.equal((await result.json() as { code: string }).code, "RESOURCE_NOT_FOUND");
+});
+
+test("refuses one backend credential registering another backend's process", async () => {
+  const first = await registerBackend();
+  const second = await registerBackend();
+  const result = await register(first.credential, second.request);
+
+  assert.equal(result.status, 409);
+  assert.equal((await result.json() as { code: string }).code, "IDEMPOTENCY_CONFLICT");
 });
 
 test("a later registration fences the prior session", async () => {
