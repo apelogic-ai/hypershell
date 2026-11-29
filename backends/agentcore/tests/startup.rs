@@ -1,6 +1,7 @@
 use hypershell_agentcore::startup::{
-    CredentialSource, LeaseClient, RegistrationSecret, StartupConfig, load_registration_credential,
-    renew_registration,
+    CredentialSource, LeaseClient, LeaseRenewalError, RegistrationSecret, RegistrationSecretWriter,
+    StartupConfig, StartupMode, load_registration_credential, renew_registration,
+    store_registration_secret,
 };
 use std::{
     collections::HashMap,
@@ -17,19 +18,43 @@ struct FakeLease {
 }
 
 impl LeaseClient for FakeLease {
-    type Error = std::io::Error;
-
-    async fn renew(&self, registration: &RegistrationSecret) -> Result<(), Self::Error> {
+    async fn renew(&self, registration: &RegistrationSecret) -> Result<(), LeaseRenewalError> {
         self.sessions
             .lock()
             .expect("sessions")
             .push(registration.session_id.clone());
         if self.fenced {
-            Err(std::io::Error::other("session fenced"))
+            Err(LeaseRenewalError::SessionFenced)
         } else {
             Ok(())
         }
     }
+}
+
+#[derive(Clone, Default)]
+struct FakeWriter {
+    writes: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl RegistrationSecretWriter for FakeWriter {
+    type Error = std::io::Error;
+
+    async fn write_secret(&self, secret_arn: &str, value: &str) -> Result<(), Self::Error> {
+        self.writes
+            .lock()
+            .expect("writes")
+            .push((secret_arn.to_owned(), value.to_owned()));
+        Ok(())
+    }
+}
+
+fn startup_config() -> StartupConfig {
+    let values = HashMap::from([(
+        "HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN".to_owned(),
+        "secret-arn".to_owned(),
+    )]);
+    StartupConfig::from_vars(|name| values.get(name).cloned())
+        .expect("secret reference is accepted")
 }
 
 fn registration() -> RegistrationSecret {
@@ -101,5 +126,43 @@ async fn fenced_renewal_is_surfaced() {
         },
     )
     .await;
-    assert!(result.is_err());
+    assert_eq!(result, Err(LeaseRenewalError::SessionFenced));
+    assert_eq!(
+        result.expect_err("fenced").to_string(),
+        "The Governor session was fenced by a newer registration."
+    );
+}
+
+#[tokio::test]
+async fn register_mode_writes_the_exact_registration_secret() {
+    let writer = FakeWriter::default();
+    store_registration_secret(
+        StartupMode::Register,
+        &startup_config(),
+        &registration(),
+        writer.clone(),
+    )
+    .await
+    .expect("registration is stored");
+
+    assert_eq!(
+        *writer.writes.lock().expect("writes"),
+        [(
+            "secret-arn".to_owned(),
+            r#"{"backendCredential":"credential","sessionId":"session-1","leaseGeneration":"1","backendId":"backend-1"}"#.to_owned()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn non_register_modes_cannot_write_the_registration_secret() {
+    for mode in [StartupMode::Run, StartupMode::Renew] {
+        let writer = FakeWriter::default();
+        assert!(
+            store_registration_secret(mode, &startup_config(), &registration(), writer.clone(),)
+                .await
+                .is_err()
+        );
+        assert!(writer.writes.lock().expect("writes").is_empty());
+    }
 }

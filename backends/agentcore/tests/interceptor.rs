@@ -100,6 +100,14 @@ fn call_event_with_claims(tool: &str, claims: Value) -> Value {
     })
 }
 
+fn event_with_method(method: &str) -> Value {
+    let mut event = call_event("allowed-tool");
+    *event
+        .pointer_mut("/mcp/gatewayRequest/body/method")
+        .expect("method") = json!(method);
+    event
+}
+
 #[tokio::test]
 async fn admits_an_allowed_tool_and_overwrites_trusted_arguments() {
     let (grant, keys) = fixture(json!({ "step-1": ["allowed-tool"] }));
@@ -143,6 +151,51 @@ async fn refuses_a_tool_not_allowed_for_the_verified_step() {
         output.pointer("/mcp/transformedGatewayResponse/body/error/message"),
         Some(&json!("This tool call is not authorized."))
     );
+}
+
+#[tokio::test]
+async fn allows_tools_list() {
+    let (grant, keys) = fixture(json!({ "step-1": ["allowed-tool"] }));
+    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(stored(grant))))
+        .expect("valid interceptor configuration");
+
+    let output = interceptor
+        .handle(event_with_method("tools/list"))
+        .await
+        .expect("discovery passes through");
+
+    assert_eq!(
+        output.pointer("/mcp/transformedGatewayRequest/body/method"),
+        Some(&json!("tools/list"))
+    );
+}
+
+#[tokio::test]
+async fn refuses_an_unknown_run() {
+    let (_grant, keys) = fixture(json!({ "step-1": ["allowed-tool"] }));
+    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(None))
+        .expect("valid interceptor configuration");
+
+    let output = interceptor
+        .handle(call_event("allowed-tool"))
+        .await
+        .expect("fails closed");
+
+    assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+}
+
+#[tokio::test]
+async fn refuses_other_protocol_methods() {
+    let (grant, keys) = fixture(json!({ "step-1": ["allowed-tool"] }));
+    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(stored(grant))))
+        .expect("valid interceptor configuration");
+
+    let output = interceptor
+        .handle(event_with_method("resources/list"))
+        .await
+        .expect("fails closed");
+
+    assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
 }
 
 #[tokio::test]
