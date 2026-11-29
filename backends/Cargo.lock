@@ -359,6 +359,8 @@ dependencies = [
  "aws-lc-rs",
  "base64",
  "hypershell-governor-core",
+ "jiff",
+ "reqwest",
  "serde_json",
  "tokio",
 ]
