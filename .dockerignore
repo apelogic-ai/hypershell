@@ -5,6 +5,13 @@
 .worktrees
 backends
 contract
+!contract/
+contract/*
+!contract/governor/
+contract/governor/*
+!contract/governor/v0/
+contract/governor/v0/*
+!contract/governor/v0/*.schema.json
 deploy
 docs
 node_modules

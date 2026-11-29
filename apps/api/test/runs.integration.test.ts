@@ -168,11 +168,15 @@ function events(runId: string) {
       kind: "RunEvent",
       eventId: `event-${sequence}`,
       sequence,
-      eventType: sequence === 3 ? "RunSucceeded" : "RunProgressed",
+      eventType: "step",
       runRef: { id: runId },
       attemptId: "attempt-1",
       occurredAt: `2026-01-01T00:00:0${sequence}Z`,
-      payload: {},
+      payload: {
+        stepId: `step-${sequence}`,
+        name: `Step ${sequence}`,
+        phase: sequence === 3 ? "completed" : "started",
+      },
     })),
   };
 }
@@ -319,6 +323,23 @@ test("refuses event identity, sequence gaps, and conflicting replay without part
   `;
   assert.equal(count, "0");
 
+  for (const invalidEvent of [
+    { ...events(runId).events[0]!, eventType: "unknown" },
+    { ...events(runId).events[0]!, payload: {} },
+  ]) {
+    const body = events(runId);
+    (body.events as unknown[])[0] = invalidEvent;
+    assert.equal((await fetch(path, {
+      method: "POST",
+      headers: governorHeaders(),
+      body: JSON.stringify(body),
+    })).status, 400);
+  }
+  const [{ invalidCount }] = await sql<{ invalidCount: string }[]>`
+    SELECT count(*)::text AS "invalidCount" FROM run_events WHERE run_id = ${runId}
+  `;
+  assert.equal(invalidCount, "0");
+
   const requestId = randomUUID();
   assert.equal((await fetch(path, {
     method: "POST",
@@ -326,7 +347,7 @@ test("refuses event identity, sequence gaps, and conflicting replay without part
     body: JSON.stringify(events(runId)),
   })).status, 200);
   const changed = events(runId);
-  changed.events[2]!.payload = { changed: true };
+  changed.events[2]!.payload.name = "Changed step";
   assert.equal((await fetch(path, {
     method: "POST",
     headers: governorHeaders(backends.first, requestId),

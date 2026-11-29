@@ -13,10 +13,12 @@ const repositoryId = "12345";
 const workflowRef = "example/repository/.github/workflows/run.yml@refs/heads/main";
 const signing = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const other = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const psSigning = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const publicJwk = { ...await exportJWK(signing.publicKey), alg: "RS256", kid: "key-1", use: "sig" };
+const psPublicJwk = { ...await exportJWK(psSigning.publicKey), alg: "PS256", kid: "key-ps", use: "sig" };
 const server = createServer((_request, response) => {
   response.writeHead(200, { "content-type": "application/json" });
-  response.end(JSON.stringify({ keys: [publicJwk] }));
+  response.end(JSON.stringify({ keys: [publicJwk, psPublicJwk] }));
 });
 let issuer: string;
 
@@ -39,14 +41,21 @@ async function token(options: {
   audience?: string;
   privateKey?: typeof signing.privateKey;
   claims?: Record<string, unknown>;
+  algorithm?: "RS256" | "PS256";
+  keyId?: string;
+  expirationTime?: string | number;
+  notBefore?: string | number;
 } = {}): Promise<string> {
-  return new SignJWT({ repository_id: repositoryId, job_workflow_ref: workflowRef, ...options.claims })
-    .setProtectedHeader({ alg: "RS256", kid: "key-1" })
+  const jwt = new SignJWT({ repository_id: repositoryId, job_workflow_ref: workflowRef, ...options.claims })
+    .setProtectedHeader({ alg: options.algorithm ?? "RS256", kid: options.keyId ?? "key-1" })
     .setIssuer(options.issuer ?? issuer)
     .setAudience(options.audience ?? audience)
     .setIssuedAt()
-    .setExpirationTime("5m")
-    .sign(options.privateKey ?? signing.privateKey);
+    .setExpirationTime(options.expirationTime ?? "5m");
+  if (options.notBefore !== undefined) {
+    jwt.setNotBefore(options.notBefore);
+  }
+  return jwt.sign(options.privateKey ?? signing.privateKey);
 }
 
 test("verifies immutable repository and workflow claims through remote JWKS", async () => {
@@ -60,4 +69,15 @@ test("refuses the wrong issuer, audience, signature, or missing identity claims"
   await assert.rejects(verifier.verify(await token({ audience: "other-api" })));
   await assert.rejects(verifier.verify(await token({ privateKey: other.privateKey })));
   await assert.rejects(verifier.verify(await token({ claims: { repository_id: undefined } })));
+});
+
+test("refuses expired, not-yet-valid, and non-RS256 identity tokens", async () => {
+  const verifier = createGithubCiIdentityVerifier(issuer, audience);
+  await assert.rejects(verifier.verify(await token({ expirationTime: "-1s" })));
+  await assert.rejects(verifier.verify(await token({ notBefore: "5m" })));
+  await assert.rejects(verifier.verify(await token({
+    algorithm: "PS256",
+    keyId: "key-ps",
+    privateKey: psSigning.privateKey,
+  })));
 });

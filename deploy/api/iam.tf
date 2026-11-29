@@ -15,18 +15,8 @@ locals {
     var.signing_secrets.authority_secret_arn,
     var.signing_secrets.run_token_secret_arn,
   ]
-}
 
-resource "aws_iam_role" "api" {
-  name               = var.names.role
-  assume_role_policy = local.lambda_assume_role_policy
-  tags               = var.tags
-}
-
-resource "aws_iam_role_policy" "api" {
-  name = var.names.policy
-  role = aws_iam_role.api.id
-  policy = jsonencode({
+  api_policy = {
     Version = "2012-10-17"
     Statement = concat([
       {
@@ -37,9 +27,12 @@ resource "aws_iam_role_policy" "api" {
       {
         Effect = "Allow"
         Action = [
+          "ec2:AssignPrivateIpAddresses",
           "ec2:CreateNetworkInterface",
           "ec2:DeleteNetworkInterface",
           "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeSubnets",
+          "ec2:UnassignPrivateIpAddresses",
         ]
         Resource = ["*"]
       },
@@ -53,5 +46,17 @@ resource "aws_iam_role_policy" "api" {
         Action   = ["kms:Decrypt"]
         Resource = var.signing_secrets.kms_key_arns
     }])
-  })
+  }
+}
+
+resource "aws_iam_role" "api" {
+  name               = var.names.role
+  assume_role_policy = local.lambda_assume_role_policy
+  tags               = var.tags
+}
+
+resource "aws_iam_role_policy" "api" {
+  name   = var.names.policy
+  role   = aws_iam_role.api.id
+  policy = jsonencode(local.api_policy)
 }

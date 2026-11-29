@@ -16,10 +16,23 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { fileURLToPath } from "node:url";
 
 import canonicalize from "canonicalize";
+import Ajv2020Module from "ajv/dist/2020.js";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
 import postgres, { type Sql, type TransactionSql } from "postgres";
 
 import type { components } from "./generated/governor.ts";
+
+const contractDirectory = new URL("../../../contract/governor/v0/", import.meta.url);
+const runEventAjv = new Ajv2020Module.default({
+  allErrors: true,
+  strict: true,
+  strictRequired: false,
+  validateFormats: false,
+});
+runEventAjv.addSchema(JSON.parse(readFileSync(new URL("common.schema.json", contractDirectory), "utf8")));
+const validateRunEvent = runEventAjv.compile(
+  JSON.parse(readFileSync(new URL("run-event.schema.json", contractDirectory), "utf8")),
+);
 
 export type RegistrationRequest = components["schemas"]["RegistrationRequest"];
 export type RegistrationResponse = Omit<
@@ -1659,6 +1672,9 @@ class RunStore {
         const event = record(value);
         if (event === undefined) {
           throw new ApiError(400, "INVALID_REQUEST", "Each Run event must be an object.");
+        }
+        if (!validateRunEvent(event)) {
+          throw new ApiError(400, "INVALID_REQUEST", "The Run event does not match the contract.");
         }
         exactProperties(
           event,

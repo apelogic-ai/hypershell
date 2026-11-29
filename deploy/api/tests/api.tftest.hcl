@@ -16,6 +16,11 @@ mock_provider "aws" {
       }]
     }
   }
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = {
+      arn = "arn:aws:logs:us-east-2:123456789012:log-group:/aws/lambda/example-api"
+    }
+  }
 }
 
 variables {
@@ -41,6 +46,7 @@ variables {
   signing_secrets = {
     authority_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:authority"
     run_token_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:run-token"
+    kms_key_arns         = ["arn:aws:kms:us-east-2:123456789012:key/example"]
   }
   runtime = {
     authority_admission_bearer_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -60,7 +66,8 @@ run "hosts_the_api_with_managed_credentials" {
   command = plan
 
   override_resource {
-    target = aws_db_instance.api
+    target          = aws_db_instance.api
+    override_during = plan
     values = {
       master_user_secret = [{
         kms_key_id    = ""
@@ -125,12 +132,38 @@ run "hosts_the_api_with_managed_credentials" {
   }
 
   assert {
-    condition = (
-      length(local.secret_arns) == 3 &&
-      local.secret_arns[1] == var.signing_secrets.authority_secret_arn &&
-      local.secret_arns[2] == var.signing_secrets.run_token_secret_arn
-    )
+    condition = toset(one([
+      for statement in local.api_policy.Statement : statement.Resource
+      if toset(statement.Action) == toset(["secretsmanager:GetSecretValue"])
+      ])) == toset([
+      "arn:aws:secretsmanager:us-east-2:123456789012:secret:database",
+      var.signing_secrets.authority_secret_arn,
+      var.signing_secrets.run_token_secret_arn,
+    ])
     error_message = "The API role must read only the database and two configured signing secrets."
+  }
+
+  assert {
+    condition = toset(one([
+      for statement in local.api_policy.Statement : statement.Resource
+      if toset(statement.Action) == toset(["kms:Decrypt"])
+    ])) == toset(var.signing_secrets.kms_key_arns)
+    error_message = "The API role must decrypt only with the configured KMS keys."
+  }
+
+  assert {
+    condition = toset(one([
+      for statement in local.api_policy.Statement : statement.Action
+      if contains(statement.Action, "ec2:CreateNetworkInterface")
+      ])) == toset([
+      "ec2:AssignPrivateIpAddresses",
+      "ec2:CreateNetworkInterface",
+      "ec2:DeleteNetworkInterface",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeSubnets",
+      "ec2:UnassignPrivateIpAddresses",
+    ])
+    error_message = "The API role must have the exact Lambda VPC network-interface actions."
   }
 
 }

@@ -11,6 +11,9 @@ importers:
       '@aws-sdk/client-secrets-manager':
         specifier: 3.1180.0
         version: 3.1180.0
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
       canonicalize:
         specifier: 5.1.0
         version: 5.1.0
@@ -27,9 +30,6 @@ importers:
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
-      ajv:
-        specifier: 8.20.0
-        version: 8.20.0
       openapi-typescript:
         specifier: 7.13.0
         version: 7.13.0(typescript@5.9.3)
