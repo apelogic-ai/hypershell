@@ -133,7 +133,7 @@ run "hosts_the_api_with_managed_credentials" {
 
   assert {
     condition = toset(one([
-      for statement in local.api_policy.Statement : statement.Resource
+      for statement in jsondecode(aws_iam_role_policy.api.policy).Statement : statement.Resource
       if toset(statement.Action) == toset(["secretsmanager:GetSecretValue"])
       ])) == toset([
       "arn:aws:secretsmanager:us-east-2:123456789012:secret:database",
@@ -145,7 +145,7 @@ run "hosts_the_api_with_managed_credentials" {
 
   assert {
     condition = toset(one([
-      for statement in local.api_policy.Statement : statement.Resource
+      for statement in jsondecode(aws_iam_role_policy.api.policy).Statement : statement.Resource
       if toset(statement.Action) == toset(["kms:Decrypt"])
     ])) == toset(var.signing_secrets.kms_key_arns)
     error_message = "The API role must decrypt only with the configured KMS keys."
@@ -153,7 +153,7 @@ run "hosts_the_api_with_managed_credentials" {
 
   assert {
     condition = toset(one([
-      for statement in local.api_policy.Statement : statement.Action
+      for statement in jsondecode(aws_iam_role_policy.api.policy).Statement : statement.Action
       if contains(statement.Action, "ec2:CreateNetworkInterface")
       ])) == toset([
       "ec2:AssignPrivateIpAddresses",
