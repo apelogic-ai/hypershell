@@ -1,0 +1,272 @@
+# Backend contract
+
+Status: decided architecture and backend-boundary design. Exact operations,
+schemas, and errors belong in the OpenAPI descriptions under `contract/`.
+
+This document complements the [Governor protocol](governor-protocol.md). The
+Governor protocol describes the control-plane exchange and shared
+reconciliation model. This document describes the boundary between the Rust
+Governor core and a backend driver.
+
+## Purpose
+
+The backend contract lets one Governor core work with different customer-side
+runtimes. The core implements shared protocol behavior. A driver translates
+neutral reconciliation requests into the native operations of one runtime.
+
+The boundary is REST described by OpenAPI. It is not a Rust trait used as the
+canonical contract, and its wire format is not left to each driver. A driver
+can have internal Rust interfaces, but those interfaces must not replace or
+diverge from the versioned REST contract.
+
+## Repository layout
+
+All in-repository customer-side components live in one Rust workspace under
+`backends/`:
+
+- `backends/core` contains the reusable Governor core;
+- `backends/agentcore` contains the first in-repository driver;
+- `backends/kubernetes` is the planned location for a future driver and is
+  added only with its first real repository-owned content; and
+- `backends/conformance` exercises the REST contract against drivers.
+
+The existing Kubernetes driver remains in the public
+[Steward project](https://github.com/apelogic-ai/steward) for now. A driver can
+conform to this contract without being copied into this repository.
+
+`contract/` is the canonical source for the OpenAPI descriptions and generated
+TypeScript and Rust clients used across the system. Backend code must consume
+generated contract types rather than maintain a second copy of wire shapes.
+
+## Responsibility split
+
+The Governor core owns behavior shared by every backend:
+
+- control-plane authentication and contract-version negotiation;
+- consistent full reads and resumable incremental delivery;
+- durable cursors, idempotency identities, and retry bookkeeping;
+- common resource reconciliation and attempt state transitions;
+- calls to the versioned driver API;
+- conversion of driver observations into control-plane status and events; and
+- durable upload and replay of those observations.
+
+A backend driver owns behavior specific to one target runtime:
+
+- declaring runtime capabilities and health;
+- finding target objects by stable contract identities;
+- creating, adopting, updating, cancelling, and cleaning up target objects;
+- mapping native lifecycle state to neutral observations;
+- resolving backend-local connection references and using credentials without
+  returning them; and
+- reporting backend-specific limitations in plain language.
+
+The control plane and Governor core do not import a target runtime's SDK
+models into shared contract fields. The driver does not implement
+control-plane watches, own their cursors, upload status directly, or widen the
+authority supplied by the core.
+
+## REST interaction
+
+The Governor core is the client of the driver REST API. The driver receives a
+request, performs or observes one target-runtime operation, and returns a
+neutral response. Driver-to-control-plane communication goes back through the
+core; a driver does not need control-plane credentials.
+
+The contract groups behavior around these logical needs:
+
+- report driver version, supported contract versions, capabilities, and
+  health;
+- observe whether target work exists and identify the one matching object;
+- reconcile a desired lifecycle action for one resource version;
+- return the current neutral lifecycle observation;
+- cancel or clean up an identified target object idempotently; and
+- return usage or output references that the shared event contract can carry.
+
+These are behavioral categories, not additional endpoint definitions. Method,
+path, request, response, and error shapes come only from OpenAPI.
+
+The contract does not require a particular process, host, or cluster topology.
+Those deployment choices may change without changing REST semantics. A
+deployment still authenticates and protects the core-to-driver connection at
+the security boundary it chooses; the exact mechanism belongs in the
+deployment design and versioned contract where interoperability requires it.
+
+## Neutral resources and capabilities
+
+Shared requests identify resources using contract identities and versions,
+not backend-native names. A driver may return an opaque native reference for
+future adoption, but no other driver or control-plane component interprets
+that value.
+
+Capability declarations are open data. They provide evidence for placement,
+compatibility, and user-visible status; they are not a platform allowlist. If
+a selected driver cannot perform an operation, it returns a neutral negative
+observation with a plain-language reason. The platform does not invent a
+pre-flight refusal based on a fixed list of drivers or capabilities.
+
+Contract and configuration fields remain independent of agent harness names,
+native command-line flags, literal role or flow names, channels, repositories,
+models, and tenants. Harness-specific translation belongs in a runtime adapter
+behind the driver boundary. A driver must not embed fixed outbound message
+templates in its responses.
+
+Optional backend-specific detail may be returned only through fields that the
+contract marks as open and non-secret. Consumers ignore unknown optional
+detail but do not guess the meaning of an unknown required field or operation.
+
+## Reconciliation and idempotency
+
+The core calls the driver with the desired resource generation, observed
+resource version, and stable idempotency identity defined by OpenAPI. The
+driver compares that request with actual runtime state and performs only the
+missing work.
+
+Driver operations are at least once. The same request can arrive again after
+a timeout, process restart, or lost response. Therefore:
+
+- an identical idempotency identity and request has the same result;
+- the same identity with different content is a conflict;
+- observation and adoption precede creation when the target may already
+  exist;
+- cancellation and cleanup can be repeated safely; and
+- a driver does not use elapsed time or a retry count as permission to create
+  another target object.
+
+A native runtime may offer stronger idempotency. A driver should use that
+feature with the stable contract identity, but conformance cannot assume every
+runtime provides it. The observe-and-adopt path remains part of the shared
+behavior.
+
+## Run attempt lifecycle
+
+One Run represents one execution attempt. The core supplies immutable Run and
+attempt identities, and the driver uses both when discovering or creating
+target work.
+
+The lifecycle follows these rules:
+
+1. If exactly one matching target object exists, the driver adopts it and
+   returns its opaque native reference.
+2. If no object exists and the attempt has never crossed the contract's create
+   boundary, the driver creates one object with the stable identities.
+3. If more than one object matches, the driver creates nothing and reports the
+   conflict.
+4. If a target object known to have existed later disappears, the driver
+   reports it missing. The core records the attempt as lost and does not ask
+   the driver to recreate it.
+5. Cancellation targets the one adopted object and converges idempotently to a
+   terminal observation.
+
+A retry is a new control-plane Run with new Run and attempt identities. The
+driver cannot turn a retry of transport or reconciliation into a new execution
+attempt.
+
+An ambiguous create result remains ambiguous until the driver can adopt a
+matching object or obtain stronger proof from its runtime. The contract must
+not convert an empty search after a timeout into permission to create a
+duplicate.
+
+## Connections and secrets
+
+Shared resources carry non-secret connection metadata and opaque backend-local
+references. Usable tokens, passwords, private keys, client secrets, refresh
+credentials, and credential-store locations stay inside the customer-side
+security boundary.
+
+The driver may resolve a connection reference only for the operation that is
+authorized to use it. It never returns the resolved value to the Governor,
+control plane, status, events, logs, errors, or agent-readable files. A neutral
+response may contain non-secret validation or account metadata allowed by the
+OpenAPI schema.
+
+Where a runtime needs a broker or short-lived handle, that mechanism remains a
+driver implementation detail. The shared contract does not require one
+credential product or storage system.
+
+## Observations, events, and errors
+
+A driver response reports observed state, not user-facing workflow text. The
+core converts that response into the status and event shapes defined by the
+canonical contract.
+
+Errors have a stable machine-readable code for client behavior and a separate
+plain-language reason for people. The reason must not expose native stack
+traces, secret material, private identifiers, or internal codes. Backend-native
+errors are mapped at the driver boundary rather than passed through unchanged.
+
+Usage, logs, and output follow the shared event and artifact contracts. The
+driver reports only measures it can observe and never invents missing values.
+Bulk bytes use artifact references and digests rather than being embedded in a
+status or error response.
+
+## Version compatibility
+
+Every deployed Governor core and independently deployed driver supports the
+current backend contract version and the immediately previous version. The
+core and driver select one common version before reconciliation and do not mix
+versions within one request sequence.
+
+Compatible changes add optional fields or values to fields explicitly defined
+as open. Changes to required fields, ownership, idempotency, operation meaning,
+or security behavior require a new contract version.
+
+If there is no common version, the core performs no guessed operation and
+reports a clear incompatibility. The two-version window permits either the
+core or driver to be upgraded first without requiring a coordinated outage.
+
+## Conformance
+
+`backends/conformance` tests drivers through their real REST endpoints using
+the generated client and canonical OpenAPI examples. Tests do not reach into a
+driver's Rust modules or replace the driver with a fake of its own behavior.
+
+For both the current and previous contract versions, conformance covers at
+least:
+
+- version negotiation and unsupported-version behavior;
+- unknown optional fields and unknown required operations;
+- identical retries and conflicting idempotency reuse;
+- observe, create, restart, and adopt behavior;
+- ambiguous creation without duplicate work;
+- repeated cancellation and cleanup;
+- neutral capability and health reporting;
+- plain-language errors without secret-bearing responses; and
+- mapping of native observations to canonical lifecycle states.
+
+Backend-specific test fixtures can supply a target runtime, but the assertions
+remain contract-level. A driver is conforming only when the same published
+suite passes against its real endpoint.
+
+## Customer-side artifacts
+
+The Governor core and driver artifacts are versioned and signed. Deployments
+verify them before installation or startup. A driver reports its artifact
+version and supported contract versions during capability exchange so an
+operator can diagnose compatibility without exposing private deployment data.
+
+The signature protects the integrity and origin of the distributed software;
+it does not grant runtime authority or answer where policy envelopes bind.
+Packaging and verification must not assume a particular registry, deployment
+system, or customer environment.
+
+## Open questions
+
+The following decisions are intentionally not made by this contract:
+
+- which durable executor, if any, the Governor core uses;
+- whether the intended serverless deployment, including Lambda, provides the
+  Rust support these components require;
+- the model for checking individual tool calls;
+- where runtime policy envelopes are bound; and
+- the design and ownership of stand-in kits used before a backend is ready.
+
+These questions require separate decisions. They change this contract only if
+their answers cross the REST boundary.
+
+## Deliberately outside this document
+
+This document does not define endpoint paths, complete schemas, a workflow
+engine, the open questions above, backend-native SDK types, provider-specific
+credentials, deployment topology, or arbitrary platform limits. Those details
+belong in OpenAPI, a driver implementation, deployment documentation, or a
+later focused decision.
