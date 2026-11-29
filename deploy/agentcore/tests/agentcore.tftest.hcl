@@ -51,6 +51,14 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_dynamodb_table.authority
+    values = {
+      arn  = "arn:aws:dynamodb:us-east-2:aws:table/example-authority"
+      name = "example-authority"
+    }
+  }
+
+  override_resource {
     target = aws_lambda_function.tool_target
     values = {
       arn = "arn:aws:lambda:us-east-2:aws:function:tool-target"
@@ -83,6 +91,7 @@ variables {
     gateway_role          = "example-gateway-role"
     gateway_policy        = "example-gateway-policy"
     gateway_target        = "example-tool-target"
+    authority_table       = "example-authority"
     runtime               = "example_runtime"
     runtime_role          = "example-runtime-role"
     runtime_policy        = "example-runtime-policy"
@@ -101,7 +110,7 @@ variables {
   }
 
   interceptor_artifact = {
-    filename                = "fixtures/interceptor.zip"
+    filename                = "fixtures/hypershell-agentcore-interceptor.zip"
     source_code_hash        = "fixture-interceptor-hash"
     code_signing_config_arn = "arn:aws:lambda:us-east-2:aws:code-signing-config:csc-example"
     handler                 = "bootstrap"
@@ -109,7 +118,7 @@ variables {
   }
 
   governor_artifact = {
-    filename         = "fixtures/governor.zip"
+    filename         = "fixtures/hypershell-agentcore-governor.zip"
     source_code_hash = "fixture-governor-hash"
     handler          = "bootstrap"
     runtime          = "provided.al2023"
@@ -135,7 +144,17 @@ variables {
   }
 
   governor_invoke_runtime = true
-  gateway_authorizer_type = "AWS_IAM"
+
+  handler_contract = {
+    backend_id     = "example-backend"
+    authority_keys = "fixture-authority-keys"
+    api_url        = "https://api.example.invalid"
+  }
+
+  run_token_authorizer = {
+    discovery_url     = "https://issuer.example.invalid/.well-known/openid-configuration"
+    allowed_audiences = ["example-audience"]
+  }
 
   tools = [
     {
@@ -204,8 +223,28 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
+    condition     = aws_bedrockagentcore_gateway.tools.authorizer_type == "CUSTOM_JWT"
+    error_message = "The tool Gateway must authenticate the run token with its JWT authorizer."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_gateway.tools.authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == var.run_token_authorizer.discovery_url && toset(aws_bedrockagentcore_gateway.tools.authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset(var.run_token_authorizer.allowed_audiences)
+    error_message = "The Gateway JWT authorizer must use the configured discovery URL and audiences."
+  }
+
+  assert {
     condition     = length(aws_bedrockagentcore_gateway.tools.interceptor_configuration) == 1 && length(aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].interception_points) == 1 && contains(aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].interception_points, "REQUEST")
     error_message = "The Gateway must have exactly one REQUEST interception point."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].input_configuration[0].pass_request_headers
+    error_message = "The Gateway must pass the verified run-token header to the REQUEST interceptor."
+  }
+
+  assert {
+    condition     = contains(aws_bedrockagentcore_agent_runtime.agent.request_header_configuration[0].request_header_allowlist, "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token")
+    error_message = "The Runtime must accept the custom run-token handoff header."
   }
 
   assert {
@@ -224,6 +263,38 @@ run "plans_smallest_agentcore_path" {
       length(tool.input_schema[0].property) == 1
     ])
     error_message = "Each tool input schema must come from variables."
+  }
+}
+
+run "wires_held_authority" {
+  command = plan
+
+  assert {
+    condition     = aws_dynamodb_table.authority.hash_key == "run_id" && aws_dynamodb_table.authority.attribute[0].type == "S"
+    error_message = "Held authority must be keyed by the string run_id."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.authority.ttl[0].enabled && aws_dynamodb_table.authority.ttl[0].attribute_name == "expires_at"
+    error_message = "Held authority must expire through the expires_at TTL field."
+  }
+
+  assert {
+    condition = aws_lambda_function.interceptor.environment[0].variables == {
+      HYPERSHELL_AUTHORITY_KEYS  = var.handler_contract.authority_keys
+      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority.name
+      HYPERSHELL_BACKEND_ID      = var.handler_contract.backend_id
+    }
+    error_message = "The interceptor must receive only its approved authority inputs."
+  }
+
+  assert {
+    condition = aws_lambda_function.governor.environment[0].variables == {
+      HYPERSHELL_API_URL         = var.handler_contract.api_url
+      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority.name
+      HYPERSHELL_RUNTIME_ARN     = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+    }
+    error_message = "The Governor must receive the Runtime, API, and authority table coordinates."
   }
 }
 
@@ -291,7 +362,7 @@ run "scopes_runtime_iam" {
     condition = one([
       for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement :
       statement.Resource == [aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn]
-      if contains(statement.Action, "bedrock-agentcore:InvokeAgentRuntime")
+      if contains(statement.Action, "bedrock-agentcore:InvokeAgentRuntime*")
     ])
     error_message = "The Governor role must scope InvokeAgentRuntime to this Runtime."
   }
@@ -311,6 +382,14 @@ run "scopes_runtime_iam" {
       alltrue([for resource in statement.Resource : resource != "*"])
     ])
     error_message = "Every AgentCore action in the Runtime role must use a concrete resource ARN."
+  }
+
+  assert {
+    condition = !contains(
+      flatten([for statement in jsondecode(aws_iam_role_policy.runtime.policy).Statement : statement.Action]),
+      "bedrock-agentcore:InvokeGateway"
+    )
+    error_message = "The JWT-authenticated tool path must not grant Runtime IAM Gateway invocation."
   }
 }
 
@@ -340,7 +419,6 @@ run "omits_unsettled_runtime_permissions" {
 
   variables {
     governor_invoke_runtime = false
-    gateway_authorizer_type = "NONE"
     runtime = {
       container_uri      = "registry.example.invalid/runtime:fixture"
       ecr_repository_arn = "arn:aws:ecr:us-east-2:aws:repository/runtime"
@@ -370,6 +448,41 @@ run "omits_unsettled_runtime_permissions" {
       "bedrock:InvokeModel"
     )
     error_message = "Model invocation permissions must be omitted when no model ARNs are supplied."
+  }
+}
+
+run "refuses_non_governor_authority_writes" {
+  command = plan
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement : statement
+      if contains(statement.Action, "dynamodb:PutItem") && statement.Resource == [aws_dynamodb_table.authority.arn]
+    ]) != null
+    error_message = "Only the Governor write policy may target the authority table."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in [
+        aws_iam_role_policy.interceptor.policy,
+        aws_iam_role_policy.runtime.policy,
+        aws_iam_role_policy.tool_target.policy,
+        aws_iam_role_policy.gateway.policy,
+        ] : !contains(
+        flatten([for statement in jsondecode(policy).Statement : statement.Action]),
+        "dynamodb:PutItem"
+      )
+    ])
+    error_message = "No role other than the Governor may write held authority."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.interceptor.policy).Statement : statement
+      if contains(statement.Action, "dynamodb:GetItem") && statement.Resource == [aws_dynamodb_table.authority.arn]
+    ]) != null
+    error_message = "The interceptor may read held authority from this table only."
   }
 }
 
@@ -408,7 +521,7 @@ run "refuses_unsigned_interceptor" {
 
   variables {
     interceptor_artifact = {
-      filename                = "fixtures/interceptor.zip"
+      filename                = "fixtures/hypershell-agentcore-interceptor.zip"
       source_code_hash        = "fixture-interceptor-hash"
       code_signing_config_arn = ""
       handler                 = "bootstrap"
