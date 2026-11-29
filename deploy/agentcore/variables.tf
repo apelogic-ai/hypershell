@@ -1,0 +1,217 @@
+variable "aws_region" {
+  description = "AWS Region for the AgentCore resources."
+  type        = string
+}
+
+variable "names" {
+  description = "Names for every resource created by this module."
+  type = object({
+    gateway                      = string
+    gateway_role                 = string
+    gateway_policy               = string
+    gateway_target               = string
+    authority_table              = string
+    runtime                      = string
+    runtime_role                 = string
+    runtime_policy               = string
+    interceptor_function         = string
+    interceptor_role             = string
+    interceptor_policy           = string
+    interceptor_log_group        = string
+    governor_function            = string
+    governor_role                = string
+    governor_policy              = string
+    governor_log_group           = string
+    governor_bootstrap_function  = string
+    governor_bootstrap_role      = string
+    governor_bootstrap_policy    = string
+    governor_bootstrap_log_group = string
+    governor_renewal_function    = string
+    governor_renewal_role        = string
+    governor_renewal_policy      = string
+    governor_renewal_log_group   = string
+    governor_renewal_schedule    = string
+    tool_function                = string
+    tool_role                    = string
+    tool_policy                  = string
+    tool_log_group               = string
+  })
+
+}
+
+variable "interceptor_artifact" {
+  description = "Signed ZIP deployment package for the Rust Gateway interceptor."
+  type = object({
+    filename                = string
+    source_code_hash        = string
+    code_signing_config_arn = string
+    handler                 = string
+    runtime                 = string
+  })
+
+  validation {
+    condition = alltrue([
+      trimspace(var.interceptor_artifact.filename) != "",
+      trimspace(var.interceptor_artifact.source_code_hash) != "",
+      trimspace(var.interceptor_artifact.code_signing_config_arn) != "",
+    ])
+    error_message = "The interceptor artifact must include a ZIP path, source hash, and code-signing configuration ARN."
+  }
+}
+
+variable "governor_artifact" {
+  description = "ZIP deployment package for the Rust durable Governor."
+  type = object({
+    filename         = string
+    source_code_hash = string
+    handler          = string
+    runtime          = string
+  })
+}
+
+variable "tool_artifact" {
+  description = "ZIP deployment package and Lambda runtime contract for the minimal tool target."
+  type = object({
+    filename         = string
+    source_code_hash = string
+    handler          = string
+    runtime          = string
+    architecture     = string
+  })
+}
+
+variable "durable_execution" {
+  description = "Durable execution settings passed directly to Lambda."
+  type = object({
+    execution_timeout = number
+    retention_period  = number
+  })
+}
+
+variable "runtime" {
+  description = "AgentCore Runtime artifact and least-privilege resource scopes."
+  type = object({
+    container_uri      = string
+    ecr_repository_arn = string
+    model_arns         = list(string)
+  })
+}
+
+variable "governor_invoke_runtime" {
+  description = "Whether the Governor handler contract requires AgentCore Runtime invocation."
+  type        = bool
+  default     = false
+}
+
+variable "governor_renewal_interval_minutes" {
+  description = "Lease-relative interval between scheduled Governor renewals."
+  type        = number
+
+  validation {
+    condition     = var.governor_renewal_interval_minutes >= 1 && floor(var.governor_renewal_interval_minutes) == var.governor_renewal_interval_minutes
+    error_message = "governor_renewal_interval_minutes must be a whole number of at least one."
+  }
+}
+
+variable "handler_contract" {
+  description = "External coordinates required by the Governor and interceptor handlers."
+  type = object({
+    backend_id       = string
+    backend_identity = string
+    authority_keys   = string
+    api_url          = string
+  })
+}
+
+variable "governor_credential_secret" {
+  description = "Existing Secrets Manager secret and optional customer key used by the Governor at runtime."
+  type = object({
+    secret_arn  = string
+    kms_key_arn = optional(string)
+  })
+}
+
+variable "run_token_authorizer" {
+  description = "JWT issuer discovery and audiences for run-token verification."
+  type = object({
+    discovery_url     = string
+    allowed_audiences = list(string)
+  })
+
+  validation {
+    condition = (
+      trimspace(var.run_token_authorizer.discovery_url) != "" &&
+      length(var.run_token_authorizer.allowed_audiences) > 0 &&
+      alltrue([for audience in var.run_token_authorizer.allowed_audiences : trimspace(audience) != ""])
+    )
+    error_message = "run_token_authorizer must include a discovery URL and at least one audience."
+  }
+}
+
+variable "runtime_server_protocol" {
+  description = "Protocol served by the agent in AgentCore Runtime."
+  type        = string
+  default     = "HTTP"
+
+}
+
+variable "tools" {
+  description = "Non-empty list of tool definitions exposed by the Gateway target."
+  type = list(object({
+    name        = string
+    description = string
+    input_properties = list(object({
+      name        = string
+      type        = string
+      description = string
+      required    = bool
+    }))
+  }))
+
+  validation {
+    condition     = length(var.tools) > 0
+    error_message = "tools must contain at least one definition."
+  }
+
+  validation {
+    condition     = length(distinct([for tool in var.tools : tool.name])) == length(var.tools)
+    error_message = "Tool names must be unique."
+  }
+
+}
+
+variable "policy_engine" {
+  description = "Optional existing AgentCore Policy engine attachment."
+  type = object({
+    arn  = string
+    mode = string
+  })
+  default  = null
+  nullable = true
+
+  validation {
+    condition = var.policy_engine == null || (
+      trimspace(var.policy_engine.arn) != "" &&
+      contains(["ENFORCE", "LOG_ONLY"], var.policy_engine.mode)
+    )
+    error_message = "policy_engine must be null or contain an ARN and mode ENFORCE or LOG_ONLY."
+  }
+}
+
+variable "tool_environment" {
+  description = "Environment values required by the tool target handler contract."
+  type        = map(string)
+  default     = {}
+}
+
+variable "runtime_environment" {
+  description = "Environment values required by the Runtime agent contract."
+  type        = map(string)
+  default     = {}
+}
+
+variable "tags" {
+  description = "Tags applied to taggable resources."
+  type        = map(string)
+  default     = {}
+}

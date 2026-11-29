@@ -1,0 +1,120 @@
+# Replace every placeholder before planning or applying this module.
+aws_region = "AWS_REGION"
+
+names = {
+  gateway               = "GATEWAY_NAME"
+  gateway_role          = "GATEWAY_ROLE_NAME"
+  gateway_policy        = "GATEWAY_POLICY_NAME"
+  gateway_target        = "GATEWAY_TARGET_NAME"
+  authority_table       = "AUTHORITY_TABLE_NAME"
+  runtime               = "RUNTIME_NAME"
+  runtime_role          = "RUNTIME_ROLE_NAME"
+  runtime_policy        = "RUNTIME_POLICY_NAME"
+  interceptor_function  = "INTERCEPTOR_FUNCTION_NAME"
+  interceptor_role      = "INTERCEPTOR_ROLE_NAME"
+  interceptor_policy    = "INTERCEPTOR_POLICY_NAME"
+  interceptor_log_group = "INTERCEPTOR_LOG_GROUP_NAME"
+  governor_function     = "GOVERNOR_FUNCTION_NAME"
+  governor_role         = "GOVERNOR_ROLE_NAME"
+  governor_policy       = "GOVERNOR_POLICY_NAME"
+  governor_log_group    = "GOVERNOR_LOG_GROUP_NAME"
+  governor_bootstrap_function  = "GOVERNOR_BOOTSTRAP_FUNCTION_NAME"
+  governor_bootstrap_role      = "GOVERNOR_BOOTSTRAP_ROLE_NAME"
+  governor_bootstrap_policy    = "GOVERNOR_BOOTSTRAP_POLICY_NAME"
+  governor_bootstrap_log_group = "GOVERNOR_BOOTSTRAP_LOG_GROUP_NAME"
+  governor_renewal_function    = "GOVERNOR_RENEWAL_FUNCTION_NAME"
+  governor_renewal_role        = "GOVERNOR_RENEWAL_ROLE_NAME"
+  governor_renewal_policy      = "GOVERNOR_RENEWAL_POLICY_NAME"
+  governor_renewal_log_group   = "GOVERNOR_RENEWAL_LOG_GROUP_NAME"
+  governor_renewal_schedule    = "GOVERNOR_RENEWAL_SCHEDULE_NAME"
+  tool_function         = "TOOL_FUNCTION_NAME"
+  tool_role             = "TOOL_ROLE_NAME"
+  tool_policy           = "TOOL_POLICY_NAME"
+  tool_log_group        = "TOOL_LOG_GROUP_NAME"
+}
+
+interceptor_artifact = {
+  filename                = "hypershell-agentcore-interceptor.zip"
+  source_code_hash        = "SIGNED_INTERCEPTOR_ZIP_BASE64_SHA256"
+  code_signing_config_arn = "LAMBDA_CODE_SIGNING_CONFIG_ARN"
+  handler                 = "bootstrap"
+  runtime                 = "provided.al2023"
+}
+
+governor_artifact = {
+  filename         = "hypershell-agentcore-governor.zip"
+  source_code_hash = "GOVERNOR_ZIP_BASE64_SHA256"
+  handler          = "bootstrap"
+  runtime          = "provided.al2023"
+}
+
+tool_artifact = {
+  filename         = "TOOL_ZIP_PATH"
+  source_code_hash = "TOOL_ZIP_BASE64_SHA256"
+  handler          = "TOOL_LAMBDA_HANDLER"
+  runtime          = "TOOL_LAMBDA_RUNTIME"
+  architecture     = "TOOL_LAMBDA_ARCHITECTURE"
+}
+
+durable_execution = {
+  execution_timeout = DURABLE_EXECUTION_TIMEOUT_SECONDS
+  retention_period  = DURABLE_RETENTION_DAYS
+}
+
+runtime = {
+  container_uri      = "RUNTIME_CONTAINER_URI"
+  ecr_repository_arn = "RUNTIME_ECR_REPOSITORY_ARN"
+  model_arns         = ["MODEL_ARN"]
+}
+
+governor_invoke_runtime = GOVERNOR_INVOKES_RUNTIME
+governor_renewal_interval_minutes = GOVERNOR_RENEWAL_INTERVAL_MINUTES
+
+handler_contract = {
+  backend_id       = "BACKEND_ID"
+  backend_identity = "BACKEND_IDENTITY"
+  authority_keys   = "AUTHORITY_KEYS"
+  api_url          = "HTTPS_API_URL"
+}
+
+governor_credential_secret = {
+  secret_arn  = "GOVERNOR_CREDENTIAL_SECRET_ARN"
+  kms_key_arn = "GOVERNOR_CREDENTIAL_KMS_KEY_ARN"
+}
+
+run_token_authorizer = {
+  discovery_url     = "TEST_ISSUER_DISCOVERY_URL"
+  allowed_audiences = ["TEST_ISSUER_AUDIENCE"]
+}
+
+tools = [
+  {
+    name        = "ALLOWED_TOOL_NAME"
+    description = "ALLOWED_TOOL_DESCRIPTION"
+    input_properties = [
+      {
+        name        = "INPUT_PROPERTY_NAME"
+        type        = "INPUT_PROPERTY_TYPE"
+        description = "INPUT_PROPERTY_DESCRIPTION"
+        required    = INPUT_PROPERTY_REQUIRED
+      }
+    ]
+  },
+  {
+    name        = "REFUSED_TOOL_NAME"
+    description = "REFUSED_TOOL_DESCRIPTION"
+    input_properties = [
+      {
+        name        = "INPUT_PROPERTY_NAME"
+        type        = "INPUT_PROPERTY_TYPE"
+        description = "INPUT_PROPERTY_DESCRIPTION"
+        required    = INPUT_PROPERTY_REQUIRED
+      }
+    ]
+  },
+]
+
+# policy_engine = {
+#   arn  = "POLICY_ENGINE_ARN"
+#   mode = "ENFORCE"
+# }
