@@ -12,6 +12,11 @@ resource "aws_cloudwatch_log_group" "governor" {
   tags = var.tags
 }
 
+resource "aws_cloudwatch_log_group" "governor_bootstrap" {
+  name = var.names.governor_bootstrap_log_group
+  tags = var.tags
+}
+
 resource "aws_cloudwatch_log_group" "tool_target" {
   name = var.names.tool_log_group
   tags = var.tags
@@ -49,11 +54,11 @@ resource "aws_lambda_function" "interceptor" {
   tags                    = var.tags
 
   environment {
-    variables = merge(var.interceptor_environment, {
+    variables = {
       HYPERSHELL_BACKEND_ID      = var.handler_contract.backend_id
       HYPERSHELL_AUTHORITY_KEYS  = var.handler_contract.authority_keys
       HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority.name
-    })
+    }
   }
 
   depends_on = [
@@ -78,20 +83,50 @@ resource "aws_lambda_function" "governor" {
   }
 
   environment {
-    variables = merge(var.governor_environment, {
-      HYPERSHELL_RUNTIME_ARN               = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
-      HYPERSHELL_API_URL                   = var.handler_contract.api_url
-      HYPERSHELL_AUTHORITY_TABLE           = aws_dynamodb_table.authority.name
-      HYPERSHELL_GOVERNOR_CREDENTIAL       = var.governor_session.credential
-      HYPERSHELL_GOVERNOR_SESSION          = var.governor_session.session
-      HYPERSHELL_GOVERNOR_LEASE_GENERATION = var.governor_session.lease_generation
-    })
+    variables = {
+      HYPERSHELL_RUNTIME_ARN                    = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+      HYPERSHELL_API_URL                        = var.handler_contract.api_url
+      HYPERSHELL_AUTHORITY_TABLE                = aws_dynamodb_table.authority.name
+      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
+      HYPERSHELL_BACKEND_IDENTITY               = var.handler_contract.backend_identity
+    }
   }
 
   depends_on = [
     aws_cloudwatch_log_group.governor,
     aws_iam_role_policy.governor,
   ]
+}
+
+resource "aws_lambda_function" "governor_bootstrap" {
+  architectures    = ["arm64"]
+  filename         = var.governor_artifact.filename
+  function_name    = var.names.governor_bootstrap_function
+  handler          = var.governor_artifact.handler
+  role             = aws_iam_role.governor_bootstrap.arn
+  runtime          = var.governor_artifact.runtime
+  source_code_hash = var.governor_artifact.source_code_hash
+  tags             = var.tags
+
+  environment {
+    variables = {
+      HYPERSHELL_API_URL                        = var.handler_contract.api_url
+      HYPERSHELL_BACKEND_IDENTITY               = var.handler_contract.backend_identity
+      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
+      HYPERSHELL_GOVERNOR_MODE                  = "register"
+    }
+  }
+
+  depends_on = [
+    aws_cloudwatch_log_group.governor_bootstrap,
+    aws_iam_role_policy.governor_bootstrap,
+  ]
+}
+
+resource "aws_lambda_invocation" "governor_bootstrap" {
+  function_name   = aws_lambda_function.governor_bootstrap.function_name
+  input           = jsonencode({})
+  lifecycle_scope = "CREATE_ONLY"
 }
 
 resource "aws_lambda_function" "tool_target" {

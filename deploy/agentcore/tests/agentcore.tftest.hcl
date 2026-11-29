@@ -591,12 +591,13 @@ run "bootstraps_registration_once" {
   }
 
   assert {
-    condition = aws_lambda_function.governor_bootstrap.environment[0].variables == {
-      HYPERSHELL_API_URL                        = var.handler_contract.api_url
-      HYPERSHELL_BACKEND_IDENTITY               = var.handler_contract.backend_identity
-      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
-      HYPERSHELL_GOVERNOR_MODE                  = "register"
-    }
+    condition = (
+      length(aws_lambda_function.governor_bootstrap.environment[0].variables) == 4 &&
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_BACKEND_IDENTITY"] == var.handler_contract.backend_identity &&
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "register"
+    )
     error_message = "The bootstrap must receive only registration coordinates and register mode."
   }
 

@@ -6,26 +6,30 @@ variable "aws_region" {
 variable "names" {
   description = "Names for every resource created by this module."
   type = object({
-    gateway               = string
-    gateway_role          = string
-    gateway_policy        = string
-    gateway_target        = string
-    authority_table       = string
-    runtime               = string
-    runtime_role          = string
-    runtime_policy        = string
-    interceptor_function  = string
-    interceptor_role      = string
-    interceptor_policy    = string
-    interceptor_log_group = string
-    governor_function     = string
-    governor_role         = string
-    governor_policy       = string
-    governor_log_group    = string
-    tool_function         = string
-    tool_role             = string
-    tool_policy           = string
-    tool_log_group        = string
+    gateway                      = string
+    gateway_role                 = string
+    gateway_policy               = string
+    gateway_target               = string
+    authority_table              = string
+    runtime                      = string
+    runtime_role                 = string
+    runtime_policy               = string
+    interceptor_function         = string
+    interceptor_role             = string
+    interceptor_policy           = string
+    interceptor_log_group        = string
+    governor_function            = string
+    governor_role                = string
+    governor_policy              = string
+    governor_log_group           = string
+    governor_bootstrap_function  = string
+    governor_bootstrap_role      = string
+    governor_bootstrap_policy    = string
+    governor_bootstrap_log_group = string
+    tool_function                = string
+    tool_role                    = string
+    tool_policy                  = string
+    tool_log_group               = string
   })
 
 }
@@ -97,20 +101,19 @@ variable "governor_invoke_runtime" {
 variable "handler_contract" {
   description = "External coordinates required by the Governor and interceptor handlers."
   type = object({
-    backend_id     = string
-    authority_keys = string
-    api_url        = string
+    backend_id       = string
+    backend_identity = string
+    authority_keys   = string
+    api_url          = string
   })
 }
 
-variable "governor_session" {
-  description = "Session values required for Governor control-plane reporting."
+variable "governor_credential_secret" {
+  description = "Existing Secrets Manager secret and optional customer key used by the Governor at runtime."
   type = object({
-    credential       = string
-    session          = string
-    lease_generation = string
+    secret_arn  = string
+    kms_key_arn = optional(string)
   })
-  sensitive = true
 }
 
 variable "run_token_authorizer" {
@@ -178,18 +181,6 @@ variable "policy_engine" {
     )
     error_message = "policy_engine must be null or contain an ARN and mode ENFORCE or LOG_ONLY."
   }
-}
-
-variable "interceptor_environment" {
-  description = "Environment values required by the interceptor handler contract."
-  type        = map(string)
-  default     = {}
-}
-
-variable "governor_environment" {
-  description = "Environment values required by the Governor handler contract."
-  type        = map(string)
-  default     = {}
 }
 
 variable "tool_environment" {

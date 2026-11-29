@@ -18,6 +18,10 @@ names = {
   governor_role         = "GOVERNOR_ROLE_NAME"
   governor_policy       = "GOVERNOR_POLICY_NAME"
   governor_log_group    = "GOVERNOR_LOG_GROUP_NAME"
+  governor_bootstrap_function  = "GOVERNOR_BOOTSTRAP_FUNCTION_NAME"
+  governor_bootstrap_role      = "GOVERNOR_BOOTSTRAP_ROLE_NAME"
+  governor_bootstrap_policy    = "GOVERNOR_BOOTSTRAP_POLICY_NAME"
+  governor_bootstrap_log_group = "GOVERNOR_BOOTSTRAP_LOG_GROUP_NAME"
   tool_function         = "TOOL_FUNCTION_NAME"
   tool_role             = "TOOL_ROLE_NAME"
   tool_policy           = "TOOL_POLICY_NAME"
@@ -61,15 +65,15 @@ runtime = {
 governor_invoke_runtime = GOVERNOR_INVOKES_RUNTIME
 
 handler_contract = {
-  backend_id     = "BACKEND_ID"
-  authority_keys = "AUTHORITY_KEYS"
-  api_url        = "HTTPS_API_URL"
+  backend_id       = "BACKEND_ID"
+  backend_identity = "BACKEND_IDENTITY"
+  authority_keys   = "AUTHORITY_KEYS"
+  api_url          = "HTTPS_API_URL"
 }
 
-governor_session = {
-  credential       = "GOVERNOR_CREDENTIAL"
-  session          = "GOVERNOR_SESSION"
-  lease_generation = "GOVERNOR_LEASE_GENERATION"
+governor_credential_secret = {
+  secret_arn  = "GOVERNOR_CREDENTIAL_SECRET_ARN"
+  kms_key_arn = "GOVERNOR_CREDENTIAL_KMS_KEY_ARN"
 }
 
 run_token_authorizer = {

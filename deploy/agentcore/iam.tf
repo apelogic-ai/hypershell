@@ -126,12 +126,58 @@ resource "aws_iam_role_policy" "governor" {
           Action   = ["dynamodb:PutItem"]
           Resource = [aws_dynamodb_table.authority.arn]
         },
+        {
+          Effect   = "Allow"
+          Action   = ["secretsmanager:GetSecretValue"]
+          Resource = [var.governor_credential_secret.secret_arn]
+        },
       ],
+      var.governor_credential_secret.kms_key_arn == null ? [] : [{
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = [var.governor_credential_secret.kms_key_arn]
+      }],
       var.governor_invoke_runtime ? [{
         Effect   = "Allow"
         Action   = ["bedrock-agentcore:InvokeAgentRuntime*"]
         Resource = [aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn]
       }] : [],
+    )
+  })
+}
+
+resource "aws_iam_role" "governor_bootstrap" {
+  name               = var.names.governor_bootstrap_role
+  assume_role_policy = local.lambda_assume_role_policy
+  tags               = var.tags
+}
+
+resource "aws_iam_role_policy" "governor_bootstrap" {
+  name = var.names.governor_bootstrap_policy
+  role = aws_iam_role.governor_bootstrap.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(
+      [
+        {
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = ["${aws_cloudwatch_log_group.governor_bootstrap.arn}:*"]
+        },
+        {
+          Effect = "Allow"
+          Action = [
+            "secretsmanager:GetSecretValue",
+            "secretsmanager:PutSecretValue",
+          ]
+          Resource = [var.governor_credential_secret.secret_arn]
+        },
+      ],
+      var.governor_credential_secret.kms_key_arn == null ? [] : [{
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = [var.governor_credential_secret.kms_key_arn]
+      }],
     )
   })
 }
