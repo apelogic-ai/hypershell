@@ -1,7 +1,14 @@
 use quote::quote;
 use schemars::schema::RootSchema;
 use serde_json::{Map, Value, json};
-use std::{env, error::Error, fs, path::Path};
+use std::{
+    env,
+    error::Error,
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 use typify::{TypeSpace, TypeSpaceSettings};
 
 const OPENAPI_TYPES: &[&str] = &[
@@ -35,13 +42,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut type_space = TypeSpace::new(&settings);
     type_space.add_root_schema(root_schema)?;
 
-    let formatted = rustfmt_wrapper::rustfmt_config(
-        rustfmt_wrapper::config::Config {
-            edition: Some(rustfmt_wrapper::config::Edition::Edition2024),
-            ..Default::default()
-        },
-        quote! { #type_space },
-    )?;
+    let formatted = format_rust(quote! { #type_space }.to_string())?;
     let generated = format!(
         "// Generated from contract/governor/v0. Do not edit by hand.\n{}",
         formatted
@@ -123,4 +124,28 @@ fn rewrite_references(value: &mut Value) {
 
 fn read_json(path: &Path) -> Result<Value, Box<dyn Error>> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+fn format_rust(source: String) -> Result<String, Box<dyn Error>> {
+    let rustfmt = env::var_os("RUSTFMT").unwrap_or_else(|| "rustfmt".into());
+    let mut child = Command::new(rustfmt)
+        .args(["--edition", "2024", "--emit", "stdout"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .ok_or("rustfmt input was unavailable")?
+        .write_all(source.as_bytes())?;
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "rustfmt failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    Ok(String::from_utf8(output.stdout)?)
 }
