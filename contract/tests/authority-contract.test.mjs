@@ -49,6 +49,7 @@ for (const name of [
 
 for (const [name, context] of [
   ["flow-grant.tampered.invalid.json", {}],
+  ["flow-grant.noncanonical-base64url.invalid.json", {}],
   ["flow-grant.expired.invalid.json", {}],
   ["budget-lease.currency-mismatch.invalid.json", {}],
   ["budget-lease.over-cap.invalid.json", {}],
