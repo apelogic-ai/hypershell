@@ -59,6 +59,24 @@ pub trait CredentialSource: Clone + Send + Sync {
     ) -> impl Future<Output = Result<String, Self::Error>> + Send;
 }
 
+pub trait LeaseClient: Clone + Send + Sync {
+    type Error: Error + Send + Sync + 'static;
+    fn renew(
+        &self,
+        registration: &RegistrationSecret,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+}
+
+pub async fn renew_registration<C>(
+    registration: &RegistrationSecret,
+    client: C,
+) -> Result<(), StartupError>
+where
+    C: LeaseClient,
+{
+    client.renew(registration).await.map_err(|_| StartupError)
+}
+
 pub async fn load_registration_credential<S>(
     config: &StartupConfig,
     source: S,

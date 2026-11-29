@@ -3,9 +3,11 @@ use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_dynamodb::Client as DynamoClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
-    aws::{AwsGovernorConfig, AwsGovernorEffects, SecretsManagerCredentialSource},
+    aws::{AwsGovernorConfig, AwsGovernorEffects, HttpLeaseClient, SecretsManagerCredentialSource},
     governor::{RunInput, execute_durably},
-    startup::{RegistrationSecret, StartupConfig, load_registration_credential},
+    startup::{
+        RegistrationSecret, StartupConfig, load_registration_credential, renew_registration,
+    },
 };
 use hypershell_governor_core::{
     Driver, Governor, GovernorConfig, HttpControlPlane, SecretString,
@@ -64,6 +66,14 @@ async fn main() -> Result<(), lambda_runtime::Error> {
         return Ok(());
     }
     let registration = RegistrationSecret::from_json(&stored)?;
+    if env::var(MODE_ENV).ok().as_deref() == Some("renew") {
+        renew_registration(
+            &registration,
+            HttpLeaseClient::new(required_env(API_URL_ENV)?),
+        )
+        .await?;
+        return Ok(());
+    }
     let effects = AwsGovernorEffects::new(
         AwsGovernorConfig {
             authority_table: required_env(AUTHORITY_TABLE_ENV)?,

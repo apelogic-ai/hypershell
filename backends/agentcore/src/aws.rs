@@ -1,7 +1,7 @@
 use crate::{
     governor::{GovernorEffects, GovernorError, RuntimeInvocation},
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
-    startup::CredentialSource,
+    startup::{CredentialSource, LeaseClient, RegistrationSecret},
 };
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_dynamodb::{Client as DynamoClient, types::AttributeValue};
@@ -36,6 +36,56 @@ impl CredentialSource for SecretsManagerCredentialSource {
                 .secret_string
                 .filter(|value| !value.is_empty())
                 .ok_or(StoreError)
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct HttpLeaseClient {
+    base_url: String,
+    client: HttpClient,
+}
+
+impl HttpLeaseClient {
+    #[must_use]
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            client: HttpClient::new(),
+        }
+    }
+}
+
+impl LeaseClient for HttpLeaseClient {
+    type Error = StoreError;
+    fn renew(
+        &self,
+        registration: &RegistrationSecret,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        let url = format!(
+            "{}/api/v1/governor/heartbeat",
+            self.base_url.trim_end_matches('/')
+        );
+        let client = self.client.clone();
+        let registration = registration.clone();
+        async move {
+            let response = client
+                .put(url)
+                .bearer_auth(registration.backend_credential)
+                .header(
+                    "X-Request-Id",
+                    format!("{}-heartbeat", registration.backend_id),
+                )
+                .header("X-Governor-Session", registration.session_id)
+                .header("X-Governor-Lease-Generation", registration.lease_generation)
+                .send()
+                .await
+                .map_err(|_| StoreError)?;
+            if response.status().is_success() {
+                Ok(())
+            } else {
+                Err(StoreError)
+            }
         }
     }
 }

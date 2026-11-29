@@ -65,6 +65,11 @@ credential, session ID, lease generation, and backend ID. Normal invocations
 read and reuse that registration; no credential or session value is stored in
 Lambda configuration.
 
+A second non-durable function uses the same ZIP with
+`HYPERSHELL_GOVERNOR_MODE=renew`. Its scheduled invocation reads the stored
+registration and calls the heartbeat endpoint. A fenced session is surfaced as
+a failed invocation and is not retried inside the handler.
+
 The interceptor role needs `dynamodb:GetItem` on the authority table and log
 write access. The Governor role needs `secretsmanager:GetSecretValue` on the
 registration secret, `dynamodb:PutItem` on that table,
