@@ -146,9 +146,10 @@ variables {
   governor_invoke_runtime = true
 
   handler_contract = {
-    backend_id     = "example-backend"
-    authority_keys = "fixture-authority-keys"
-    api_url        = "https://api.example.invalid"
+    backend_id       = "example-backend"
+    backend_identity = "example-backend-identity"
+    authority_keys   = "fixture-authority-keys"
+    api_url          = "https://api.example.invalid"
   }
 
   governor_credential_secret = {
@@ -299,11 +300,12 @@ run "wires_held_authority" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor.environment[0].variables) == 4 &&
+      length(aws_lambda_function.governor.environment[0].variables) == 5 &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority.name &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_BACKEND_IDENTITY"] == var.handler_contract.backend_identity &&
       !contains(keys(aws_lambda_function.governor.environment[0].variables), "HYPERSHELL_GOVERNOR_CREDENTIAL") &&
       !contains(keys(aws_lambda_function.governor.environment[0].variables), "HYPERSHELL_GOVERNOR_SESSION") &&
       !contains(keys(aws_lambda_function.governor.environment[0].variables), "HYPERSHELL_GOVERNOR_LEASE_GENERATION")
