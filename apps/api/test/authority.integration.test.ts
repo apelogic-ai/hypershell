@@ -268,6 +268,14 @@ test("refuses a budget lease over its cap", async () => {
   assert.equal(result.status, 400);
 });
 
+test("refuses a budget lease whose amount and cap use different currencies", async () => {
+  const result = await admit(
+    "/api/v1/authority/budget-leases",
+    budgetLease({ cap: { amount: "10.00", currency: "EUR" } }),
+  );
+  assert.equal(result.status, 400);
+});
+
 test("refuses an approval for another run", async () => {
   const result = await admit(
     "/api/v1/runs/run-1/approval-records",
