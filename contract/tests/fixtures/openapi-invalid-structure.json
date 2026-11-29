@@ -1,0 +1,8 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Invalid structure",
+    "version": "1"
+  },
+  "paths": []
+}

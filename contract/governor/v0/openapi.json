@@ -373,6 +373,9 @@
           { "$ref": "#/components/parameters/ConnectionId" },
           { "$ref": "#/components/parameters/IdempotencyKey" }
         ],
+        "security": [
+          { "UserBearer": [] }
+        ],
         "responses": {
           "2XX": { "description": "The authorization request is created or an identical request is replayed." },
           "default": { "$ref": "#/components/responses/Error" }
@@ -383,6 +386,9 @@
       "get": {
         "summary": "Receive a provider authorization callback",
         "description": "Requires the same authenticated user identity that started the request. Opaque callback state resolves the authorization request, and replay cannot replace the first provider code.",
+        "security": [
+          { "AuthorizationState": [] }
+        ],
         "responses": {
           "3XX": { "description": "The browser is redirected to a result page without the authorization code." },
           "default": { "$ref": "#/components/responses/Error" }
@@ -495,6 +501,9 @@
           { "$ref": "#/components/parameters/RunId" },
           { "$ref": "#/components/parameters/IdempotencyKey" }
         ],
+        "security": [
+          { "UserBearer": [] }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -577,6 +586,17 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-Governor-Lease-Generation"
+      },
+      "UserBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Opaque user access token."
+      },
+      "AuthorizationState": {
+        "type": "apiKey",
+        "in": "query",
+        "name": "state",
+        "description": "Opaque, one-use callback state bound to the initiating user and pending authorization request."
       }
     },
     "parameters": {

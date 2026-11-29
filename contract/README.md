@@ -15,5 +15,6 @@ pnpm contract:check
 ```
 
 The check uses Ajv to resolve the draft 2020-12 schemas and validate every
-example. Ajv is the only development dependency because these checks need
-cross-file JSON Schema resolution that is not provided by Node.js itself.
+example. It uses Swagger Parser to validate the OpenAPI 3.x document and
+resolve its local references. These two pinned development dependencies cover
+different formats and keep the check self-contained after installation.

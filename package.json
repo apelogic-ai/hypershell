@@ -3,9 +3,10 @@
   "private": true,
   "packageManager": "pnpm@10.34.9",
   "scripts": {
-    "contract:check": "node --test contract/tests/schema-examples.test.mjs"
+    "contract:check": "node --test contract/tests/*.test.mjs"
   },
   "devDependencies": {
-    "ajv": "8.17.1"
+    "@apidevtools/swagger-parser": "13.1.0",
+    "ajv": "8.20.0"
   }
 }
