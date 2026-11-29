@@ -27,11 +27,15 @@ interceptor_artifact = {
   filename                = "SIGNED_INTERCEPTOR_ZIP_PATH"
   source_code_hash        = "SIGNED_INTERCEPTOR_ZIP_BASE64_SHA256"
   code_signing_config_arn = "LAMBDA_CODE_SIGNING_CONFIG_ARN"
+  handler                 = "INTERCEPTOR_LAMBDA_HANDLER"
+  runtime                 = "INTERCEPTOR_LAMBDA_RUNTIME"
 }
 
 governor_artifact = {
   filename         = "GOVERNOR_ZIP_PATH"
   source_code_hash = "GOVERNOR_ZIP_BASE64_SHA256"
+  handler          = "GOVERNOR_LAMBDA_HANDLER"
+  runtime          = "GOVERNOR_LAMBDA_RUNTIME"
 }
 
 tool_artifact = {
@@ -53,14 +57,33 @@ runtime = {
   model_arns         = ["MODEL_ARN"]
 }
 
+governor_invoke_runtime = GOVERNOR_INVOKES_RUNTIME
+gateway_authorizer_type = "GATEWAY_AUTHORIZER_TYPE"
+
 tools = [
   {
     name        = "ALLOWED_TOOL_NAME"
     description = "ALLOWED_TOOL_DESCRIPTION"
+    input_properties = [
+      {
+        name        = "INPUT_PROPERTY_NAME"
+        type        = "INPUT_PROPERTY_TYPE"
+        description = "INPUT_PROPERTY_DESCRIPTION"
+        required    = INPUT_PROPERTY_REQUIRED
+      }
+    ]
   },
   {
     name        = "REFUSED_TOOL_NAME"
     description = "REFUSED_TOOL_DESCRIPTION"
+    input_properties = [
+      {
+        name        = "INPUT_PROPERTY_NAME"
+        type        = "INPUT_PROPERTY_TYPE"
+        description = "INPUT_PROPERTY_DESCRIPTION"
+        required    = INPUT_PROPERTY_REQUIRED
+      }
+    ]
   },
 ]
 

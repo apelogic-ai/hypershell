@@ -22,9 +22,9 @@ resource "aws_lambda_function" "interceptor" {
   code_signing_config_arn = var.interceptor_artifact.code_signing_config_arn
   filename                = var.interceptor_artifact.filename
   function_name           = var.names.interceptor_function
-  handler                 = "bootstrap"
+  handler                 = var.interceptor_artifact.handler
   role                    = aws_iam_role.interceptor.arn
-  runtime                 = "provided.al2023"
+  runtime                 = var.interceptor_artifact.runtime
   source_code_hash        = var.interceptor_artifact.source_code_hash
   tags                    = var.tags
 
@@ -42,9 +42,9 @@ resource "aws_lambda_function" "governor" {
   architectures    = ["arm64"]
   filename         = var.governor_artifact.filename
   function_name    = var.names.governor_function
-  handler          = "bootstrap"
+  handler          = var.governor_artifact.handler
   role             = aws_iam_role.governor.arn
-  runtime          = "provided.al2023"
+  runtime          = var.governor_artifact.runtime
   source_code_hash = var.governor_artifact.source_code_hash
   tags             = var.tags
 
@@ -106,8 +106,20 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
   depends_on = [aws_iam_role_policy.runtime]
 }
 
+resource "aws_bedrockagentcore_resource_policy" "runtime" {
+  policy       = local.runtime_invocation_boundary
+  resource_arn = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+
+  lifecycle {
+    precondition {
+      condition     = local.governor_role_arn == aws_iam_role.governor.arn
+      error_message = "The Runtime invocation boundary may allow only the Governor role."
+    }
+  }
+}
+
 resource "aws_bedrockagentcore_gateway" "tools" {
-  authorizer_type = "AWS_IAM"
+  authorizer_type = var.gateway_authorizer_type
   name            = var.names.gateway
   protocol_type   = "MCP"
   role_arn        = aws_iam_role.gateway.arn
@@ -161,6 +173,17 @@ resource "aws_bedrockagentcore_gateway_target" "tools" {
 
               input_schema {
                 type = "object"
+
+                dynamic "property" {
+                  for_each = inline_payload.value.input_properties
+
+                  content {
+                    name        = property.value.name
+                    type        = property.value.type
+                    description = property.value.description
+                    required    = property.value.required
+                  }
+                }
               }
             }
           }

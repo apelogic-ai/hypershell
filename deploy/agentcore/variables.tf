@@ -35,6 +35,8 @@ variable "interceptor_artifact" {
     filename                = string
     source_code_hash        = string
     code_signing_config_arn = string
+    handler                 = string
+    runtime                 = string
   })
 
   validation {
@@ -52,6 +54,8 @@ variable "governor_artifact" {
   type = object({
     filename         = string
     source_code_hash = string
+    handler          = string
+    runtime          = string
   })
 }
 
@@ -81,14 +85,17 @@ variable "runtime" {
     ecr_repository_arn = string
     model_arns         = list(string)
   })
+}
 
-  validation {
-    condition = (
-      length(var.runtime.model_arns) > 0 &&
-      alltrue([for arn in var.runtime.model_arns : trimspace(arn) != ""])
-    )
-    error_message = "The Runtime must include at least one non-empty model ARN."
-  }
+variable "governor_invoke_runtime" {
+  description = "Whether the Governor handler contract requires AgentCore Runtime invocation."
+  type        = bool
+  default     = false
+}
+
+variable "gateway_authorizer_type" {
+  description = "Inbound authorizer selected for the MCP Gateway."
+  type        = string
 }
 
 variable "runtime_server_protocol" {
@@ -99,15 +106,21 @@ variable "runtime_server_protocol" {
 }
 
 variable "tools" {
-  description = "Exactly two tool definitions for the allowed and refused acceptance calls."
+  description = "Non-empty list of tool definitions exposed by the Gateway target."
   type = list(object({
     name        = string
     description = string
+    input_properties = list(object({
+      name        = string
+      type        = string
+      description = string
+      required    = bool
+    }))
   }))
 
   validation {
-    condition     = length(var.tools) == 2
-    error_message = "tools must contain exactly two definitions."
+    condition     = length(var.tools) > 0
+    error_message = "tools must contain at least one definition."
   }
 
   validation {
@@ -139,12 +152,6 @@ variable "gateway_pass_request_headers" {
   description = "Whether the Gateway passes request headers to the REQUEST interceptor."
   type        = bool
   default     = false
-}
-
-variable "interceptor_invoke_function_arns" {
-  description = "Optional Lambda functions the interceptor handler contract requires it to invoke."
-  type        = list(string)
-  default     = []
 }
 
 variable "interceptor_environment" {

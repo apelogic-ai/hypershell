@@ -445,10 +445,10 @@ run "refuses_empty_tool_list" {
 run "refuses_non_governor_runtime_invoker" {
   command = plan
 
-  override_resource {
-    target = aws_iam_role.governor
+  override_data {
+    target = data.aws_caller_identity.current
     values = {
-      arn = "arn:aws:iam::aws:role/different-role"
+      account_id = "different"
     }
   }
 

@@ -49,7 +49,23 @@ locals {
   })
 
   governor_qualified_arn = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.governor_function}:*"
+  governor_role_arn      = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${var.names.governor_role}"
   runtime_log_group_arn  = "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${var.names.runtime}-*"
+
+  runtime_invocation_boundary = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Deny"
+      Action    = "bedrock-agentcore:InvokeAgentRuntime*"
+      Principal = "*"
+      Resource  = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+      Condition = {
+        ArnNotEquals = {
+          "aws:PrincipalArn" = local.governor_role_arn
+        }
+      }
+    }]
+  })
 
   runtime_agentcore_actions = ["bedrock-agentcore:InvokeGateway"]
 }
@@ -65,18 +81,11 @@ resource "aws_iam_role_policy" "interceptor" {
   role = aws_iam_role.interceptor.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = concat(
-      [{
-        Effect   = "Allow"
-        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = ["${aws_cloudwatch_log_group.interceptor.arn}:*"]
-      }],
-      length(var.interceptor_invoke_function_arns) == 0 ? [] : [{
-        Effect   = "Allow"
-        Action   = ["lambda:InvokeFunction"]
-        Resource = var.interceptor_invoke_function_arns
-      }],
-    )
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+      Resource = ["${aws_cloudwatch_log_group.interceptor.arn}:*"]
+    }]
   })
 }
 
@@ -91,26 +100,28 @@ resource "aws_iam_role_policy" "governor" {
   role = aws_iam_role.governor.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = ["${aws_cloudwatch_log_group.governor.arn}:*"]
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "lambda:CheckpointDurableExecution",
-          "lambda:GetDurableExecutionState",
-        ]
-        Resource = [local.governor_qualified_arn]
-      },
-      {
+    Statement = concat(
+      [
+        {
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = ["${aws_cloudwatch_log_group.governor.arn}:*"]
+        },
+        {
+          Effect = "Allow"
+          Action = [
+            "lambda:CheckpointDurableExecution",
+            "lambda:GetDurableExecutionState",
+          ]
+          Resource = [local.governor_qualified_arn]
+        },
+      ],
+      var.governor_invoke_runtime ? [{
         Effect   = "Allow"
         Action   = ["bedrock-agentcore:InvokeAgentRuntime"]
         Resource = [aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn]
-      },
-    ]
+      }] : [],
+    )
   })
 }
 
@@ -144,63 +155,65 @@ resource "aws_iam_role_policy" "runtime" {
   role = aws_iam_role.runtime.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-        Resource = [var.runtime.ecr_repository_arn]
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["ecr:GetAuthorizationToken"]
-        Resource = ["*"]
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["logs:DescribeLogStreams", "logs:CreateLogGroup", "logs:PutResourcePolicy"]
-        Resource = [local.runtime_log_group_arn]
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["logs:DescribeLogGroups"]
-        Resource = ["arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:*"]
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = ["${local.runtime_log_group_arn}:log-stream:*"]
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "xray:GetSamplingRules",
-          "xray:GetSamplingTargets",
-          "xray:PutTelemetryRecords",
-          "xray:PutTraceSegments",
-        ]
-        Resource = ["*"]
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["cloudwatch:PutMetricData"]
-        Resource = ["*"]
-        Condition = {
-          StringEquals = {
-            "cloudwatch:namespace" = "bedrock-agentcore"
+    Statement = concat(
+      [
+        {
+          Effect   = "Allow"
+          Action   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+          Resource = [var.runtime.ecr_repository_arn]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["ecr:GetAuthorizationToken"]
+          Resource = ["*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["logs:DescribeLogStreams", "logs:CreateLogGroup", "logs:PutResourcePolicy"]
+          Resource = [local.runtime_log_group_arn]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["logs:DescribeLogGroups"]
+          Resource = ["arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = ["${local.runtime_log_group_arn}:log-stream:*"]
+        },
+        {
+          Effect = "Allow"
+          Action = [
+            "xray:GetSamplingRules",
+            "xray:GetSamplingTargets",
+            "xray:PutTelemetryRecords",
+            "xray:PutTraceSegments",
+          ]
+          Resource = ["*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["cloudwatch:PutMetricData"]
+          Resource = ["*"]
+          Condition = {
+            StringEquals = {
+              "cloudwatch:namespace" = "bedrock-agentcore"
+            }
           }
-        }
-      },
-      {
+        },
+      ],
+      length(var.runtime.model_arns) == 0 ? [] : [{
         Effect   = "Allow"
         Action   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
         Resource = var.runtime.model_arns
-      },
-      {
+      }],
+      var.gateway_authorizer_type == "AWS_IAM" ? [{
         Effect   = "Allow"
         Action   = local.runtime_agentcore_actions
         Resource = [aws_bedrockagentcore_gateway.tools.gateway_arn]
-      },
-    ]
+      }] : [],
+    )
   })
 }
 
