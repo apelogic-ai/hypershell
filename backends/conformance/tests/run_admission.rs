@@ -39,6 +39,16 @@ fn refuses_a_run_over_the_lease_amount() {
 }
 
 #[test]
+fn refuses_a_run_over_the_flow_grant_spend_cap() {
+    let error = RunAdmissionScenario::new()
+        .expect("scenario is prepared")
+        .admit_with_limits("6.00", "5.00", "8.00")
+        .expect_err("requested spend above the FlowGrant cap refuses the Run");
+
+    assert!(error.is_budget());
+}
+
+#[test]
 fn refuses_a_run_when_request_and_authority_currencies_differ() {
     let error = RunAdmissionScenario::new()
         .expect("scenario is prepared")

@@ -46,6 +46,20 @@ impl RunAdmissionScenario {
         self.admit_with_authority_currencies(requested_amount, requested_currency, "USD", "USD")
     }
 
+    pub fn admit_with_limits(
+        &self,
+        requested_amount: &str,
+        grant_cap: &str,
+        lease_amount: &str,
+    ) -> Result<AdmittedRunAuthority, AuthorityError> {
+        let (grant, lease) = self.authority_with_limits(grant_cap, lease_amount, "USD", "USD")?;
+        self.verifier(VALID_NOW_SECONDS)?.admit_run(
+            &grant,
+            Some(&lease),
+            &money(requested_amount, "USD"),
+        )
+    }
+
     pub fn admit_at_grant_expiry(
         &self,
         requested_amount: &str,
@@ -92,6 +106,16 @@ impl RunAdmissionScenario {
         grant_currency: &str,
         lease_currency: &str,
     ) -> Result<(Value, Value), AuthorityError> {
+        self.authority_with_limits("10.00", "8.00", grant_currency, lease_currency)
+    }
+
+    fn authority_with_limits(
+        &self,
+        grant_cap: &str,
+        lease_amount: &str,
+        grant_currency: &str,
+        lease_currency: &str,
+    ) -> Result<(Value, Value), AuthorityError> {
         let grant = self.sign_resource(
             "FlowGrant",
             "flow-grant-1",
@@ -102,7 +126,7 @@ impl RunAdmissionScenario {
                 "principal": { "roleRef": "role-1" },
                 "toolsByStep": {},
                 "loopBounds": {},
-                "spendCap": { "amount": "10.00", "currency": grant_currency },
+                "spendCap": { "amount": grant_cap, "currency": grant_currency },
                 "policySequence": 1,
                 "notAfter": "2026-12-01T00:00:00Z",
             }),
@@ -113,7 +137,7 @@ impl RunAdmissionScenario {
             json!({
                 "leaseId": "budget-lease-1",
                 "backendRef": { "id": BACKEND_ID },
-                "amount": { "amount": "8.00", "currency": lease_currency },
+                "amount": { "amount": lease_amount, "currency": lease_currency },
                 "cap": { "amount": "10.00", "currency": lease_currency },
                 "notAfter": "2026-12-01T00:00:00Z",
             }),
