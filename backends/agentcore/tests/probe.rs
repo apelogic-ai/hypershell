@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 struct FakeGateway {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     refused_reaches_target: bool,
+    refused_message: Option<&'static str>,
 }
 
 impl GatewayClient for FakeGateway {
@@ -51,7 +52,12 @@ impl GatewayClient for FakeGateway {
                 (Some("tools/call"), Some("configured-target___refused")) => json!({
                     "jsonrpc": "2.0",
                     "id": 3,
-                    "error": { "code": -32001, "message": "This tool call is not authorized." }
+                    "error": {
+                        "code": -32001,
+                        "message": self
+                            .refused_message
+                            .unwrap_or("This tool call is not authorized.")
+                    }
                 }),
                 _ => return Err(ProbeError::Gateway),
             }
@@ -198,6 +204,18 @@ fn assert_events_match_contract(batch: &Value) {
 async fn fails_if_the_refused_target_is_reached_after_the_allowed_target() {
     let gateway = FakeGateway {
         refused_reaches_target: true,
+        ..FakeGateway::default()
+    };
+
+    let result = probe(gateway).run(&token(), input()).await;
+
+    assert_eq!(result, Err(ProbeError::UnexpectedOutcome));
+}
+
+#[tokio::test]
+async fn rejects_a_same_code_error_with_a_different_message() {
+    let gateway = FakeGateway {
+        refused_message: Some("The gateway could not complete the request."),
         ..FakeGateway::default()
     };
 

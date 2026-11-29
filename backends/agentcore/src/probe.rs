@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{env, error::Error, fmt, future::Future};
 
+use crate::interceptor::DENIED_MESSAGE;
+
 const GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
 const ALLOWED_TOOL_ENV: &str = "HYPERSHELL_ALLOWED_TOOL";
 const REFUSED_TOOL_ENV: &str = "HYPERSHELL_REFUSED_TOOL";
@@ -276,6 +278,7 @@ fn call_was_refused(reply: &GatewayReply) -> bool {
     reply.status < 400
         && reply.body.get("result").is_none()
         && reply.body.pointer("/error/code").and_then(Value::as_i64) == Some(REFUSED_CALL_CODE)
+        && reply.body.pointer("/error/message").and_then(Value::as_str) == Some(DENIED_MESSAGE)
 }
 
 fn discovery_event(run_id: &str, attempt_id: &str, step_id: &str, step_name: &str) -> Value {
