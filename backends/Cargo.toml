@@ -1,5 +1,5 @@
 [workspace]
-members = ["codegen", "core", "conformance"]
+members = ["agentcore", "codegen", "core", "conformance"]
 resolver = "3"
 
 [workspace.package]
