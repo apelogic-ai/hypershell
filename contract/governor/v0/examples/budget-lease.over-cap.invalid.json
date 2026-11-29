@@ -10,7 +10,7 @@
       "cap": { "amount": "100.00", "currency": "USD" },
       "notAfter": "2026-12-01T00:00:00Z"
     },
-    "signature": { "algorithm": "Ed25519", "keyId": "authority-key-1", "value": "AA" }
+    "signature": { "algorithm": "Ed25519", "keyId": "authority-key-1", "value": "8z968OfA3xAlyguJjVlXRHH410R3KkcXgtfx0Y8u_swzHzkwft6Gx1aU_uo45qs8SSGaRH_pTCu1Tm5CKFjdAQ" }
   },
   "status": { "observedGeneration": 0, "conditions": [] }
 }

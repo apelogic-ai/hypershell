@@ -11,7 +11,7 @@
       "decision": "approved",
       "notAfter": "2026-12-01T00:00:00Z"
     },
-    "signature": { "algorithm": "Ed25519", "keyId": "authority-key-1", "value": "AA" }
+    "signature": { "algorithm": "Ed25519", "keyId": "authority-key-1", "value": "cVGbgDm8EJX4JvhtAKKx1u0c6OAWqRHYiH8Gv1jaaSQHq13t4zfYb6DT46kH02mLNsdVZZXXpqpf_o_W5K6fAA" }
   },
   "status": { "observedGeneration": 0, "conditions": [] }
 }

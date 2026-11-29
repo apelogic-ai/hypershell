@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "flow-grant.schema.json",
+  "title": "FlowGrant",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "FlowGrant" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["signed", "signature"],
+      "properties": {
+        "signed": { "$ref": "#/$defs/signed" },
+        "signature": { "$ref": "common.schema.json#/$defs/authoritySignature" }
+      }
+    },
+    "status": { "$ref": "common.schema.json#/$defs/resourceStatus" }
+  },
+  "$defs": {
+    "signed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "grantId",
+        "workflowDigest",
+        "principal",
+        "toolsByStep",
+        "loopBounds",
+        "spendCap",
+        "policySequence",
+        "notAfter"
+      ],
+      "properties": {
+        "grantId": { "type": "string", "minLength": 1 },
+        "workflowDigest": { "type": "string", "minLength": 1 },
+        "principal": {
+          "type": "object",
+          "description": "The admitted principal. Its exact identity shape remains open.",
+          "additionalProperties": true
+        },
+        "toolsByStep": {
+          "type": "object",
+          "description": "The signed tool ceiling keyed by workflow step.",
+          "additionalProperties": true
+        },
+        "loopBounds": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["maxTraversals"],
+            "properties": {
+              "maxTraversals": { "type": "integer", "minimum": 1 }
+            }
+          }
+        },
+        "spendCap": { "$ref": "common.schema.json#/$defs/money" },
+        "policySequence": { "type": "integer", "minimum": 1 },
+        "notAfter": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

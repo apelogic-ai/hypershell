@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "approval-record.schema.json",
+  "title": "ApprovalRecord",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "ApprovalRecord" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["signed", "signature"],
+      "properties": {
+        "signed": { "$ref": "#/$defs/signed" },
+        "signature": { "$ref": "common.schema.json#/$defs/authoritySignature" }
+      }
+    },
+    "status": { "$ref": "common.schema.json#/$defs/resourceStatus" }
+  },
+  "$defs": {
+    "signed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approvalId",
+        "runRef",
+        "decisionRequestId",
+        "subjectRef",
+        "decision",
+        "notAfter"
+      ],
+      "properties": {
+        "approvalId": { "type": "string", "minLength": 1 },
+        "runRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "decisionRequestId": { "type": "string", "minLength": 1 },
+        "subjectRef": { "type": "string", "minLength": 1 },
+        "decision": { "enum": ["approved", "denied"] },
+        "notAfter": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

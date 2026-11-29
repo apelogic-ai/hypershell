@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "budget-lease.schema.json",
+  "title": "BudgetLease",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "BudgetLease" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["signed", "signature"],
+      "properties": {
+        "signed": { "$ref": "#/$defs/signed" },
+        "signature": { "$ref": "common.schema.json#/$defs/authoritySignature" }
+      }
+    },
+    "status": { "$ref": "common.schema.json#/$defs/resourceStatus" }
+  },
+  "$defs": {
+    "signed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["leaseId", "backendRef", "amount", "cap", "notAfter"],
+      "properties": {
+        "leaseId": { "type": "string", "minLength": 1 },
+        "backendRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "amount": {
+          "allOf": [{ "$ref": "common.schema.json#/$defs/money" }],
+          "description": "The leased amount. It must not exceed cap and must use the same currency."
+        },
+        "cap": { "$ref": "common.schema.json#/$defs/money" },
+        "notAfter": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

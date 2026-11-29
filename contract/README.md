@@ -7,7 +7,7 @@ JSON Schemas define the resources exchanged through that protocol. Examples
 live under `governor/v0/examples/` and include both accepted and rejected
 documents.
 
-After installing the pinned development dependency with pnpm, run the local
+After installing the pinned development dependencies with pnpm, run the local
 contract check with:
 
 ```sh
@@ -17,4 +17,6 @@ pnpm contract:check
 The check uses Ajv to resolve the draft 2020-12 schemas and validate every
 example. It uses Swagger Parser to validate the OpenAPI 3.x document and
 resolve its local references. These two pinned development dependencies cover
-different formats and keep the check self-contained after installation.
+different formats. The pinned `canonicalize` package implements RFC 8785 JCS
+for signed-authority examples and is tested against the RFC sample. Together,
+the checks remain self-contained after installation.

@@ -5,8 +5,14 @@ import test from "node:test";
 
 import Ajv2020 from "ajv/dist/2020.js";
 
+import { validateAuthorityResource } from "../validate-authority.mjs";
+
 const contractDirectory = new URL("../governor/v0/", import.meta.url);
 const examplesDirectory = new URL("../governor/v0/examples/", import.meta.url);
+const authorityKinds = new Set(["FlowGrant", "BudgetLease", "ApprovalRecord"]);
+const authorityPublicKey = await readJson(
+  new URL("./fixtures/authority-public.jwk.json", import.meta.url),
+);
 
 async function readJson(path) {
   return JSON.parse(await readFile(path, "utf8"));
@@ -38,11 +44,26 @@ for (const fixture of await readdir(examplesDirectory)) {
     const validate = ajv.getSchema(`${schemaName}.schema.json`);
     assert.ok(validate, `missing schema for ${basename(fixture)}`);
 
-    const valid = validate(await readJson(join(examplesDirectory.pathname, fixture)));
+    const document = await readJson(join(examplesDirectory.pathname, fixture));
+    const valid = validate(document);
     if (expectation === "valid") {
       assert.equal(valid, true, ajv.errorsText(validate.errors));
+      if (authorityKinds.has(document.kind)) {
+        assert.doesNotThrow(() => validateAuthorityResource(document, {
+          now: new Date("2026-11-10T00:00:00Z"),
+          pathRunId: document.kind === "ApprovalRecord" ? "run-1" : undefined,
+          publicKeys: { "authority-key-1": authorityPublicKey },
+        }));
+      }
     } else {
-      assert.equal(valid, false, `${fixture} unexpectedly passed validation`);
+      if (valid) {
+        assert.ok(authorityKinds.has(document.kind), `${fixture} unexpectedly passed validation`);
+        assert.throws(() => validateAuthorityResource(document, {
+          now: new Date("2026-11-10T00:00:00Z"),
+          pathRunId: document.kind === "ApprovalRecord" ? "run-1" : undefined,
+          publicKeys: { "authority-key-1": authorityPublicKey },
+        }));
+      }
     }
   });
 }

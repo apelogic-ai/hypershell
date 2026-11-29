@@ -41,16 +41,7 @@
             }
           }
         },
-        "signature": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["algorithm", "keyId", "value"],
-          "properties": {
-            "algorithm": { "const": "Ed25519" },
-            "keyId": { "type": "string" },
-            "value": { "type": "string", "contentEncoding": "base64url" }
-          }
-        }
+        "signature": { "$ref": "common.schema.json#/$defs/authoritySignature" }
       }
     },
     "status": { "$ref": "common.schema.json#/$defs/resourceStatus" }

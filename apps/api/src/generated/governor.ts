@@ -267,7 +267,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Replace a resource's observed status */
+        /**
+         * Replace a resource's observed status
+         * @description Accepts the common status shape for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, and Run. Authority resources use it to report Applied acceptance or rejection.
+         */
         put: {
             parameters: {
                 query?: never;
@@ -663,7 +666,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Refresh held authority for the local staleness window */
+        /**
+         * Refresh held authority for the local staleness window
+         * @description Returns freshness only for authority whose id, resourceVersion, sequence where applicable, and digest exactly match the authenticated Backend's held records.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -689,6 +695,176 @@ export interface paths {
                         "application/json": components["schemas"]["AuthorityRenewResponse"];
                     };
                 };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authority/flow-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admit and sign immutable flow authority
+         * @description Requires an authenticated principal allowed to admit a FlowGrant. An identical Idempotency-Key replay returns the same signed resource; changed content returns 409.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["signed"];
+                };
+            };
+            responses: {
+                /** @description An identical admission is replayed. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["flow-grant.schema"];
+                    };
+                };
+                /** @description The FlowGrant is admitted and signed. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["flow-grant.schema"];
+                    };
+                };
+                409: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authority/budget-leases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admit and sign backend budget authority
+         * @description Requires an authenticated principal allowed to admit a BudgetLease. Amount and cap must use the same currency, and amount must not exceed cap. An identical Idempotency-Key replay returns the same signed resource; changed content returns 409.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["$defs-signed"];
+                };
+            };
+            responses: {
+                /** @description An identical admission is replayed. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["budget-lease.schema"];
+                    };
+                };
+                /** @description The BudgetLease is admitted and signed. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["budget-lease.schema"];
+                    };
+                };
+                409: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/approval-records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admit and sign a decision for one Run subject
+         * @description Requires an authenticated principal allowed to admit an ApprovalRecord. The request runRef must match run_id. An identical Idempotency-Key replay returns the same signed resource; changed content returns 409.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["approval-record.schema_$defs-signed"];
+                };
+            };
+            responses: {
+                /** @description An identical admission is replayed. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["approval-record.schema"];
+                    };
+                };
+                /** @description The ApprovalRecord is admitted and signed. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["approval-record.schema"];
+                    };
+                };
+                409: components["responses"]["Error"];
                 default: components["responses"]["Error"];
             };
         };
@@ -798,12 +974,19 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         AgentDefinition: components["schemas"]["agent-definition.schema"];
+        ApprovalRecord: components["schemas"]["approval-record.schema"];
         Backend: components["schemas"]["backend.schema"];
+        BudgetLease: components["schemas"]["budget-lease.schema"];
         Connection: components["schemas"]["connection.schema"];
         BackendContractError: components["schemas"]["error.schema"];
+        FlowGrant: components["schemas"]["flow-grant.schema"];
         PolicySnapshot: components["schemas"]["policy-snapshot.schema"];
         RunEvent: components["schemas"]["run-event.schema"];
         Run: components["schemas"]["run.schema"];
+        Money: components["schemas"]["money"];
+        FlowGrantAdmissionRequest: components["schemas"]["signed"];
+        BudgetLeaseAdmissionRequest: components["schemas"]["$defs-signed"];
+        ApprovalRecordAdmissionRequest: components["schemas"]["approval-record.schema_$defs-signed"];
         RegistrationRequest: {
             instanceId?: string;
             leaseGeneration?: string;
@@ -968,36 +1151,37 @@ export interface components {
             flowGrantDigest?: string;
         };
         AuthorityReference: {
-            id?: string;
-            resourceVersion?: string;
-            digest?: string;
+            id: string;
+            resourceVersion: string;
+            digest: string;
         };
         AuthorityRenewRequest: {
             policySnapshot?: components["schemas"]["AuthorityReference"] & {
-                sequence?: number;
+                sequence: number;
             };
             flowGrants?: components["schemas"]["AuthorityReference"][];
             budgetLease?: components["schemas"]["AuthorityReference"];
         };
         AuthorityRenewResponse: {
-            freshness?: {
-                backendId?: string;
-                validForSeconds?: number;
+            /** @description The signature is Ed25519 over the RFC 8785 JCS canonical UTF-8 bytes of this freshness object with signature excluded, encoded as unpadded base64url. Authority that is missing or no longer matches the request is omitted. */
+            freshness: {
+                backendId: string;
+                validForSeconds: number;
                 policySnapshot?: {
-                    id?: string;
-                    sequence?: number;
-                    digest?: string;
+                    id: string;
+                    sequence: number;
+                    digest: string;
                 };
                 flowGrants?: {
-                    id?: string;
-                    digest?: string;
+                    id: string;
+                    digest: string;
                 }[];
                 budgetLease?: {
-                    id?: string;
-                    digest?: string;
+                    id: string;
+                    digest: string;
                 };
-                keyId?: string;
-                signature?: string;
+                keyId: string;
+                signature: string;
             };
         };
         ArtifactAccessRequest: {
@@ -1041,6 +1225,32 @@ export interface components {
             generation?: number;
             resourceVersion?: string;
         };
+        money: {
+            /** @description A non-negative decimal amount represented as a string without exponent notation. */
+            amount: string;
+            currency: string;
+        };
+        signed: {
+            grantId: string;
+            workflowDigest: string;
+            /** @description The admitted principal. Its exact identity shape remains open. */
+            principal: {
+                [key: string]: unknown;
+            };
+            /** @description The signed tool ceiling keyed by workflow step. */
+            toolsByStep: {
+                [key: string]: unknown;
+            };
+            loopBounds: {
+                [key: string]: {
+                    maxTraversals: number;
+                };
+            };
+            spendCap: components["schemas"]["money"];
+            policySequence: number;
+            /** Format: date-time */
+            notAfter: string;
+        };
         metadata: {
             id: string;
             generation: number;
@@ -1053,9 +1263,120 @@ export interface components {
             /** Format: date-time */
             updatedAt?: string;
         };
+        /** @description Ed25519 over the RFC 8785 JSON Canonicalization Scheme UTF-8 bytes of the sibling signed object. The signature object is excluded. The value is unpadded base64url. */
+        authoritySignature: {
+            /** @constant */
+            algorithm: "Ed25519";
+            keyId: string;
+            value: string;
+        };
         resourceStatus: {
             observedGeneration: number;
             conditions: components["schemas"]["condition"][];
+        };
+        /** FlowGrant */
+        "flow-grant.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "FlowGrant";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                signed: components["schemas"]["signed"];
+                signature: components["schemas"]["authoritySignature"];
+            };
+            status: components["schemas"]["resourceStatus"];
+            $defs: {
+                signed: {
+                    grantId: string;
+                    workflowDigest: string;
+                    /** @description The admitted principal. Its exact identity shape remains open. */
+                    principal: {
+                        [key: string]: unknown;
+                    };
+                    /** @description The signed tool ceiling keyed by workflow step. */
+                    toolsByStep: {
+                        [key: string]: unknown;
+                    };
+                    loopBounds: {
+                        [key: string]: {
+                            maxTraversals: number;
+                        };
+                    };
+                    spendCap: components["schemas"]["money"];
+                    policySequence: number;
+                    /** Format: date-time */
+                    notAfter: string;
+                };
+            };
+        };
+        "$defs-signed": {
+            leaseId: string;
+            backendRef: components["schemas"]["objectReference"];
+            /** @description The leased amount. It must not exceed cap and must use the same currency. */
+            amount: components["schemas"]["money"];
+            cap: components["schemas"]["money"];
+            /** Format: date-time */
+            notAfter: string;
+        };
+        /** BudgetLease */
+        "budget-lease.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "BudgetLease";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                signed: components["schemas"]["$defs-signed"];
+                signature: components["schemas"]["authoritySignature"];
+            };
+            status: components["schemas"]["resourceStatus"];
+            $defs: {
+                signed: {
+                    leaseId: string;
+                    backendRef: components["schemas"]["objectReference"];
+                    /** @description The leased amount. It must not exceed cap and must use the same currency. */
+                    amount: components["schemas"]["money"];
+                    cap: components["schemas"]["money"];
+                    /** Format: date-time */
+                    notAfter: string;
+                };
+            };
+        };
+        "approval-record.schema_$defs-signed": {
+            approvalId: string;
+            runRef: components["schemas"]["objectReference"];
+            decisionRequestId: string;
+            subjectRef: string;
+            /** @enum {unknown} */
+            decision: "approved" | "denied";
+            /** Format: date-time */
+            notAfter: string;
+        };
+        /** ApprovalRecord */
+        "approval-record.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "ApprovalRecord";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                signed: components["schemas"]["approval-record.schema_$defs-signed"];
+                signature: components["schemas"]["authoritySignature"];
+            };
+            status: components["schemas"]["resourceStatus"];
+            $defs: {
+                signed: {
+                    approvalId: string;
+                    runRef: components["schemas"]["objectReference"];
+                    decisionRequestId: string;
+                    subjectRef: string;
+                    /** @enum {unknown} */
+                    decision: "approved" | "denied";
+                    /** Format: date-time */
+                    notAfter: string;
+                };
+            };
         };
         /** AgentDefinition */
         "agent-definition.schema": {
@@ -1175,12 +1496,7 @@ export interface components {
                         expiresAt: string;
                     }[];
                 };
-                signature: {
-                    /** @constant */
-                    algorithm: "Ed25519";
-                    keyId: string;
-                    value: string;
-                };
+                signature: components["schemas"]["authoritySignature"];
             };
             status: components["schemas"]["resourceStatus"];
         };
