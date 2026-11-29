@@ -1,3 +1,4 @@
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_governor_core::{
     authority::{AuthorityKeySet, AuthorityVerifier, SystemClock},
     generated::FlowGrant,
@@ -114,10 +115,21 @@ impl VerifiedClaims {
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))?
             .1;
-        let claims = authorization.get("claims")?.as_object()?;
+        // The Gateway's CUSTOM_JWT authorizer verifies this token before its role
+        // can invoke the interceptor. Decode only the already-verified payload.
+        let token = authorization.as_str()?.strip_prefix("Bearer ")?;
+        let mut parts = token.split('.');
+        let _header = parts.next()?;
+        let payload = parts.next()?;
+        let _signature = parts.next()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let payload = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        let claims: Map<String, Value> = serde_json::from_slice(&payload).ok()?;
         Some(Self {
-            run_id: required_claim(claims, "run")?.to_owned(),
-            envelope: required_claim(claims, "envelope")?.to_owned(),
+            run_id: required_claim(&claims, "run")?.to_owned(),
+            envelope: required_claim(&claims, "envelope")?.to_owned(),
         })
     }
 }

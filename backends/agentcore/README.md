@@ -7,9 +7,10 @@ Lambda runtime with `bootstrap` as the handler.
 ## Enforcement path
 
 The tool Gateway's JWT authorizer authenticates the run token before the
-REQUEST interceptor runs. The interceptor accepts only the authorizer's
-structured `Authorization.claims` value. The required string claims are `run`
-and `envelope`; similarly named MCP arguments are not trusted. The current step
+REQUEST interceptor runs. With request-header passing enabled, the interceptor
+base64url-decodes the already-verified raw Bearer token payload and reads the
+string claims `run` and `envelope`; it does not repeat signature verification.
+Similarly named MCP arguments are not trusted. The current step
 is not a token claim because offline step changes must not require a new token.
 
 For each `tools/call`, the interceptor reads the held FlowGrant from the

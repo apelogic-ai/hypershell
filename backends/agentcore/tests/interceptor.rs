@@ -66,16 +66,18 @@ fn fixture(tools_by_step: Value) -> (Value, String) {
 }
 
 fn call_event(tool: &str) -> Value {
+    call_event_with_claims(tool, json!({ "run": "run-1", "envelope": "envelope-1" }))
+}
+
+fn call_event_with_claims(tool: &str, claims: Value) -> Value {
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+    let token = format!("{header}.{payload}.test-signature");
     json!({
         "mcp": {
             "gatewayRequest": {
                 "headers": {
-                    "Authorization": {
-                        "claims": {
-                            "run": "run-1",
-                            "envelope": "envelope-1"
-                        }
-                    }
+                    "Authorization": format!("Bearer {token}")
                 },
                 "body": {
                     "jsonrpc": "2.0",
@@ -148,16 +150,40 @@ async fn refuses_missing_verified_run_claims() {
     let (grant, keys) = fixture(json!({ "step-1": ["allowed-tool"] }));
     let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(stored(grant))))
         .expect("valid interceptor configuration");
-    let mut event = call_event("allowed-tool");
-    event
-        .pointer_mut("/mcp/gatewayRequest/headers/Authorization/claims")
-        .expect("claims")
-        .as_object_mut()
-        .expect("claim object")
-        .remove("run");
+    let event = call_event_with_claims("allowed-tool", json!({ "envelope": "envelope-1" }));
 
     let output = interceptor.handle(event).await.expect("fails closed");
 
+    assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+}
+
+#[tokio::test]
+async fn refuses_a_missing_authorization_header() {
+    let (grant, keys) = fixture(json!({ "step-1": ["allowed-tool"] }));
+    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(stored(grant))))
+        .expect("valid interceptor configuration");
+    let mut event = call_event("allowed-tool");
+    event
+        .pointer_mut("/mcp/gatewayRequest/headers")
+        .and_then(Value::as_object_mut)
+        .expect("headers")
+        .remove("Authorization");
+
+    let output = interceptor.handle(event).await.expect("fails closed");
+    assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+}
+
+#[tokio::test]
+async fn refuses_a_malformed_bearer_token() {
+    let (grant, keys) = fixture(json!({ "step-1": ["allowed-tool"] }));
+    let interceptor = Interceptor::new("backend-1", &keys, MemoryStore(Some(stored(grant))))
+        .expect("valid interceptor configuration");
+    let mut event = call_event("allowed-tool");
+    *event
+        .pointer_mut("/mcp/gatewayRequest/headers/Authorization")
+        .expect("authorization") = json!("Bearer not-a-jwt");
+
+    let output = interceptor.handle(event).await.expect("fails closed");
     assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
 }
 
