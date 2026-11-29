@@ -48,6 +48,44 @@ locals {
     }]
   })
 
+  execution_role_inventory = {
+    gateway = {
+      role_name          = var.names.gateway_role
+      policy_name        = var.names.gateway_policy
+      assume_role_policy = local.gateway_assume_role_policy
+    }
+    governor = {
+      role_name          = var.names.governor_role
+      policy_name        = var.names.governor_policy
+      assume_role_policy = local.lambda_assume_role_policy
+    }
+    governor_bootstrap = {
+      role_name          = var.names.governor_bootstrap_role
+      policy_name        = var.names.governor_bootstrap_policy
+      assume_role_policy = local.lambda_assume_role_policy
+    }
+    governor_renewal = {
+      role_name          = var.names.governor_renewal_role
+      policy_name        = var.names.governor_renewal_policy
+      assume_role_policy = local.lambda_assume_role_policy
+    }
+    interceptor = {
+      role_name          = var.names.interceptor_role
+      policy_name        = var.names.interceptor_policy
+      assume_role_policy = local.lambda_assume_role_policy
+    }
+    runtime = {
+      role_name          = var.names.runtime_role
+      policy_name        = var.names.runtime_policy
+      assume_role_policy = local.runtime_assume_role_policy
+    }
+    tool_target = {
+      role_name          = var.names.tool_role
+      policy_name        = var.names.tool_policy
+      assume_role_policy = local.lambda_assume_role_policy
+    }
+  }
+
   governor_qualified_arn   = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.governor_function}:*"
   governor_role_arn        = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${var.names.governor_role}"
   interceptor_function_arn = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.interceptor_function}"
@@ -69,54 +107,17 @@ locals {
     }]
   })
 }
+resource "aws_iam_role" "execution" {
+  for_each = local.execution_role_inventory
 
-resource "aws_iam_role" "interceptor" {
-  name               = var.names.interceptor_role
-  assume_role_policy = local.lambda_assume_role_policy
-  tags               = var.tags
-}
-
-resource "aws_iam_role" "governor" {
-  name               = var.names.governor_role
-  assume_role_policy = local.lambda_assume_role_policy
-  tags               = var.tags
-}
-
-resource "aws_iam_role" "governor_bootstrap" {
-  name               = var.names.governor_bootstrap_role
-  assume_role_policy = local.lambda_assume_role_policy
-  tags               = var.tags
-}
-
-resource "aws_iam_role" "governor_renewal" {
-  name               = var.names.governor_renewal_role
-  assume_role_policy = local.lambda_assume_role_policy
-  tags               = var.tags
-}
-
-resource "aws_iam_role" "tool_target" {
-  name               = var.names.tool_role
-  assume_role_policy = local.lambda_assume_role_policy
-  tags               = var.tags
-}
-
-resource "aws_iam_role" "runtime" {
-  name               = var.names.runtime_role
-  assume_role_policy = local.runtime_assume_role_policy
-  tags               = var.tags
-}
-
-resource "aws_iam_role" "gateway" {
-  name               = var.names.gateway_role
-  assume_role_policy = local.gateway_assume_role_policy
+  name               = each.value.role_name
+  assume_role_policy = each.value.assume_role_policy
   tags               = var.tags
 }
 
 locals {
   execution_role_policies = {
     interceptor = {
-      name = var.names.interceptor_policy
-      role = aws_iam_role.interceptor.id
       statements = [
         {
           Effect   = "Allow"
@@ -132,8 +133,6 @@ locals {
     }
 
     governor = {
-      name = var.names.governor_policy
-      role = aws_iam_role.governor.id
       statements = concat(
         [
           {
@@ -169,8 +168,6 @@ locals {
     }
 
     governor_bootstrap = {
-      name = var.names.governor_bootstrap_policy
-      role = aws_iam_role.governor_bootstrap.id
       statements = concat(
         [
           {
@@ -196,8 +193,6 @@ locals {
     }
 
     governor_renewal = {
-      name = var.names.governor_renewal_policy
-      role = aws_iam_role.governor_renewal.id
       statements = concat(
         [
           {
@@ -220,8 +215,6 @@ locals {
     }
 
     tool_target = {
-      name = var.names.tool_policy
-      role = aws_iam_role.tool_target.id
       statements = [{
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -230,8 +223,6 @@ locals {
     }
 
     runtime = {
-      name = var.names.runtime_policy
-      role = aws_iam_role.runtime.id
       statements = concat(
         [
           {
@@ -289,8 +280,6 @@ locals {
     }
 
     gateway = {
-      name = var.names.gateway_policy
-      role = aws_iam_role.gateway.id
       statements = [{
         Effect = "Allow"
         Action = ["lambda:InvokeFunction"]
@@ -304,27 +293,19 @@ locals {
 }
 
 resource "aws_iam_role_policy" "execution" {
-  for_each = local.execution_role_policies
+  for_each = local.execution_role_inventory
 
-  name = each.value.name
-  role = each.value.role
-  policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = each.value.statements
-  })
-}
-
-resource "aws_iam_role_policy" "governor_runtime" {
-  count = var.governor_invoke_runtime ? 1 : 0
-
-  name = var.names.governor_runtime_policy
-  role = aws_iam_role.governor.id
+  name = each.value.policy_name
+  role = aws_iam_role.execution[each.key].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["bedrock-agentcore:InvokeAgentRuntime*"]
-      Resource = [aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn]
-    }]
+    Statement = concat(
+      local.execution_role_policies[each.key].statements,
+      each.key == "governor" && var.governor_invoke_runtime ? [{
+        Effect   = "Allow"
+        Action   = ["bedrock-agentcore:InvokeAgentRuntime*"]
+        Resource = [aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn]
+      }] : [],
+    )
   })
 }

@@ -23,7 +23,7 @@ mock_provider "aws" {
   }
 
   override_resource {
-    target = aws_iam_role.governor
+    target = aws_iam_role.execution
     values = {
       arn = "arn:aws:iam::aws:role/example-governor-role"
     }
@@ -137,7 +137,6 @@ variables {
     governor_function            = "example-governor"
     governor_role                = "example-governor-role"
     governor_policy              = "example-governor-policy"
-    governor_runtime_policy      = "example-governor-runtime-policy"
     governor_log_group           = "/aws/lambda/example-governor"
     governor_bootstrap_function  = "example-governor-bootstrap"
     governor_bootstrap_role      = "example-governor-bootstrap-role"
@@ -365,67 +364,73 @@ run "enforces_sensitive_role_permissions" {
 
   assert {
     condition = (
-      toset(keys(aws_iam_role_policy.execution)) == toset([
-        "gateway",
-        "governor",
-        "governor_bootstrap",
-        "governor_renewal",
-        "interceptor",
-        "runtime",
-        "tool_target",
-      ]) &&
+      toset(keys(aws_iam_role.execution)) == toset(keys(local.execution_role_inventory)) &&
+      toset(keys(aws_iam_role_policy.execution)) == toset(keys(local.execution_role_inventory)) &&
+      length(aws_iam_role.execution) == length(local.execution_role_inventory) &&
+      length(aws_iam_role_policy.execution) == length(local.execution_role_inventory) &&
       alltrue([
         for role, policy in aws_iam_role_policy.execution :
         toset(flatten([
-          for policy_document in concat(
-            [policy.policy],
-            role == "governor" && var.governor_invoke_runtime ? [aws_iam_role_policy.governor_runtime[0].policy] : [],
-            ) : [
-            for statement in jsondecode(policy_document).Statement : [
-              for action in statement.Action : [
-                for resource in statement.Resource : "${action}|${resource}"
-                if anytrue([
-                  startswith(action, "bedrock-agentcore:"),
-                  startswith(action, "dynamodb:"),
-                  startswith(action, "kms:"),
-                  startswith(action, "lambda:"),
-                  startswith(action, "secretsmanager:"),
-                ])
+          for statement in jsondecode(policy.policy).Statement : [
+            for action_pattern in statement.Action : [
+              for sensitive_action in [
+                "bedrock-agentcore:InvokeAgentRuntime",
+                "bedrock-agentcore:UpdateGateway",
+                "dynamodb:GetItem",
+                "dynamodb:PutItem",
+                "kms:Decrypt",
+                "lambda:CheckpointDurableExecution",
+                "lambda:GetDurableExecutionState",
+                "lambda:InvokeFunction",
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:PutSecretValue",
+                ] : [
+                for resource in statement.Resource : "${statement.Effect}|${sensitive_action}|${resource}"
+                if length(regexall("^${replace(replace(lower(action_pattern), "*", ".*"), "?", ".")}$", lower(sensitive_action))) > 0
               ]
             ]
-          ]
-          ])) == toset({
+          ]])) == toset({
           gateway = [
-            "lambda:InvokeFunction|${aws_lambda_function.interceptor.arn}",
-            "lambda:InvokeFunction|${aws_lambda_function.tool_target.arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor.arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target.arn}",
           ]
           governor = concat([
-            "bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn}",
-            "dynamodb:PutItem|${aws_dynamodb_table.authority.arn}",
-            "lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
-            "lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
-            "secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
+            "Allow|bedrock-agentcore:InvokeAgentRuntime|${aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn}",
+            "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority.arn}",
+            "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
+            "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
+            "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
-            "kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
+            "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
           ])
           governor_bootstrap = concat([
-            "secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
-            "secretsmanager:PutSecretValue|${var.governor_credential_secret.secret_arn}",
+            "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
+            "Allow|secretsmanager:PutSecretValue|${var.governor_credential_secret.secret_arn}",
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
-            "kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
+            "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
           ])
           governor_renewal = concat([
-            "secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
+            "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
-            "kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
+            "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
           ])
-          interceptor = ["dynamodb:GetItem|${aws_dynamodb_table.authority.arn}"]
+          interceptor = ["Allow|dynamodb:GetItem|${aws_dynamodb_table.authority.arn}"]
           runtime     = []
           tool_target = []
         }[role])
       ])
     )
     error_message = "Every module role must have exactly its declared sensitive actions and concrete resources."
+  }
+
+  assert {
+    condition = (
+      length(regexall("resource\\s+\"aws_iam_role\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1
+    )
+    error_message = "All module execution roles and inline policies must be created only from the shared inventory."
   }
 }
 
@@ -444,7 +449,7 @@ run "denies_direct_runtime_invocation" {
       statement.Action == "bedrock-agentcore:InvokeAgentRuntime*" &&
       statement.Principal == "*" &&
       statement.Resource == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn &&
-      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.governor.arn
+      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.execution["governor"].arn
     ]) != null
     error_message = "The Runtime must deny every invocation action unless the principal is the Governor role."
   }
@@ -467,54 +472,51 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
 
   assert {
     condition = (
-      toset(keys(aws_iam_role_policy.execution)) == toset([
-        "gateway",
-        "governor",
-        "governor_bootstrap",
-        "governor_renewal",
-        "interceptor",
-        "runtime",
-        "tool_target",
-      ]) &&
+      toset(keys(aws_iam_role.execution)) == toset(keys(local.execution_role_inventory)) &&
+      toset(keys(aws_iam_role_policy.execution)) == toset(keys(local.execution_role_inventory)) &&
+      length(aws_iam_role.execution) == length(local.execution_role_inventory) &&
+      length(aws_iam_role_policy.execution) == length(local.execution_role_inventory) &&
       alltrue([
         for role, policy in aws_iam_role_policy.execution :
         toset(flatten([
-          for policy_document in concat(
-            [policy.policy],
-            role == "governor" && var.governor_invoke_runtime ? [aws_iam_role_policy.governor_runtime[0].policy] : [],
-            ) : [
-            for statement in jsondecode(policy_document).Statement : [
-              for action in statement.Action : [
-                for resource in statement.Resource : "${action}|${resource}"
-                if anytrue([
-                  startswith(action, "bedrock-agentcore:"),
-                  startswith(action, "dynamodb:"),
-                  startswith(action, "kms:"),
-                  startswith(action, "lambda:"),
-                  startswith(action, "secretsmanager:"),
-                ])
+          for statement in jsondecode(policy.policy).Statement : [
+            for action_pattern in statement.Action : [
+              for sensitive_action in [
+                "bedrock-agentcore:InvokeAgentRuntime",
+                "bedrock-agentcore:UpdateGateway",
+                "dynamodb:GetItem",
+                "dynamodb:PutItem",
+                "kms:Decrypt",
+                "lambda:CheckpointDurableExecution",
+                "lambda:GetDurableExecutionState",
+                "lambda:InvokeFunction",
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:PutSecretValue",
+                ] : [
+                for resource in statement.Resource : "${statement.Effect}|${sensitive_action}|${resource}"
+                if length(regexall("^${replace(replace(lower(action_pattern), "*", ".*"), "?", ".")}$", lower(sensitive_action))) > 0
               ]
             ]
           ]
           ])) == toset({
           gateway = [
-            "lambda:InvokeFunction|${aws_lambda_function.interceptor.arn}",
-            "lambda:InvokeFunction|${aws_lambda_function.tool_target.arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor.arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target.arn}",
           ]
           governor = [
-            "dynamodb:PutItem|${aws_dynamodb_table.authority.arn}",
-            "lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
-            "lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
-            "secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
+            "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority.arn}",
+            "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
+            "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
+            "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
           governor_bootstrap = [
-            "secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
-            "secretsmanager:PutSecretValue|${var.governor_credential_secret.secret_arn}",
+            "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
+            "Allow|secretsmanager:PutSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
           governor_renewal = [
-            "secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
+            "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
-          interceptor = ["dynamodb:GetItem|${aws_dynamodb_table.authority.arn}"]
+          interceptor = ["Allow|dynamodb:GetItem|${aws_dynamodb_table.authority.arn}"]
           runtime     = []
           tool_target = []
         }[role])

@@ -53,7 +53,7 @@ resource "aws_lambda_function" "interceptor" {
   filename                = var.interceptor_artifact.filename
   function_name           = var.names.interceptor_function
   handler                 = var.interceptor_artifact.handler
-  role                    = aws_iam_role.interceptor.arn
+  role                    = aws_iam_role.execution["interceptor"].arn
   runtime                 = var.interceptor_artifact.runtime
   source_code_hash        = var.interceptor_artifact.source_code_hash
   tags                    = var.tags
@@ -77,7 +77,7 @@ resource "aws_lambda_function" "governor" {
   filename         = var.governor_artifact.filename
   function_name    = var.names.governor_function
   handler          = var.governor_artifact.handler
-  role             = aws_iam_role.governor.arn
+  role             = aws_iam_role.execution["governor"].arn
   runtime          = var.governor_artifact.runtime
   source_code_hash = var.governor_artifact.source_code_hash
   tags             = var.tags
@@ -108,7 +108,7 @@ resource "aws_lambda_function" "governor_bootstrap" {
   filename         = var.governor_artifact.filename
   function_name    = var.names.governor_bootstrap_function
   handler          = var.governor_artifact.handler
-  role             = aws_iam_role.governor_bootstrap.arn
+  role             = aws_iam_role.execution["governor_bootstrap"].arn
   runtime          = var.governor_artifact.runtime
   source_code_hash = var.governor_artifact.source_code_hash
   tags             = var.tags
@@ -139,7 +139,7 @@ resource "aws_lambda_function" "governor_renewal" {
   filename         = var.governor_artifact.filename
   function_name    = var.names.governor_renewal_function
   handler          = var.governor_artifact.handler
-  role             = aws_iam_role.governor_renewal.arn
+  role             = aws_iam_role.execution["governor_renewal"].arn
   runtime          = var.governor_artifact.runtime
   source_code_hash = var.governor_artifact.source_code_hash
   tags             = var.tags
@@ -185,7 +185,7 @@ resource "aws_lambda_function" "tool_target" {
   filename         = var.tool_artifact.filename
   function_name    = var.names.tool_function
   handler          = var.tool_artifact.handler
-  role             = aws_iam_role.tool_target.arn
+  role             = aws_iam_role.execution["tool_target"].arn
   runtime          = var.tool_artifact.runtime
   source_code_hash = var.tool_artifact.source_code_hash
   tags             = var.tags
@@ -202,7 +202,7 @@ resource "aws_lambda_function" "tool_target" {
 
 resource "aws_bedrockagentcore_agent_runtime" "agent" {
   agent_runtime_name    = var.names.runtime
-  role_arn              = aws_iam_role.runtime.arn
+  role_arn              = aws_iam_role.execution["runtime"].arn
   environment_variables = var.runtime_environment
   tags                  = var.tags
 
@@ -223,8 +223,6 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
   request_header_configuration {
     request_header_allowlist = ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"]
   }
-
-  depends_on = [aws_iam_role_policy.execution["runtime"]]
 }
 
 resource "aws_bedrockagentcore_resource_policy" "runtime" {
@@ -233,7 +231,7 @@ resource "aws_bedrockagentcore_resource_policy" "runtime" {
 
   lifecycle {
     precondition {
-      condition     = local.governor_role_arn == aws_iam_role.governor.arn
+      condition     = local.governor_role_arn == aws_iam_role.execution["governor"].arn
       error_message = "The Runtime invocation boundary may allow only the Governor role."
     }
   }
@@ -243,7 +241,7 @@ resource "aws_bedrockagentcore_gateway" "tools" {
   authorizer_type = "CUSTOM_JWT"
   name            = var.names.gateway
   protocol_type   = "MCP"
-  role_arn        = aws_iam_role.gateway.arn
+  role_arn        = aws_iam_role.execution["gateway"].arn
   tags            = var.tags
 
   authorizer_configuration {
