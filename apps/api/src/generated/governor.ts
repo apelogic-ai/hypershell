@@ -1151,13 +1151,13 @@ export interface components {
             flowGrantDigest?: string;
         };
         AuthorityReference: {
-            id: string;
-            resourceVersion: string;
-            digest: string;
+            id?: string;
+            resourceVersion?: string;
+            digest?: string;
         };
         AuthorityRenewRequest: {
             policySnapshot?: components["schemas"]["AuthorityReference"] & {
-                sequence: number;
+                sequence?: number;
             };
             flowGrants?: components["schemas"]["AuthorityReference"][];
             budgetLease?: components["schemas"]["AuthorityReference"];

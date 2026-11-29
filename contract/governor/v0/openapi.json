@@ -1101,7 +1101,6 @@
       },
       "AuthorityReference": {
         "type": "object",
-        "required": ["id", "resourceVersion", "digest"],
         "properties": {
           "id": { "type": "string" },
           "resourceVersion": { "type": "string" },
@@ -1116,7 +1115,6 @@
               { "$ref": "#/components/schemas/AuthorityReference" },
               {
                 "type": "object",
-                "required": ["sequence"],
                 "properties": {
                   "sequence": { "type": "integer", "minimum": 1 }
                 }
@@ -1182,8 +1180,7 @@
               "keyId": { "type": "string", "minLength": 1 },
               "signature": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{86}$",
-                "contentEncoding": "base64url"
+                "pattern": "^[A-Za-z0-9_-]{86}$"
               }
             }
           }
