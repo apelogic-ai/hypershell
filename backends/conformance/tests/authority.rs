@@ -39,6 +39,67 @@ fn verifies_each_signed_authority_kind() {
 }
 
 #[test]
+fn verifies_flow_grant_against_exact_received_signed_json() {
+    let scenario = AuthorityScenario::new();
+
+    scenario
+        .verify_flow_grant_with_empty_optional_field(false)
+        .expect("signed FlowGrant with an explicit optional field is accepted");
+    let error = scenario
+        .verify_flow_grant_with_empty_optional_field(true)
+        .expect_err("tampering after signing is refused");
+
+    assert!(error.is_signature());
+}
+
+#[test]
+fn verifies_budget_lease_against_exact_received_signed_json() {
+    let scenario = AuthorityScenario::new();
+
+    scenario
+        .verify_budget_lease_with_empty_optional_field(false)
+        .expect("signed BudgetLease with an explicit optional field is accepted");
+    let error = scenario
+        .verify_budget_lease_with_empty_optional_field(true)
+        .expect_err("tampering after signing is refused");
+
+    assert!(error.is_signature());
+}
+
+#[test]
+fn verifies_approval_record_against_exact_received_signed_json() {
+    let scenario = AuthorityScenario::new();
+
+    scenario
+        .verify_approval_record_with_empty_optional_field(false, "run-1", "step-1")
+        .expect("signed ApprovalRecord with an explicit optional field is accepted");
+    let error = scenario
+        .verify_approval_record_with_empty_optional_field(true, "run-1", "step-1")
+        .expect_err("tampering after signing is refused");
+
+    assert!(error.is_signature());
+}
+
+#[test]
+fn verifies_renewal_against_exact_received_freshness_json() {
+    let scenario = AuthorityScenario::new();
+    let mut held = scenario
+        .verify_budget_lease(BUDGET_LEASE_VALID)
+        .expect("valid BudgetLease is held");
+
+    scenario
+        .apply_renewal_with_explicit_empty_flow_grants(&mut held, 300, false)
+        .expect("signed freshness with an explicit empty array is accepted");
+    let before = held.clone();
+    let error = scenario
+        .apply_renewal_with_explicit_empty_flow_grants(&mut held, 300, true)
+        .expect_err("tampering after signing is refused");
+
+    assert!(error.is_signature());
+    assert_eq!(held, before);
+}
+
+#[test]
 fn refuses_a_bad_signature_without_panicking() {
     let error = AuthorityScenario::new()
         .verify_flow_grant(FLOW_GRANT_TAMPERED)
