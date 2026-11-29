@@ -1,7 +1,9 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_agentcore::probe::{
     GatewayClient, GatewayReply, Probe, ProbeConfig, ProbeError, ProbeInput,
+    run_token_from_headers,
 };
+use http::{HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -60,6 +62,14 @@ fn probe(gateway: FakeGateway) -> Probe<FakeGateway> {
     )
 }
 
+fn input() -> ProbeInput {
+    serde_json::from_value(json!({
+        "attemptId": "attempt-1",
+        "policySnapshotRef": { "id": "policy-1" }
+    }))
+    .expect("valid probe input")
+}
+
 #[tokio::test]
 async fn calls_configured_tools_in_order_and_returns_ordered_run_events() {
     let gateway = FakeGateway::default();
@@ -68,9 +78,7 @@ async fn calls_configured_tools_in_order_and_returns_ordered_run_events() {
     let batch = probe(gateway)
         .run(
             &token(),
-            ProbeInput {
-                attempt_id: "attempt-1".to_owned(),
-            },
+            input(),
         )
         .await
         .expect("probe completes");
@@ -88,17 +96,50 @@ async fn calls_configured_tools_in_order_and_returns_ordered_run_events() {
         Some(&json!("configured-target___refused"))
     );
     assert_eq!(batch.pointer("/attemptId"), Some(&json!("attempt-1")));
-    assert_eq!(batch.pointer("/events/0/sequence"), Some(&json!(1)));
-    assert_eq!(batch.pointer("/events/1/sequence"), Some(&json!(2)));
-    assert_eq!(batch.pointer("/events/2/sequence"), Some(&json!(3)));
+    assert_eq!(batch.pointer("/events/0/eventType"), Some(&json!("step")));
     assert_eq!(
-        batch.pointer("/events/1/payload/admitted"),
-        Some(&json!(true))
+        batch.pointer("/events/0/payload/phase"),
+        Some(&json!("completed"))
     );
     assert_eq!(
-        batch.pointer("/events/2/payload/admitted"),
-        Some(&json!(false))
+        batch.pointer("/events/1/payload/toolName"),
+        Some(&json!("configured-target___allowed"))
     );
+    assert_eq!(
+        batch.pointer("/events/1/payload/decision/effect"),
+        Some(&json!("allow"))
+    );
+    assert_eq!(
+        batch.pointer("/events/1/payload/outcome/status"),
+        Some(&json!("succeeded"))
+    );
+    assert_eq!(
+        batch.pointer("/events/2/payload/toolName"),
+        Some(&json!("configured-target___refused"))
+    );
+    assert_eq!(
+        batch.pointer("/events/2/payload/decision/effect"),
+        Some(&json!("deny"))
+    );
+    assert_eq!(
+        batch.pointer("/events/2/payload/outcome/status"),
+        Some(&json!("notExecuted"))
+    );
+    assert_eq!(
+        batch.pointer("/events/2/payload/decision/policySnapshotRef/id"),
+        Some(&json!("policy-1"))
+    );
+}
+
+#[test]
+fn reads_the_exact_runtime_handoff_header() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-amzn-bedrock-agentcore-runtime-custom-run-token",
+        HeaderValue::from_static("run-token"),
+    );
+
+    assert_eq!(run_token_from_headers(&headers), "run-token");
 }
 
 #[tokio::test]
@@ -109,9 +150,7 @@ async fn refuses_a_missing_handoff_token_before_any_gateway_call() {
     let result = probe(gateway)
         .run(
             "",
-            ProbeInput {
-                attempt_id: "attempt-1".to_owned(),
-            },
+            input(),
         )
         .await;
 
