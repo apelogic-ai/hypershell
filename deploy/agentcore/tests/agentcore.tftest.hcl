@@ -58,6 +58,27 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_cloudwatch_log_group.governor_renewal
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/governor-renewal"
+    }
+  }
+
+  override_resource {
+    target = aws_lambda_function.governor_renewal
+    values = {
+      arn = "arn:aws:lambda:us-east-2:aws:function:governor-renewal"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudwatch_event_rule.governor_renewal
+    values = {
+      arn = "arn:aws:events:us-east-2:aws:rule/governor-renewal"
+    }
+  }
+
+  override_resource {
     target = aws_cloudwatch_log_group.tool_target
     values = {
       arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/tool-target"
@@ -121,6 +142,11 @@ variables {
     governor_bootstrap_role      = "example-governor-bootstrap-role"
     governor_bootstrap_policy    = "example-governor-bootstrap-policy"
     governor_bootstrap_log_group = "/aws/lambda/example-governor-bootstrap"
+    governor_renewal_function    = "example-governor-renewal"
+    governor_renewal_role        = "example-governor-renewal-role"
+    governor_renewal_policy      = "example-governor-renewal-policy"
+    governor_renewal_log_group   = "/aws/lambda/example-governor-renewal"
+    governor_renewal_schedule    = "example-governor-renewal"
     tool_function                = "example-tool-function"
     tool_role                    = "example-tool-role"
     tool_policy                  = "example-tool-policy"
@@ -161,7 +187,8 @@ variables {
     model_arns         = ["arn:aws:bedrock:us-east-2::foundation-model/example"]
   }
 
-  governor_invoke_runtime = true
+  governor_invoke_runtime           = true
+  governor_renewal_interval_minutes = 5
 
   handler_contract = {
     backend_id       = "example-backend"
@@ -551,11 +578,27 @@ run "scopes_governor_credential_secret" {
   }
 
   assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.governor_renewal.policy).Statement : statement
+      if statement.Action == ["secretsmanager:GetSecretValue"] && statement.Resource == [var.governor_credential_secret.secret_arn]
+    ]) != null
+    error_message = "The renewal function may read only the configured registration secret."
+  }
+
+  assert {
     condition = !contains(
       flatten([for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement : statement.Action]),
       "secretsmanager:PutSecretValue"
     )
     error_message = "The normal Governor must not replace its registration secret."
+  }
+
+  assert {
+    condition = !contains(
+      flatten([for statement in jsondecode(aws_iam_role_policy.governor_renewal.policy).Statement : statement.Action]),
+      "secretsmanager:PutSecretValue"
+    )
+    error_message = "The renewal function must not replace its registration secret."
   }
 
   assert {
@@ -604,6 +647,40 @@ run "bootstraps_registration_once" {
   assert {
     condition     = aws_lambda_invocation.governor_bootstrap.function_name == aws_lambda_function.governor_bootstrap.function_name && aws_lambda_invocation.governor_bootstrap.lifecycle_scope == "CREATE_ONLY"
     error_message = "Registration bootstrap must run once when its invocation resource is created."
+  }
+}
+
+run "schedules_lease_renewal" {
+  command = plan
+
+  assert {
+    condition     = aws_lambda_function.governor_renewal.filename == var.governor_artifact.filename && aws_lambda_function.governor_renewal.runtime == var.governor_artifact.runtime && aws_lambda_function.governor_renewal.handler == var.governor_artifact.handler && contains(aws_lambda_function.governor_renewal.architectures, "arm64") && length(aws_lambda_function.governor_renewal.durable_config) == 0
+    error_message = "Lease renewal must use a separate non-durable function with the Governor artifact contract."
+  }
+
+  assert {
+    condition = (
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 3 &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew"
+    )
+    error_message = "The renewal function must receive only the API, secret, and renew-mode coordinates."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_event_rule.governor_renewal.schedule_expression == "rate(${var.governor_renewal_interval_minutes} ${var.governor_renewal_interval_minutes == 1 ? "minute" : "minutes"})"
+    error_message = "The EventBridge rule must use the configured lease-renewal interval."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_event_target.governor_renewal.arn == aws_lambda_function.governor_renewal.arn && aws_cloudwatch_event_target.governor_renewal.rule == aws_cloudwatch_event_rule.governor_renewal.name
+    error_message = "The EventBridge target must invoke only the renewal function."
+  }
+
+  assert {
+    condition     = aws_lambda_permission.governor_renewal.principal == "events.amazonaws.com" && aws_lambda_permission.governor_renewal.source_arn == aws_cloudwatch_event_rule.governor_renewal.arn
+    error_message = "Only the renewal schedule may invoke the renewal function through EventBridge."
   }
 }
 
