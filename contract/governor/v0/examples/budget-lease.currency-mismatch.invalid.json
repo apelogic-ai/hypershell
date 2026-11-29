@@ -1,0 +1,16 @@
+{
+  "apiVersion": "v0",
+  "kind": "BudgetLease",
+  "metadata": { "id": "budget-lease-1", "generation": 1, "resourceVersion": "version-1" },
+  "spec": {
+    "signed": {
+      "leaseId": "budget-lease-1",
+      "backendRef": { "id": "backend-1" },
+      "amount": { "amount": "80.00", "currency": "USD" },
+      "cap": { "amount": "100.00", "currency": "EUR" },
+      "notAfter": "2026-12-01T00:00:00Z"
+    },
+    "signature": { "algorithm": "Ed25519", "keyId": "authority-key-1", "value": "3YW1Pa8KcpOHqvxToXDIp2hHH4dYfCWD50_an3qHe71DV3mOi5l29TvPd3evyhQNi5njU26Yny9v9W4lDyCIAA" }
+  },
+  "status": { "observedGeneration": 0, "conditions": [] }
+}

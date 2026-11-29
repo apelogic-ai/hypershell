@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+import {
+  canonicalizeAuthority,
+  validateAuthorityResource,
+} from "../validate-authority.mjs";
+
+const example = async (name) => JSON.parse(
+  await readFile(new URL(`../governor/v0/examples/${name}`, import.meta.url), "utf8"),
+);
+const publicKey = JSON.parse(
+  await readFile(new URL("./fixtures/authority-public.jwk.json", import.meta.url), "utf8"),
+);
+const validation = {
+  now: new Date("2026-11-10T00:00:00Z"),
+  publicKeys: { "authority-key-1": publicKey },
+};
+
+test("authority canonicalization matches the RFC 8785 sample", () => {
+  const value = {
+    numbers: [333333333.33333329, 1E30, 4.50, 2e-3, 0.000000000000000000000000001],
+    string: "€$\u000f\nA'B\"\\\\\"/",
+    literals: [null, true, false],
+  };
+  assert.equal(
+    canonicalizeAuthority(value),
+    "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}",
+  );
+});
+
+for (const name of [
+  "flow-grant.valid.json",
+  "budget-lease.valid.json",
+  "approval-record.valid.json",
+]) {
+  test(`${name} has valid signed authority`, async () => {
+    const document = await example(name);
+    assert.doesNotThrow(() => validateAuthorityResource(
+      document,
+      {
+        ...validation,
+        ...(name === "approval-record.valid.json" ? { pathRunId: "run-1" } : {}),
+      },
+    ));
+  });
+}
+
+for (const [name, context] of [
+  ["flow-grant.tampered.invalid.json", {}],
+  ["flow-grant.noncanonical-base64url.invalid.json", {}],
+  ["flow-grant.expired.invalid.json", {}],
+  ["budget-lease.currency-mismatch.invalid.json", {}],
+  ["budget-lease.over-cap.invalid.json", {}],
+  ["approval-record.run-mismatch.invalid.json", { pathRunId: "run-1" }],
+]) {
+  test(`${name} is refused by authority semantics`, async () => {
+    const document = await example(name);
+    assert.throws(() => validateAuthorityResource(
+      document,
+      { ...validation, ...context },
+    ));
+  });
+}

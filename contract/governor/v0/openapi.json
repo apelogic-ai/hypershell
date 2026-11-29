@@ -212,6 +212,7 @@
     "/api/v1/governor/resources/{kind}/{resource_id}/status": {
       "put": {
         "summary": "Replace a resource's observed status",
+        "description": "Accepts the common status shape for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, and Run. Authority resources use it to report Applied acceptance or rejection.",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
           { "$ref": "#/components/parameters/Kind" },
@@ -459,6 +460,7 @@
     "/api/v1/governor/authority:renew": {
       "post": {
         "summary": "Refresh held authority for the local staleness window",
+        "description": "Returns freshness only for authority whose id, resourceVersion, sequence where applicable, and digest exactly match the authenticated Backend's held records.",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" }
         ],
@@ -489,6 +491,127 @@
               }
             }
           },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/authority/flow-grants": {
+      "post": {
+        "summary": "Admit and sign immutable flow authority",
+        "description": "Requires an authenticated principal allowed to admit a FlowGrant. An identical Idempotency-Key replay returns the same signed resource; changed content returns 409.",
+        "parameters": [
+          { "$ref": "#/components/parameters/IdempotencyKey" }
+        ],
+        "security": [
+          { "UserBearer": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/FlowGrantAdmissionRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "An identical admission is replayed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FlowGrant" }
+              }
+            }
+          },
+          "201": {
+            "description": "The FlowGrant is admitted and signed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FlowGrant" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/authority/budget-leases": {
+      "post": {
+        "summary": "Admit and sign backend budget authority",
+        "description": "Requires an authenticated principal allowed to admit a BudgetLease. Amount and cap must use the same currency, and amount must not exceed cap. An identical Idempotency-Key replay returns the same signed resource; changed content returns 409.",
+        "parameters": [
+          { "$ref": "#/components/parameters/IdempotencyKey" }
+        ],
+        "security": [
+          { "UserBearer": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BudgetLeaseAdmissionRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "An identical admission is replayed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BudgetLease" }
+              }
+            }
+          },
+          "201": {
+            "description": "The BudgetLease is admitted and signed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BudgetLease" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/approval-records": {
+      "post": {
+        "summary": "Admit and sign a decision for one Run subject",
+        "description": "Requires an authenticated principal allowed to admit an ApprovalRecord. The request runRef must match run_id. An identical Idempotency-Key replay returns the same signed resource; changed content returns 409.",
+        "parameters": [
+          { "$ref": "#/components/parameters/RunId" },
+          { "$ref": "#/components/parameters/IdempotencyKey" }
+        ],
+        "security": [
+          { "UserBearer": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ApprovalRecordAdmissionRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "An identical admission is replayed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApprovalRecord" }
+              }
+            }
+          },
+          "201": {
+            "description": "The ApprovalRecord is admitted and signed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApprovalRecord" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Error" },
           "default": { "$ref": "#/components/responses/Error" }
         }
       }
@@ -686,12 +809,19 @@
     },
     "schemas": {
       "AgentDefinition": { "$ref": "./agent-definition.schema.json" },
+      "ApprovalRecord": { "$ref": "./approval-record.schema.json" },
       "Backend": { "$ref": "./backend.schema.json" },
+      "BudgetLease": { "$ref": "./budget-lease.schema.json" },
       "Connection": { "$ref": "./connection.schema.json" },
       "BackendContractError": { "$ref": "./error.schema.json" },
+      "FlowGrant": { "$ref": "./flow-grant.schema.json" },
       "PolicySnapshot": { "$ref": "./policy-snapshot.schema.json" },
       "RunEvent": { "$ref": "./run-event.schema.json" },
       "Run": { "$ref": "./run.schema.json" },
+      "Money": { "$ref": "./common.schema.json#/$defs/money" },
+      "FlowGrantAdmissionRequest": { "$ref": "./flow-grant.schema.json#/$defs/signed" },
+      "BudgetLeaseAdmissionRequest": { "$ref": "./budget-lease.schema.json#/$defs/signed" },
+      "ApprovalRecordAdmissionRequest": { "$ref": "./approval-record.schema.json#/$defs/signed" },
       "RegistrationRequest": {
         "type": "object",
         "properties": {
@@ -1000,14 +1130,26 @@
       },
       "AuthorityRenewResponse": {
         "type": "object",
+        "additionalProperties": false,
+        "required": ["freshness"],
         "properties": {
           "freshness": {
             "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "backendId",
+              "validForSeconds",
+              "keyId",
+              "signature"
+            ],
+            "description": "The signature is Ed25519 over the RFC 8785 JCS canonical UTF-8 bytes of this freshness object with signature excluded, encoded as unpadded base64url. Authority that is missing or no longer matches the request is omitted.",
             "properties": {
               "backendId": { "type": "string" },
               "validForSeconds": { "type": "integer", "minimum": 1 },
               "policySnapshot": {
                 "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "sequence", "digest"],
                 "properties": {
                   "id": { "type": "string" },
                   "sequence": { "type": "integer", "minimum": 1 },
@@ -1018,6 +1160,8 @@
                 "type": "array",
                 "items": {
                   "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "digest"],
                   "properties": {
                     "id": { "type": "string" },
                     "digest": { "type": "string" }
@@ -1026,13 +1170,18 @@
               },
               "budgetLease": {
                 "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "digest"],
                 "properties": {
                   "id": { "type": "string" },
                   "digest": { "type": "string" }
                 }
               },
-              "keyId": { "type": "string" },
-              "signature": { "type": "string" }
+              "keyId": { "type": "string", "minLength": 1 },
+              "signature": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{85}[AQgw]$"
+              }
             }
           }
         }

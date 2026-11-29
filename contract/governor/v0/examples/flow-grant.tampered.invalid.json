@@ -1,0 +1,30 @@
+{
+  "apiVersion": "v0",
+  "kind": "FlowGrant",
+  "metadata": {
+    "id": "flow-grant-1",
+    "generation": 1,
+    "resourceVersion": "version-1"
+  },
+  "spec": {
+    "signed": {
+      "grantId": "flow-grant-1",
+      "workflowDigest": "sha256:tampered",
+      "principal": { "roleRef": "role-1" },
+      "toolsByStep": {},
+      "loopBounds": { "loop-1": { "maxTraversals": 5 } },
+      "spendCap": { "amount": "10.00", "currency": "USD" },
+      "policySequence": 42,
+      "notAfter": "2026-12-01T00:00:00Z"
+    },
+    "signature": {
+      "algorithm": "Ed25519",
+      "keyId": "authority-key-1",
+      "value": "_Tk6ABkeDKBab8KqcFcub7n22VAeR0dhASXhQAmdUqMt6iRDvH3SsEQahMuP93pJ4A-x2c935mh-m5Joo2BoBQ"
+    }
+  },
+  "status": {
+    "observedGeneration": 0,
+    "conditions": []
+  }
+}
