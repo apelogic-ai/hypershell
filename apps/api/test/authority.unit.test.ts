@@ -138,6 +138,7 @@ test("API signing code reproduces committed authority vectors byte for byte", ()
     },
     keyId,
   };
+  const vectorPublicKey = createPublicKey(vectorKey).export({ format: "jwk" });
   const files: Record<string, unknown> = {
     ...vectors,
     "renewal-freshness.json": {
@@ -148,7 +149,11 @@ test("API signing code reproduces committed authority vectors byte for byte", ()
     },
     "digests.json": digests,
     "public-keys.json": {
-      [keyId]: createPublicKey(vectorKey).export({ format: "jwk" }),
+      [keyId]: {
+        crv: vectorPublicKey.crv,
+        x: vectorPublicKey.x,
+        kty: vectorPublicKey.kty,
+      },
     },
   };
 
