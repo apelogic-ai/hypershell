@@ -44,7 +44,8 @@ The repository layout reflects those boundaries:
   core, `backends/agentcore` contains a backend implementation, and
   `backends/conformance` tests the shared contract. `backends/kubernetes` is
   the planned location for a future backend and is added only with its first
-  real repository-owned content.
+  real repository-owned content. The existing Kubernetes driver remains in
+  the [Steward project](https://github.com/apelogic-ai/steward) for now.
 - `deploy/` contains deployment assets when those assets have real consumers.
 
 The Governor and its drivers are not separate repositories, and the
