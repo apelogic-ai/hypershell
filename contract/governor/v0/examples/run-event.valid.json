@@ -1,0 +1,16 @@
+{
+  "apiVersion": "v0",
+  "kind": "RunEvent",
+  "eventId": "event-1",
+  "eventType": "step",
+  "runRef": {
+    "id": "run-1"
+  },
+  "attemptId": "attempt-1",
+  "occurredAt": "2026-01-01T00:00:00Z",
+  "payload": {
+    "stepId": "step-1",
+    "name": "Example step",
+    "phase": "completed"
+  }
+}

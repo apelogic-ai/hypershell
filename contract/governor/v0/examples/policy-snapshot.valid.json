@@ -1,0 +1,27 @@
+{
+  "apiVersion": "v0",
+  "kind": "PolicySnapshot",
+  "metadata": {
+    "id": "policy-1",
+    "generation": 1,
+    "resourceVersion": "version-1"
+  },
+  "spec": {
+    "signed": {
+      "policyVersion": "v0",
+      "sequence": 1,
+      "issuedAt": "2026-01-01T00:00:00Z",
+      "policy": {},
+      "effectiveGrants": []
+    },
+    "signature": {
+      "algorithm": "Ed25519",
+      "keyId": "key-1",
+      "value": "example-signature"
+    }
+  },
+  "status": {
+    "observedGeneration": 1,
+    "conditions": []
+  }
+}

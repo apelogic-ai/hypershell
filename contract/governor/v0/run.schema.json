@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "run.schema.json",
+  "title": "Run",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "Run" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attemptId", "desiredState", "principal", "policySnapshotRef", "connectionRefs", "agentDefinitionRef", "backendRef", "inputs"],
+      "properties": {
+        "attemptId": { "type": "string" },
+        "desiredState": { "enum": ["Active", "Cancelled"] },
+        "principal": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "userRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+            "roleRef": { "$ref": "common.schema.json#/$defs/objectReference" }
+          },
+          "oneOf": [
+            { "required": ["userRef"] },
+            { "required": ["roleRef"] }
+          ]
+        },
+        "policySnapshotRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "sequence"],
+          "properties": {
+            "id": { "type": "string" },
+            "sequence": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "connectionRefs": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/objectReference" }
+        },
+        "retryOfRunRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "agentDefinitionRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "backendRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "inputs": {
+          "type": "object",
+          "description": "Task inputs only; never authority, policy, connection, or limit data.",
+          "additionalProperties": true
+        },
+        "limits": {
+          "type": "object",
+          "description": "Open limits selected by the user or flow for this Run; not platform caps.",
+          "additionalProperties": true
+        }
+      }
+    },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observedGeneration", "conditions", "phase"],
+      "properties": {
+        "observedGeneration": { "type": "integer", "minimum": 0 },
+        "conditions": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/condition" }
+        },
+        "phase": {
+          "enum": ["Pending", "Claimed", "Running", "Succeeded", "Failed", "Lost", "Cancelled"]
+        },
+        "backendJobRef": { "type": "string" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "finishedAt": { "type": "string", "format": "date-time" },
+        "error": { "$ref": "error.schema.json" }
+      }
+    }
+  }
+}

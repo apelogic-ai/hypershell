@@ -1,0 +1,35 @@
+{
+  "apiVersion": "v0",
+  "kind": "Run",
+  "metadata": {
+    "id": "run-1",
+    "generation": 1,
+    "resourceVersion": "version-1"
+  },
+  "spec": {
+    "attemptId": "attempt-1",
+    "desiredState": "Paused",
+    "principal": {
+      "roleRef": {
+        "id": "role-1"
+      }
+    },
+    "policySnapshotRef": {
+      "id": "policy-1",
+      "sequence": 1
+    },
+    "connectionRefs": [],
+    "agentDefinitionRef": {
+      "id": "agent-definition-1"
+    },
+    "backendRef": {
+      "id": "backend-1"
+    },
+    "inputs": {}
+  },
+  "status": {
+    "observedGeneration": 0,
+    "conditions": [],
+    "phase": "Pending"
+  }
+}

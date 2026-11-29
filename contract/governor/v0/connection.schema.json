@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "connection.schema.json",
+  "title": "Connection",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "Connection" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["displayName", "connectionKind", "backendRef", "authorization"],
+      "properties": {
+        "displayName": { "type": "string" },
+        "connectionKind": { "type": "string" },
+        "backendRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "credentialRef": {
+          "type": "string",
+          "description": "Opaque reference into the backend secret store; never a credential value."
+        },
+        "authorization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "type": "string" },
+            "subjectRef": { "type": "string" },
+            "requestedScopes": {
+              "type": "array",
+              "items": { "type": "string" },
+              "uniqueItems": true
+            }
+          }
+        }
+      }
+    },
+    "status": { "$ref": "common.schema.json#/$defs/resourceStatus" }
+  }
+}

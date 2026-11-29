@@ -1,0 +1,12 @@
+{
+  "name": "hypershell",
+  "private": true,
+  "packageManager": "pnpm@10.34.9",
+  "scripts": {
+    "contract:check": "node --test contract/tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@apidevtools/swagger-parser": "13.1.0",
+    "ajv": "8.20.0"
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "backend.schema.json",
+  "title": "Backend",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "Backend" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["displayName", "capabilities"],
+      "properties": {
+        "displayName": { "type": "string" },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["supportedFeatures", "runtimeContainment", "modelGateway"],
+          "properties": {
+            "supportedFeatures": {
+              "type": "array",
+              "items": { "type": "string" },
+              "uniqueItems": true
+            },
+            "runtimeContainment": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["description", "controls"],
+              "properties": {
+                "description": { "type": "string" },
+                "controls": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "description"],
+                    "properties": {
+                      "kind": { "type": "string" },
+                      "description": { "type": "string" },
+                      "parameters": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "modelGateway": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "spendLevel"],
+              "properties": {
+                "kind": { "type": "string" },
+                "spendLevel": { "enum": ["enforced", "observed", "none"] }
+              }
+            }
+          }
+        }
+      }
+    },
+    "status": { "$ref": "common.schema.json#/$defs/resourceStatus" }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "code": "INVALID_REQUEST",
+  "reason": "The request is missing a required value.",
+  "retryable": false,
+  "details": {}
+}
