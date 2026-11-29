@@ -5,13 +5,14 @@
   "spec": {
     "signed": {
       "approvalId": "approval-1",
+      "backendRef": { "id": "backend-1" },
       "runRef": { "id": "run-other" },
       "decisionRequestId": "decision-1",
       "subjectRef": "step-1",
       "decision": "approved",
       "notAfter": "2026-12-01T00:00:00Z"
     },
-    "signature": { "algorithm": "Ed25519", "keyId": "authority-key-1", "value": "cVGbgDm8EJX4JvhtAKKx1u0c6OAWqRHYiH8Gv1jaaSQHq13t4zfYb6DT46kH02mLNsdVZZXXpqpf_o_W5K6fAA" }
+    "signature": { "algorithm": "Ed25519", "keyId": "authority-key-1", "value": "Jc9nh4FonCu0t8Qmy5y3gOFsPmQJ-hPJGI-VoxnKyjso9LeeTfaF_BzMRLui93q7v6_uz6DZaLD_Db6Xe9HKAw" }
   },
   "status": { "observedGeneration": 0, "conditions": [] }
 }

@@ -1232,6 +1232,7 @@ export interface components {
         };
         signed: {
             grantId: string;
+            backendRef: components["schemas"]["objectReference"];
             workflowDigest: string;
             /** @description The admitted principal. Its exact identity shape remains open. */
             principal: {
@@ -1289,6 +1290,7 @@ export interface components {
             $defs: {
                 signed: {
                     grantId: string;
+                    backendRef: components["schemas"]["objectReference"];
                     workflowDigest: string;
                     /** @description The admitted principal. Its exact identity shape remains open. */
                     principal: {
@@ -1345,6 +1347,7 @@ export interface components {
         };
         "approval-record.schema_$defs-signed": {
             approvalId: string;
+            backendRef: components["schemas"]["objectReference"];
             runRef: components["schemas"]["objectReference"];
             decisionRequestId: string;
             subjectRef: string;
@@ -1368,6 +1371,7 @@ export interface components {
             $defs: {
                 signed: {
                     approvalId: string;
+                    backendRef: components["schemas"]["objectReference"];
                     runRef: components["schemas"]["objectReference"];
                     decisionRequestId: string;
                     subjectRef: string;

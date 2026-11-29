@@ -9,6 +9,7 @@
   "spec": {
     "signed": {
       "approvalId": "approval-1",
+      "backendRef": { "id": "backend-1" },
       "runRef": { "id": "run-1" },
       "decisionRequestId": "decision-1",
       "subjectRef": "step-1",
@@ -18,7 +19,7 @@
     "signature": {
       "algorithm": "Ed25519",
       "keyId": "authority-key-1",
-      "value": "8OqCZruQNPPDMN2XMLHit0irPY5uG-fdikIzAzeaHkjVivUAra219CZhVGoMLwthJQyeUmtmbuC-IMPG8i9eBQ"
+      "value": "fxLyXfCa7FPQGnsfxpaRIVHR8FmExLqrZiJOuZtzB3eeWu3tOpB7DUdgu43JlmSRty5pp3iMIWLJtTn2wb8CBg"
     }
   },
   "status": {
