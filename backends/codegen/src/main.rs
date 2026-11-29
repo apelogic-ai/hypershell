@@ -19,6 +19,7 @@ const OPENAPI_TYPES: &[&str] = &[
     "ProtocolError",
     "RegistrationRequest",
     "RegistrationResponse",
+    "RunEventBatch",
 ];
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -92,6 +93,7 @@ fn string_conversion_schemas(contract_directory: &Path) -> Result<Vec<Value>, Bo
 fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>> {
     let openapi: Value = read_json(&contract_directory.join("openapi.json"))?;
     let backend: Value = read_json(&contract_directory.join("backend.schema.json"))?;
+    let mut run_event: Value = read_json(&contract_directory.join("run-event.schema.json"))?;
     let common: Value = read_json(&contract_directory.join("common.schema.json"))?;
 
     let components = openapi
@@ -129,7 +131,13 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
                 .clone(),
         );
     }
+    let run_event_object = run_event
+        .as_object_mut()
+        .ok_or("Run event schema root is not an object")?;
+    run_event_object.remove("$defs");
+    run_event_object.remove("allOf");
     definitions.insert("Backend".to_owned(), backend);
+    definitions.insert("RunEvent".to_owned(), run_event);
     for (file, resource_name, signed_name) in [
         ("flow-grant.schema.json", "FlowGrant", "FlowGrantSigned"),
         (
@@ -203,6 +211,7 @@ fn rewrite_references(value: &mut Value) {
                     .strip_prefix("#/components/schemas/")
                     .or_else(|| reference.strip_prefix("#/$defs/"))
                     .or_else(|| reference.strip_prefix("common.schema.json#/$defs/"))
+                    .or_else(|| reference.strip_prefix("./common.schema.json#/$defs/"))
                     .map(|name| format!("#/definitions/{name}"));
                 if let Some(rewritten) = rewritten {
                     object.insert("$ref".to_owned(), Value::String(rewritten));

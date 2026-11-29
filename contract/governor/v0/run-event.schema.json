@@ -4,11 +4,12 @@
   "title": "Run event",
   "type": "object",
   "additionalProperties": false,
-  "required": ["apiVersion", "kind", "eventId", "eventType", "runRef", "attemptId", "occurredAt", "payload"],
+  "required": ["apiVersion", "kind", "eventId", "sequence", "eventType", "runRef", "attemptId", "occurredAt", "payload"],
   "properties": {
     "apiVersion": { "const": "v0" },
     "kind": { "const": "RunEvent" },
     "eventId": { "type": "string" },
+    "sequence": { "type": "integer", "minimum": 1 },
     "eventType": { "enum": ["step", "toolCall", "modelUsage", "logChunk", "output"] },
     "runRef": { "$ref": "common.schema.json#/$defs/objectReference" },
     "attemptId": { "type": "string" },

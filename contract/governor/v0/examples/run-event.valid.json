@@ -2,6 +2,7 @@
   "apiVersion": "v0",
   "kind": "RunEvent",
   "eventId": "event-1",
+  "sequence": 1,
   "eventType": "step",
   "runRef": {
     "id": "run-1"
