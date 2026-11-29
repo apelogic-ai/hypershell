@@ -332,4 +332,15 @@ test("refuses event identity, sequence gaps, and conflicting replay without part
     headers: governorHeaders(backends.first, requestId),
     body: JSON.stringify(changed),
   })).status, 409);
+
+  const duplicateEventId = events(runId);
+  duplicateEventId.events = [{
+    ...duplicateEventId.events[0]!,
+    sequence: 4,
+  }];
+  assert.equal((await fetch(path, {
+    method: "POST",
+    headers: governorHeaders(),
+    body: JSON.stringify(duplicateEventId),
+  })).status, 409);
 });

@@ -23,7 +23,7 @@ test("resolves the database and signing keys from secret coordinates", async () 
 
   assert.equal(
     resolved.databaseUrl,
-    "postgres://api%20user:secret%2Fvalue@database.example.test:5432/hypershell",
+    "postgres://api%20user:secret%2Fvalue@database.example.test:5432/hypershell?sslmode=require",
   );
   assert.equal(resolved.authoritySigningPrivateKey, "authority-private-key");
   assert.equal(resolved.runTokenSigningPrivateKey, "run-token-private-key");

@@ -1,4 +1,6 @@
 mock_provider "aws" {
+  override_during = plan
+
   mock_data "aws_partition" {
     defaults = { partition = "aws" }
   }
@@ -109,6 +111,28 @@ run "hosts_the_api_with_managed_credentials" {
     condition     = length(regexall("resource\\s+\"aws_(nat_gateway|eip|route)\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 0
     error_message = "The module must consume the declared egress path without creating network egress infrastructure."
   }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.database_lambda.from_port == 5432 &&
+      aws_vpc_security_group_ingress_rule.database_lambda.to_port == 5432 &&
+      aws_vpc_security_group_egress_rule.lambda_database.from_port == 5432 &&
+      aws_vpc_security_group_egress_rule.lambda_database.to_port == 5432 &&
+      aws_vpc_security_group_egress_rule.lambda_https.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.lambda_https.to_port == 443
+    )
+    error_message = "The database must accept PostgreSQL only from Lambda, whose only public egress rule is HTTPS."
+  }
+
+  assert {
+    condition = (
+      length(local.secret_arns) == 3 &&
+      local.secret_arns[1] == var.signing_secrets.authority_secret_arn &&
+      local.secret_arns[2] == var.signing_secrets.run_token_secret_arn
+    )
+    error_message = "The API role must read only the database and two configured signing secrets."
+  }
+
 }
 
 run "refuses_an_implicit_egress_path" {

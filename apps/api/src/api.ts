@@ -1684,6 +1684,13 @@ class RunStore {
         if (!Number.isFinite(occurredAt.getTime()) || record(event.payload) === undefined) {
           throw new ApiError(400, "INVALID_REQUEST", "The event time or payload is invalid.");
         }
+        const existingEvents = await transaction<{ event_id: string }[]>`
+          SELECT event_id FROM run_events
+          WHERE run_id = ${pathRunId} AND event_id = ${eventId}
+        `;
+        if (existingEvents.length > 0) {
+          throw new ApiError(409, "EVENT_IDENTITY_CONFLICT", "The event identity was already used.");
+        }
         acceptedEventIds.push(eventId);
         await transaction`
           INSERT INTO run_events (run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at)
@@ -1836,8 +1843,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         let identity: CiIdentity;
         try {
           identity = await ciIdentityVerifier.verify(jwtBearer(request));
-        } catch (error) {
-          if (error instanceof ApiError) throw error;
+        } catch {
           throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
         }
         const result = await runs.admit(

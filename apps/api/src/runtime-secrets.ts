@@ -52,7 +52,7 @@ export async function resolveRuntimeSecrets(
   const password = encodeURIComponent(stringField("password"));
   const host = stringField("host");
   return {
-    databaseUrl: `postgres://${username}:${password}@${host}:${port}/${encodeURIComponent(databaseName)}`,
+    databaseUrl: `postgres://${username}:${password}@${host}:${port}/${encodeURIComponent(databaseName)}?sslmode=require`,
     authoritySigningPrivateKey: await secret(
       reader,
       required(environment, "AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN"),
