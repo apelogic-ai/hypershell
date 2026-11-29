@@ -151,6 +151,12 @@ variables {
     api_url        = "https://api.example.invalid"
   }
 
+  governor_session = {
+    credential       = "fixture-credential"
+    session          = "fixture-session"
+    lease_generation = "fixture-generation"
+  }
+
   run_token_authorizer = {
     discovery_url     = "https://issuer.example.invalid/.well-known/openid-configuration"
     allowed_audiences = ["example-audience"]
@@ -294,12 +300,15 @@ run "wires_held_authority" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor.environment[0].variables) == 3 &&
+      length(aws_lambda_function.governor.environment[0].variables) == 6 &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority.name &&
-      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn &&
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL"] == var.governor_session.credential &&
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_GOVERNOR_SESSION"] == var.governor_session.session &&
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_GOVERNOR_LEASE_GENERATION"] == var.governor_session.lease_generation
     )
-    error_message = "The Governor must receive the Runtime, API, and authority table coordinates."
+    error_message = "The Governor must receive the Runtime, API, authority table, and session coordinates."
   }
 }
 
