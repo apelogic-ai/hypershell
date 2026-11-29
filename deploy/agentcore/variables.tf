@@ -103,6 +103,16 @@ variable "handler_contract" {
   })
 }
 
+variable "governor_session" {
+  description = "Session values required for Governor control-plane reporting."
+  type = object({
+    credential       = string
+    session          = string
+    lease_generation = string
+  })
+  sensitive = true
+}
+
 variable "run_token_authorizer" {
   description = "JWT issuer discovery and audiences for run-token verification."
   type = object({

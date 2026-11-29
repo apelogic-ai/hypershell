@@ -79,9 +79,12 @@ resource "aws_lambda_function" "governor" {
 
   environment {
     variables = merge(var.governor_environment, {
-      HYPERSHELL_RUNTIME_ARN     = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
-      HYPERSHELL_API_URL         = var.handler_contract.api_url
-      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority.name
+      HYPERSHELL_RUNTIME_ARN               = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+      HYPERSHELL_API_URL                   = var.handler_contract.api_url
+      HYPERSHELL_AUTHORITY_TABLE           = aws_dynamodb_table.authority.name
+      HYPERSHELL_GOVERNOR_CREDENTIAL       = var.governor_session.credential
+      HYPERSHELL_GOVERNOR_SESSION          = var.governor_session.session
+      HYPERSHELL_GOVERNOR_LEASE_GENERATION = var.governor_session.lease_generation
     })
   }
 

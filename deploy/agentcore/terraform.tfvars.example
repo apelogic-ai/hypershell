@@ -66,6 +66,12 @@ handler_contract = {
   api_url        = "HTTPS_API_URL"
 }
 
+governor_session = {
+  credential       = "GOVERNOR_CREDENTIAL"
+  session          = "GOVERNOR_SESSION"
+  lease_generation = "GOVERNOR_LEASE_GENERATION"
+}
+
 run_token_authorizer = {
   discovery_url     = "TEST_ISSUER_DISCOVERY_URL"
   allowed_audiences = ["TEST_ISSUER_AUDIENCE"]
