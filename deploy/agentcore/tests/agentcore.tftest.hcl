@@ -151,10 +151,9 @@ variables {
     api_url        = "https://api.example.invalid"
   }
 
-  governor_session = {
-    credential       = "fixture-credential"
-    session          = "fixture-session"
-    lease_generation = "fixture-generation"
+  governor_credential_secret = {
+    secret_arn  = "arn:aws:secretsmanager:us-east-2:aws:secret:example-governor"
+    kms_key_arn = "arn:aws:kms:us-east-2:aws:key/example"
   }
 
   run_token_authorizer = {
@@ -300,15 +299,16 @@ run "wires_held_authority" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor.environment[0].variables) == 6 &&
+      length(aws_lambda_function.governor.environment[0].variables) == 4 &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority.name &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn &&
-      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL"] == var.governor_session.credential &&
-      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_GOVERNOR_SESSION"] == var.governor_session.session &&
-      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_GOVERNOR_LEASE_GENERATION"] == var.governor_session.lease_generation
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
+      !contains(keys(aws_lambda_function.governor.environment[0].variables), "HYPERSHELL_GOVERNOR_CREDENTIAL") &&
+      !contains(keys(aws_lambda_function.governor.environment[0].variables), "HYPERSHELL_GOVERNOR_SESSION") &&
+      !contains(keys(aws_lambda_function.governor.environment[0].variables), "HYPERSHELL_GOVERNOR_LEASE_GENERATION")
     )
-    error_message = "The Governor must receive the Runtime, API, authority table, and session coordinates."
+    error_message = "The Governor must receive only the Runtime, API, authority table, and credential-secret coordinates."
   }
 }
 
@@ -468,6 +468,26 @@ run "refuses_non_governor_authority_writes" {
   }
 
   assert {
+    condition = (
+      alltrue([
+        for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement :
+        !contains(statement.Resource, aws_dynamodb_table.authority.arn) || statement.Action == ["dynamodb:PutItem"]
+      ]) &&
+      alltrue([
+        for policy in [
+          aws_iam_role_policy.runtime.policy,
+          aws_iam_role_policy.tool_target.policy,
+          aws_iam_role_policy.gateway.policy,
+          ] : alltrue([
+            for statement in jsondecode(policy).Statement :
+            !contains(statement.Resource, aws_dynamodb_table.authority.arn)
+        ])
+      ])
+    )
+    error_message = "No role other than the interceptor may read from the authority table, and the Governor may only write it."
+  }
+
+  assert {
     condition = alltrue([
       for policy in [
         aws_iam_role_policy.interceptor.policy,
@@ -488,6 +508,41 @@ run "refuses_non_governor_authority_writes" {
       if contains(statement.Action, "dynamodb:GetItem") && statement.Resource == [aws_dynamodb_table.authority.arn]
     ]) != null
     error_message = "The interceptor may read held authority from this table only."
+  }
+}
+
+run "scopes_governor_credential_secret" {
+  command = plan
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement : statement
+      if statement.Action == ["secretsmanager:GetSecretValue"] && statement.Resource == [var.governor_credential_secret.secret_arn]
+    ]) != null
+    error_message = "The Governor may read only its configured credential secret."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.governor.policy).Statement : statement
+      if statement.Action == ["kms:Decrypt"] && statement.Resource == [var.governor_credential_secret.kms_key_arn]
+    ]) != null
+    error_message = "The Governor may decrypt only the configured credential key."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in [
+        aws_iam_role_policy.interceptor.policy,
+        aws_iam_role_policy.runtime.policy,
+        aws_iam_role_policy.tool_target.policy,
+        aws_iam_role_policy.gateway.policy,
+        ] : !contains(
+        flatten([for statement in jsondecode(policy).Statement : statement.Action]),
+        "secretsmanager:GetSecretValue"
+      )
+    ])
+    error_message = "No role other than the Governor may read its credential secret."
   }
 }
 
