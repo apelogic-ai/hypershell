@@ -1,9 +1,8 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hypershell_agentcore::probe::{
-    GatewayClient, GatewayReply, Probe, ProbeConfig, ProbeError, ProbeInput,
-    run_token_from_headers,
-};
 use http::{HeaderMap, HeaderValue};
+use hypershell_agentcore::probe::{
+    GatewayClient, GatewayReply, Probe, ProbeConfig, ProbeError, ProbeInput, run_token_from_headers,
+};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -76,10 +75,7 @@ async fn calls_configured_tools_in_order_and_returns_ordered_run_events() {
     let observed = gateway.calls.clone();
 
     let batch = probe(gateway)
-        .run(
-            &token(),
-            input(),
-        )
+        .run(&token(), input())
         .await
         .expect("probe completes");
 
@@ -147,12 +143,7 @@ async fn refuses_a_missing_handoff_token_before_any_gateway_call() {
     let gateway = FakeGateway::default();
     let observed = gateway.calls.clone();
 
-    let result = probe(gateway)
-        .run(
-            "",
-            input(),
-        )
-        .await;
+    let result = probe(gateway).run("", input()).await;
 
     assert_eq!(result, Err(ProbeError::InvalidRunToken));
     assert!(observed.lock().expect("calls").is_empty());

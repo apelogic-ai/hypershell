@@ -1,8 +1,8 @@
 # AgentCore backend
 
-This crate provides the AgentCore REQUEST interceptor and durable Governor
-Lambda handlers. Both handlers build for `arm64` on the `provided.al2023`
-Lambda runtime with `bootstrap` as the handler.
+This crate provides the AgentCore REQUEST interceptor, durable Governor,
+minimal tool target, and deterministic Runtime probe. The Lambda handlers build
+for `arm64` on the `provided.al2023` runtime with `bootstrap` as the handler.
 
 ## Enforcement path
 
@@ -70,6 +70,33 @@ A second non-durable function uses the same ZIP with
 registration and calls the heartbeat endpoint. A fenced session is surfaced as
 a failed invocation and is not retried inside the handler.
 
+## Governed-loop exit artifacts
+
+The Rust tool target accepts the tool name supplied by AgentCore Lambda client
+context rather than embedding tool names. It requires the interceptor-owned
+`_hypershell.runId`, returns a neutral result naming the invoked tool and run,
+and writes the same fields as one structured log row. The log is the exit
+runner's evidence that an admitted call reached the target and a refused call
+did not.
+
+The Rust Runtime probe has no model or agent harness. It serves `GET /ping` and
+`POST /invocations` on port 8080, reads the handed-over run token from
+`X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token`, and calls the MCP Gateway
+in this order: `tools/list`, the configured allowed tool, then the configured
+refused tool. The invocation payload supplies the attempt ID and policy
+snapshot reference required by the canonical events. It returns discovery as a
+`step` event and both calls as `toolCall` events in a `RunEventBatch`; the
+durable Governor posts that batch to the API.
+
+The probe requires:
+
+- `HYPERSHELL_GATEWAY_URL`
+- `HYPERSHELL_ALLOWED_TOOL`
+- `HYPERSHELL_REFUSED_TOOL`
+
+The values are deployment configuration. Tool names must be the exact
+Gateway-visible names; neither name is embedded in platform code.
+
 The interceptor role needs `dynamodb:GetItem` on the authority table and log
 write access. The Governor role needs `secretsmanager:GetSecretValue` on the
 registration secret, `dynamodb:PutItem` on that table,
@@ -92,3 +119,23 @@ It produces these deployment inputs under `backends/agentcore/dist/`:
 
 - `hypershell-agentcore-interceptor.zip`
 - `hypershell-agentcore-governor.zip`
+- `hypershell-agentcore-tool-target.zip`
+
+Build and push the probe image from the repository root with a deployment-owned
+image URI:
+
+```sh
+docker buildx build \
+  --platform linux/arm64 \
+  --file backends/agentcore/probe/Dockerfile \
+  --tag "$PROBE_IMAGE_URI" \
+  --push \
+  backends
+```
+
+After deployment, the coordinator runs `exit-run.sh` with the deployed API URL
+and function outputs plus the run, attempt, current step, policy snapshot,
+issued run-token, and signed FlowGrant inputs. The script invokes the durable
+Governor, requires the expected admitted/refused event outcomes, and checks the
+existing tool Lambda log group for exactly one structured hit belonging to the
+allowed tool.
