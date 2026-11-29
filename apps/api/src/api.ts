@@ -25,7 +25,7 @@ export type BackendResource = components["schemas"]["Backend"];
 
 export interface ApiConfig {
   databaseUrl: string;
-  leaseDurationSeconds?: number;
+  leaseDurationSeconds: number;
   supportedProtocolVersions?: readonly string[];
   supportedResourceApiVersions?: readonly string[];
 }
@@ -428,7 +428,7 @@ async function registerWithEnrollment(
   enrollment: EnrollmentRow,
   request: RegistrationRequest,
   digest: Buffer,
-  config: Required<Pick<ApiConfig, "leaseDurationSeconds">> & ApiConfig,
+  config: ApiConfig,
 ): Promise<RegistrationResult> {
   if (enrollment.consumed_at !== null) {
     if (
@@ -526,7 +526,7 @@ async function registerWithCredential(
   credential: CredentialRow,
   request: RegistrationRequest,
   digest: Buffer,
-  config: Required<Pick<ApiConfig, "leaseDurationSeconds">> & ApiConfig,
+  config: ApiConfig,
 ): Promise<RegistrationResult> {
   const instanceId = requiredString(request.instanceId, "instanceId");
   const current = await backendRow(sql, credential.backend_id);
@@ -602,11 +602,11 @@ async function registerWithCredential(
 
 class RegistrationStore {
   private readonly sql: Sql;
-  private readonly config: Required<Pick<ApiConfig, "leaseDurationSeconds">> & ApiConfig;
+  private readonly config: ApiConfig;
 
   constructor(
     sql: Sql,
-    config: Required<Pick<ApiConfig, "leaseDurationSeconds">> & ApiConfig,
+    config: ApiConfig,
   ) {
     this.sql = sql;
     this.config = config;
@@ -719,11 +719,7 @@ function errorBody(error: ApiError, requestId: string | undefined): ErrorBody {
 
 export function createApiApplication(config: ApiConfig): ApiApplication {
   const sql = postgres(config.databaseUrl, { max: 10 });
-  const resolvedConfig = {
-    ...config,
-    leaseDurationSeconds: config.leaseDurationSeconds ?? 90,
-  };
-  const store = new RegistrationStore(sql, resolvedConfig);
+  const store = new RegistrationStore(sql, config);
   const server = createServer(async (request, response) => {
     const requestId = header(request, "x-request-id");
     try {

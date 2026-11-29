@@ -1,16 +1,10 @@
 import { createApiApplication, migrateDatabase } from "./api.ts";
+import { readServerConfig } from "./config.ts";
 
-const databaseUrl =
-  process.env.DATABASE_URL ??
-  "postgres://postgres:postgres@127.0.0.1:5432/hypershell";
-const port = Number(process.env.PORT ?? "3000");
-
-if (!Number.isInteger(port) || port < 0 || port > 65535) {
-  throw new Error("PORT must be an integer from 0 through 65535.");
-}
+const { databaseUrl, leaseDurationSeconds, port } = readServerConfig();
 
 await migrateDatabase(databaseUrl);
-const application = createApiApplication({ databaseUrl });
+const application = createApiApplication({ databaseUrl, leaseDurationSeconds });
 application.server.listen(port, "127.0.0.1", () => {
   const address = application.server.address();
   const listeningPort = typeof address === "object" && address !== null ? address.port : port;

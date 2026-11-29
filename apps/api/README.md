@@ -4,9 +4,10 @@ This first API slice registers a Governor backend and reads the resulting
 `Backend` resource through the routes defined in
 `contract/governor/v0/openapi.json`.
 
-The server uses `DATABASE_URL`, defaulting to a local PostgreSQL database at
-`postgres://postgres:postgres@127.0.0.1:5432/hypershell`. It uses `PORT`,
-defaulting to `3000`.
+Copy `.env.example` values into the environment before running a command.
+`DATABASE_URL`, `ENROLLMENT_TOKEN_TTL_SECONDS`, and
+`GOVERNOR_LEASE_DURATION_SECONDS` are required where used. `PORT` is optional
+and defaults to `3000`.
 
 Apply the plain SQL migration:
 
@@ -21,8 +22,7 @@ pnpm --silent api:enroll
 ```
 
 The command stores only the token's SHA-256 digest and prints the token once.
-`ENROLLMENT_TOKEN_TTL_SECONDS` controls its lifetime and defaults to 600
-seconds.
+`ENROLLMENT_TOKEN_TTL_SECONDS` controls its lifetime.
 
 Start the API:
 
