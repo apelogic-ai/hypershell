@@ -9,6 +9,7 @@
   "spec": {
     "signed": {
       "grantId": "flow-grant-1",
+      "backendRef": { "id": "backend-1" },
       "workflowDigest": "sha256:workflow",
       "principal": { "roleRef": "role-1" },
       "toolsByStep": {},

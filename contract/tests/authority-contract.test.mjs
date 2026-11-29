@@ -13,6 +13,9 @@ const example = async (name) => JSON.parse(
 const publicKey = JSON.parse(
   await readFile(new URL("./fixtures/authority-public.jwk.json", import.meta.url), "utf8"),
 );
+const schema = async (name) => JSON.parse(
+  await readFile(new URL(`../governor/v0/${name}.schema.json`, import.meta.url), "utf8"),
+);
 const validation = {
   now: new Date("2026-11-10T00:00:00Z"),
   publicKeys: { "authority-key-1": publicKey },
@@ -30,6 +33,17 @@ test("authority canonicalization matches the RFC 8785 sample", () => {
   );
 });
 
+for (const name of ["flow-grant", "approval-record"]) {
+  test(`${name} signed authority requires a backend reference`, async () => {
+    const document = await schema(name);
+    assert.ok(document.$defs.signed.required.includes("backendRef"));
+    assert.deepEqual(
+      document.$defs.signed.properties.backendRef,
+      { "$ref": "common.schema.json#/$defs/objectReference" },
+    );
+  });
+}
+
 for (const name of [
   "flow-grant.valid.json",
   "budget-lease.valid.json",
@@ -41,6 +55,7 @@ for (const name of [
       document,
       {
         ...validation,
+        backendId: "backend-1",
         ...(name === "approval-record.valid.json" ? { pathRunId: "run-1" } : {}),
       },
     ));
@@ -54,6 +69,8 @@ for (const [name, context] of [
   ["budget-lease.currency-mismatch.invalid.json", {}],
   ["budget-lease.over-cap.invalid.json", {}],
   ["approval-record.run-mismatch.invalid.json", { pathRunId: "run-1" }],
+  ["flow-grant.backend-mismatch.invalid.json", { backendId: "backend-other" }],
+  ["approval-record.backend-mismatch.invalid.json", { backendId: "backend-other" }],
 ]) {
   test(`${name} is refused by authority semantics`, async () => {
     const document = await example(name);

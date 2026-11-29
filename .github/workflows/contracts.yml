@@ -69,7 +69,7 @@ jobs:
               fi
             done
 
-            "${oasdiff_bin}" breaking --fail-on ERR "${base_contract}" "${contract}"
+            "${oasdiff_bin}" breaking --fail-on ERR --err-ignore contract/governor/v0/breaking-exceptions.txt "${base_contract}" "${contract}"
           else
             echo "Skipping breaking-change check: ${contract} is new on the event base."
           fi

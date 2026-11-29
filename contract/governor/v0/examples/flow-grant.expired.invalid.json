@@ -9,6 +9,7 @@
   "spec": {
     "signed": {
       "grantId": "flow-grant-1",
+      "backendRef": { "id": "backend-1" },
       "workflowDigest": "sha256:workflow",
       "principal": { "roleRef": "role-1" },
       "toolsByStep": {},
@@ -20,7 +21,7 @@
     "signature": {
       "algorithm": "Ed25519",
       "keyId": "authority-key-1",
-      "value": "Tv59YLX8165XDylReTDAW6xDF3G0YH9LvDyb1lD5K4rvnDSTBqRpWA7Mfx_mvXiBNP63u7pVH4V6WfQy4hDZBQ"
+      "value": "wZfcfPAGTYE8Q-EcVVIcnke60wKHTeojfdTnreTqGSACqRGEot2d6wRo3v8La7j4gRR41AfmB__Ky1IizGJUDg"
     }
   },
   "status": {

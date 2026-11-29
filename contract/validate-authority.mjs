@@ -38,6 +38,15 @@ function validateNotAfter(signed, now) {
   }
 }
 
+function validateBackendScope(signed, backendId) {
+  if (typeof signed.backendRef?.id !== "string" || signed.backendRef.id.length === 0) {
+    throw new Error("The authority must refer to a Backend.");
+  }
+  if (backendId !== undefined && signed.backendRef.id !== backendId) {
+    throw new Error("The authority belongs to another Backend.");
+  }
+}
+
 function validateBudgetLease(signed) {
   if (signed.amount.currency !== signed.cap.currency) {
     throw new Error("The budget amount and cap must use the same currency.");
@@ -81,10 +90,11 @@ function validateSignature(document, publicKeys) {
 
 export function validateAuthorityResource(
   document,
-  { now = new Date(), pathRunId, publicKeys = {} } = {},
+  { now = new Date(), pathRunId, backendId, publicKeys = {} } = {},
 ) {
   const signed = document.spec.signed;
   validateNotAfter(signed, now);
+  validateBackendScope(signed, backendId);
   if (document.kind === "BudgetLease") {
     validateBudgetLease(signed);
   } else if (document.kind === "ApprovalRecord") {

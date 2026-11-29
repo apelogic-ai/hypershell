@@ -26,6 +26,7 @@
       "additionalProperties": false,
       "required": [
         "approvalId",
+        "backendRef",
         "runRef",
         "decisionRequestId",
         "subjectRef",
@@ -34,6 +35,7 @@
       ],
       "properties": {
         "approvalId": { "type": "string", "minLength": 1 },
+        "backendRef": { "$ref": "common.schema.json#/$defs/objectReference" },
         "runRef": { "$ref": "common.schema.json#/$defs/objectReference" },
         "decisionRequestId": { "type": "string", "minLength": 1 },
         "subjectRef": { "type": "string", "minLength": 1 },
