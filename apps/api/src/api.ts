@@ -203,7 +203,7 @@ function canonicalAuthority(value: unknown): string {
 export function authorityDigest(value: unknown): string {
   return `sha256:${createHash("sha256")
     .update(canonicalAuthority(value), "utf8")
-    .digest("base64url")}`;
+    .digest("hex")}`;
 }
 
 export function signAuthorityPayload(

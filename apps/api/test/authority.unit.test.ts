@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, verify } from "node:crypto";
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  verify,
+} from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import canonicalize from "canonicalize";
@@ -12,6 +18,10 @@ import {
 } from "../src/api.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+const vectorDirectory = new URL(
+  "../../../contract/governor/v0/vectors/authority/",
+  import.meta.url,
+);
 const signed = {
   grantId: "grant-1",
   backendRef: { id: "backend-1" },
@@ -43,11 +53,112 @@ test("signAuthorityPayload signs RFC 8785 bytes with canonical unpadded Ed25519"
 });
 
 test("authorityDigest is stable across object key order", () => {
-  assert.equal(authorityDigest(signed), authorityDigest({
+  const digest = authorityDigest(signed);
+  assert.equal(digest, authorityDigest({
     ...signed,
     backendRef: { id: "backend-1" },
   }));
-  assert.match(authorityDigest(signed), /^sha256:[A-Za-z0-9_-]{43}$/);
+  assert.equal(
+    digest,
+    "sha256:c8817bff44d6f1b230929be577afacecb50b9ea2f334d179c33f18ac2cd7141d",
+  );
+});
+
+test("API signing code reproduces committed authority vectors byte for byte", () => {
+  const keyId = "authority-vector-test-key";
+  const vectorKey = createPrivateKey(readFileSync(new URL(
+    "test-only-private-key.pem",
+    vectorDirectory,
+  )));
+  const timestamp = "2026-11-29T00:00:00.000Z";
+  const flowGrant = {
+    grantId: "vector-flow-grant",
+    backendRef: { id: "backend-vector" },
+    workflowDigest: `sha256:${"1".repeat(64)}`,
+    principal: { subjectRef: "subject-vector" },
+    toolsByStep: {},
+    loopBounds: {},
+    spendCap: { amount: "10.00", currency: "USD" },
+    policySequence: 1,
+    notAfter: "2099-01-01T00:00:00Z",
+  };
+  const budgetLease = {
+    leaseId: "vector-budget-lease",
+    backendRef: { id: "backend-vector" },
+    amount: { amount: "8.00", currency: "USD" },
+    cap: { amount: "10.00", currency: "USD" },
+    notAfter: "2099-01-01T00:00:00Z",
+  };
+  const approvalRecord = {
+    approvalId: "vector-approval-record",
+    backendRef: { id: "backend-vector" },
+    runRef: { id: "vector-run" },
+    decisionRequestId: "vector-decision-request",
+    subjectRef: "vector-step",
+    decision: "approved",
+    notAfter: "2099-01-01T00:00:00Z",
+  };
+  const resource = (kind: string, id: string, value: unknown) => ({
+    apiVersion: "v0",
+    kind,
+    metadata: {
+      id,
+      generation: 1,
+      resourceVersion: `${id}-version-1`,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    spec: {
+      signed: value,
+      signature: signAuthorityPayload(value, vectorKey, keyId),
+    },
+    status: { observedGeneration: 0, conditions: [] },
+  });
+  const vectors = {
+    "flow-grant.json": resource("FlowGrant", flowGrant.grantId, flowGrant),
+    "budget-lease.json": resource("BudgetLease", budgetLease.leaseId, budgetLease),
+    "approval-record.json": resource(
+      "ApprovalRecord",
+      approvalRecord.approvalId,
+      approvalRecord,
+    ),
+  };
+  const digests = {
+    "flow-grant.json": authorityDigest(flowGrant),
+    "budget-lease.json": authorityDigest(budgetLease),
+    "approval-record.json": authorityDigest(approvalRecord),
+  };
+  const unsignedFreshness = {
+    backendId: "backend-vector",
+    validForSeconds: 300,
+    flowGrants: [],
+    budgetLease: {
+      id: budgetLease.leaseId,
+      digest: digests["budget-lease.json"],
+    },
+    keyId,
+  };
+  const files: Record<string, unknown> = {
+    ...vectors,
+    "renewal-freshness.json": {
+      freshness: {
+        ...unsignedFreshness,
+        signature: signAuthorityPayload(unsignedFreshness, vectorKey, keyId).value,
+      },
+    },
+    "digests.json": digests,
+    "public-keys.json": {
+      [keyId]: createPublicKey(vectorKey).export({ format: "jwk" }),
+    },
+  };
+
+  for (const [name, expected] of Object.entries(files)) {
+    assert.equal(
+      readFileSync(new URL(name, vectorDirectory), "utf8"),
+      `${JSON.stringify(expected, null, 2)}\n`,
+      name,
+    );
+  }
 });
 
 test("verifyAuthorityResource refuses an unsigned grant", () => {

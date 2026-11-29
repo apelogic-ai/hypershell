@@ -1,0 +1,37 @@
+{
+  "apiVersion": "v0",
+  "kind": "BudgetLease",
+  "metadata": {
+    "id": "vector-budget-lease",
+    "generation": 1,
+    "resourceVersion": "vector-budget-lease-version-1",
+    "createdAt": "2026-11-29T00:00:00.000Z",
+    "updatedAt": "2026-11-29T00:00:00.000Z"
+  },
+  "spec": {
+    "signed": {
+      "leaseId": "vector-budget-lease",
+      "backendRef": {
+        "id": "backend-vector"
+      },
+      "amount": {
+        "amount": "8.00",
+        "currency": "USD"
+      },
+      "cap": {
+        "amount": "10.00",
+        "currency": "USD"
+      },
+      "notAfter": "2099-01-01T00:00:00Z"
+    },
+    "signature": {
+      "algorithm": "Ed25519",
+      "keyId": "authority-vector-test-key",
+      "value": "SQ1Ku7FHgETW69haPj8E5jdPUaVKK00USXS9rCCN7WUKJAmBlv4Rf92-b7APe1yHeP94r6rpsT3s2UCSwjdqCg"
+    }
+  },
+  "status": {
+    "observedGeneration": 0,
+    "conditions": []
+  }
+}

@@ -1153,6 +1153,7 @@ export interface components {
         AuthorityReference: {
             id?: string;
             resourceVersion?: string;
+            /** @description A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters. */
             digest?: string;
         };
         AuthorityRenewRequest: {
@@ -1170,14 +1171,17 @@ export interface components {
                 policySnapshot?: {
                     id: string;
                     sequence: number;
+                    /** @description A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters. */
                     digest: string;
                 };
                 flowGrants?: {
                     id: string;
+                    /** @description A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters. */
                     digest: string;
                 }[];
                 budgetLease?: {
                     id: string;
+                    /** @description A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters. */
                     digest: string;
                 };
                 keyId: string;
