@@ -1,0 +1,435 @@
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use http::HeaderMap;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{env, error::Error, fmt, future::Future};
+
+use crate::interceptor::DENIED_MESSAGE;
+
+const GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
+const ALLOWED_TOOL_ENV: &str = "HYPERSHELL_ALLOWED_TOOL";
+const REFUSED_TOOL_ENV: &str = "HYPERSHELL_REFUSED_TOOL";
+const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
+const REFUSED_CALL_CODE: i64 = -32001;
+
+#[must_use]
+pub fn run_token_from_headers(headers: &HeaderMap) -> &str {
+    headers
+        .get(RUN_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+}
+
+#[derive(Clone, Debug)]
+pub struct ProbeConfig {
+    gateway_url: String,
+    allowed_tool: String,
+    refused_tool: String,
+}
+
+impl ProbeConfig {
+    pub fn new(
+        gateway_url: impl Into<String>,
+        allowed_tool: impl Into<String>,
+        refused_tool: impl Into<String>,
+    ) -> Result<Self, ProbeError> {
+        let gateway_url = gateway_url.into();
+        let allowed_tool = allowed_tool.into();
+        let refused_tool = refused_tool.into();
+        if reqwest::Url::parse(&gateway_url).is_err()
+            || allowed_tool.is_empty()
+            || refused_tool.is_empty()
+            || allowed_tool == refused_tool
+        {
+            return Err(ProbeError::Configuration);
+        }
+        Ok(Self {
+            gateway_url,
+            allowed_tool,
+            refused_tool,
+        })
+    }
+
+    pub fn from_env() -> Result<Self, ProbeError> {
+        Self::from_vars(|name| env::var(name).ok())
+    }
+
+    pub fn from_vars(mut value: impl FnMut(&str) -> Option<String>) -> Result<Self, ProbeError> {
+        Self::new(
+            value(GATEWAY_URL_ENV).ok_or(ProbeError::Configuration)?,
+            value(ALLOWED_TOOL_ENV).ok_or(ProbeError::Configuration)?,
+            value(REFUSED_TOOL_ENV).ok_or(ProbeError::Configuration)?,
+        )
+    }
+
+    #[must_use]
+    pub fn gateway_url(&self) -> &str {
+        &self.gateway_url
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeInput {
+    pub attempt_id: String,
+    pub policy_snapshot_ref: ObjectReference,
+    pub step_id: String,
+    pub step_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ObjectReference {
+    pub id: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct GatewayReply {
+    pub status: u16,
+    pub body: Value,
+}
+
+pub trait GatewayClient: Clone + Send + Sync {
+    fn send(
+        &self,
+        token: &str,
+        request: Value,
+    ) -> impl Future<Output = Result<GatewayReply, ProbeError>> + Send;
+}
+
+#[derive(Clone)]
+pub struct ReqwestGateway {
+    url: String,
+    client: reqwest::Client,
+}
+
+impl ReqwestGateway {
+    #[must_use]
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            client: reqwest::Client::new(),
+        }
+    }
+}
+
+impl GatewayClient for ReqwestGateway {
+    fn send(
+        &self,
+        token: &str,
+        request: Value,
+    ) -> impl Future<Output = Result<GatewayReply, ProbeError>> + Send {
+        let client = self.client.clone();
+        let url = self.url.clone();
+        let token = token.to_owned();
+        async move {
+            let response = client
+                .post(url)
+                .bearer_auth(token)
+                .header("Accept", "application/json, text/event-stream")
+                .json(&request)
+                .send()
+                .await
+                .map_err(|_| ProbeError::Gateway)?;
+            let status = response.status().as_u16();
+            let body = response.text().await.map_err(|_| ProbeError::Gateway)?;
+            let body = parse_gateway_body(&body).ok_or(ProbeError::Gateway)?;
+            Ok(GatewayReply { status, body })
+        }
+    }
+}
+
+fn parse_gateway_body(source: &str) -> Option<Value> {
+    serde_json::from_str(source).ok().or_else(|| {
+        source
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str(data.trim()).ok())
+            .next_back()
+    })
+}
+
+#[derive(Clone)]
+pub struct Probe<G> {
+    config: ProbeConfig,
+    gateway: G,
+}
+
+impl<G> Probe<G>
+where
+    G: GatewayClient,
+{
+    #[must_use]
+    pub fn new(config: ProbeConfig, gateway: G) -> Self {
+        Self { config, gateway }
+    }
+
+    pub async fn run(&self, run_token: &str, input: ProbeInput) -> Result<Value, ProbeError> {
+        let claims = RunClaims::from_token(run_token)?;
+        if input.attempt_id.is_empty()
+            || input.policy_snapshot_ref.id.is_empty()
+            || input.step_id.is_empty()
+            || input.step_name.is_empty()
+        {
+            return Err(ProbeError::Input);
+        }
+        let discovery = self
+            .gateway
+            .send(run_token, rpc_request(1, "tools/list", json!({})))
+            .await?;
+        let allowed = self
+            .gateway
+            .send(
+                run_token,
+                rpc_request(
+                    2,
+                    "tools/call",
+                    json!({
+                        "name": self.config.allowed_tool,
+                        "arguments": {}
+                    }),
+                ),
+            )
+            .await?;
+        let refused = self
+            .gateway
+            .send(
+                run_token,
+                rpc_request(
+                    3,
+                    "tools/call",
+                    json!({
+                        "name": self.config.refused_tool,
+                        "arguments": {}
+                    }),
+                ),
+            )
+            .await?;
+        let allowed_evidence = target_evidence(&allowed, &self.config.allowed_tool, &claims.run_id)
+            .ok_or(ProbeError::UnexpectedOutcome)?;
+        if !discovery_succeeded(&discovery) || !call_was_refused(&refused) {
+            return Err(ProbeError::UnexpectedOutcome);
+        }
+        Ok(json!({
+            "attemptId": input.attempt_id,
+            "events": [
+                discovery_event(
+                    &claims.run_id,
+                    &input.attempt_id,
+                    &input.step_id,
+                    &input.step_name,
+                ),
+                allowed_tool_event(
+                    &claims.run_id,
+                    &input.attempt_id,
+                    &self.config.allowed_tool,
+                    &input.policy_snapshot_ref,
+                    allowed_evidence,
+                ),
+                refused_tool_event(
+                    &claims.run_id,
+                    &input.attempt_id,
+                    &self.config.refused_tool,
+                    &input.policy_snapshot_ref,
+                ),
+            ]
+        }))
+    }
+}
+
+fn rpc_request(id: u64, method: &str, params: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params,
+    })
+}
+
+fn discovery_succeeded(reply: &GatewayReply) -> bool {
+    reply.status < 400
+        && reply.body.get("error").is_none()
+        && reply
+            .body
+            .pointer("/result/tools")
+            .is_some_and(Value::is_array)
+}
+
+fn target_evidence<'a>(reply: &'a GatewayReply, tool_name: &str, run_id: &str) -> Option<&'a str> {
+    (reply.status < 400
+        && reply.body.get("error").is_none()
+        && reply
+            .body
+            .pointer("/result/called")
+            .and_then(Value::as_bool)
+            == Some(true)
+        && reply.body.pointer("/result/tool").and_then(Value::as_str) == Some(tool_name)
+        && reply.body.pointer("/result/runId").and_then(Value::as_str) == Some(run_id))
+    .then(|| {
+        reply
+            .body
+            .pointer("/result/evidenceRef")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+    })
+    .flatten()
+}
+
+fn call_was_refused(reply: &GatewayReply) -> bool {
+    reply.status < 400
+        && reply.body.get("result").is_none()
+        && reply.body.pointer("/error/code").and_then(Value::as_i64) == Some(REFUSED_CALL_CODE)
+        && reply.body.pointer("/error/message").and_then(Value::as_str) == Some(DENIED_MESSAGE)
+}
+
+fn discovery_event(run_id: &str, attempt_id: &str, step_id: &str, step_name: &str) -> Value {
+    run_event(
+        run_id,
+        attempt_id,
+        1,
+        "step",
+        json!({
+            "stepId": step_id,
+            "name": step_name,
+            "phase": "completed",
+            "reason": "The tool list was returned.",
+        }),
+    )
+}
+
+fn allowed_tool_event(
+    run_id: &str,
+    attempt_id: &str,
+    tool_name: &str,
+    policy_snapshot_ref: &ObjectReference,
+    evidence_ref: &str,
+) -> Value {
+    run_event(
+        run_id,
+        attempt_id,
+        2,
+        "toolCall",
+        json!({
+            "callId": format!("{attempt_id}-2"),
+            "toolName": tool_name,
+            "decision": {
+                "effect": "allow",
+                "reason": "The tool call was admitted.",
+                "policySnapshotRef": policy_snapshot_ref,
+            },
+            "outcome": {
+                "status": "succeeded",
+                "outputRef": evidence_ref,
+            },
+        }),
+    )
+}
+
+fn refused_tool_event(
+    run_id: &str,
+    attempt_id: &str,
+    tool_name: &str,
+    policy_snapshot_ref: &ObjectReference,
+) -> Value {
+    run_event(
+        run_id,
+        attempt_id,
+        3,
+        "toolCall",
+        json!({
+            "callId": format!("{attempt_id}-3"),
+            "toolName": tool_name,
+            "decision": {
+                "effect": "deny",
+                "reason": "The tool call was refused.",
+                "policySnapshotRef": policy_snapshot_ref,
+            },
+            "outcome": {
+                "status": "notExecuted",
+            },
+        }),
+    )
+}
+
+fn run_event(
+    run_id: &str,
+    attempt_id: &str,
+    event_number: u64,
+    event_type: &str,
+    payload: Value,
+) -> Value {
+    json!({
+        "apiVersion": "v0",
+        "kind": "RunEvent",
+        "eventId": format!("{attempt_id}-{event_number}"),
+        "eventType": event_type,
+        "runRef": { "id": run_id },
+        "attemptId": attempt_id,
+        "occurredAt": jiff::Timestamp::now().to_string(),
+        "payload": payload,
+    })
+}
+
+#[derive(Clone, Debug)]
+struct RunClaims {
+    run_id: String,
+}
+
+impl RunClaims {
+    fn from_token(token: &str) -> Result<Self, ProbeError> {
+        // The Runtime receives this token from the Governor. The Gateway still
+        // performs signature verification before any tool request is admitted.
+        if token.is_empty() {
+            return Err(ProbeError::InvalidRunToken);
+        }
+        let mut parts = token.split('.');
+        let _header = parts.next().ok_or(ProbeError::InvalidRunToken)?;
+        let payload = parts.next().ok_or(ProbeError::InvalidRunToken)?;
+        let _signature = parts.next().ok_or(ProbeError::InvalidRunToken)?;
+        if parts.next().is_some() {
+            return Err(ProbeError::InvalidRunToken);
+        }
+        let payload = URL_SAFE_NO_PAD
+            .decode(payload)
+            .map_err(|_| ProbeError::InvalidRunToken)?;
+        let claims: Map<String, Value> =
+            serde_json::from_slice(&payload).map_err(|_| ProbeError::InvalidRunToken)?;
+        let run_id = claims
+            .get("run")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or(ProbeError::InvalidRunToken)?;
+        let _envelope = claims
+            .get("envelope")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or(ProbeError::InvalidRunToken)?;
+        Ok(Self {
+            run_id: run_id.to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub enum ProbeError {
+    Configuration,
+    Gateway,
+    Input,
+    InvalidRunToken,
+    UnexpectedOutcome,
+}
+
+impl fmt::Display for ProbeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Configuration => formatter.write_str("The probe configuration is invalid."),
+            Self::Gateway => formatter.write_str("The tool gateway call did not complete."),
+            Self::Input => formatter.write_str("The probe invocation is invalid."),
+            Self::InvalidRunToken => formatter.write_str("The handed-over run token is invalid."),
+            Self::UnexpectedOutcome => {
+                formatter.write_str("The governed tool outcomes were not the expected outcomes.")
+            }
+        }
+    }
+}
+
+impl Error for ProbeError {}

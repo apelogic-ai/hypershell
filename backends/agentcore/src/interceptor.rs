@@ -6,7 +6,7 @@ use hypershell_governor_core::{
 use serde_json::{Map, Value, json};
 use std::{error::Error, fmt, future::Future};
 
-const DENIED_MESSAGE: &str = "This tool call is not authorized.";
+pub(crate) const DENIED_MESSAGE: &str = "This tool call is not authorized.";
 
 pub trait AuthorityStore: Send + Sync {
     fn held_authority(

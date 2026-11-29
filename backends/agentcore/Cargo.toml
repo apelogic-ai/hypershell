@@ -12,6 +12,7 @@ aws-sdk-bedrockagentcore.workspace = true
 aws-sdk-dynamodb.workspace = true
 aws-sdk-secretsmanager.workspace = true
 aws-smithy-types.workspace = true
+axum.workspace = true
 base64.workspace = true
 http.workspace = true
 hypershell-governor-core = { path = "../core" }
@@ -26,3 +27,4 @@ tokio.workspace = true
 aws-durable-execution-sdk = { git = "https://github.com/aws/aws-durable-execution-sdk-rust", tag = "v1.0.0", features = ["test-util"] }
 aws-lc-rs.workspace = true
 aws-smithy-http-client.workspace = true
+jsonschema = { version = "=0.63.2", default-features = false }
