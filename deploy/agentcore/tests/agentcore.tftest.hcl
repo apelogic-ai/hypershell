@@ -23,6 +23,13 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_iam_role.governor
+    values = {
+      arn = "arn:aws:iam::aws:role/example-governor-role"
+    }
+  }
+
+  override_resource {
     target = aws_cloudwatch_log_group.interceptor
     values = {
       arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/interceptor"
@@ -128,6 +135,7 @@ variables {
   }
 
   governor_invoke_runtime = true
+  gateway_authorizer_type = "AWS_IAM"
 
   tools = [
     {
@@ -206,8 +214,8 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
-    condition     = length(aws_bedrockagentcore_gateway_target.tools.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload) == 2
-    error_message = "The minimal tool target must expose exactly two variable-defined tools."
+    condition     = length(aws_bedrockagentcore_gateway_target.tools.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload) == length(var.tools)
+    error_message = "The target must expose every variable-defined tool."
   }
 
   assert {
@@ -306,11 +314,33 @@ run "scopes_runtime_iam" {
   }
 }
 
+run "denies_direct_runtime_invocation" {
+  command = plan
+
+  assert {
+    condition     = aws_bedrockagentcore_resource_policy.runtime.resource_arn == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+    error_message = "The invocation boundary must attach to this Runtime and all of its endpoints."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_bedrockagentcore_resource_policy.runtime.policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      statement.Action == "bedrock-agentcore:InvokeAgentRuntime*" &&
+      statement.Principal == "*" &&
+      statement.Resource == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn &&
+      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.governor.arn
+    ]) != null
+    error_message = "The Runtime must deny every invocation action unless the principal is the Governor role."
+  }
+}
+
 run "omits_unsettled_runtime_permissions" {
   command = plan
 
   variables {
     governor_invoke_runtime = false
+    gateway_authorizer_type = "NONE"
     runtime = {
       container_uri      = "registry.example.invalid/runtime:fixture"
       ecr_repository_arn = "arn:aws:ecr:us-east-2:aws:repository/runtime"
@@ -324,6 +354,14 @@ run "omits_unsettled_runtime_permissions" {
       "bedrock-agentcore:InvokeAgentRuntime"
     )
     error_message = "The Governor Runtime permission must be omitted when its contract is disabled."
+  }
+
+  assert {
+    condition = !contains(
+      flatten([for statement in jsondecode(aws_iam_role_policy.runtime.policy).Statement : statement.Action]),
+      "bedrock-agentcore:InvokeGateway"
+    )
+    error_message = "Gateway invocation permission must be omitted when IAM inbound auth is not selected."
   }
 
   assert {
@@ -394,20 +432,27 @@ run "refuses_invalid_policy_mode" {
   expect_failures = [var.policy_engine]
 }
 
-run "refuses_wrong_tool_count" {
+run "refuses_empty_tool_list" {
   command = plan
 
   variables {
-    tools = [
-      {
-        name             = "only_one_tool"
-        description      = "This must be refused because the exit path requires two tools."
-        input_properties = []
-      }
-    ]
+    tools = []
   }
 
   expect_failures = [var.tools]
+}
+
+run "refuses_non_governor_runtime_invoker" {
+  command = plan
+
+  override_resource {
+    target = aws_iam_role.governor
+    values = {
+      arn = "arn:aws:iam::aws:role/different-role"
+    }
+  }
+
+  expect_failures = [aws_bedrockagentcore_resource_policy.runtime]
 }
 
 run "refuses_duplicate_tool_names" {
