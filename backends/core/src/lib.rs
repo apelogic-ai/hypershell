@@ -2,6 +2,7 @@
 
 mod http;
 
+pub mod authority;
 pub mod generated;
 
 use generated::{

@@ -1,4 +1,204 @@
 // Generated from contract/governor/v0. Do not edit by hand.
+#[doc = "`ApprovalRecord`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRecord {
+    #[serde(rename = "apiVersion")]
+    pub api_version: ::serde_json::Value,
+    pub kind: ::serde_json::Value,
+    pub metadata: Metadata,
+    pub spec: ApprovalRecordSpec,
+    pub status: ResourceStatus,
+}
+#[doc = "`ApprovalRecordSigned`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRecordSigned {
+    #[serde(rename = "approvalId")]
+    pub approval_id: std::string::String,
+    #[serde(rename = "backendRef")]
+    pub backend_ref: ObjectReference,
+    pub decision: ApprovalRecordSignedDecision,
+    #[serde(rename = "decisionRequestId")]
+    pub decision_request_id: std::string::String,
+    #[serde(rename = "notAfter")]
+    pub not_after: std::string::String,
+    #[serde(rename = "runRef")]
+    pub run_ref: ObjectReference,
+    #[serde(rename = "subjectRef")]
+    pub subject_ref: std::string::String,
+}
+#[doc = "`ApprovalRecordSignedDecision`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ApprovalRecordSignedDecision {
+    #[serde(rename = "approved")]
+    Approved,
+    #[serde(rename = "denied")]
+    Denied,
+}
+impl ::std::fmt::Display for ApprovalRecordSignedDecision {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Approved => f.write_str("approved"),
+            Self::Denied => f.write_str("denied"),
+        }
+    }
+}
+impl ::std::str::FromStr for ApprovalRecordSignedDecision {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "approved" => Ok(Self::Approved),
+            "denied" => Ok(Self::Denied),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApprovalRecordSignedDecision {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApprovalRecordSignedDecision {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`ApprovalRecordSpec`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRecordSpec {
+    pub signature: AuthoritySignature,
+    pub signed: ApprovalRecordSigned,
+}
+#[doc = "`AuthorityReference`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct AuthorityReference {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub digest: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "resourceVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resource_version: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`AuthorityRenewRequest`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct AuthorityRenewRequest {
+    #[serde(
+        rename = "budgetLease",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub budget_lease: ::std::option::Option<AuthorityReference>,
+    #[serde(
+        rename = "flowGrants",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub flow_grants: ::std::vec::Vec<AuthorityReference>,
+    #[serde(
+        rename = "policySnapshot",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub policy_snapshot: ::std::option::Option<AuthorityRenewRequestPolicySnapshot>,
+}
+#[doc = "`AuthorityRenewRequestPolicySnapshot`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct AuthorityRenewRequestPolicySnapshot {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub digest: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "resourceVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resource_version: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub sequence: ::std::option::Option<::std::num::NonZeroU64>,
+}
+#[doc = "`AuthorityRenewResponse`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorityRenewResponse {
+    pub freshness: AuthorityRenewResponseFreshness,
+}
+#[doc = "The signature is Ed25519 over the RFC 8785 JCS canonical UTF-8 bytes of this freshness object with signature excluded, encoded as unpadded base64url. Authority that is missing or no longer matches the request is omitted."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorityRenewResponseFreshness {
+    #[serde(rename = "backendId")]
+    pub backend_id: ::std::string::String,
+    #[serde(
+        rename = "budgetLease",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub budget_lease: ::std::option::Option<AuthorityRenewResponseFreshnessBudgetLease>,
+    #[serde(
+        rename = "flowGrants",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub flow_grants: ::std::vec::Vec<AuthorityRenewResponseFreshnessFlowGrantsItem>,
+    #[serde(rename = "keyId")]
+    pub key_id: std::string::String,
+    #[serde(
+        rename = "policySnapshot",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub policy_snapshot: ::std::option::Option<AuthorityRenewResponseFreshnessPolicySnapshot>,
+    pub signature: std::string::String,
+    #[serde(rename = "validForSeconds")]
+    pub valid_for_seconds: ::std::num::NonZeroU64,
+}
+#[doc = "`AuthorityRenewResponseFreshnessBudgetLease`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorityRenewResponseFreshnessBudgetLease {
+    pub digest: ::std::string::String,
+    pub id: ::std::string::String,
+}
+#[doc = "`AuthorityRenewResponseFreshnessFlowGrantsItem`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorityRenewResponseFreshnessFlowGrantsItem {
+    pub digest: ::std::string::String,
+    pub id: ::std::string::String,
+}
+#[doc = "`AuthorityRenewResponseFreshnessPolicySnapshot`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorityRenewResponseFreshnessPolicySnapshot {
+    pub digest: ::std::string::String,
+    pub id: ::std::string::String,
+    pub sequence: ::std::num::NonZeroU64,
+}
+#[doc = "Ed25519 over the RFC 8785 JSON Canonicalization Scheme UTF-8 bytes of the sibling signed object. The signature object is excluded. The value is unpadded base64url."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoritySignature {
+    pub algorithm: ::serde_json::Value,
+    #[serde(rename = "keyId")]
+    pub key_id: std::string::String,
+    pub value: std::string::String,
+}
 #[doc = "`Backend`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +310,38 @@ pub struct BackendSpecCapabilitiesRuntimeContainmentControlsItem {
     #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
     pub parameters: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "`BudgetLease`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetLease {
+    #[serde(rename = "apiVersion")]
+    pub api_version: ::serde_json::Value,
+    pub kind: ::serde_json::Value,
+    pub metadata: Metadata,
+    pub spec: BudgetLeaseSpec,
+    pub status: ResourceStatus,
+}
+#[doc = "`BudgetLeaseSigned`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetLeaseSigned {
+    #[doc = "The leased amount. It must not exceed cap and must use the same currency."]
+    pub amount: Money,
+    #[serde(rename = "backendRef")]
+    pub backend_ref: ObjectReference,
+    pub cap: Money,
+    #[serde(rename = "leaseId")]
+    pub lease_id: std::string::String,
+    #[serde(rename = "notAfter")]
+    pub not_after: std::string::String,
+}
+#[doc = "`BudgetLeaseSpec`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetLeaseSpec {
+    pub signature: AuthoritySignature,
+    pub signed: BudgetLeaseSigned,
+}
 #[doc = "`Condition`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -206,6 +438,56 @@ pub struct EncryptedCredentialMaterial {
     )]
     pub key_id: ::std::option::Option<::std::string::String>,
 }
+#[doc = "`FlowGrant`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FlowGrant {
+    #[serde(rename = "apiVersion")]
+    pub api_version: ::serde_json::Value,
+    pub kind: ::serde_json::Value,
+    pub metadata: Metadata,
+    pub spec: FlowGrantSpec,
+    pub status: ResourceStatus,
+}
+#[doc = "`FlowGrantSigned`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FlowGrantSigned {
+    #[serde(rename = "backendRef")]
+    pub backend_ref: ObjectReference,
+    #[serde(rename = "grantId")]
+    pub grant_id: std::string::String,
+    #[serde(rename = "loopBounds")]
+    pub loop_bounds:
+        ::std::collections::HashMap<::std::string::String, FlowGrantSignedLoopBoundsValue>,
+    #[serde(rename = "notAfter")]
+    pub not_after: std::string::String,
+    #[serde(rename = "policySequence")]
+    pub policy_sequence: ::std::num::NonZeroU64,
+    #[doc = "The admitted principal. Its exact identity shape remains open."]
+    pub principal: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[serde(rename = "spendCap")]
+    pub spend_cap: Money,
+    #[doc = "The signed tool ceiling keyed by workflow step."]
+    #[serde(rename = "toolsByStep")]
+    pub tools_by_step: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[serde(rename = "workflowDigest")]
+    pub workflow_digest: std::string::String,
+}
+#[doc = "`FlowGrantSignedLoopBoundsValue`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FlowGrantSignedLoopBoundsValue {
+    #[serde(rename = "maxTraversals")]
+    pub max_traversals: ::std::num::NonZeroU64,
+}
+#[doc = "`FlowGrantSpec`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FlowGrantSpec {
+    pub signature: AuthoritySignature,
+    pub signed: FlowGrantSigned,
+}
 #[doc = "`GovernorContract`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(transparent)]
@@ -253,6 +535,27 @@ pub struct Metadata {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub updated_at: ::std::option::Option<std::string::String>,
+}
+#[doc = "`Money`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Money {
+    #[doc = "A non-negative decimal amount represented as a string without exponent notation."]
+    pub amount: std::string::String,
+    pub currency: std::string::String,
+}
+#[doc = "`ObjectReference`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectReference {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub generation: ::std::option::Option<::std::num::NonZeroU64>,
+    pub id: ::std::string::String,
+    #[serde(
+        rename = "resourceVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resource_version: ::std::option::Option<::std::string::String>,
 }
 #[doc = "`ProtocolError`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
