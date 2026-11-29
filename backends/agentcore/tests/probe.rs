@@ -167,6 +167,24 @@ async fn calls_configured_tools_in_order_and_returns_ordered_run_events() {
     assert_events_match_contract(&batch);
 }
 
+#[tokio::test]
+async fn emits_contiguous_sequence_numbers_from_one() {
+    let batch = probe(FakeGateway::default())
+        .run(&token(), input())
+        .await
+        .expect("probe completes");
+
+    let sequences: Vec<_> = batch
+        .get("events")
+        .and_then(Value::as_array)
+        .expect("run events")
+        .iter()
+        .map(|event| event.get("sequence").and_then(Value::as_u64))
+        .collect();
+
+    assert_eq!(sequences, vec![Some(1), Some(2), Some(3)]);
+}
+
 fn assert_events_match_contract(batch: &Value) {
     let schema: Value = serde_json::from_str(include_str!(
         "../../../contract/governor/v0/run-event.schema.json"

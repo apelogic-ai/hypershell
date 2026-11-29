@@ -1109,7 +1109,7 @@ export interface components {
                 apiVersion?: string;
                 kind?: string;
                 eventId?: string;
-                sequence?: number;
+                sequence: number;
                 eventType?: string;
                 runRef?: components["schemas"]["objectReference"];
                 attemptId?: string;
@@ -1569,6 +1569,7 @@ export interface components {
             /** @constant */
             kind: "RunEvent";
             eventId: string;
+            sequence: number;
             /** @enum {unknown} */
             eventType: "step" | "toolCall" | "modelUsage" | "logChunk" | "output";
             runRef: components["schemas"]["objectReference"];

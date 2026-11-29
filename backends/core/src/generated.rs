@@ -778,6 +778,139 @@ pub struct ResourceStatus {
     #[serde(rename = "observedGeneration")]
     pub observed_generation: u64,
 }
+#[doc = "`RunEvent`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RunEvent {
+    #[serde(rename = "apiVersion")]
+    pub api_version: ::serde_json::Value,
+    #[serde(rename = "attemptId")]
+    pub attempt_id: ::std::string::String,
+    #[serde(rename = "eventId")]
+    pub event_id: ::std::string::String,
+    #[serde(rename = "eventType")]
+    pub event_type: RunEventEventType,
+    pub kind: ::serde_json::Value,
+    #[serde(rename = "occurredAt")]
+    pub occurred_at: std::string::String,
+    pub payload: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[serde(rename = "runRef")]
+    pub run_ref: ObjectReference,
+    pub sequence: ::std::num::NonZeroU64,
+}
+#[doc = "`RunEventBatch`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct RunEventBatch {
+    #[serde(
+        rename = "attemptId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub attempt_id: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub events: ::std::vec::Vec<RunEventBatchEventsItem>,
+}
+#[doc = "`RunEventBatchEventsItem`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct RunEventBatchEventsItem {
+    #[serde(
+        rename = "apiVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub api_version: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "attemptId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub attempt_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "eventId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub event_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "eventType",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub event_type: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub kind: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "occurredAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub occurred_at: ::std::option::Option<std::string::String>,
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub payload: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[serde(
+        rename = "runRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub run_ref: ::std::option::Option<ObjectReference>,
+    pub sequence: ::std::num::NonZeroU64,
+}
+#[doc = "`RunEventEventType`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum RunEventEventType {
+    #[serde(rename = "step")]
+    Step,
+    #[serde(rename = "toolCall")]
+    ToolCall,
+    #[serde(rename = "modelUsage")]
+    ModelUsage,
+    #[serde(rename = "logChunk")]
+    LogChunk,
+    #[serde(rename = "output")]
+    Output,
+}
+impl ::std::fmt::Display for RunEventEventType {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Step => f.write_str("step"),
+            Self::ToolCall => f.write_str("toolCall"),
+            Self::ModelUsage => f.write_str("modelUsage"),
+            Self::LogChunk => f.write_str("logChunk"),
+            Self::Output => f.write_str("output"),
+        }
+    }
+}
+impl ::std::str::FromStr for RunEventEventType {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "step" => Ok(Self::Step),
+            "toolCall" => Ok(Self::ToolCall),
+            "modelUsage" => Ok(Self::ModelUsage),
+            "logChunk" => Ok(Self::LogChunk),
+            "output" => Ok(Self::Output),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for RunEventEventType {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for RunEventEventType {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = " Error types."]
 pub mod error {
     #[doc = r" Error from a `TryFrom` or `FromStr` implementation."]

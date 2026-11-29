@@ -1035,6 +1035,7 @@
             "type": "array",
             "items": {
               "type": "object",
+              "required": ["sequence"],
               "properties": {
                 "apiVersion": { "type": "string" },
                 "kind": { "type": "string" },

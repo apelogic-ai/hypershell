@@ -361,6 +361,7 @@ fn run_event(
         "apiVersion": "v0",
         "kind": "RunEvent",
         "eventId": format!("{attempt_id}-{event_number}"),
+        "sequence": event_number,
         "eventType": event_type,
         "runRef": { "id": run_id },
         "attemptId": attempt_id,
