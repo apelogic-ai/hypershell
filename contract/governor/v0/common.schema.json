@@ -88,7 +88,7 @@
         "keyId": { "type": "string", "minLength": 1 },
         "value": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_-]{86}$",
+          "pattern": "^[A-Za-z0-9_-]{85}[AQgw]$",
           "contentEncoding": "base64url"
         }
       }

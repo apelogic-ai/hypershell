@@ -3,7 +3,7 @@ import { createPublicKey, verify } from "node:crypto";
 import canonicalize from "canonicalize";
 
 const decimalPattern = /^(0|[1-9][0-9]*)(\.[0-9]+)?$/;
-const signaturePattern = /^[A-Za-z0-9_-]{86}$/;
+const signaturePattern = /^[A-Za-z0-9_-]{85}[AQgw]$/;
 
 export function canonicalizeAuthority(value) {
   const result = canonicalize(value);
@@ -55,9 +55,12 @@ function validateApprovalRecord(signed, pathRunId) {
 
 function validateSignature(document, publicKeys) {
   const { signature, signed } = document.spec;
+  const signatureBytes = Buffer.from(signature.value, "base64url");
   if (
     signature.algorithm !== "Ed25519" ||
-    !signaturePattern.test(signature.value)
+    !signaturePattern.test(signature.value) ||
+    signatureBytes.length !== 64 ||
+    signatureBytes.toString("base64url") !== signature.value
   ) {
     throw new Error("The authority signature is not valid Ed25519 base64url data.");
   }
@@ -69,7 +72,7 @@ function validateSignature(document, publicKeys) {
     null,
     Buffer.from(canonicalizeAuthority(signed), "utf8"),
     createPublicKey({ key: publicKey, format: "jwk" }),
-    Buffer.from(signature.value, "base64url"),
+    signatureBytes,
   );
   if (!valid) {
     throw new Error("The authority signature does not match its signed payload.");
