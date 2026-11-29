@@ -1,0 +1,547 @@
+use crate::generated::{ApprovalRecord, AuthorityRenewResponse, BudgetLease, FlowGrant, Money};
+use aws_lc_rs::{
+    digest::{SHA256, digest},
+    signature::{ED25519, UnparsedPublicKey},
+};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    cmp::Ordering,
+    collections::HashMap,
+    error::Error,
+    fmt,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
+pub trait BackendClock: Send + Sync {
+    fn unix_nanoseconds(&self) -> i128;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl BackendClock for SystemClock {
+    fn unix_nanoseconds(&self) -> i128 {
+        match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(duration) => clamp_nanoseconds(duration.as_nanos()),
+            Err(error) => -clamp_nanoseconds(error.duration().as_nanos()),
+        }
+    }
+}
+
+fn clamp_nanoseconds(value: u128) -> i128 {
+    i128::try_from(value).unwrap_or(i128::MAX)
+}
+
+#[derive(Clone, Debug)]
+pub struct AuthorityKeySet {
+    keys: HashMap<String, [u8; 32]>,
+}
+
+impl AuthorityKeySet {
+    pub fn from_json(source: &str) -> Result<Self, AuthorityError> {
+        let configured: HashMap<String, PublicJwk> =
+            serde_json::from_str(source).map_err(|_| AuthorityError::configuration())?;
+        let mut keys = HashMap::with_capacity(configured.len());
+        for (key_id, jwk) in configured {
+            if key_id.is_empty() || jwk.kty != "OKP" || jwk.crv != "Ed25519" {
+                return Err(AuthorityError::configuration());
+            }
+            let decoded = decode_canonical(&jwk.x, 32).ok_or_else(AuthorityError::configuration)?;
+            let key = <[u8; 32]>::try_from(decoded.as_slice())
+                .map_err(|_| AuthorityError::configuration())?;
+            keys.insert(key_id, key);
+        }
+        Ok(Self { keys })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicJwk {
+    kty: String,
+    crv: String,
+    x: String,
+}
+
+pub struct AuthorityVerifier<C> {
+    keys: AuthorityKeySet,
+    clock: C,
+    backend_id: String,
+}
+
+impl<C> AuthorityVerifier<C>
+where
+    C: BackendClock,
+{
+    pub fn new(
+        keys: AuthorityKeySet,
+        clock: C,
+        backend_id: String,
+    ) -> Result<Self, AuthorityError> {
+        if backend_id.is_empty() {
+            return Err(AuthorityError::configuration());
+        }
+        Ok(Self {
+            keys,
+            clock,
+            backend_id,
+        })
+    }
+
+    pub fn verify_flow_grant(&self, received: &Value) -> Result<HeldAuthority, AuthorityError> {
+        let canonical = self.verify_received_resource(received)?;
+        let resource = serde_json::from_value::<FlowGrant>(received.clone())
+            .map_err(|_| AuthorityError::invalid())?;
+        let signed = &resource.spec.signed;
+        self.verify_backend(&signed.backend_ref.id)?;
+        validate_money(&signed.spend_cap)?;
+        self.hold(
+            AuthorityKind::FlowGrant,
+            &signed.grant_id,
+            &signed.not_after,
+            &canonical,
+        )
+    }
+
+    pub fn verify_budget_lease(&self, received: &Value) -> Result<HeldAuthority, AuthorityError> {
+        let canonical = self.verify_received_resource(received)?;
+        let resource = serde_json::from_value::<BudgetLease>(received.clone())
+            .map_err(|_| AuthorityError::invalid())?;
+        let signed = &resource.spec.signed;
+        self.verify_backend(&signed.backend_ref.id)?;
+        validate_budget(&signed.amount, &signed.cap)?;
+        self.hold(
+            AuthorityKind::BudgetLease,
+            &signed.lease_id,
+            &signed.not_after,
+            &canonical,
+        )
+    }
+
+    pub fn verify_approval_record(
+        &self,
+        received: &Value,
+        run_id: &str,
+        subject: &str,
+    ) -> Result<HeldAuthority, AuthorityError> {
+        let canonical = self.verify_received_resource(received)?;
+        let resource = serde_json::from_value::<ApprovalRecord>(received.clone())
+            .map_err(|_| AuthorityError::invalid())?;
+        let signed = &resource.spec.signed;
+        self.verify_backend(&signed.backend_ref.id)?;
+        if signed.run_ref.id != run_id || signed.subject_ref != subject {
+            return Err(AuthorityError::binding());
+        }
+        self.hold(
+            AuthorityKind::ApprovalRecord,
+            &signed.approval_id,
+            &signed.not_after,
+            &canonical,
+        )
+    }
+
+    pub fn apply_renewal(
+        &self,
+        received: &Value,
+        held: &mut [HeldAuthority],
+    ) -> Result<(), AuthorityError> {
+        let freshness_object = received
+            .pointer("/freshness")
+            .and_then(Value::as_object)
+            .ok_or_else(AuthorityError::renewal)?;
+        let key_id = freshness_object
+            .get("keyId")
+            .and_then(Value::as_str)
+            .ok_or_else(AuthorityError::signature)?;
+        let signature = freshness_object
+            .get("signature")
+            .and_then(Value::as_str)
+            .ok_or_else(AuthorityError::signature)?;
+        let mut signed = freshness_object.clone();
+        signed
+            .remove("signature")
+            .ok_or_else(AuthorityError::renewal)?;
+        let canonical =
+            canonical_bytes(&Value::Object(signed)).map_err(|_| AuthorityError::renewal())?;
+        self.verify_detached(key_id, signature, &canonical)?;
+
+        let response = serde_json::from_value::<AuthorityRenewResponse>(received.clone())
+            .map_err(|_| AuthorityError::renewal())?;
+        let freshness = &response.freshness;
+        if freshness.backend_id != self.backend_id {
+            return Err(AuthorityError::renewal());
+        }
+
+        let mut matched = Vec::new();
+        if let Some(reference) = &freshness.budget_lease {
+            matched.push(find_authority(
+                held,
+                AuthorityKind::BudgetLease,
+                &reference.id,
+                &reference.digest,
+            )?);
+        }
+        for reference in &freshness.flow_grants {
+            matched.push(find_authority(
+                held,
+                AuthorityKind::FlowGrant,
+                &reference.id,
+                &reference.digest,
+            )?);
+        }
+        matched.sort_unstable();
+        if matched.windows(2).any(|indices| indices[0] == indices[1]) {
+            return Err(AuthorityError::renewal());
+        }
+
+        let lifetime = i128::from(freshness.valid_for_seconds.get())
+            .checked_mul(NANOS_PER_SECOND)
+            .ok_or_else(AuthorityError::renewal)?;
+        let fresh_until = self
+            .clock
+            .unix_nanoseconds()
+            .checked_add(lifetime)
+            .ok_or_else(AuthorityError::renewal)?;
+        for index in matched {
+            held[index].fresh_until_ns = fresh_until;
+        }
+        Ok(())
+    }
+
+    fn verify_received_resource(&self, received: &Value) -> Result<Vec<u8>, AuthorityError> {
+        let signed = received
+            .pointer("/spec/signed")
+            .ok_or_else(AuthorityError::signature)?;
+        let signature = received
+            .pointer("/spec/signature")
+            .and_then(Value::as_object)
+            .ok_or_else(AuthorityError::signature)?;
+        if signature.get("algorithm").and_then(Value::as_str) != Some("Ed25519") {
+            return Err(AuthorityError::signature());
+        }
+        let key_id = signature
+            .get("keyId")
+            .and_then(Value::as_str)
+            .ok_or_else(AuthorityError::signature)?;
+        let value = signature
+            .get("value")
+            .and_then(Value::as_str)
+            .ok_or_else(AuthorityError::signature)?;
+        let canonical = canonical_bytes(signed).map_err(|_| AuthorityError::signature())?;
+        self.verify_detached(key_id, value, &canonical)?;
+        Ok(canonical)
+    }
+
+    fn verify_detached(
+        &self,
+        key_id: &str,
+        signature: &str,
+        message: &[u8],
+    ) -> Result<(), AuthorityError> {
+        let key = self
+            .keys
+            .keys
+            .get(key_id)
+            .ok_or_else(AuthorityError::untrusted_key)?;
+        let signature = decode_canonical(signature, 64).ok_or_else(AuthorityError::signature)?;
+        UnparsedPublicKey::new(&ED25519, key)
+            .verify(message, &signature)
+            .map_err(|_| AuthorityError::signature())
+    }
+
+    fn verify_backend(&self, backend_id: &str) -> Result<(), AuthorityError> {
+        if backend_id == self.backend_id {
+            Ok(())
+        } else {
+            Err(AuthorityError::binding())
+        }
+    }
+
+    fn hold(
+        &self,
+        kind: AuthorityKind,
+        id: &str,
+        not_after: &str,
+        canonical: &[u8],
+    ) -> Result<HeldAuthority, AuthorityError> {
+        let not_after_ns = not_after
+            .parse::<Timestamp>()
+            .map_err(|_| AuthorityError::expired())?
+            .as_nanosecond();
+        let now = self.clock.unix_nanoseconds();
+        if not_after_ns <= now {
+            return Err(AuthorityError::expired());
+        }
+        Ok(HeldAuthority {
+            kind,
+            id: id.to_owned(),
+            digest: signed_digest(canonical),
+            not_after_ns,
+            fresh_until_ns: now,
+        })
+    }
+}
+
+fn find_authority(
+    held: &[HeldAuthority],
+    kind: AuthorityKind,
+    id: &str,
+    expected_digest: &str,
+) -> Result<usize, AuthorityError> {
+    let index = held
+        .iter()
+        .position(|authority| authority.kind == kind && authority.id == id)
+        .ok_or_else(AuthorityError::renewal)?;
+    if held[index].digest != expected_digest {
+        return Err(AuthorityError::renewal());
+    }
+    Ok(index)
+}
+
+fn decode_canonical(value: &str, expected_len: usize) -> Option<Vec<u8>> {
+    let decoded = URL_SAFE_NO_PAD.decode(value).ok()?;
+    if decoded.len() != expected_len || URL_SAFE_NO_PAD.encode(&decoded) != value {
+        return None;
+    }
+    Some(decoded)
+}
+
+fn canonical_bytes(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
+    serde_json_canonicalizer::to_vec(value)
+}
+
+pub fn canonicalize_json(value: &Value) -> Result<String, AuthorityError> {
+    serde_json_canonicalizer::to_string(value).map_err(|_| AuthorityError::signature())
+}
+
+fn signed_digest(canonical: &[u8]) -> String {
+    let hash = digest(&SHA256, canonical);
+    let mut output = String::with_capacity(7 + hash.as_ref().len() * 2);
+    output.push_str("sha256:");
+    for byte in hash.as_ref() {
+        use fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+fn validate_budget(amount: &Money, cap: &Money) -> Result<(), AuthorityError> {
+    validate_money(amount)?;
+    validate_money(cap)?;
+    if amount.currency != cap.currency || !is_within_cap(&amount.amount, &cap.amount) {
+        return Err(AuthorityError::budget());
+    }
+    Ok(())
+}
+
+fn is_within_cap(amount: &str, cap: &str) -> bool {
+    matches!(
+        compare_decimal(amount, cap),
+        Some(Ordering::Less | Ordering::Equal)
+    )
+}
+
+fn validate_money(money: &Money) -> Result<(), AuthorityError> {
+    if money.currency.len() != 3 || !money.currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(AuthorityError::budget());
+    }
+    parse_decimal(&money.amount)
+        .map(|_| ())
+        .ok_or_else(AuthorityError::budget)
+}
+
+fn compare_decimal(left: &str, right: &str) -> Option<Ordering> {
+    let (left_whole, left_fraction) = parse_decimal(left)?;
+    let (right_whole, right_fraction) = parse_decimal(right)?;
+    let whole = left_whole
+        .len()
+        .cmp(&right_whole.len())
+        .then_with(|| left_whole.cmp(right_whole));
+    if whole != Ordering::Equal {
+        return Some(whole);
+    }
+    let width = left_fraction.len().max(right_fraction.len());
+    for index in 0..width {
+        let left_digit = left_fraction.as_bytes().get(index).copied().unwrap_or(b'0');
+        let right_digit = right_fraction
+            .as_bytes()
+            .get(index)
+            .copied()
+            .unwrap_or(b'0');
+        let order = left_digit.cmp(&right_digit);
+        if order != Ordering::Equal {
+            return Some(order);
+        }
+    }
+    Some(Ordering::Equal)
+}
+
+fn parse_decimal(value: &str) -> Option<(&str, &str)> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if whole.is_empty()
+        || (whole != "0"
+            && (whole.starts_with('0') || !whole.bytes().all(|byte| byte.is_ascii_digit())))
+        || (whole == "0" && !whole.bytes().all(|byte| byte.is_ascii_digit()))
+        || (value.contains('.') && fraction.is_empty())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((whole, fraction))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AuthorityKind {
+    FlowGrant,
+    BudgetLease,
+    ApprovalRecord,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldAuthority {
+    kind: AuthorityKind,
+    id: String,
+    digest: String,
+    not_after_ns: i128,
+    fresh_until_ns: i128,
+}
+
+impl HeldAuthority {
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    #[must_use]
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    #[must_use]
+    pub fn not_after(&self) -> i128 {
+        self.not_after_ns.div_euclid(NANOS_PER_SECOND)
+    }
+
+    #[must_use]
+    pub fn fresh_until(&self) -> i128 {
+        self.fresh_until_ns.div_euclid(NANOS_PER_SECOND)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AuthorityErrorKind {
+    Configuration,
+    Invalid,
+    Signature,
+    UntrustedKey,
+    Expired,
+    Binding,
+    Budget,
+    Renewal,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthorityError {
+    kind: AuthorityErrorKind,
+}
+
+impl AuthorityError {
+    const fn new(kind: AuthorityErrorKind) -> Self {
+        Self { kind }
+    }
+
+    const fn configuration() -> Self {
+        Self::new(AuthorityErrorKind::Configuration)
+    }
+
+    const fn invalid() -> Self {
+        Self::new(AuthorityErrorKind::Invalid)
+    }
+
+    const fn signature() -> Self {
+        Self::new(AuthorityErrorKind::Signature)
+    }
+
+    const fn untrusted_key() -> Self {
+        Self::new(AuthorityErrorKind::UntrustedKey)
+    }
+
+    const fn expired() -> Self {
+        Self::new(AuthorityErrorKind::Expired)
+    }
+
+    const fn binding() -> Self {
+        Self::new(AuthorityErrorKind::Binding)
+    }
+
+    const fn budget() -> Self {
+        Self::new(AuthorityErrorKind::Budget)
+    }
+
+    const fn renewal() -> Self {
+        Self::new(AuthorityErrorKind::Renewal)
+    }
+
+    #[must_use]
+    pub fn is_signature(&self) -> bool {
+        self.kind == AuthorityErrorKind::Signature
+    }
+
+    #[must_use]
+    pub fn is_untrusted_key(&self) -> bool {
+        self.kind == AuthorityErrorKind::UntrustedKey
+    }
+
+    #[must_use]
+    pub fn is_expired(&self) -> bool {
+        self.kind == AuthorityErrorKind::Expired
+    }
+
+    #[must_use]
+    pub fn is_binding(&self) -> bool {
+        self.kind == AuthorityErrorKind::Binding
+    }
+
+    #[must_use]
+    pub fn is_budget(&self) -> bool {
+        self.kind == AuthorityErrorKind::Budget
+    }
+
+    #[must_use]
+    pub fn is_renewal(&self) -> bool {
+        self.kind == AuthorityErrorKind::Renewal
+    }
+}
+
+impl fmt::Display for AuthorityError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self.kind {
+            AuthorityErrorKind::Configuration => "The authority key configuration is invalid.",
+            AuthorityErrorKind::Invalid => "The signed authority is invalid.",
+            AuthorityErrorKind::Signature => "The authority signature is invalid.",
+            AuthorityErrorKind::UntrustedKey => "The authority key is not trusted.",
+            AuthorityErrorKind::Expired => "The authority has expired.",
+            AuthorityErrorKind::Binding => "The authority does not apply to this operation.",
+            AuthorityErrorKind::Budget => "The budget authority is invalid.",
+            AuthorityErrorKind::Renewal => "The authority renewal does not match held authority.",
+        })
+    }
+}
+
+impl Error for AuthorityError {}
+
+#[cfg(test)]
+mod tests {
+    use super::is_within_cap;
+
+    #[test]
+    fn malformed_decimal_comparison_fails_closed() {
+        assert!(!is_within_cap("1e1", "10"));
+        assert!(!is_within_cap("10", "1e1"));
+    }
+}
