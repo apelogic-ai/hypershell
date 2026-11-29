@@ -1,0 +1,1056 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "HyperShell Governor HTTP protocol",
+    "version": "0",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    }
+  },
+  "paths": {
+    "/api/v1/governor/registration": {
+      "put": {
+        "summary": "Register a Governor process",
+        "description": "Exchange one-use enrollment, negotiate versions, fence the prior process, and declare Backend capabilities.",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" }
+        ],
+        "security": [
+          { "EnrollmentToken": [] },
+          { "GovernorCredential": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RegistrationRequest" }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "The Governor process is registered.",
+            "headers": {
+              "Cache-Control": { "$ref": "#/components/headers/CacheControl" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegistrationResponse" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/heartbeat": {
+      "put": {
+        "summary": "Renew Backend liveness",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Backend liveness is renewed.",
+            "headers": {
+              "Cache-Control": { "$ref": "#/components/headers/CacheControl" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HeartbeatResponse" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/resources": {
+      "get": {
+        "summary": "List a consistent Backend-scoped resource snapshot",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "integer", "minimum": 1 }
+          },
+          {
+            "name": "continue",
+            "in": "query",
+            "schema": { "type": "string" }
+          }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "One page from the pinned resource snapshot.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResourceList" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/resources/{kind}/{resource_id}": {
+      "get": {
+        "summary": "Read one current resource",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/Kind" },
+          { "$ref": "#/components/parameters/ResourceId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The complete current resource.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/watch": {
+      "get": {
+        "summary": "Watch Backend-scoped resource changes",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "integer", "minimum": 1 }
+          },
+          {
+            "name": "deadlineSeconds",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "integer", "minimum": 1 }
+          }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "A bounded batch of ordered resource changes.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WatchResponse" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/acknowledgements": {
+      "post": {
+        "summary": "Acknowledge reconciled watch deliveries",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AcknowledgementBatch" }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "The acknowledgement batch is accepted." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/resources/{kind}/{resource_id}/status": {
+      "put": {
+        "summary": "Replace a resource's observed status",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/Kind" },
+          { "$ref": "#/components/parameters/ResourceId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/StatusUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The complete accepted resource, including its new resource version.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/resources/{kind}/{resource_id}/finalizers/backend-cleanup": {
+      "delete": {
+        "summary": "Release the backend cleanup finalizer",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/Kind" },
+          { "$ref": "#/components/parameters/ResourceId" },
+          { "$ref": "#/components/parameters/IfMatch" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "responses": {
+          "204": { "description": "The finalizer is absent or has been released." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/runs/{run_id}/artifacts/{artifact_id}": {
+      "put": {
+        "summary": "Upload one immutable Run artifact",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/RunId" },
+          { "$ref": "#/components/parameters/ArtifactId" },
+          { "$ref": "#/components/parameters/Digest" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "*/*": {
+              "schema": { "type": "string", "format": "binary" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The artifact is stored or an identical upload is replayed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ArtifactResponse" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/runs/{run_id}/events": {
+      "post": {
+        "summary": "Append an atomic batch of ordered Run events",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/RunId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RunEventBatch" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "The atomic batch is accepted and its accepted event IDs are returned." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/connections/{connection_id}/authorization-code:resolve": {
+      "post": {
+        "summary": "Resolve authorization code material for backend exchange",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/ConnectionId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AuthorizationCodeResolveRequest" }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "The same raw opaque code or encrypted envelope is returned for an identical request.",
+            "headers": {
+              "Cache-Control": { "$ref": "#/components/headers/CacheControl" }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}/authorization-requests": {
+      "post": {
+        "summary": "Begin user authorization for a Connection",
+        "description": "Requires an authenticated user allowed to authorize the Connection. The initiating user is derived by the server and is never accepted from the request body.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ConnectionId" },
+          { "$ref": "#/components/parameters/IdempotencyKey" }
+        ],
+        "responses": {
+          "2XX": { "description": "The authorization request is created or an identical request is replayed." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/oauth/callback": {
+      "get": {
+        "summary": "Receive a provider authorization callback",
+        "description": "Requires the same authenticated user identity that started the request. Opaque callback state resolves the authorization request, and replay cannot replace the first provider code.",
+        "responses": {
+          "3XX": { "description": "The browser is redirected to a result page without the authorization code." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/runs/{run_id}": {
+      "put": {
+        "summary": "Report a deterministically identified backend-created Run",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/RunId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BackendCreatedRunRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "An identical report is replayed with the existing Run."
+          },
+          "201": {
+            "description": "The backend-created Run is materialized."
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/runs/{run_id}/decision-requests": {
+      "post": {
+        "summary": "Request a human decision or record a parked approval gate",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/RunId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DecisionRequest" }
+            }
+          }
+        },
+        "responses": {
+          "202": { "description": "The stable decision request ID is accepted." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/authority:renew": {
+      "post": {
+        "summary": "Refresh held authority for the local staleness window",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AuthorityRenewRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A signed freshness envelope for the exact held authority.",
+            "headers": {
+              "Cache-Control": { "$ref": "#/components/headers/CacheControl" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AuthorityRenewResponse" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/artifact-access-requests": {
+      "post": {
+        "summary": "Request a short-lived link to locally resident Run data",
+        "description": "Requires an authenticated user allowed to view the Run.",
+        "parameters": [
+          { "$ref": "#/components/parameters/RunId" },
+          { "$ref": "#/components/parameters/IdempotencyKey" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ArtifactAccessRequest" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The request is accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "artifactAccessRequestId": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/governor/runs/{run_id}/artifact-access-requests/{request_id}": {
+      "put": {
+        "summary": "Return a terminal artifact access result",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/RunId" },
+          { "$ref": "#/components/parameters/RequestId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ArtifactAccessResult" }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "The terminal result is accepted or identically replayed.",
+            "headers": {
+              "Cache-Control": { "$ref": "#/components/headers/CacheControl" }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "EnrollmentToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "One-use enrollment token for first registration."
+      },
+      "GovernorCredential": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Backend-scoped Governor credential."
+      },
+      "GovernorSession": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Governor-Session"
+      },
+      "GovernorLeaseGeneration": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Governor-Lease-Generation"
+      }
+    },
+    "parameters": {
+      "XRequestId": {
+        "name": "X-Request-Id",
+        "in": "header",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "Kind": {
+        "name": "kind",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "ResourceId": {
+        "name": "resource_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "RunId": {
+        "name": "run_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "ArtifactId": {
+        "name": "artifact_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "ConnectionId": {
+        "name": "connection_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "RequestId": {
+        "name": "request_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "IfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "Digest": {
+        "name": "Digest",
+        "in": "header",
+        "required": true,
+        "schema": { "type": "string" },
+        "description": "Artifact digest in `sha-256=<base64 digest>` form."
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "schema": { "type": "string" }
+      }
+    },
+    "headers": {
+      "CacheControl": {
+        "description": "Authorization material is not cached.",
+        "schema": { "type": "string", "const": "no-store" }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "The request was not accepted.",
+        "headers": {
+          "Retry-After": {
+            "description": "A retry delay may be supplied for retryable responses.",
+            "schema": { "type": "string" }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ProtocolError" }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "AgentDefinition": { "$ref": "./agent-definition.schema.json" },
+      "Backend": { "$ref": "./backend.schema.json" },
+      "Connection": { "$ref": "./connection.schema.json" },
+      "BackendContractError": { "$ref": "./error.schema.json" },
+      "PolicySnapshot": { "$ref": "./policy-snapshot.schema.json" },
+      "RunEvent": { "$ref": "./run-event.schema.json" },
+      "Run": { "$ref": "./run.schema.json" },
+      "RegistrationRequest": {
+        "type": "object",
+        "properties": {
+          "instanceId": { "type": "string" },
+          "leaseGeneration": { "type": "string" },
+          "governorVersion": { "type": "string" },
+          "supportedProtocolVersions": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "supportedResourceApiVersions": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "capabilities": {
+            "type": "object",
+            "properties": {
+              "supportedFeatures": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "driver": {
+                "type": "object",
+                "properties": {
+                  "interfaceVersion": { "type": "string" },
+                  "kind": { "type": "string" },
+                  "version": { "type": "string" }
+                }
+              },
+              "runtimeAdapters": { "type": "array", "items": {} },
+              "connectionKinds": { "type": "array", "items": {} },
+              "webhookSources": { "type": "array", "items": {} },
+              "toolEnforcement": {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string" }
+                }
+              },
+              "runtimeContainment": {
+                "type": "object",
+                "properties": {
+                  "description": { "type": "string" },
+                  "controls": { "type": "array", "items": {} }
+                }
+              },
+              "modelGateway": {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string" },
+                  "spendLevel": { "type": "string" }
+                }
+              }
+            }
+          },
+          "backendEncryptionKeys": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "keyId": { "type": "string" },
+                "algorithm": { "type": "string" },
+                "publicKeyJwk": { "type": "object" }
+              }
+            }
+          }
+        }
+      },
+      "EncryptedCredential": {
+        "type": "object",
+        "properties": {
+          "credentialId": { "type": "string" },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "material": {
+            "type": "object",
+            "properties": {
+              "format": { "type": "string" },
+              "keyId": { "type": "string" },
+              "algorithm": { "type": "string" },
+              "ciphertext": { "type": "string" }
+            }
+          }
+        }
+      },
+      "RegistrationResponse": {
+        "type": "object",
+        "properties": {
+          "backendId": { "type": "string" },
+          "selectedProtocolVersion": { "type": "string" },
+          "selectedResourceApiVersion": { "type": "string" },
+          "sessionId": { "type": "string" },
+          "leaseGeneration": { "type": "string" },
+          "registrationResourceVersion": { "type": "string" },
+          "serverTime": { "type": "string", "format": "date-time" },
+          "leaseDurationSeconds": { "type": "integer", "minimum": 1 },
+          "backendCredential": { "$ref": "#/components/schemas/EncryptedCredential" },
+          "backend": { "type": "object" }
+        }
+      },
+      "HeartbeatResponse": {
+        "type": "object",
+        "properties": {
+          "renewedAt": { "type": "string", "format": "date-time" },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "serverTime": { "type": "string", "format": "date-time" },
+          "credentialRotation": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/EncryptedCredential" },
+              { "type": "null" }
+            ]
+          }
+        }
+      },
+      "ResourceList": {
+        "type": "object",
+        "properties": {
+          "apiVersion": { "type": "string" },
+          "resourceVersion": { "type": "string" },
+          "continue": {
+            "oneOf": [
+              { "type": "string" },
+              { "type": "null" }
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": { "type": "object" }
+          }
+        }
+      },
+      "WatchResponse": {
+        "type": "object",
+        "properties": {
+          "cursor": { "type": "string" },
+          "nextCursor": { "type": "string" },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "acknowledgementId": { "type": "string" },
+                "operation": { "enum": ["upsert", "delete"] },
+                "resource": { "type": "object" },
+                "tombstone": {
+                  "type": "object",
+                  "properties": {
+                    "apiVersion": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "id": { "type": "string" },
+                    "resourceVersion": { "type": "string" },
+                    "deletionTimestamp": { "type": "string", "format": "date-time" }
+                  }
+                }
+              }
+            }
+          },
+          "bookmark": {
+            "type": "object",
+            "properties": {
+              "resourceVersion": { "type": "string" },
+              "serverTime": { "type": "string", "format": "date-time" }
+            }
+          }
+        }
+      },
+      "AcknowledgementBatch": {
+        "type": "object",
+        "properties": {
+          "acknowledgements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "acknowledgementId": { "type": "string" },
+                "resourceVersion": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "StatusUpdate": {
+        "type": "object",
+        "properties": {
+          "updateId": { "type": "string" },
+          "resourceVersion": { "type": "string" },
+          "status": {
+            "type": "object",
+            "properties": {
+              "observedGeneration": { "type": "integer", "minimum": 0 },
+              "conditions": {
+                "type": "array",
+                "items": { "$ref": "./common.schema.json#/$defs/condition" }
+              }
+            }
+          }
+        }
+      },
+      "ArtifactResponse": {
+        "type": "object",
+        "properties": {
+          "artifactRef": { "type": "string" },
+          "digest": { "$ref": "./common.schema.json#/$defs/digest" },
+          "byteLength": { "type": "integer", "minimum": 0 },
+          "mediaType": { "type": "string" }
+        }
+      },
+      "RunEventBatch": {
+        "type": "object",
+        "properties": {
+          "attemptId": { "type": "string" },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "apiVersion": { "type": "string" },
+                "kind": { "type": "string" },
+                "eventId": { "type": "string" },
+                "sequence": { "type": "integer", "minimum": 1 },
+                "eventType": { "type": "string" },
+                "runRef": { "$ref": "./common.schema.json#/$defs/objectReference" },
+                "attemptId": { "type": "string" },
+                "occurredAt": { "type": "string", "format": "date-time" },
+                "payload": { "type": "object" }
+              }
+            }
+          }
+        }
+      },
+      "AuthorizationCodeResolveRequest": {
+        "type": "object",
+        "properties": {
+          "authorizationRequestId": { "type": "string" },
+          "codeRef": { "type": "string" },
+          "resourceVersion": { "type": "string" }
+        }
+      },
+      "BackendCreatedRunRequest": {
+        "type": "object",
+        "properties": {
+          "attemptId": { "type": "string" },
+          "source": {
+            "type": "object",
+            "properties": {
+              "triggerRef": { "type": "string" },
+              "sourceOccurrence": { "type": "string" }
+            }
+          },
+          "workflowDigest": { "type": "string" },
+          "flowGrantRef": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "digest": { "type": "string" }
+            }
+          },
+          "policySequence": { "type": "integer", "minimum": 1 },
+          "principal": {
+            "type": "object",
+            "properties": {
+              "roleRef": { "type": "string" }
+            }
+          },
+          "inputsDigest": { "type": "string" },
+          "startedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "DecisionRequest": {
+        "type": "object",
+        "properties": {
+          "decisionRequestId": { "type": "string" },
+          "kind": { "type": "string" },
+          "journalPosition": { "type": "string" },
+          "stepOrCallRef": { "type": "string" },
+          "requestedDecision": { "type": "object" },
+          "flowGrantDigest": { "type": "string" }
+        }
+      },
+      "AuthorityReference": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "resourceVersion": { "type": "string" },
+          "digest": { "type": "string" }
+        }
+      },
+      "AuthorityRenewRequest": {
+        "type": "object",
+        "properties": {
+          "policySnapshot": {
+            "allOf": [
+              { "$ref": "#/components/schemas/AuthorityReference" },
+              {
+                "type": "object",
+                "properties": {
+                  "sequence": { "type": "integer", "minimum": 1 }
+                }
+              }
+            ]
+          },
+          "flowGrants": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/AuthorityReference" }
+          },
+          "budgetLease": { "$ref": "#/components/schemas/AuthorityReference" }
+        }
+      },
+      "AuthorityRenewResponse": {
+        "type": "object",
+        "properties": {
+          "freshness": {
+            "type": "object",
+            "properties": {
+              "backendId": { "type": "string" },
+              "validForSeconds": { "type": "integer", "minimum": 1 },
+              "policySnapshot": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "sequence": { "type": "integer", "minimum": 1 },
+                  "digest": { "type": "string" }
+                }
+              },
+              "flowGrants": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "string" },
+                    "digest": { "type": "string" }
+                  }
+                }
+              },
+              "budgetLease": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "digest": { "type": "string" }
+                }
+              },
+              "keyId": { "type": "string" },
+              "signature": { "type": "string" }
+            }
+          }
+        }
+      },
+      "ArtifactAccessRequest": {
+        "type": "object",
+        "properties": {
+          "selector": {
+            "type": "object",
+            "properties": {
+              "kind": { "type": "string" },
+              "artifactIds": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          },
+          "redirectAfter": { "type": "string" }
+        }
+      },
+      "ArtifactAccessResult": {
+        "type": "object",
+        "properties": {
+          "result": { "enum": ["ready", "failed"] },
+          "url": { "type": "string" },
+          "expiresAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ProtocolError": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "string" },
+          "reason": { "type": "string" },
+          "retryable": { "type": "boolean" },
+          "requestId": { "type": "string" },
+          "details": { "type": "object" }
+        }
+      }
+    }
+  }
+}

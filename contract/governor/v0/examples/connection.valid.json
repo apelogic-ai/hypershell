@@ -1,0 +1,24 @@
+{
+  "apiVersion": "v0",
+  "kind": "Connection",
+  "metadata": {
+    "id": "connection-1",
+    "generation": 1,
+    "resourceVersion": "version-1"
+  },
+  "spec": {
+    "displayName": "Example connection",
+    "connectionKind": "source-control",
+    "backendRef": {
+      "id": "backend-1"
+    },
+    "authorization": {
+      "mode": "delegated",
+      "requestedScopes": ["read"]
+    }
+  },
+  "status": {
+    "observedGeneration": 1,
+    "conditions": []
+  }
+}

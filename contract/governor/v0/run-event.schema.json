@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "run-event.schema.json",
+  "title": "Run event",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "eventId", "eventType", "runRef", "attemptId", "occurredAt", "payload"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "RunEvent" },
+    "eventId": { "type": "string" },
+    "eventType": { "enum": ["step", "toolCall", "modelUsage", "logChunk", "output"] },
+    "runRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+    "attemptId": { "type": "string" },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "eventType": { "const": "step" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/step" } } }
+    },
+    {
+      "if": { "properties": { "eventType": { "const": "toolCall" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/toolCall" } } }
+    },
+    {
+      "if": { "properties": { "eventType": { "const": "modelUsage" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/modelUsage" } } }
+    },
+    {
+      "if": { "properties": { "eventType": { "const": "logChunk" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/logChunk" } } }
+    },
+    {
+      "if": { "properties": { "eventType": { "const": "output" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/output" } } }
+    }
+  ],
+  "$defs": {
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stepId", "name", "phase"],
+      "properties": {
+        "stepId": { "type": "string" },
+        "name": { "type": "string" },
+        "phase": { "enum": ["started", "completed", "failed"] },
+        "reason": { "type": "string" }
+      }
+    },
+    "toolCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["callId", "toolName", "decision", "outcome"],
+      "properties": {
+        "callId": { "type": "string" },
+        "toolName": { "type": "string" },
+        "decision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["effect", "reason", "policySnapshotRef"],
+          "properties": {
+            "effect": { "enum": ["allow", "deny", "ask"] },
+            "reason": { "type": "string" },
+            "policySnapshotRef": { "$ref": "common.schema.json#/$defs/objectReference" }
+          }
+        },
+        "outcome": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": {
+            "status": { "enum": ["succeeded", "failed", "notExecuted"] },
+            "reason": { "type": "string" },
+            "outputRef": { "type": "string" }
+          }
+        },
+        "tokenExchange": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["issuer", "audience", "requestedScopes", "grantedScopes", "tokenId"],
+          "properties": {
+            "issuer": { "type": "string" },
+            "audience": { "type": "string" },
+            "requestedScopes": { "type": "array", "items": { "type": "string" } },
+            "grantedScopes": { "type": "array", "items": { "type": "string" } },
+            "tokenId": { "type": "string" }
+          }
+        }
+      }
+    },
+    "modelUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model"],
+      "properties": {
+        "model": { "type": "string" },
+        "inputTokens": { "type": "integer", "minimum": 0 },
+        "outputTokens": { "type": "integer", "minimum": 0 },
+        "cachedInputTokens": { "type": "integer", "minimum": 0 },
+        "cost": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["amount", "currency"],
+          "properties": {
+            "amount": { "type": "number", "minimum": 0 },
+            "currency": { "type": "string" }
+          }
+        }
+      },
+      "anyOf": [
+        { "required": ["inputTokens"] },
+        { "required": ["outputTokens"] },
+        { "required": ["cachedInputTokens"] },
+        { "required": ["cost"] }
+      ]
+    },
+    "logChunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stream", "ref", "digest"],
+      "properties": {
+        "stream": { "type": "string" },
+        "ref": { "type": "string" },
+        "digest": { "$ref": "common.schema.json#/$defs/digest" },
+        "byteLength": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outputs"],
+      "properties": {
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "ref", "mediaType", "digest"],
+            "properties": {
+              "name": { "type": "string" },
+              "ref": { "type": "string" },
+              "mediaType": { "type": "string" },
+              "digest": { "$ref": "common.schema.json#/$defs/digest" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

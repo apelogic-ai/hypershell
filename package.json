@@ -1,0 +1,11 @@
+{
+  "name": "hypershell",
+  "private": true,
+  "packageManager": "pnpm@10.34.9",
+  "scripts": {
+    "contract:check": "node --test contract/tests/schema-examples.test.mjs"
+  },
+  "devDependencies": {
+    "ajv": "8.17.1"
+  }
+}

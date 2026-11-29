@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "error.schema.json",
+  "title": "Contract error",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "reason"],
+  "properties": {
+    "code": {
+      "enum": [
+        "INVALID_REQUEST",
+        "AUTHENTICATION_FAILED",
+        "PERMISSION_DENIED",
+        "RESOURCE_NOT_FOUND",
+        "RESOURCE_CONFLICT",
+        "RESOURCE_VERSION_CONFLICT",
+        "CURSOR_EXPIRED",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_SNAPSHOT_INVALID",
+        "CONNECTION_UNAVAILABLE",
+        "BACKEND_UNAVAILABLE",
+        "ATTEMPT_LOST",
+        "INTERNAL_ERROR"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "description": "Plain-English explanation suitable for people; never an internal code."
+    },
+    "retryable": { "type": "boolean" },
+    "details": { "type": "object", "additionalProperties": true }
+  }
+}

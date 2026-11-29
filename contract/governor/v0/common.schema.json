@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "common.schema.json",
+  "title": "Backend contract common types",
+  "$defs": {
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "status", "reason", "lastTransitionTime"],
+      "properties": {
+        "type": { "type": "string" },
+        "status": { "enum": ["True", "False", "Unknown"] },
+        "reason": { "type": "string" },
+        "lastTransitionTime": { "type": "string", "format": "date-time" },
+        "details": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "generation", "resourceVersion"],
+      "properties": {
+        "id": { "type": "string" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "resourceVersion": { "type": "string" },
+        "labels": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "objectReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "resourceVersion": { "type": "string" }
+      }
+    },
+    "resourceStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observedGeneration", "conditions"],
+      "properties": {
+        "observedGeneration": { "type": "integer", "minimum": 0 },
+        "conditions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/condition" }
+        }
+      }
+    },
+    "digest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "value"],
+      "properties": {
+        "algorithm": { "type": "string" },
+        "value": { "type": "string" }
+      }
+    }
+  }
+}

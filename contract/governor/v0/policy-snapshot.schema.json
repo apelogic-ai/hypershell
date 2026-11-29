@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "policy-snapshot.schema.json",
+  "title": "PolicySnapshot",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "PolicySnapshot" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["signed", "signature"],
+      "properties": {
+        "signed": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["policyVersion", "sequence", "issuedAt", "policy", "effectiveGrants"],
+          "properties": {
+            "policyVersion": { "type": "string" },
+            "sequence": { "type": "integer", "minimum": 1 },
+            "issuedAt": { "type": "string", "format": "date-time" },
+            "expiresAt": { "type": "string", "format": "date-time" },
+            "policy": { "type": "object", "additionalProperties": true },
+            "effectiveGrants": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["grantId", "ownerRef", "subjectRef", "permission", "expiresAt"],
+                "properties": {
+                  "grantId": { "type": "string" },
+                  "ownerRef": { "type": "string" },
+                  "subjectRef": { "type": "string" },
+                  "permission": { "type": "object", "additionalProperties": true },
+                  "expiresAt": { "type": "string", "format": "date-time" }
+                }
+              }
+            }
+          }
+        },
+        "signature": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["algorithm", "keyId", "value"],
+          "properties": {
+            "algorithm": { "const": "Ed25519" },
+            "keyId": { "type": "string" },
+            "value": { "type": "string", "contentEncoding": "base64url" }
+          }
+        }
+      }
+    },
+    "status": { "$ref": "common.schema.json#/$defs/resourceStatus" }
+  }
+}

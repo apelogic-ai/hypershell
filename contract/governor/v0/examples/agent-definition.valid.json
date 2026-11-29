@@ -1,0 +1,28 @@
+{
+  "apiVersion": "v0",
+  "kind": "AgentDefinition",
+  "metadata": {
+    "id": "agent-definition-1",
+    "generation": 1,
+    "resourceVersion": "version-1"
+  },
+  "spec": {
+    "displayName": "Example agent",
+    "source": {
+      "uri": "oci://registry.example.test/agents/example",
+      "digest": {
+        "algorithm": "sha256",
+        "value": "example-digest"
+      }
+    },
+    "configuration": {},
+    "connectionRefs": [],
+    "policySnapshotRef": {
+      "id": "policy-1"
+    }
+  },
+  "status": {
+    "observedGeneration": 1,
+    "conditions": []
+  }
+}

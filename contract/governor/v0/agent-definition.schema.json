@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent-definition.schema.json",
+  "title": "AgentDefinition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "AgentDefinition" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["displayName", "source", "configuration", "connectionRefs", "policySnapshotRef"],
+      "properties": {
+        "displayName": { "type": "string" },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["uri", "digest"],
+          "properties": {
+            "uri": { "type": "string" },
+            "digest": { "$ref": "common.schema.json#/$defs/digest" }
+          }
+        },
+        "configuration": {
+          "type": "object",
+          "description": "Harness-neutral, non-secret configuration interpreted by the selected backend.",
+          "additionalProperties": true
+        },
+        "connectionRefs": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/objectReference" }
+        },
+        "policySnapshotRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "backendSelector": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "matchLabels": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "status": { "$ref": "common.schema.json#/$defs/resourceStatus" }
+  }
+}
