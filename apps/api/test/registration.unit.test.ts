@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 
 import {
@@ -60,13 +61,15 @@ test("canonicalJson gives equivalent objects the same representation", () => {
 });
 
 test("verifySecret accepts a matching secret digest", () => {
-  const secret = "generated-at-runtime";
+  const secret = randomBytes(32).toString("base64url");
   assert.equal(verifySecret(secret, hashSecret(secret)), true);
 });
 
 test("verifySecret refuses a different secret digest", () => {
+  const secret = randomBytes(32).toString("base64url");
+  const differentSecret = randomBytes(32).toString("base64url");
   assert.equal(
-    verifySecret("generated-at-runtime", hashSecret("different-runtime-value")),
+    verifySecret(secret, hashSecret(differentSecret)),
     false,
   );
 });

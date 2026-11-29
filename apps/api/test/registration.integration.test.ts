@@ -120,6 +120,7 @@ function decryptGovernorCredential(response: RegistrationResponse): string {
 
 async function registerBackend(): Promise<{
   credential: string;
+  enrollmentToken: string;
   request: RegistrationRequest;
   response: RegistrationResponse;
 }> {
@@ -131,6 +132,7 @@ async function registerBackend(): Promise<{
   const response = (await result.json()) as RegistrationResponse;
   return {
     credential: decryptGovernorCredential(response),
+    enrollmentToken: token,
     request,
     response,
   };
@@ -166,7 +168,10 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  await sql`TRUNCATE governor_credentials, backend_registrations, enrollment_tokens`;
+  await sql`
+    TRUNCATE governor_registration_attempts, governor_credentials,
+             backend_registrations, enrollment_tokens
+  `;
 });
 
 after(async () => {
@@ -175,7 +180,7 @@ after(async () => {
 });
 
 test("registers a backend and reads it as fully observed", async () => {
-  const { credential, response } = await registerBackend();
+  const { credential, enrollmentToken, response } = await registerBackend();
   const result = await readBackend(credential, response);
 
   assert.equal(result.status, 200);
@@ -184,11 +189,27 @@ test("registers a backend and reads it as fully observed", async () => {
   assert.equal(backend.metadata.generation, backend.status.observedGeneration);
   assert.deepEqual(backend, response.backend);
 
-  const stored = await sql<{ document: string }[]>`
-    SELECT row_to_json(record)::text AS document
-    FROM backend_registrations AS record
+  const enrollmentRows = await sql<{ document: string }[]>`
+    SELECT row_to_json(record)::text AS document FROM enrollment_tokens AS record
   `;
-  assert.equal(stored[0]?.document.includes(credential), false);
+  const backendRows = await sql<{ document: string }[]>`
+    SELECT row_to_json(record)::text AS document FROM backend_registrations AS record
+  `;
+  const credentialRows = await sql<{ document: string }[]>`
+    SELECT row_to_json(record)::text AS document FROM governor_credentials AS record
+  `;
+  const attemptRows = await sql<{ document: string }[]>`
+    SELECT row_to_json(record)::text AS document
+    FROM governor_registration_attempts AS record
+  `;
+  const storedDocuments = [
+    ...enrollmentRows,
+    ...backendRows,
+    ...credentialRows,
+    ...attemptRows,
+  ].map((row) => row.document);
+  assert.equal(storedDocuments.some((document) => document.includes(enrollmentToken)), false);
+  assert.equal(storedDocuments.some((document) => document.includes(credential)), false);
 });
 
 test("replays an identical enrollment registration", async () => {
@@ -232,6 +253,21 @@ test("refuses a malformed bearer credential", async () => {
 test("refuses an unknown enrollment token", async () => {
   const unknownToken = `${randomUUID()}.${randomBytes(32).toString("base64url")}`;
   const result = await register(unknownToken, registrationRequest());
+  assert.equal(result.status, 401);
+  assert.equal((await result.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+});
+
+test("authenticates an unknown token before validating its request", async () => {
+  const unknownToken = `${randomUUID()}.${randomBytes(32).toString("base64url")}`;
+  const result = await fetch(`${baseUrl}/api/v1/governor/registration`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${unknownToken}`,
+      "content-type": "application/json",
+      "x-request-id": randomUUID(),
+    },
+    body: "{}",
+  });
   assert.equal(result.status, 401);
   assert.equal((await result.json() as { code: string }).code, "AUTHENTICATION_FAILED");
 });
@@ -330,4 +366,26 @@ test("a later registration fences the prior session", async () => {
   assert.equal(oldRead.status, 409);
   const currentRead = await readBackend(first.credential, nextResponse);
   assert.equal(currentRead.status, 200);
+});
+
+test("a later registration fences replay of the enrollment response", async () => {
+  const first = await registerBackend();
+  const nextRequest = registrationRequest({ leaseGeneration: "2" });
+  assert.equal((await register(first.credential, nextRequest)).status, 200);
+
+  const replay = await register(first.enrollmentToken, first.request);
+  assert.equal(replay.status, 409);
+  assert.equal((await replay.json() as { code: string }).code, "SESSION_FENCED");
+});
+
+test("a later registration fences replay of an older credential registration", async () => {
+  const first = await registerBackend();
+  const secondRequest = registrationRequest({ leaseGeneration: "2" });
+  assert.equal((await register(first.credential, secondRequest)).status, 200);
+  const thirdRequest = registrationRequest({ leaseGeneration: "3" });
+  assert.equal((await register(first.credential, thirdRequest)).status, 200);
+
+  const replay = await register(first.credential, secondRequest);
+  assert.equal(replay.status, 409);
+  assert.equal((await replay.json() as { code: string }).code, "SESSION_FENCED");
 });
