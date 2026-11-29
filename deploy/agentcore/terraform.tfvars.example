@@ -6,6 +6,7 @@ names = {
   gateway_role          = "GATEWAY_ROLE_NAME"
   gateway_policy        = "GATEWAY_POLICY_NAME"
   gateway_target        = "GATEWAY_TARGET_NAME"
+  authority_table       = "AUTHORITY_TABLE_NAME"
   runtime               = "RUNTIME_NAME"
   runtime_role          = "RUNTIME_ROLE_NAME"
   runtime_policy        = "RUNTIME_POLICY_NAME"
@@ -24,18 +25,18 @@ names = {
 }
 
 interceptor_artifact = {
-  filename                = "SIGNED_INTERCEPTOR_ZIP_PATH"
+  filename                = "hypershell-agentcore-interceptor.zip"
   source_code_hash        = "SIGNED_INTERCEPTOR_ZIP_BASE64_SHA256"
   code_signing_config_arn = "LAMBDA_CODE_SIGNING_CONFIG_ARN"
-  handler                 = "INTERCEPTOR_LAMBDA_HANDLER"
-  runtime                 = "INTERCEPTOR_LAMBDA_RUNTIME"
+  handler                 = "bootstrap"
+  runtime                 = "provided.al2023"
 }
 
 governor_artifact = {
-  filename         = "GOVERNOR_ZIP_PATH"
+  filename         = "hypershell-agentcore-governor.zip"
   source_code_hash = "GOVERNOR_ZIP_BASE64_SHA256"
-  handler          = "GOVERNOR_LAMBDA_HANDLER"
-  runtime          = "GOVERNOR_LAMBDA_RUNTIME"
+  handler          = "bootstrap"
+  runtime          = "provided.al2023"
 }
 
 tool_artifact = {
@@ -58,7 +59,17 @@ runtime = {
 }
 
 governor_invoke_runtime = GOVERNOR_INVOKES_RUNTIME
-gateway_authorizer_type = "GATEWAY_AUTHORIZER_TYPE"
+
+handler_contract = {
+  backend_id     = "BACKEND_ID"
+  authority_keys = "AUTHORITY_KEYS"
+  api_url        = "HTTPS_API_URL"
+}
+
+run_token_authorizer = {
+  discovery_url     = "TEST_ISSUER_DISCOVERY_URL"
+  allowed_audiences = ["TEST_ISSUER_AUDIENCE"]
+}
 
 tools = [
   {
@@ -91,5 +102,3 @@ tools = [
 #   arn  = "POLICY_ENGINE_ARN"
 #   mode = "ENFORCE"
 # }
-
-gateway_pass_request_headers = PASS_REQUEST_HEADERS

@@ -270,7 +270,10 @@ run "wires_held_authority" {
   command = plan
 
   assert {
-    condition     = aws_dynamodb_table.authority.hash_key == "run_id" && aws_dynamodb_table.authority.attribute[0].type == "S"
+    condition = aws_dynamodb_table.authority.hash_key == "run_id" && one([
+      for attribute in aws_dynamodb_table.authority.attribute : attribute
+      if attribute.name == "run_id" && attribute.type == "S"
+    ]) != null
     error_message = "Held authority must be keyed by the string run_id."
   }
 
@@ -280,20 +283,22 @@ run "wires_held_authority" {
   }
 
   assert {
-    condition = aws_lambda_function.interceptor.environment[0].variables == {
-      HYPERSHELL_AUTHORITY_KEYS  = var.handler_contract.authority_keys
-      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority.name
-      HYPERSHELL_BACKEND_ID      = var.handler_contract.backend_id
-    }
+    condition = (
+      length(aws_lambda_function.interceptor.environment[0].variables) == 3 &&
+      aws_lambda_function.interceptor.environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == var.handler_contract.authority_keys &&
+      aws_lambda_function.interceptor.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority.name &&
+      aws_lambda_function.interceptor.environment[0].variables["HYPERSHELL_BACKEND_ID"] == var.handler_contract.backend_id
+    )
     error_message = "The interceptor must receive only its approved authority inputs."
   }
 
   assert {
-    condition = aws_lambda_function.governor.environment[0].variables == {
-      HYPERSHELL_API_URL         = var.handler_contract.api_url
-      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority.name
-      HYPERSHELL_RUNTIME_ARN     = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
-    }
+    condition = (
+      length(aws_lambda_function.governor.environment[0].variables) == 3 &&
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority.name &&
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+    )
     error_message = "The Governor must receive the Runtime, API, and authority table coordinates."
   }
 }
@@ -347,15 +352,6 @@ run "scopes_runtime_iam" {
       )
     ])
     error_message = "No execution or Gateway service role may use an AgentCore wildcard action."
-  }
-
-  assert {
-    condition = one([
-      for statement in jsondecode(aws_iam_role_policy.runtime.policy).Statement :
-      statement.Resource == [aws_bedrockagentcore_gateway.tools.gateway_arn]
-      if contains(statement.Action, "bedrock-agentcore:InvokeGateway")
-    ])
-    error_message = "The Runtime role must scope InvokeGateway to this Gateway."
   }
 
   assert {

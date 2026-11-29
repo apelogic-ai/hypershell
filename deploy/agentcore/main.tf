@@ -17,6 +17,26 @@ resource "aws_cloudwatch_log_group" "tool_target" {
   tags = var.tags
 }
 
+# Each item holds the signed flow_grant, current_step, and an epoch-second
+# expires_at value. current_step is intentionally unsigned: only the Governor
+# can write it, while the signed grant still bounds every allowed step.
+resource "aws_dynamodb_table" "authority" {
+  name         = var.names.authority_table
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "run_id"
+  tags         = var.tags
+
+  attribute {
+    name = "run_id"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+}
+
 resource "aws_lambda_function" "interceptor" {
   architectures           = ["arm64"]
   code_signing_config_arn = var.interceptor_artifact.code_signing_config_arn
@@ -29,7 +49,11 @@ resource "aws_lambda_function" "interceptor" {
   tags                    = var.tags
 
   environment {
-    variables = var.interceptor_environment
+    variables = merge(var.interceptor_environment, {
+      HYPERSHELL_BACKEND_ID      = var.handler_contract.backend_id
+      HYPERSHELL_AUTHORITY_KEYS  = var.handler_contract.authority_keys
+      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority.name
+    })
   }
 
   depends_on = [
@@ -54,7 +78,11 @@ resource "aws_lambda_function" "governor" {
   }
 
   environment {
-    variables = var.governor_environment
+    variables = merge(var.governor_environment, {
+      HYPERSHELL_RUNTIME_ARN     = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+      HYPERSHELL_API_URL         = var.handler_contract.api_url
+      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority.name
+    })
   }
 
   depends_on = [
@@ -103,6 +131,10 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
     server_protocol = var.runtime_server_protocol
   }
 
+  request_header_configuration {
+    request_header_allowlist = ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"]
+  }
+
   depends_on = [aws_iam_role_policy.runtime]
 }
 
@@ -119,11 +151,18 @@ resource "aws_bedrockagentcore_resource_policy" "runtime" {
 }
 
 resource "aws_bedrockagentcore_gateway" "tools" {
-  authorizer_type = var.gateway_authorizer_type
+  authorizer_type = "CUSTOM_JWT"
   name            = var.names.gateway
   protocol_type   = "MCP"
   role_arn        = aws_iam_role.gateway.arn
   tags            = var.tags
+
+  authorizer_configuration {
+    custom_jwt_authorizer {
+      discovery_url    = var.run_token_authorizer.discovery_url
+      allowed_audience = var.run_token_authorizer.allowed_audiences
+    }
+  }
 
   interceptor_configuration {
     interception_points = ["REQUEST"]
@@ -135,7 +174,7 @@ resource "aws_bedrockagentcore_gateway" "tools" {
     }
 
     input_configuration {
-      pass_request_headers = var.gateway_pass_request_headers
+      pass_request_headers = true
     }
   }
 

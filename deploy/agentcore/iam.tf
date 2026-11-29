@@ -67,7 +67,6 @@ locals {
     }]
   })
 
-  runtime_agentcore_actions = ["bedrock-agentcore:InvokeGateway"]
 }
 
 resource "aws_iam_role" "interceptor" {
@@ -81,11 +80,18 @@ resource "aws_iam_role_policy" "interceptor" {
   role = aws_iam_role.interceptor.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-      Resource = ["${aws_cloudwatch_log_group.interceptor.arn}:*"]
-    }]
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = ["${aws_cloudwatch_log_group.interceptor.arn}:*"]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = [aws_dynamodb_table.authority.arn]
+      },
+    ]
   })
 }
 
@@ -115,10 +121,15 @@ resource "aws_iam_role_policy" "governor" {
           ]
           Resource = [local.governor_qualified_arn]
         },
+        {
+          Effect   = "Allow"
+          Action   = ["dynamodb:PutItem"]
+          Resource = [aws_dynamodb_table.authority.arn]
+        },
       ],
       var.governor_invoke_runtime ? [{
         Effect   = "Allow"
-        Action   = ["bedrock-agentcore:InvokeAgentRuntime"]
+        Action   = ["bedrock-agentcore:InvokeAgentRuntime*"]
         Resource = [aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn]
       }] : [],
     )
@@ -208,11 +219,6 @@ resource "aws_iam_role_policy" "runtime" {
         Action   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
         Resource = var.runtime.model_arns
       }],
-      var.gateway_authorizer_type == "AWS_IAM" ? [{
-        Effect   = "Allow"
-        Action   = local.runtime_agentcore_actions
-        Resource = [aws_bedrockagentcore_gateway.tools.gateway_arn]
-      }] : [],
     )
   })
 }

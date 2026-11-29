@@ -10,6 +10,7 @@ variable "names" {
     gateway_role          = string
     gateway_policy        = string
     gateway_target        = string
+    authority_table       = string
     runtime               = string
     runtime_role          = string
     runtime_policy        = string
@@ -93,9 +94,30 @@ variable "governor_invoke_runtime" {
   default     = false
 }
 
-variable "gateway_authorizer_type" {
-  description = "Inbound authorizer selected for the MCP Gateway."
-  type        = string
+variable "handler_contract" {
+  description = "External coordinates required by the Governor and interceptor handlers."
+  type = object({
+    backend_id     = string
+    authority_keys = string
+    api_url        = string
+  })
+}
+
+variable "run_token_authorizer" {
+  description = "JWT issuer discovery and audiences for run-token verification."
+  type = object({
+    discovery_url     = string
+    allowed_audiences = list(string)
+  })
+
+  validation {
+    condition = (
+      trimspace(var.run_token_authorizer.discovery_url) != "" &&
+      length(var.run_token_authorizer.allowed_audiences) > 0 &&
+      alltrue([for audience in var.run_token_authorizer.allowed_audiences : trimspace(audience) != ""])
+    )
+    error_message = "run_token_authorizer must include a discovery URL and at least one audience."
+  }
 }
 
 variable "runtime_server_protocol" {
@@ -146,12 +168,6 @@ variable "policy_engine" {
     )
     error_message = "policy_engine must be null or contain an ARN and mode ENFORCE or LOG_ONLY."
   }
-}
-
-variable "gateway_pass_request_headers" {
-  description = "Whether the Gateway passes request headers to the REQUEST interceptor."
-  type        = bool
-  default     = false
 }
 
 variable "interceptor_environment" {
