@@ -40,6 +40,15 @@ impl AuthorityScenario {
         }
     }
 
+    pub fn with_key_set(source: &str, backend_id: &str) -> Result<Self, ScenarioError> {
+        let state = AuthorityState::with_key_set(source, backend_id).map_err(|error| {
+            ScenarioError::Setup {
+                message: error.message,
+            }
+        })?;
+        Ok(Self { state: Ok(state) })
+    }
+
     pub fn verify_flow_grant(&self, source: &str) -> Result<HeldAuthority, ScenarioError> {
         let resource = serde_json::from_str::<Value>(source).map_err(ScenarioError::setup)?;
         Ok(self.state()?.verifier.verify_flow_grant(&resource)?)
@@ -229,6 +238,15 @@ impl AuthorityScenario {
         self.apply_response(held, &response)
     }
 
+    pub fn apply_renewal_response(
+        &self,
+        source: &str,
+        held: &mut [HeldAuthority],
+    ) -> Result<(), ScenarioError> {
+        let response = serde_json::from_str::<Value>(source).map_err(ScenarioError::setup)?;
+        Ok(self.state()?.verifier.apply_renewal(&response, held)?)
+    }
+
     fn state(&self) -> Result<&AuthorityState, ScenarioError> {
         self.state.as_ref().map_err(|error| ScenarioError::Setup {
             message: error.message,
@@ -346,6 +364,14 @@ impl AuthorityState {
         let keys = AuthorityKeySet::from_json(&Value::Object(configured).to_string())
             .map_err(|_| SetupError::new())?;
         let verifier = AuthorityVerifier::new(keys, FixedClock, BACKEND_ID.to_owned())
+            .map_err(|_| SetupError::new())?;
+        Ok(Self { verifier, signer })
+    }
+
+    fn with_key_set(source: &str, backend_id: &str) -> Result<Self, SetupError> {
+        let signer = Ed25519KeyPair::generate().map_err(|_| SetupError::new())?;
+        let keys = AuthorityKeySet::from_json(source).map_err(|_| SetupError::new())?;
+        let verifier = AuthorityVerifier::new(keys, FixedClock, backend_id.to_owned())
             .map_err(|_| SetupError::new())?;
         Ok(Self { verifier, signer })
     }

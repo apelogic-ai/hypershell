@@ -1,0 +1,40 @@
+{
+  "apiVersion": "v0",
+  "kind": "FlowGrant",
+  "metadata": {
+    "id": "vector-flow-grant",
+    "generation": 1,
+    "resourceVersion": "vector-flow-grant-version-1",
+    "createdAt": "2026-11-29T00:00:00.000Z",
+    "updatedAt": "2026-11-29T00:00:00.000Z"
+  },
+  "spec": {
+    "signed": {
+      "grantId": "vector-flow-grant",
+      "backendRef": {
+        "id": "backend-vector"
+      },
+      "workflowDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "principal": {
+        "subjectRef": "subject-vector"
+      },
+      "toolsByStep": {},
+      "loopBounds": {},
+      "spendCap": {
+        "amount": "10.00",
+        "currency": "USD"
+      },
+      "policySequence": 1,
+      "notAfter": "2099-01-01T00:00:00Z"
+    },
+    "signature": {
+      "algorithm": "Ed25519",
+      "keyId": "authority-vector-test-key",
+      "value": "3nXprFtDDU9UrFwZ_j-g06IyoPLxV-DQFoIxJ55uPRDaZkvNnPiNSnU_m-0P6huWgMBWKsOiS6nnPECFcz8rDQ"
+    }
+  },
+  "status": {
+    "observedGeneration": 0,
+    "conditions": []
+  }
+}

@@ -1,10 +1,25 @@
 import { createApiApplication, migrateDatabase } from "./api.ts";
 import { readServerConfig } from "./config.ts";
 
-const { databaseUrl, leaseDurationSeconds, port } = readServerConfig();
+const {
+  databaseUrl,
+  leaseDurationSeconds,
+  port,
+  authoritySigningPrivateKeyFile,
+  authoritySigningKeyId,
+  authorityFreshnessValidForSeconds,
+  authorityAdmissionBearerDigest,
+} = readServerConfig();
 
 await migrateDatabase(databaseUrl);
-const application = createApiApplication({ databaseUrl, leaseDurationSeconds });
+const application = createApiApplication({
+  databaseUrl,
+  leaseDurationSeconds,
+  authoritySigningPrivateKeyFile,
+  authoritySigningKeyId,
+  authorityFreshnessValidForSeconds,
+  authorityAdmissionBearerDigest,
+});
 application.server.listen(port, "127.0.0.1", () => {
   const address = application.server.address();
   const listeningPort = typeof address === "object" && address !== null ? address.port : port;

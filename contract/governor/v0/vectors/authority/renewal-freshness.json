@@ -1,0 +1,13 @@
+{
+  "freshness": {
+    "backendId": "backend-vector",
+    "validForSeconds": 300,
+    "flowGrants": [],
+    "budgetLease": {
+      "id": "vector-budget-lease",
+      "digest": "sha256:c897062e0ca0fa422ddc25f92edae5bc4e51a8da2b37cb611ec6a3cf9c1a0f89"
+    },
+    "keyId": "authority-vector-test-key",
+    "signature": "XuAeHunlPVVsUot-iIQmZ8XxUp52u7Ethxbrb5V9wTcayBZfrHHJH1gzOPYGO6UQ4oyBP9HHL6Qgao0P9NdGCw"
+  }
+}

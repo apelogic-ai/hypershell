@@ -1,15 +1,21 @@
 import {
   constants,
   createHash,
+  createPrivateKey,
   createPublicKey,
   publicEncrypt,
   randomBytes,
   randomUUID,
+  sign,
   timingSafeEqual,
+  verify,
+  type KeyObject,
 } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 
+import canonicalize from "canonicalize";
 import postgres, { type Sql, type TransactionSql } from "postgres";
 
 import type { components } from "./generated/governor.ts";
@@ -26,6 +32,10 @@ export type BackendResource = components["schemas"]["Backend"];
 export interface ApiConfig {
   databaseUrl: string;
   leaseDurationSeconds: number;
+  authoritySigningPrivateKeyFile: string;
+  authoritySigningKeyId: string;
+  authorityFreshnessValidForSeconds: number;
+  authorityAdmissionBearerDigest: Buffer;
   supportedProtocolVersions?: readonly string[];
   supportedResourceApiVersions?: readonly string[];
 }
@@ -83,6 +93,38 @@ interface AttemptRow {
 interface RegistrationResult {
   status: number;
   response: RegistrationResponse;
+}
+
+type AuthorityKind = "FlowGrant" | "BudgetLease" | "ApprovalRecord";
+type WithoutSchemaDefinitions<T> = Omit<T, "$defs">;
+type AuthorityResource =
+  | WithoutSchemaDefinitions<components["schemas"]["FlowGrant"]>
+  | WithoutSchemaDefinitions<components["schemas"]["BudgetLease"]>
+  | WithoutSchemaDefinitions<components["schemas"]["ApprovalRecord"]>;
+
+interface AuthorityRuntime {
+  privateKey: KeyObject;
+  publicKeyPem: string;
+}
+
+interface AuthorityRow {
+  kind: AuthorityKind;
+  resource_id: string;
+  backend_id: string;
+  resource_version: string;
+  signed_digest: string;
+  signing_key_id: string;
+  signing_public_key: string;
+  document: AuthorityResource;
+}
+
+interface AuthorityAttemptRow {
+  request_digest: Buffer;
+  response: AuthorityResource;
+}
+
+interface StatusAttemptRow extends AuthorityAttemptRow {
+  backend_id: string;
 }
 
 interface ErrorBody {
@@ -150,6 +192,62 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(canonicalValue(value));
 }
 
+function canonicalAuthority(value: unknown): string {
+  const result = canonicalize(value);
+  if (result === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The authority payload cannot be canonicalized.");
+  }
+  return result;
+}
+
+export function authorityDigest(value: unknown): string {
+  return `sha256:${createHash("sha256")
+    .update(canonicalAuthority(value), "utf8")
+    .digest("hex")}`;
+}
+
+export function signAuthorityPayload(
+  signed: unknown,
+  privateKey: KeyObject,
+  keyId: string,
+): { algorithm: "Ed25519"; keyId: string; value: string } {
+  return {
+    algorithm: "Ed25519",
+    keyId,
+    value: sign(null, Buffer.from(canonicalAuthority(signed), "utf8"), privateKey)
+      .toString("base64url"),
+  };
+}
+
+export function verifyAuthorityResource(
+  resource: unknown,
+  publicKey: KeyObject,
+  expectedKeyId: string,
+): void {
+  const spec = record(record(resource)?.spec);
+  const signature = spec?.signature;
+  const signed = spec?.signed;
+  const signatureRecord = record(signature);
+  const value = signatureRecord?.value;
+  if (
+    signed === undefined ||
+    signatureRecord?.algorithm !== "Ed25519" ||
+    signatureRecord.keyId !== expectedKeyId ||
+    typeof value !== "string" ||
+    !/^[A-Za-z0-9_-]{85}[AQgw]$/.test(value)
+  ) {
+    throw new ApiError(409, "INVALID_AUTHORITY", "The stored authority signature is invalid.");
+  }
+  const bytes = Buffer.from(value, "base64url");
+  if (
+    bytes.length !== 64 ||
+    bytes.toString("base64url") !== value ||
+    !verify(null, Buffer.from(canonicalAuthority(signed), "utf8"), publicKey, bytes)
+  ) {
+    throw new ApiError(409, "INVALID_AUTHORITY", "The stored authority signature is invalid.");
+  }
+}
+
 export function hashSecret(secret: string): Buffer {
   return createHash("sha256").update(secret, "utf8").digest();
 }
@@ -179,6 +277,158 @@ function stringArray(value: unknown, field: string): string[] {
     throw new ApiError(400, "INVALID_REQUEST", `The ${field} field must contain strings.`);
   }
   return value;
+}
+
+function exactProperties(
+  input: Record<string, unknown>,
+  fields: readonly string[],
+  subject: string,
+): void {
+  const allowed = new Set(fields);
+  if (Object.keys(input).some((key) => !allowed.has(key))) {
+    throw new ApiError(400, "INVALID_REQUEST", `The ${subject} contains an unsupported field.`);
+  }
+}
+
+function objectReference(value: unknown, field: string): { id: string } {
+  const reference = record(value);
+  if (reference === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", `The ${field} field must be an object reference.`);
+  }
+  exactProperties(reference, ["id", "generation", "resourceVersion"], field);
+  if (
+    reference.generation !== undefined &&
+    (!Number.isInteger(reference.generation) || (reference.generation as number) < 1)
+  ) {
+    throw new ApiError(400, "INVALID_REQUEST", `The ${field}.generation field must be a positive integer.`);
+  }
+  if (reference.resourceVersion !== undefined) {
+    requiredString(reference.resourceVersion, `${field}.resourceVersion`);
+  }
+  return { id: requiredString(reference.id, `${field}.id`) };
+}
+
+function money(value: unknown, field: string): { amount: string; currency: string } {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", `The ${field} field must be money.`);
+  }
+  exactProperties(input, ["amount", "currency"], field);
+  const amount = requiredString(input.amount, `${field}.amount`);
+  const currency = requiredString(input.currency, `${field}.currency`);
+  if (!/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(amount) || !/^[A-Z]{3}$/.test(currency)) {
+    throw new ApiError(400, "INVALID_REQUEST", `The ${field} field is not valid money.`);
+  }
+  return { amount, currency };
+}
+
+function compareDecimal(first: string, second: string): number {
+  const [firstInteger, firstFraction = ""] = first.split(".");
+  const [secondInteger, secondFraction = ""] = second.split(".");
+  if (firstInteger!.length !== secondInteger!.length) {
+    return firstInteger!.length < secondInteger!.length ? -1 : 1;
+  }
+  if (firstInteger !== secondInteger) return firstInteger! < secondInteger! ? -1 : 1;
+  const length = Math.max(firstFraction.length, secondFraction.length);
+  const normalizedFirst = firstFraction.padEnd(length, "0");
+  const normalizedSecond = secondFraction.padEnd(length, "0");
+  return normalizedFirst === normalizedSecond ? 0 : normalizedFirst < normalizedSecond ? -1 : 1;
+}
+
+function validateNotAfter(value: unknown): void {
+  const notAfter = new Date(requiredString(value, "notAfter"));
+  if (!Number.isFinite(notAfter.getTime()) || notAfter.getTime() <= Date.now()) {
+    throw new ApiError(400, "INVALID_REQUEST", "The authority has expired.");
+  }
+}
+
+function validateAuthorityAdmission(
+  kind: AuthorityKind,
+  value: unknown,
+  pathRunId?: string,
+): Record<string, unknown> {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The authority request must be a JSON object.");
+  }
+  if (kind === "FlowGrant") {
+    exactProperties(input, [
+      "grantId", "backendRef", "workflowDigest", "principal", "toolsByStep",
+      "loopBounds", "spendCap", "policySequence", "notAfter",
+    ], "FlowGrant request");
+    requiredString(input.grantId, "grantId");
+    objectReference(input.backendRef, "backendRef");
+    requiredString(input.workflowDigest, "workflowDigest");
+    if (record(input.principal) === undefined || record(input.toolsByStep) === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The principal and toolsByStep fields must be objects.");
+    }
+    const bounds = record(input.loopBounds);
+    if (bounds === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The loopBounds field must be an object.");
+    }
+    for (const bound of Object.values(bounds)) {
+      const item = record(bound);
+      if (
+        item === undefined ||
+        !Number.isInteger(item.maxTraversals) ||
+        (item.maxTraversals as number) < 1
+      ) {
+        throw new ApiError(400, "INVALID_REQUEST", "Each loop bound must have a positive maxTraversals value.");
+      }
+      exactProperties(item, ["maxTraversals"], "loop bound");
+    }
+    money(input.spendCap, "spendCap");
+    if (!Number.isInteger(input.policySequence) || (input.policySequence as number) < 1) {
+      throw new ApiError(400, "INVALID_REQUEST", "The policySequence field must be a positive integer.");
+    }
+  } else if (kind === "BudgetLease") {
+    exactProperties(input, ["leaseId", "backendRef", "amount", "cap", "notAfter"], "BudgetLease request");
+    requiredString(input.leaseId, "leaseId");
+    objectReference(input.backendRef, "backendRef");
+    const amount = money(input.amount, "amount");
+    const cap = money(input.cap, "cap");
+    if (amount.currency !== cap.currency) {
+      throw new ApiError(400, "INVALID_REQUEST", "The budget amount and cap must use the same currency.");
+    }
+    if (compareDecimal(amount.amount, cap.amount) > 0) {
+      throw new ApiError(400, "INVALID_REQUEST", "The budget amount must not exceed its cap.");
+    }
+  } else {
+    exactProperties(input, [
+      "approvalId", "backendRef", "runRef", "decisionRequestId", "subjectRef",
+      "decision", "notAfter",
+    ], "ApprovalRecord request");
+    requiredString(input.approvalId, "approvalId");
+    objectReference(input.backendRef, "backendRef");
+    const run = objectReference(input.runRef, "runRef");
+    if (run.id !== pathRunId) {
+      throw new ApiError(400, "INVALID_REQUEST", "The approval record must refer to the Run in the request path.");
+    }
+    requiredString(input.decisionRequestId, "decisionRequestId");
+    requiredString(input.subjectRef, "subjectRef");
+    if (input.decision !== "approved" && input.decision !== "denied") {
+      throw new ApiError(400, "INVALID_REQUEST", "The decision field is not supported.");
+    }
+  }
+  validateNotAfter(input.notAfter);
+  return input;
+}
+
+function loadAuthorityRuntime(config: ApiConfig): AuthorityRuntime {
+  let privateKey: KeyObject;
+  try {
+    privateKey = createPrivateKey(readFileSync(config.authoritySigningPrivateKeyFile));
+  } catch {
+    throw new Error("AUTHORITY_SIGNING_PRIVATE_KEY_FILE must contain a readable private key.");
+  }
+  if (privateKey.asymmetricKeyType !== "ed25519") {
+    throw new Error("AUTHORITY_SIGNING_PRIVATE_KEY_FILE must contain an Ed25519 private key.");
+  }
+  const publicKey = createPublicKey(privateKey);
+  return {
+    privateKey,
+    publicKeyPem: publicKey.export({ format: "pem", type: "spki" }).toString(),
+  };
 }
 
 function validateRegistrationRequest(value: unknown): RegistrationRequest {
@@ -307,6 +557,19 @@ function bearerToken(header: string | undefined): OpaqueToken {
     throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
   }
   return token;
+}
+
+function authenticateAdmissionBearer(
+  header: string | undefined,
+  expectedDigest: Buffer,
+): void {
+  const match = header?.match(/^Bearer ([^\s]+)$/i);
+  // Interim boundary until a user identity service supplies principal authentication.
+  // It authenticates admission only; roles and FlowGrant principal data do not come from it.
+  if (match?.[1] === undefined || !verifySecret(match[1], expectedDigest)) {
+    verifySecret("", defaultDigest);
+    throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+  }
 }
 
 function requestDigest(request: RegistrationRequest): Buffer {
@@ -670,6 +933,369 @@ class RegistrationStore {
   }
 }
 
+function authorityId(kind: AuthorityKind, signed: Record<string, unknown>): string {
+  return requiredString(
+    kind === "FlowGrant" ? signed.grantId
+      : kind === "BudgetLease" ? signed.leaseId
+        : signed.approvalId,
+    "authority id",
+  );
+}
+
+async function authorityRow(
+  sql: TransactionSql,
+  kind: AuthorityKind,
+  resourceId: string,
+): Promise<AuthorityRow | undefined> {
+  const rows = await sql<AuthorityRow[]>`
+    SELECT kind, resource_id, backend_id, resource_version, signed_digest,
+           signing_key_id, signing_public_key, document
+    FROM authority_resources
+    WHERE kind = ${kind} AND resource_id = ${resourceId}
+    FOR UPDATE
+  `;
+  return rows[0];
+}
+
+function validateStoredAuthority(row: AuthorityRow): void {
+  const publicKey = createPublicKey(row.signing_public_key);
+  verifyAuthorityResource(row.document, publicKey, row.signing_key_id);
+  if (authorityDigest(row.document.spec.signed) !== row.signed_digest) {
+    throw new ApiError(409, "INVALID_AUTHORITY", "The stored authority digest is invalid.");
+  }
+}
+
+function validateGovernorSession(
+  credential: CredentialRow | undefined,
+  backend: BackendRow | undefined,
+  token: OpaqueToken,
+  sessionId: string,
+  leaseGeneration: string,
+): BackendRow {
+  authenticateDigest(token, credential, credential?.expires_at);
+  if (backend === undefined) {
+    throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+  }
+  if (
+    backend.active_session_id !== sessionId ||
+    backend.lease_generation !== leaseGeneration
+  ) {
+    throw new ApiError(409, "SESSION_FENCED", "A newer Governor process is already registered.");
+  }
+  return backend;
+}
+
+function validateStatusUpdate(value: unknown): {
+  updateId: string;
+  resourceVersion: string;
+  status: Record<string, unknown>;
+} {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The status update must be a JSON object.");
+  }
+  exactProperties(input, ["updateId", "resourceVersion", "status"], "status update");
+  const status = record(input.status);
+  if (status === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The status field must be an object.");
+  }
+  exactProperties(status, ["observedGeneration", "conditions"], "status");
+  if (!Number.isInteger(status.observedGeneration) || (status.observedGeneration as number) < 0) {
+    throw new ApiError(400, "INVALID_REQUEST", "The observedGeneration field must be a non-negative integer.");
+  }
+  if (!Array.isArray(status.conditions)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The conditions field must be an array.");
+  }
+  for (const value of status.conditions) {
+    const condition = record(value);
+    if (condition === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "Each condition must be an object.");
+    }
+    exactProperties(
+      condition,
+      ["type", "status", "reason", "lastTransitionTime", "details"],
+      "condition",
+    );
+    requiredString(condition.type, "condition.type");
+    requiredString(condition.reason, "condition.reason");
+    const transitionTime = new Date(requiredString(
+      condition.lastTransitionTime,
+      "condition.lastTransitionTime",
+    ));
+    if (!Number.isFinite(transitionTime.getTime())) {
+      throw new ApiError(400, "INVALID_REQUEST", "The condition transition time is invalid.");
+    }
+    if (
+      condition.status !== "True" &&
+      condition.status !== "False" &&
+      condition.status !== "Unknown"
+    ) {
+      throw new ApiError(400, "INVALID_REQUEST", "The condition status is not supported.");
+    }
+    if (condition.details !== undefined && record(condition.details) === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The condition details must be an object.");
+    }
+  }
+  return {
+    updateId: requiredString(input.updateId, "updateId"),
+    resourceVersion: requiredString(input.resourceVersion, "resourceVersion"),
+    status,
+  };
+}
+
+class AuthorityStore {
+  private readonly sql: Sql;
+  private readonly config: ApiConfig;
+  private readonly runtime: AuthorityRuntime;
+
+  constructor(
+    sql: Sql,
+    config: ApiConfig,
+    runtime: AuthorityRuntime,
+  ) {
+    this.sql = sql;
+    this.config = config;
+    this.runtime = runtime;
+  }
+
+  async admit(
+    kind: AuthorityKind,
+    idempotencyKey: string,
+    value: unknown,
+    pathRunId?: string,
+  ): Promise<{ status: number; response: AuthorityResource }> {
+    const digest = hashSecret(canonicalJson({ kind, pathRunId, value }));
+    return this.sql.begin(async (transaction) => {
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${idempotencyKey}, 0))`;
+      const attempts = await transaction<AuthorityAttemptRow[]>`
+        SELECT request_digest, response
+        FROM authority_admission_attempts
+        WHERE idempotency_key = ${idempotencyKey}
+        FOR UPDATE
+      `;
+      const attempt = attempts[0];
+      if (attempt !== undefined) {
+        if (equalDigest(attempt.request_digest, digest)) {
+          return { status: 200, response: attempt.response };
+        }
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The idempotency key was used for different authority data.");
+      }
+
+      const signed = validateAuthorityAdmission(kind, value, pathRunId);
+      const backendId = objectReference(signed.backendRef, "backendRef").id;
+      if ((await backendRow(transaction, backendId)) === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The referenced Backend was not found.");
+      }
+      const id = authorityId(kind, signed);
+      if ((await authorityRow(transaction, kind, id)) !== undefined) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The authority resource already exists.");
+      }
+      const now = new Date();
+      const resourceVersion = randomUUID();
+      const resource = {
+        apiVersion: "v0",
+        kind,
+        metadata: {
+          id,
+          generation: 1,
+          resourceVersion,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+        spec: {
+          signed,
+          signature: signAuthorityPayload(
+            signed,
+            this.runtime.privateKey,
+            this.config.authoritySigningKeyId,
+          ),
+        },
+        status: { observedGeneration: 0, conditions: [] },
+      } as unknown as AuthorityResource;
+      await transaction`
+        INSERT INTO authority_resources (
+          kind, resource_id, backend_id, resource_version, signed_digest,
+          signing_key_id, signing_public_key, document, created_at, updated_at
+        ) VALUES (
+          ${kind}, ${id}, ${backendId}, ${resourceVersion}, ${authorityDigest(signed)},
+          ${this.config.authoritySigningKeyId}, ${this.runtime.publicKeyPem},
+          ${transaction.json(resource)}, ${now}, ${now}
+        )
+      `;
+      await transaction`
+        INSERT INTO authority_admission_attempts (
+          idempotency_key, request_digest, response
+        ) VALUES (${idempotencyKey}, ${digest}, ${transaction.json(resource)})
+      `;
+      return { status: 201, response: resource };
+    });
+  }
+
+  private async authenticateGovernor(
+    transaction: TransactionSql,
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+  ): Promise<BackendRow> {
+    const credential = await credentialRow(transaction, token.id);
+    const backend = credential === undefined
+      ? undefined
+      : await backendRow(transaction, credential.backend_id);
+    return validateGovernorSession(
+      credential,
+      backend,
+      token,
+      sessionId,
+      leaseGeneration,
+    );
+  }
+
+  async read(
+    kind: AuthorityKind,
+    resourceId: string,
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+  ): Promise<AuthorityResource> {
+    return this.sql.begin(async (transaction) => {
+      const backend = await this.authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      const row = await authorityRow(transaction, kind, resourceId);
+      if (row === undefined || row.backend_id !== backend.backend_id) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      validateStoredAuthority(row);
+      return row.document;
+    });
+  }
+
+  async updateStatus(
+    kind: AuthorityKind,
+    resourceId: string,
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    value: unknown,
+  ): Promise<AuthorityResource> {
+    const update = validateStatusUpdate(value);
+    const digest = hashSecret(canonicalJson({ kind, resourceId, update }));
+    return this.sql.begin(async (transaction) => {
+      const backend = await this.authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${update.updateId}, 0))`;
+      const attempts = await transaction<StatusAttemptRow[]>`
+        SELECT backend_id, request_digest, response
+        FROM authority_status_updates
+        WHERE update_id = ${update.updateId}
+        FOR UPDATE
+      `;
+      const attempt = attempts[0];
+      if (attempt !== undefined) {
+        if (attempt.backend_id === backend.backend_id && equalDigest(attempt.request_digest, digest)) {
+          return attempt.response;
+        }
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The update identity was used for different status data.");
+      }
+      const row = await authorityRow(transaction, kind, resourceId);
+      if (row === undefined || row.backend_id !== backend.backend_id) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      validateStoredAuthority(row);
+      if (row.resource_version !== update.resourceVersion) {
+        throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The resource version is stale.");
+      }
+      const now = new Date();
+      const resourceVersion = randomUUID();
+      const document = {
+        ...row.document,
+        metadata: {
+          ...row.document.metadata,
+          resourceVersion,
+          updatedAt: now.toISOString(),
+        },
+        status: update.status,
+      } as AuthorityResource;
+      await transaction`
+        UPDATE authority_resources
+        SET resource_version = ${resourceVersion}, document = ${transaction.json(document)},
+            updated_at = ${now}
+        WHERE kind = ${kind} AND resource_id = ${resourceId}
+      `;
+      await transaction`
+        INSERT INTO authority_status_updates (
+          update_id, backend_id, request_digest, response
+        ) VALUES (
+          ${update.updateId}, ${backend.backend_id}, ${digest}, ${transaction.json(document)}
+        )
+      `;
+      return document;
+    });
+  }
+
+  async renew(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    value: unknown,
+  ): Promise<Record<string, unknown>> {
+    const request = record(value);
+    if (request === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The renewal request must be a JSON object.");
+    }
+    exactProperties(request, ["policySnapshot", "flowGrants", "budgetLease"], "renewal request");
+    return this.sql.begin(async (transaction) => {
+      const backend = await this.authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      const matches: Record<string, unknown> = {};
+      const match = async (kind: AuthorityKind, referenceValue: unknown) => {
+        const reference = record(referenceValue);
+        if (reference === undefined) return undefined;
+        exactProperties(reference, ["id", "resourceVersion", "digest"], "authority reference");
+        const id = requiredString(reference.id, "authority reference id");
+        const resourceVersion = requiredString(reference.resourceVersion, "authority reference resourceVersion");
+        const digest = requiredString(reference.digest, "authority reference digest");
+        const row = await authorityRow(transaction, kind, id);
+        if (
+          row === undefined ||
+          row.backend_id !== backend.backend_id ||
+          row.resource_version !== resourceVersion ||
+          row.signed_digest !== digest
+        ) return undefined;
+        try {
+          validateStoredAuthority(row);
+        } catch {
+          return undefined;
+        }
+        return { id, digest };
+      };
+      if (request.flowGrants !== undefined) {
+        if (!Array.isArray(request.flowGrants)) {
+          throw new ApiError(400, "INVALID_REQUEST", "The flowGrants field must be an array.");
+        }
+        const flowGrants: { id: string; digest: string }[] = [];
+        for (const reference of request.flowGrants) {
+          const matched = await match("FlowGrant", reference);
+          if (matched !== undefined) flowGrants.push(matched);
+        }
+        if (flowGrants.length > 0) matches.flowGrants = flowGrants;
+      }
+      if (request.budgetLease !== undefined) {
+        const budgetLease = await match("BudgetLease", request.budgetLease);
+        if (budgetLease !== undefined) matches.budgetLease = budgetLease;
+      }
+      const unsigned = {
+        backendId: backend.backend_id,
+        validForSeconds: this.config.authorityFreshnessValidForSeconds,
+        ...matches,
+        keyId: this.config.authoritySigningKeyId,
+      };
+      const signature = signAuthorityPayload(
+        unsigned,
+        this.runtime.privateKey,
+        this.config.authoritySigningKeyId,
+      ).value;
+      return { freshness: { ...unsigned, signature } };
+    });
+  }
+}
+
 async function readJson(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) {
@@ -717,9 +1343,33 @@ function errorBody(error: ApiError, requestId: string | undefined): ErrorBody {
   };
 }
 
+function authorityKind(value: string): AuthorityKind | undefined {
+  return value === "FlowGrant" || value === "BudgetLease" || value === "ApprovalRecord"
+    ? value
+    : undefined;
+}
+
+function governorRequestIdentity(request: IncomingMessage): {
+  token: OpaqueToken;
+  sessionId: string;
+  leaseGeneration: string;
+} {
+  return {
+    token: bearerToken(header(request, "authorization")),
+    sessionId: requiredHeader(request, "x-governor-session", "X-Governor-Session"),
+    leaseGeneration: requiredHeader(
+      request,
+      "x-governor-lease-generation",
+      "X-Governor-Lease-Generation",
+    ),
+  };
+}
+
 export function createApiApplication(config: ApiConfig): ApiApplication {
+  const authorityRuntime = loadAuthorityRuntime(config);
   const sql = postgres(config.databaseUrl, { max: 10 });
   const store = new RegistrationStore(sql, config);
+  const authorities = new AuthorityStore(sql, config, authorityRuntime);
   const server = createServer(async (request, response) => {
     const requestId = header(request, "x-request-id");
     try {
@@ -733,26 +1383,93 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         return;
       }
 
+      const approvalAdmission = url.pathname.match(/^\/api\/v1\/runs\/([^/]+)\/approval-records$/);
+      const admissionKind = request.method === "POST" && url.pathname === "/api/v1/authority/flow-grants"
+        ? "FlowGrant"
+        : request.method === "POST" && url.pathname === "/api/v1/authority/budget-leases"
+          ? "BudgetLease"
+          : request.method === "POST" && approvalAdmission !== null
+            ? "ApprovalRecord"
+            : undefined;
+      if (admissionKind !== undefined) {
+        authenticateAdmissionBearer(
+          header(request, "authorization"),
+          config.authorityAdmissionBearerDigest,
+        );
+        const idempotencyKey = requiredHeader(request, "idempotency-key", "Idempotency-Key");
+        const body = await readJson(request);
+        const result = await authorities.admit(
+          admissionKind,
+          idempotencyKey,
+          body,
+          approvalAdmission === null ? undefined : decodeURIComponent(approvalAdmission[1]!),
+        );
+        sendJson(response, result.status, result.response, { "cache-control": "no-store" });
+        return;
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/v1/governor/authority:renew") {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        const result = await authorities.renew(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          await readJson(request),
+        );
+        sendJson(response, 200, result, { "cache-control": "no-store" });
+        return;
+      }
+
+      const statusMatch = url.pathname.match(
+        /^\/api\/v1\/governor\/resources\/([^/]+)\/([^/]+)\/status$/,
+      );
+      if (request.method === "PUT" && statusMatch !== null) {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const kind = authorityKind(decodeURIComponent(statusMatch[1]!));
+        if (kind === undefined) {
+          throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+        }
+        const identity = governorRequestIdentity(request);
+        const result = await authorities.updateStatus(
+          kind,
+          decodeURIComponent(statusMatch[2]!),
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          await readJson(request),
+        );
+        sendJson(response, 200, result);
+        return;
+      }
+
       const match = url.pathname.match(/^\/api\/v1\/governor\/resources\/([^/]+)\/([^/]+)$/);
       if (request.method === "GET" && match !== null) {
         requiredHeader(request, "x-request-id", "X-Request-Id");
-        if (decodeURIComponent(match[1]!) !== "Backend") {
+        const kindName = decodeURIComponent(match[1]!);
+        const identity = governorRequestIdentity(request);
+        if (kindName === "Backend") {
+          const backend = await store.readBackend(
+            identity.token,
+            decodeURIComponent(match[2]!),
+            identity.sessionId,
+            identity.leaseGeneration,
+          );
+          sendJson(response, 200, backend);
+          return;
+        }
+        const kind = authorityKind(kindName);
+        if (kind === undefined) {
           throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
         }
-        const token = bearerToken(header(request, "authorization"));
-        const sessionId = requiredHeader(request, "x-governor-session", "X-Governor-Session");
-        const leaseGeneration = requiredHeader(
-          request,
-          "x-governor-lease-generation",
-          "X-Governor-Lease-Generation",
-        );
-        const backend = await store.readBackend(
-          token,
+        const resource = await authorities.read(
+          kind,
           decodeURIComponent(match[2]!),
-          sessionId,
-          leaseGeneration,
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
         );
-        sendJson(response, 200, backend);
+        sendJson(response, 200, resource, { "cache-control": "no-store" });
         return;
       }
 
@@ -782,6 +1499,7 @@ export async function migrateDatabase(databaseUrl: string): Promise<void> {
   const sql = postgres(databaseUrl, { max: 1, onnotice: () => undefined });
   try {
     await sql.file(fileURLToPath(new URL("../migrations/001_registration.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/002_authority.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

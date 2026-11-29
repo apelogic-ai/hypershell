@@ -89,6 +89,7 @@ pub struct ApprovalRecordSpec {
 #[doc = "`AuthorityReference`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
 pub struct AuthorityReference {
+    #[doc = "A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub digest: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -122,6 +123,7 @@ pub struct AuthorityRenewRequest {
 #[doc = "`AuthorityRenewRequestPolicySnapshot`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
 pub struct AuthorityRenewRequestPolicySnapshot {
+    #[doc = "A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub digest: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -172,6 +174,7 @@ pub struct AuthorityRenewResponseFreshness {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityRenewResponseFreshnessBudgetLease {
+    #[doc = "A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters."]
     pub digest: ::std::string::String,
     pub id: ::std::string::String,
 }
@@ -179,6 +182,7 @@ pub struct AuthorityRenewResponseFreshnessBudgetLease {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityRenewResponseFreshnessFlowGrantsItem {
+    #[doc = "A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters."]
     pub digest: ::std::string::String,
     pub id: ::std::string::String,
 }
@@ -186,6 +190,7 @@ pub struct AuthorityRenewResponseFreshnessFlowGrantsItem {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityRenewResponseFreshnessPolicySnapshot {
+    #[doc = "A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters."]
     pub digest: ::std::string::String,
     pub id: ::std::string::String,
     pub sequence: ::std::num::NonZeroU64,

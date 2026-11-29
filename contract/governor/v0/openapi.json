@@ -1104,7 +1104,10 @@
         "properties": {
           "id": { "type": "string" },
           "resourceVersion": { "type": "string" },
-          "digest": { "type": "string" }
+          "digest": {
+            "type": "string",
+            "description": "A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters."
+          }
         }
       },
       "AuthorityRenewRequest": {
@@ -1153,7 +1156,10 @@
                 "properties": {
                   "id": { "type": "string" },
                   "sequence": { "type": "integer", "minimum": 1 },
-                  "digest": { "type": "string" }
+                  "digest": {
+                    "type": "string",
+                    "description": "A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters."
+                  }
                 }
               },
               "flowGrants": {
@@ -1164,7 +1170,10 @@
                   "required": ["id", "digest"],
                   "properties": {
                     "id": { "type": "string" },
-                    "digest": { "type": "string" }
+                    "digest": {
+                      "type": "string",
+                      "description": "A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters."
+                    }
                   }
                 }
               },
@@ -1174,7 +1183,10 @@
                 "required": ["id", "digest"],
                 "properties": {
                   "id": { "type": "string" },
-                  "digest": { "type": "string" }
+                  "digest": {
+                    "type": "string",
+                    "description": "A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters."
+                  }
                 }
               },
               "keyId": { "type": "string", "minLength": 1 },

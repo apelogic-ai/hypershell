@@ -1,0 +1,7 @@
+{
+  "authority-vector-test-key": {
+    "crv": "Ed25519",
+    "x": "2m598NEZEtwJ6KkUzKHTdvjvuJ7JONV-qqBBqnkTGqs",
+    "kty": "OKP"
+  }
+}

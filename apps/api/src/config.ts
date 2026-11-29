@@ -4,6 +4,10 @@ export interface ServerConfig {
   databaseUrl: string;
   leaseDurationSeconds: number;
   port: number;
+  authoritySigningPrivateKeyFile: string;
+  authoritySigningKeyId: string;
+  authorityFreshnessValidForSeconds: number;
+  authorityAdmissionBearerDigest: Buffer;
 }
 
 export interface EnrollmentConfig {
@@ -47,12 +51,29 @@ function integer(
 }
 
 export function readServerConfig(environment: Environment = process.env): ServerConfig {
+  const digest = requiredValue(environment, "AUTHORITY_ADMISSION_BEARER_SHA256");
+  if (!/^[0-9a-fA-F]{64}$/.test(digest)) {
+    throw new Error(
+      "AUTHORITY_ADMISSION_BEARER_SHA256 must be a 64-character hexadecimal SHA-256 digest.",
+    );
+  }
   return {
     databaseUrl: requiredValue(environment, "DATABASE_URL"),
     leaseDurationSeconds: integer(environment, "GOVERNOR_LEASE_DURATION_SECONDS", {
       minimum: 1,
     }),
     port: integer(environment, "PORT", { defaultValue: 3000, minimum: 0, maximum: 65535 }),
+    authoritySigningPrivateKeyFile: requiredValue(
+      environment,
+      "AUTHORITY_SIGNING_PRIVATE_KEY_FILE",
+    ),
+    authoritySigningKeyId: requiredValue(environment, "AUTHORITY_SIGNING_KEY_ID"),
+    authorityFreshnessValidForSeconds: integer(
+      environment,
+      "AUTHORITY_FRESHNESS_VALID_FOR_SECONDS",
+      { minimum: 1 },
+    ),
+    authorityAdmissionBearerDigest: Buffer.from(digest, "hex"),
   };
 }
 
