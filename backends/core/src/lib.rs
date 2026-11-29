@@ -29,7 +29,7 @@ impl SecretString {
         Self(value)
     }
 
-    pub(crate) fn expose(&self) -> &str {
+    pub fn expose(&self) -> &str {
         &self.0
     }
 }
@@ -53,6 +53,19 @@ pub struct GovernorConfig {
 }
 
 impl GovernorConfig {
+    #[must_use]
+    pub fn new(
+        api_base_url: String,
+        enrollment_token: SecretString,
+        backend_instance_id: String,
+    ) -> Self {
+        Self {
+            api_base_url: api_base_url.trim_end_matches('/').to_owned(),
+            enrollment_token,
+            backend_instance_id,
+        }
+    }
+
     pub fn from_env() -> Result<Self, GovernorError> {
         Self::from_vars(|name| env::var(name).ok())
     }
@@ -179,7 +192,7 @@ where
             .await?;
         validate_registration(session.response(), self.config.backend_instance_id())?;
         let backend = self.control_plane.read_backend(&session).await?;
-        validate_backend(session.response(), &backend)
+        validate_backend(session, &backend)
     }
 }
 
@@ -214,9 +227,10 @@ fn validate_registration(
 }
 
 fn validate_backend(
-    response: &RegistrationResponse,
+    session: RegistrationSession,
     backend: &Backend,
 ) -> Result<RegisteredBackend, GovernorError> {
+    let response = session.response();
     let backend_id = response
         .backend_id
         .as_deref()
@@ -236,15 +250,42 @@ fn validate_backend(
         backend_id: backend_id.to_owned(),
         generation,
         observed_generation: backend.status.observed_generation,
+        session,
     })
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct RegisteredBackend {
     backend_id: String,
     generation: u64,
     observed_generation: u64,
+    session: RegistrationSession,
 }
+
+impl fmt::Debug for RegisteredBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RegisteredBackend")
+            .field("backend_id", &self.backend_id)
+            .field("generation", &self.generation)
+            .field("observed_generation", &self.observed_generation)
+            .field("session_id", &self.session_id())
+            .field("lease_generation", &self.lease_generation())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for RegisteredBackend {
+    fn eq(&self, other: &Self) -> bool {
+        self.backend_id == other.backend_id
+            && self.generation == other.generation
+            && self.observed_generation == other.observed_generation
+            && self.session_id() == other.session_id()
+            && self.lease_generation() == other.lease_generation()
+    }
+}
+
+impl Eq for RegisteredBackend {}
 
 impl RegisteredBackend {
     #[must_use]
@@ -260,6 +301,29 @@ impl RegisteredBackend {
     #[must_use]
     pub fn observed_generation(&self) -> u64 {
         self.observed_generation
+    }
+
+    #[must_use]
+    pub fn credential(&self) -> &SecretString {
+        &self.session.credential
+    }
+
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        self.session
+            .response
+            .session_id
+            .as_deref()
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn lease_generation(&self) -> &str {
+        self.session
+            .response
+            .lease_generation
+            .as_deref()
+            .unwrap_or_default()
     }
 }
 
