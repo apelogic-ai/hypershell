@@ -145,6 +145,39 @@ where
         )
     }
 
+    pub fn admit_run(
+        &self,
+        flow_grant: &Value,
+        budget_lease: Option<&Value>,
+        requested: &Money,
+    ) -> Result<AdmittedRunAuthority, AuthorityError> {
+        let held_flow_grant = self.verify_flow_grant(flow_grant)?;
+        let flow_grant = serde_json::from_value::<FlowGrant>(flow_grant.clone())
+            .map_err(|_| AuthorityError::invalid())?;
+        let budget_lease = budget_lease.ok_or_else(AuthorityError::budget)?;
+        let held_budget_lease = self.verify_budget_lease(budget_lease)?;
+        let budget_lease = serde_json::from_value::<BudgetLease>(budget_lease.clone())
+            .map_err(|_| AuthorityError::invalid())?;
+
+        validate_money(requested)?;
+        let grant_cap = &flow_grant.spec.signed.spend_cap;
+        let lease_amount = &budget_lease.spec.signed.amount;
+        let lease_cap = &budget_lease.spec.signed.cap;
+        if requested.currency != grant_cap.currency
+            || requested.currency != lease_amount.currency
+            || requested.currency != lease_cap.currency
+            || !is_within_cap(&requested.amount, &grant_cap.amount)
+            || !is_within_cap(&requested.amount, &lease_amount.amount)
+        {
+            return Err(AuthorityError::budget());
+        }
+
+        Ok(AdmittedRunAuthority {
+            flow_grant: held_flow_grant,
+            budget_lease: held_budget_lease,
+        })
+    }
+
     pub fn apply_renewal(
         &self,
         received: &Value,
@@ -400,6 +433,24 @@ enum AuthorityKind {
     FlowGrant,
     BudgetLease,
     ApprovalRecord,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdmittedRunAuthority {
+    flow_grant: HeldAuthority,
+    budget_lease: HeldAuthority,
+}
+
+impl AdmittedRunAuthority {
+    #[must_use]
+    pub fn flow_grant(&self) -> &HeldAuthority {
+        &self.flow_grant
+    }
+
+    #[must_use]
+    pub fn budget_lease(&self) -> &HeldAuthority {
+        &self.budget_lease
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
