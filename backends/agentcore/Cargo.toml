@@ -10,6 +10,7 @@ aws-config.workspace = true
 aws-durable-execution-sdk = { git = "https://github.com/aws/aws-durable-execution-sdk-rust", tag = "v1.0.0" }
 aws-sdk-bedrockagentcore.workspace = true
 aws-sdk-dynamodb.workspace = true
+aws-sdk-secretsmanager.workspace = true
 aws-smithy-types.workspace = true
 base64.workspace = true
 http.workspace = true

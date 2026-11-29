@@ -54,16 +54,25 @@ The Governor requires:
 - `HYPERSHELL_RUNTIME_ARN`
 - `HYPERSHELL_API_URL`
 - `HYPERSHELL_AUTHORITY_TABLE`
-- `HYPERSHELL_GOVERNOR_CREDENTIAL`
-- `HYPERSHELL_GOVERNOR_SESSION`
-- `HYPERSHELL_GOVERNOR_LEASE_GENERATION`
+- `HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN`
+
+The one-shot bootstrap uses the same binary with
+`HYPERSHELL_GOVERNOR_MODE=register` and also requires
+`HYPERSHELL_BACKEND_IDENTITY`. The referenced secret initially contains the
+enrollment token. Bootstrap registers once, then replaces it with the backend
+credential, session ID, lease generation, and backend ID. Normal invocations
+read and reuse that registration; no credential or session value is stored in
+Lambda configuration.
 
 The interceptor role needs `dynamodb:GetItem` on the authority table and log
-write access. The Governor role needs `dynamodb:PutItem` on that table,
+write access. The Governor role needs `secretsmanager:GetSecretValue` on the
+registration secret, `dynamodb:PutItem` on that table,
 `bedrock-agentcore:InvokeAgentRuntime` on the configured Runtime,
 `lambda:CheckpointDurableExecution`, `lambda:GetDurableExecutionState`, and log
-write access. The Governor API call uses its session credential over HTTPS and
-requires no additional IAM action. No other role needs authority-table access.
+write access. The bootstrap role additionally needs
+`secretsmanager:PutSecretValue` on that one secret. The Governor API call uses
+its in-memory session credential over HTTPS and requires no additional IAM
+action. No other role needs authority-table or registration-secret access.
 
 ## Packaging
 

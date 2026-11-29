@@ -12,6 +12,7 @@ version = "0.1.0"
 aws-config = { version = "=1.13.4", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-bedrockagentcore = { version = "=1.90.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 aws-sdk-dynamodb = { version = "=1.141.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
+aws-sdk-secretsmanager = { version = "=1.130.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 aws-smithy-types = "=1.9.5"
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "ring-io"] }
 base64 = "=0.23.1"

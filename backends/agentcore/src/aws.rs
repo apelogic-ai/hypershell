@@ -1,9 +1,11 @@
 use crate::{
     governor::{GovernorEffects, GovernorError, RuntimeInvocation},
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
+    startup::CredentialSource,
 };
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_dynamodb::{Client as DynamoClient, types::AttributeValue};
+use aws_sdk_secretsmanager::Client as SecretsClient;
 use aws_smithy_types::Blob;
 use http::{HeaderName, HeaderValue};
 use reqwest::Client as HttpClient;
@@ -11,6 +13,32 @@ use serde_json::Value;
 use std::future::Future;
 
 pub const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
+
+#[derive(Clone)]
+pub struct SecretsManagerCredentialSource(pub SecretsClient);
+
+impl CredentialSource for SecretsManagerCredentialSource {
+    type Error = StoreError;
+
+    fn read_secret(
+        &self,
+        secret_arn: &str,
+    ) -> impl Future<Output = Result<String, Self::Error>> + Send {
+        let client = self.0.clone();
+        let secret_arn = secret_arn.to_owned();
+        async move {
+            client
+                .get_secret_value()
+                .secret_id(secret_arn)
+                .send()
+                .await
+                .map_err(|_| StoreError)?
+                .secret_string
+                .filter(|value| !value.is_empty())
+                .ok_or(StoreError)
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct DynamoAuthorityStore {
