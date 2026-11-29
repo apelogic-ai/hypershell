@@ -1,7 +1,10 @@
 use crate::{
     governor::{GovernorEffects, GovernorError, RuntimeInvocation},
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
-    startup::{CredentialSource, LeaseClient, RegistrationSecret},
+    startup::{
+        CredentialSource, LeaseClient, LeaseRenewalError, RegistrationSecret,
+        RegistrationSecretWriter,
+    },
 };
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_dynamodb::{Client as DynamoClient, types::AttributeValue};
@@ -40,6 +43,30 @@ impl CredentialSource for SecretsManagerCredentialSource {
     }
 }
 
+impl RegistrationSecretWriter for SecretsManagerCredentialSource {
+    type Error = StoreError;
+
+    fn write_secret(
+        &self,
+        secret_arn: &str,
+        value: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        let client = self.0.clone();
+        let secret_arn = secret_arn.to_owned();
+        let value = value.to_owned();
+        async move {
+            client
+                .put_secret_value()
+                .secret_id(secret_arn)
+                .secret_string(value)
+                .send()
+                .await
+                .map_err(|_| StoreError)?;
+            Ok(())
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct HttpLeaseClient {
     base_url: String,
@@ -57,11 +84,10 @@ impl HttpLeaseClient {
 }
 
 impl LeaseClient for HttpLeaseClient {
-    type Error = StoreError;
     fn renew(
         &self,
         registration: &RegistrationSecret,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+    ) -> impl Future<Output = Result<(), LeaseRenewalError>> + Send {
         let url = format!(
             "{}/api/v1/governor/heartbeat",
             self.base_url.trim_end_matches('/')
@@ -80,12 +106,21 @@ impl LeaseClient for HttpLeaseClient {
                 .header("X-Governor-Lease-Generation", registration.lease_generation)
                 .send()
                 .await
-                .map_err(|_| StoreError)?;
+                .map_err(|_| LeaseRenewalError::Unavailable)?;
             if response.status().is_success() {
-                Ok(())
-            } else {
-                Err(StoreError)
+                return Ok(());
             }
+            let fenced = response
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|body| body.get("code").and_then(Value::as_str).map(str::to_owned))
+                .is_some_and(|code| code == "SESSION_FENCED");
+            Err(if fenced {
+                LeaseRenewalError::SessionFenced
+            } else {
+                LeaseRenewalError::Unavailable
+            })
         }
     }
 }

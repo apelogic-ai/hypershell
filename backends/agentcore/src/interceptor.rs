@@ -95,6 +95,8 @@ where
             return Ok(deny(request_id));
         };
         match body.get("method").and_then(Value::as_str) {
+            // Discovery remains available to agents. The Gateway policy filters
+            // this list for the caller's envelope before it reaches the agent.
             Some("tools/list") => Ok(passthrough(body.clone())),
             Some("tools/call") => authorize_call(body, &claims, &held.current_step, &grant),
             _ => Ok(deny(request_id)),

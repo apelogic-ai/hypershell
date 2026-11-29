@@ -7,6 +7,24 @@ pub struct StartupConfig {
     credential_secret_arn: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartupMode {
+    Run,
+    Register,
+    Renew,
+}
+
+impl StartupMode {
+    pub fn from_value(value: Option<&str>) -> Result<Self, StartupError> {
+        match value {
+            None => Ok(Self::Run),
+            Some("register") => Ok(Self::Register),
+            Some("renew") => Ok(Self::Renew),
+            Some(_) => Err(StartupError::InvalidConfiguration),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegistrationSecret {
@@ -18,13 +36,14 @@ pub struct RegistrationSecret {
 
 impl RegistrationSecret {
     pub fn from_json(source: &str) -> Result<Self, StartupError> {
-        let value: Self = serde_json::from_str(source).map_err(|_| StartupError)?;
+        let value: Self =
+            serde_json::from_str(source).map_err(|_| StartupError::CredentialUnavailable)?;
         if value.backend_credential.is_empty()
             || value.session_id.is_empty()
             || value.lease_generation.is_empty()
             || value.backend_id.is_empty()
         {
-            return Err(StartupError);
+            return Err(StartupError::CredentialUnavailable);
         }
         Ok(value)
     }
@@ -43,7 +62,7 @@ impl StartupConfig {
     pub fn from_vars(mut value: impl FnMut(&str) -> Option<String>) -> Result<Self, StartupError> {
         let credential_secret_arn = value(CREDENTIAL_SECRET_ARN_ENV)
             .filter(|item| !item.is_empty())
-            .ok_or(StartupError)?;
+            .ok_or(StartupError::CredentialUnavailable)?;
         Ok(Self {
             credential_secret_arn,
         })
@@ -60,21 +79,50 @@ pub trait CredentialSource: Clone + Send + Sync {
 }
 
 pub trait LeaseClient: Clone + Send + Sync {
-    type Error: Error + Send + Sync + 'static;
     fn renew(
         &self,
         registration: &RegistrationSecret,
+    ) -> impl Future<Output = Result<(), LeaseRenewalError>> + Send;
+}
+
+pub trait RegistrationSecretWriter: Clone + Send + Sync {
+    type Error: Error + Send + Sync + 'static;
+
+    fn write_secret(
+        &self,
+        secret_arn: &str,
+        value: &str,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
 
 pub async fn renew_registration<C>(
     registration: &RegistrationSecret,
     client: C,
-) -> Result<(), StartupError>
+) -> Result<(), LeaseRenewalError>
 where
     C: LeaseClient,
 {
-    client.renew(registration).await.map_err(|_| StartupError)
+    client.renew(registration).await
+}
+
+pub async fn store_registration_secret<W>(
+    mode: StartupMode,
+    config: &StartupConfig,
+    registration: &RegistrationSecret,
+    writer: W,
+) -> Result<(), StartupError>
+where
+    W: RegistrationSecretWriter,
+{
+    if mode != StartupMode::Register {
+        return Err(StartupError::SecretWriteNotAllowed);
+    }
+    let value =
+        serde_json::to_string(registration).map_err(|_| StartupError::SecretWriteUnavailable)?;
+    writer
+        .write_secret(config.credential_secret_arn(), &value)
+        .await
+        .map_err(|_| StartupError::SecretWriteUnavailable)
 }
 
 pub async fn load_registration_credential<S>(
@@ -89,15 +137,52 @@ where
         .await
         .ok()
         .filter(|value| !value.is_empty())
-        .ok_or(StartupError)
+        .ok_or(StartupError::CredentialUnavailable)
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct StartupError;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LeaseRenewalError {
+    SessionFenced,
+    Unavailable,
+}
+
+impl fmt::Display for LeaseRenewalError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SessionFenced => {
+                formatter.write_str("A newer Governor registration has replaced this one.")
+            }
+            Self::Unavailable => formatter.write_str("The Governor lease could not be renewed."),
+        }
+    }
+}
+
+impl Error for LeaseRenewalError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartupError {
+    CredentialUnavailable,
+    InvalidConfiguration,
+    SecretWriteNotAllowed,
+    SecretWriteUnavailable,
+}
 
 impl fmt::Display for StartupError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("The Governor startup credential is unavailable.")
+        match self {
+            Self::CredentialUnavailable => {
+                formatter.write_str("The Governor startup credential is unavailable.")
+            }
+            Self::InvalidConfiguration => {
+                formatter.write_str("The Governor startup configuration is invalid.")
+            }
+            Self::SecretWriteNotAllowed => {
+                formatter.write_str("This Governor mode cannot replace the registration secret.")
+            }
+            Self::SecretWriteUnavailable => {
+                formatter.write_str("The Governor registration secret could not be stored.")
+            }
+        }
     }
 }
 

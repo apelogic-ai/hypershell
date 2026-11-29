@@ -6,7 +6,8 @@ use hypershell_agentcore::{
     aws::{AwsGovernorConfig, AwsGovernorEffects, HttpLeaseClient, SecretsManagerCredentialSource},
     governor::{RunInput, execute_durably},
     startup::{
-        RegistrationSecret, StartupConfig, load_registration_credential, renew_registration,
+        RegistrationSecret, StartupConfig, StartupMode, load_registration_credential,
+        renew_registration, store_registration_secret,
     },
 };
 use hypershell_governor_core::{
@@ -34,11 +35,11 @@ async fn main() -> Result<(), lambda_runtime::Error> {
     aws_durable_execution_sdk::init_default_subscriber()?;
     let sdk_config = aws_config::load_defaults(BehaviorVersion::latest()).await;
     let startup = StartupConfig::from_env()?;
+    let mode = StartupMode::from_value(env::var(MODE_ENV).ok().as_deref())?;
     let secrets = SecretsClient::new(&sdk_config);
-    let stored =
-        load_registration_credential(&startup, SecretsManagerCredentialSource(secrets.clone()))
-            .await?;
-    if env::var(MODE_ENV).ok().as_deref() == Some("register") {
+    let secret_store = SecretsManagerCredentialSource(secrets);
+    let stored = load_registration_credential(&startup, secret_store.clone()).await?;
+    if mode == StartupMode::Register {
         let api_url = required_env(API_URL_ENV)?;
         let registered = Governor::new(
             GovernorConfig::new(
@@ -57,21 +58,20 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             lease_generation: registered.lease_generation().to_owned(),
             backend_id: registered.backend_id().to_owned(),
         };
-        secrets
-            .put_secret_value()
-            .secret_id(startup.credential_secret_arn())
-            .secret_string(serde_json::to_string(&result)?)
-            .send()
-            .await?;
+        store_registration_secret(mode, &startup, &result, secret_store).await?;
         return Ok(());
     }
     let registration = RegistrationSecret::from_json(&stored)?;
-    if env::var(MODE_ENV).ok().as_deref() == Some("renew") {
-        renew_registration(
+    if mode == StartupMode::Renew {
+        if let Err(error) = renew_registration(
             &registration,
             HttpLeaseClient::new(required_env(API_URL_ENV)?),
         )
-        .await?;
+        .await
+        {
+            eprintln!("{error}");
+            return Err(error.into());
+        }
         return Ok(());
     }
     let effects = AwsGovernorEffects::new(
