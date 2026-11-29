@@ -18,7 +18,7 @@ mock_provider "aws" {
   override_resource {
     target = aws_lambda_function.interceptor
     values = {
-      arn = "arn:aws:lambda:us-east-2:aws:function:interceptor"
+      arn = "arn:aws:lambda:us-east-2:aws:function:example-interceptor"
     }
   }
 
@@ -96,7 +96,7 @@ mock_provider "aws" {
   override_resource {
     target = aws_lambda_function.tool_target
     values = {
-      arn = "arn:aws:lambda:us-east-2:aws:function:tool-target"
+      arn = "arn:aws:lambda:us-east-2:aws:function:example-tool-function"
     }
   }
 
@@ -137,6 +137,7 @@ variables {
     governor_function            = "example-governor"
     governor_role                = "example-governor-role"
     governor_policy              = "example-governor-policy"
+    governor_runtime_policy      = "example-governor-runtime-policy"
     governor_log_group           = "/aws/lambda/example-governor"
     governor_bootstrap_function  = "example-governor-bootstrap"
     governor_bootstrap_role      = "example-governor-bootstrap-role"
@@ -376,16 +377,21 @@ run "enforces_sensitive_role_permissions" {
       alltrue([
         for role, policy in aws_iam_role_policy.execution :
         toset(flatten([
-          for statement in jsondecode(policy.policy).Statement : [
-            for action in statement.Action : [
-              for resource in statement.Resource : "${action}|${resource}"
-              if anytrue([
-                startswith(action, "bedrock-agentcore:"),
-                startswith(action, "dynamodb:"),
-                startswith(action, "kms:"),
-                startswith(action, "lambda:"),
-                startswith(action, "secretsmanager:"),
-              ])
+          for policy_document in concat(
+            [policy.policy],
+            role == "governor" && var.governor_invoke_runtime ? [aws_iam_role_policy.governor_runtime[0].policy] : [],
+            ) : [
+            for statement in jsondecode(policy_document).Statement : [
+              for action in statement.Action : [
+                for resource in statement.Resource : "${action}|${resource}"
+                if anytrue([
+                  startswith(action, "bedrock-agentcore:"),
+                  startswith(action, "dynamodb:"),
+                  startswith(action, "kms:"),
+                  startswith(action, "lambda:"),
+                  startswith(action, "secretsmanager:"),
+                ])
+              ]
             ]
           ]
           ])) == toset({
@@ -473,16 +479,21 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
       alltrue([
         for role, policy in aws_iam_role_policy.execution :
         toset(flatten([
-          for statement in jsondecode(policy.policy).Statement : [
-            for action in statement.Action : [
-              for resource in statement.Resource : "${action}|${resource}"
-              if anytrue([
-                startswith(action, "bedrock-agentcore:"),
-                startswith(action, "dynamodb:"),
-                startswith(action, "kms:"),
-                startswith(action, "lambda:"),
-                startswith(action, "secretsmanager:"),
-              ])
+          for policy_document in concat(
+            [policy.policy],
+            role == "governor" && var.governor_invoke_runtime ? [aws_iam_role_policy.governor_runtime[0].policy] : [],
+            ) : [
+            for statement in jsondecode(policy_document).Statement : [
+              for action in statement.Action : [
+                for resource in statement.Resource : "${action}|${resource}"
+                if anytrue([
+                  startswith(action, "bedrock-agentcore:"),
+                  startswith(action, "dynamodb:"),
+                  startswith(action, "kms:"),
+                  startswith(action, "lambda:"),
+                  startswith(action, "secretsmanager:"),
+                ])
+              ]
             ]
           ]
           ])) == toset({

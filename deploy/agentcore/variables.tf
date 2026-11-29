@@ -21,6 +21,7 @@ variable "names" {
     governor_function            = string
     governor_role                = string
     governor_policy              = string
+    governor_runtime_policy      = string
     governor_log_group           = string
     governor_bootstrap_function  = string
     governor_bootstrap_role      = string

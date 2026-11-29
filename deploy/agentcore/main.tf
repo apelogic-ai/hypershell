@@ -68,7 +68,7 @@ resource "aws_lambda_function" "interceptor" {
 
   depends_on = [
     aws_cloudwatch_log_group.interceptor,
-    aws_iam_role_policy.interceptor,
+    aws_iam_role_policy.execution["interceptor"],
   ]
 }
 
@@ -99,7 +99,7 @@ resource "aws_lambda_function" "governor" {
 
   depends_on = [
     aws_cloudwatch_log_group.governor,
-    aws_iam_role_policy.governor,
+    aws_iam_role_policy.execution["governor"],
   ]
 }
 
@@ -124,7 +124,7 @@ resource "aws_lambda_function" "governor_bootstrap" {
 
   depends_on = [
     aws_cloudwatch_log_group.governor_bootstrap,
-    aws_iam_role_policy.governor_bootstrap,
+    aws_iam_role_policy.execution["governor_bootstrap"],
   ]
 }
 
@@ -154,7 +154,7 @@ resource "aws_lambda_function" "governor_renewal" {
 
   depends_on = [
     aws_cloudwatch_log_group.governor_renewal,
-    aws_iam_role_policy.governor_renewal,
+    aws_iam_role_policy.execution["governor_renewal"],
   ]
 }
 
@@ -196,7 +196,7 @@ resource "aws_lambda_function" "tool_target" {
 
   depends_on = [
     aws_cloudwatch_log_group.tool_target,
-    aws_iam_role_policy.tool_target,
+    aws_iam_role_policy.execution["tool_target"],
   ]
 }
 
@@ -224,7 +224,7 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
     request_header_allowlist = ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"]
   }
 
-  depends_on = [aws_iam_role_policy.runtime]
+  depends_on = [aws_iam_role_policy.execution["runtime"]]
 }
 
 resource "aws_bedrockagentcore_resource_policy" "runtime" {
@@ -276,7 +276,7 @@ resource "aws_bedrockagentcore_gateway" "tools" {
     }
   }
 
-  depends_on = [aws_iam_role_policy.gateway]
+  depends_on = [aws_iam_role_policy.execution["gateway"]]
 }
 resource "aws_bedrockagentcore_gateway_target" "tools" {
   gateway_identifier = aws_bedrockagentcore_gateway.tools.gateway_id
@@ -320,5 +320,5 @@ resource "aws_bedrockagentcore_gateway_target" "tools" {
     }
   }
 
-  depends_on = [aws_iam_role_policy.gateway]
+  depends_on = [aws_iam_role_policy.execution["gateway"]]
 }

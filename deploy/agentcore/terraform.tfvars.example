@@ -17,6 +17,7 @@ names = {
   governor_function     = "GOVERNOR_FUNCTION_NAME"
   governor_role         = "GOVERNOR_ROLE_NAME"
   governor_policy       = "GOVERNOR_POLICY_NAME"
+  governor_runtime_policy = "GOVERNOR_RUNTIME_POLICY_NAME"
   governor_log_group    = "GOVERNOR_LOG_GROUP_NAME"
   governor_bootstrap_function  = "GOVERNOR_BOOTSTRAP_FUNCTION_NAME"
   governor_bootstrap_role      = "GOVERNOR_BOOTSTRAP_ROLE_NAME"
