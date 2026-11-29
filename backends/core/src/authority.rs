@@ -306,12 +306,17 @@ fn signed_digest(canonical: &[u8]) -> String {
 fn validate_budget(amount: &Money, cap: &Money) -> Result<(), AuthorityError> {
     validate_money(amount)?;
     validate_money(cap)?;
-    if amount.currency != cap.currency
-        || compare_decimal(&amount.amount, &cap.amount).is_some_and(Ordering::is_gt)
-    {
+    if amount.currency != cap.currency || !is_within_cap(&amount.amount, &cap.amount) {
         return Err(AuthorityError::budget());
     }
     Ok(())
+}
+
+fn is_within_cap(amount: &str, cap: &str) -> bool {
+    matches!(
+        compare_decimal(amount, cap),
+        Some(Ordering::Less | Ordering::Equal)
+    )
 }
 
 fn validate_money(money: &Money) -> Result<(), AuthorityError> {
@@ -496,3 +501,14 @@ impl fmt::Display for AuthorityError {
 }
 
 impl Error for AuthorityError {}
+
+#[cfg(test)]
+mod tests {
+    use super::is_within_cap;
+
+    #[test]
+    fn malformed_decimal_comparison_fails_closed() {
+        assert!(!is_within_cap("1e1", "10"));
+        assert!(!is_within_cap("10", "1e1"));
+    }
+}
