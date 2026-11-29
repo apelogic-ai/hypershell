@@ -12,6 +12,9 @@ use std::{
 use typify::{TypeSpace, TypeSpaceSettings};
 
 const OPENAPI_TYPES: &[&str] = &[
+    "AuthorityReference",
+    "AuthorityRenewRequest",
+    "AuthorityRenewResponse",
     "EncryptedCredential",
     "ProtocolError",
     "RegistrationRequest",
@@ -28,7 +31,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("expected exactly two arguments".into());
     }
 
-    let root = build_root_schema(Path::new(&contract_directory))?;
+    let contract_directory = Path::new(&contract_directory);
+    let root = build_root_schema(contract_directory)?;
     let root_schema: RootSchema = serde_json::from_value(root)?;
     let mut settings = TypeSpaceSettings::default();
     settings.with_conversion(
@@ -39,6 +43,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         "std::string::String",
         std::iter::empty(),
     );
+    for schema in string_conversion_schemas(contract_directory)? {
+        settings.with_conversion(
+            serde_json::from_value(schema)?,
+            "std::string::String",
+            std::iter::empty(),
+        );
+    }
     let mut type_space = TypeSpace::new(&settings);
     type_space.add_root_schema(root_schema)?;
 
@@ -49,6 +60,33 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     fs::write(output, generated)?;
     Ok(())
+}
+
+fn string_conversion_schemas(contract_directory: &Path) -> Result<Vec<Value>, Box<dyn Error>> {
+    let common: Value = read_json(&contract_directory.join("common.schema.json"))?;
+    let openapi: Value = read_json(&contract_directory.join("openapi.json"))?;
+    let mut schemas = vec![json!({ "type": "string", "minLength": 1 })];
+    for pointer in [
+        "/$defs/money/properties/amount",
+        "/$defs/money/properties/currency",
+        "/$defs/authoritySignature/properties/value",
+    ] {
+        schemas.push(
+            common
+                .pointer(pointer)
+                .ok_or_else(|| format!("common scalar schema {pointer} is missing"))?
+                .clone(),
+        );
+    }
+    schemas.push(
+        openapi
+            .pointer(
+                "/components/schemas/AuthorityRenewResponse/properties/freshness/properties/signature",
+            )
+            .ok_or("authority renewal signature schema is missing")?
+            .clone(),
+    );
+    Ok(schemas)
 }
 
 fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>> {
@@ -75,7 +113,14 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .get("$defs")
         .and_then(Value::as_object)
         .ok_or("common schema definitions are missing")?;
-    for name in ["condition", "metadata", "resourceStatus"] {
+    for name in [
+        "authoritySignature",
+        "condition",
+        "metadata",
+        "money",
+        "objectReference",
+        "resourceStatus",
+    ] {
         definitions.insert(
             name.to_owned(),
             common_definitions
@@ -85,6 +130,36 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         );
     }
     definitions.insert("Backend".to_owned(), backend);
+    for (file, resource_name, signed_name) in [
+        ("flow-grant.schema.json", "FlowGrant", "FlowGrantSigned"),
+        (
+            "budget-lease.schema.json",
+            "BudgetLease",
+            "BudgetLeaseSigned",
+        ),
+        (
+            "approval-record.schema.json",
+            "ApprovalRecord",
+            "ApprovalRecordSigned",
+        ),
+    ] {
+        let mut resource = read_json(&contract_directory.join(file))?;
+        let signed = resource
+            .pointer("/$defs/signed")
+            .ok_or_else(|| format!("{file} signed schema is missing"))?
+            .clone();
+        resource
+            .as_object_mut()
+            .ok_or_else(|| format!("{file} root is not an object"))?
+            .remove("$defs");
+        rewrite_exact_reference(
+            &mut resource,
+            "#/$defs/signed",
+            &format!("#/definitions/{signed_name}"),
+        );
+        definitions.insert(signed_name.to_owned(), signed);
+        definitions.insert(resource_name.to_owned(), resource);
+    }
 
     let response = definitions
         .get_mut("RegistrationResponse")
@@ -100,6 +175,23 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     });
     rewrite_references(&mut root);
     Ok(root)
+}
+
+fn rewrite_exact_reference(value: &mut Value, source: &str, target: &str) {
+    match value {
+        Value::Array(values) => values
+            .iter_mut()
+            .for_each(|value| rewrite_exact_reference(value, source, target)),
+        Value::Object(object) => {
+            if object.get("$ref").and_then(Value::as_str) == Some(source) {
+                object.insert("$ref".to_owned(), Value::String(target.to_owned()));
+            }
+            object
+                .values_mut()
+                .for_each(|value| rewrite_exact_reference(value, source, target));
+        }
+        _ => {}
+    }
 }
 
 fn rewrite_references(value: &mut Value) {

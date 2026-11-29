@@ -1,5 +1,9 @@
 //! Conformance fixtures for Governor backends.
 
+mod authority;
+
+pub use authority::{AuthorityScenario, ScenarioError};
+
 use hypershell_governor_core::{
     ControlPlane, Driver, Governor, GovernorConfig, GovernorError, RegisteredBackend,
     RegistrationSession, SecretString,
