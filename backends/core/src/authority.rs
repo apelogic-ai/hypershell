@@ -1,13 +1,11 @@
-use crate::generated::{
-    ApprovalRecord, AuthorityRenewResponse, AuthoritySignature, BudgetLease, FlowGrant, Money,
-};
+use crate::generated::{ApprovalRecord, AuthorityRenewResponse, BudgetLease, FlowGrant, Money};
 use aws_lc_rs::{
     digest::{SHA256, digest},
     signature::{ED25519, UnparsedPublicKey},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     cmp::Ordering,
@@ -95,9 +93,11 @@ where
         })
     }
 
-    pub fn verify_flow_grant(&self, resource: &FlowGrant) -> Result<HeldAuthority, AuthorityError> {
+    pub fn verify_flow_grant(&self, received: &Value) -> Result<HeldAuthority, AuthorityError> {
+        let canonical = self.verify_received_resource(received)?;
+        let resource = serde_json::from_value::<FlowGrant>(received.clone())
+            .map_err(|_| AuthorityError::invalid())?;
         let signed = &resource.spec.signed;
-        let canonical = self.verify_signature(signed, &resource.spec.signature)?;
         self.verify_backend(&signed.backend_ref.id)?;
         validate_money(&signed.spend_cap)?;
         self.hold(
@@ -108,12 +108,11 @@ where
         )
     }
 
-    pub fn verify_budget_lease(
-        &self,
-        resource: &BudgetLease,
-    ) -> Result<HeldAuthority, AuthorityError> {
+    pub fn verify_budget_lease(&self, received: &Value) -> Result<HeldAuthority, AuthorityError> {
+        let canonical = self.verify_received_resource(received)?;
+        let resource = serde_json::from_value::<BudgetLease>(received.clone())
+            .map_err(|_| AuthorityError::invalid())?;
         let signed = &resource.spec.signed;
-        let canonical = self.verify_signature(signed, &resource.spec.signature)?;
         self.verify_backend(&signed.backend_ref.id)?;
         validate_budget(&signed.amount, &signed.cap)?;
         self.hold(
@@ -126,12 +125,14 @@ where
 
     pub fn verify_approval_record(
         &self,
-        resource: &ApprovalRecord,
+        received: &Value,
         run_id: &str,
         subject: &str,
     ) -> Result<HeldAuthority, AuthorityError> {
+        let canonical = self.verify_received_resource(received)?;
+        let resource = serde_json::from_value::<ApprovalRecord>(received.clone())
+            .map_err(|_| AuthorityError::invalid())?;
         let signed = &resource.spec.signed;
-        let canonical = self.verify_signature(signed, &resource.spec.signature)?;
         self.verify_backend(&signed.backend_ref.id)?;
         if signed.run_ref.id != run_id || signed.subject_ref != subject {
             return Err(AuthorityError::binding());
@@ -146,17 +147,32 @@ where
 
     pub fn apply_renewal(
         &self,
-        response: &AuthorityRenewResponse,
+        received: &Value,
         held: &mut [HeldAuthority],
     ) -> Result<(), AuthorityError> {
-        let freshness = &response.freshness;
-        let mut signed = serde_json::to_value(freshness).map_err(|_| AuthorityError::renewal())?;
-        signed
-            .as_object_mut()
-            .and_then(|object| object.remove("signature"))
+        let freshness_object = received
+            .pointer("/freshness")
+            .and_then(Value::as_object)
             .ok_or_else(AuthorityError::renewal)?;
-        let canonical = canonical_bytes(&signed).map_err(|_| AuthorityError::renewal())?;
-        self.verify_detached(&freshness.key_id, &freshness.signature, &canonical)?;
+        let key_id = freshness_object
+            .get("keyId")
+            .and_then(Value::as_str)
+            .ok_or_else(AuthorityError::signature)?;
+        let signature = freshness_object
+            .get("signature")
+            .and_then(Value::as_str)
+            .ok_or_else(AuthorityError::signature)?;
+        let mut signed = freshness_object.clone();
+        signed
+            .remove("signature")
+            .ok_or_else(AuthorityError::renewal)?;
+        let canonical =
+            canonical_bytes(&Value::Object(signed)).map_err(|_| AuthorityError::renewal())?;
+        self.verify_detached(key_id, signature, &canonical)?;
+
+        let response = serde_json::from_value::<AuthorityRenewResponse>(received.clone())
+            .map_err(|_| AuthorityError::renewal())?;
+        let freshness = &response.freshness;
         if freshness.backend_id != self.backend_id {
             return Err(AuthorityError::renewal());
         }
@@ -197,16 +213,27 @@ where
         Ok(())
     }
 
-    fn verify_signature<T: Serialize>(
-        &self,
-        signed: &T,
-        signature: &AuthoritySignature,
-    ) -> Result<Vec<u8>, AuthorityError> {
-        if signature.algorithm.as_str() != Some("Ed25519") {
+    fn verify_received_resource(&self, received: &Value) -> Result<Vec<u8>, AuthorityError> {
+        let signed = received
+            .pointer("/spec/signed")
+            .ok_or_else(AuthorityError::signature)?;
+        let signature = received
+            .pointer("/spec/signature")
+            .and_then(Value::as_object)
+            .ok_or_else(AuthorityError::signature)?;
+        if signature.get("algorithm").and_then(Value::as_str) != Some("Ed25519") {
             return Err(AuthorityError::signature());
         }
+        let key_id = signature
+            .get("keyId")
+            .and_then(Value::as_str)
+            .ok_or_else(AuthorityError::signature)?;
+        let value = signature
+            .get("value")
+            .and_then(Value::as_str)
+            .ok_or_else(AuthorityError::signature)?;
         let canonical = canonical_bytes(signed).map_err(|_| AuthorityError::signature())?;
-        self.verify_detached(&signature.key_id, &signature.value, &canonical)?;
+        self.verify_detached(key_id, value, &canonical)?;
         Ok(canonical)
     }
 
@@ -284,7 +311,7 @@ fn decode_canonical(value: &str, expected_len: usize) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
-fn canonical_bytes(value: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> {
+fn canonical_bytes(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
     serde_json_canonicalizer::to_vec(value)
 }
 
@@ -409,6 +436,7 @@ impl HeldAuthority {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AuthorityErrorKind {
     Configuration,
+    Invalid,
     Signature,
     UntrustedKey,
     Expired,
@@ -429,6 +457,10 @@ impl AuthorityError {
 
     const fn configuration() -> Self {
         Self::new(AuthorityErrorKind::Configuration)
+    }
+
+    const fn invalid() -> Self {
+        Self::new(AuthorityErrorKind::Invalid)
     }
 
     const fn signature() -> Self {
@@ -490,6 +522,7 @@ impl fmt::Display for AuthorityError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self.kind {
             AuthorityErrorKind::Configuration => "The authority key configuration is invalid.",
+            AuthorityErrorKind::Invalid => "The signed authority is invalid.",
             AuthorityErrorKind::Signature => "The authority signature is invalid.",
             AuthorityErrorKind::UntrustedKey => "The authority key is not trusted.",
             AuthorityErrorKind::Expired => "The authority has expired.",

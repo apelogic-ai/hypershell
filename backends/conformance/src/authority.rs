@@ -1,11 +1,8 @@
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hypershell_governor_core::{
-    authority::{
-        AuthorityError, AuthorityKeySet, AuthorityVerifier, BackendClock, HeldAuthority,
-        canonicalize_json,
-    },
-    generated::{ApprovalRecord, AuthorityRenewResponse, BudgetLease, FlowGrant},
+use hypershell_governor_core::authority::{
+    AuthorityError, AuthorityKeySet, AuthorityVerifier, BackendClock, HeldAuthority,
+    canonicalize_json,
 };
 use serde_json::{Map, Value, json};
 use std::{error::Error, fmt};
@@ -17,8 +14,12 @@ const TEST_KEY_ID: &str = "conformance-key";
 const NOW_SECONDS: i128 = 1_794_268_800;
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 const PUBLIC_JWK: &str = include_str!("../../../contract/tests/fixtures/authority-public.jwk.json");
+const FLOW_GRANT_VALID: &str =
+    include_str!("../../../contract/governor/v0/examples/flow-grant.valid.json");
 const BUDGET_LEASE_VALID: &str =
     include_str!("../../../contract/governor/v0/examples/budget-lease.valid.json");
+const APPROVAL_RECORD_VALID: &str =
+    include_str!("../../../contract/governor/v0/examples/approval-record.valid.json");
 
 pub struct AuthorityScenario {
     state: Result<AuthorityState, SetupError>,
@@ -40,12 +41,12 @@ impl AuthorityScenario {
     }
 
     pub fn verify_flow_grant(&self, source: &str) -> Result<HeldAuthority, ScenarioError> {
-        let resource = serde_json::from_str::<FlowGrant>(source).map_err(ScenarioError::setup)?;
+        let resource = serde_json::from_str::<Value>(source).map_err(ScenarioError::setup)?;
         Ok(self.state()?.verifier.verify_flow_grant(&resource)?)
     }
 
     pub fn verify_budget_lease(&self, source: &str) -> Result<HeldAuthority, ScenarioError> {
-        let resource = serde_json::from_str::<BudgetLease>(source).map_err(ScenarioError::setup)?;
+        let resource = serde_json::from_str::<Value>(source).map_err(ScenarioError::setup)?;
         Ok(self.state()?.verifier.verify_budget_lease(&resource)?)
     }
 
@@ -55,8 +56,7 @@ impl AuthorityScenario {
         run_id: &str,
         subject: &str,
     ) -> Result<HeldAuthority, ScenarioError> {
-        let resource =
-            serde_json::from_str::<ApprovalRecord>(source).map_err(ScenarioError::setup)?;
+        let resource = serde_json::from_str::<Value>(source).map_err(ScenarioError::setup)?;
         Ok(self
             .state()?
             .verifier
@@ -68,8 +68,6 @@ impl AuthorityScenario {
         source: &str,
     ) -> Result<HeldAuthority, ScenarioError> {
         let resource = self.resigned_for_another_backend(source)?;
-        let resource =
-            serde_json::from_value::<FlowGrant>(resource).map_err(ScenarioError::setup)?;
         Ok(self.state()?.verifier.verify_flow_grant(&resource)?)
     }
 
@@ -78,8 +76,6 @@ impl AuthorityScenario {
         source: &str,
     ) -> Result<HeldAuthority, ScenarioError> {
         let resource = self.resigned_for_another_backend(source)?;
-        let resource =
-            serde_json::from_value::<BudgetLease>(resource).map_err(ScenarioError::setup)?;
         Ok(self.state()?.verifier.verify_budget_lease(&resource)?)
     }
 
@@ -90,8 +86,6 @@ impl AuthorityScenario {
         subject: &str,
     ) -> Result<HeldAuthority, ScenarioError> {
         let resource = self.resigned_for_another_backend(source)?;
-        let resource =
-            serde_json::from_value::<ApprovalRecord>(resource).map_err(ScenarioError::setup)?;
         Ok(self
             .state()?
             .verifier
@@ -116,9 +110,58 @@ impl AuthorityScenario {
         set_string(&mut resource, "/spec/signed/cap/amount", cap)?;
         set_string(&mut resource, "/spec/signed/cap/currency", cap_currency)?;
         self.state()?.sign_resource(&mut resource)?;
-        let resource =
-            serde_json::from_value::<BudgetLease>(resource).map_err(ScenarioError::setup)?;
         Ok(self.state()?.verifier.verify_budget_lease(&resource)?)
+    }
+
+    pub fn verify_flow_grant_with_empty_optional_field(
+        &self,
+        tampered: bool,
+    ) -> Result<HeldAuthority, ScenarioError> {
+        let mut resource = self.signed_resource_with_empty_optional_field(
+            FLOW_GRANT_VALID,
+            "/spec/signed/backendRef",
+        )?;
+        if tampered {
+            set_string(
+                &mut resource,
+                "/spec/signed/workflowDigest",
+                "sha256:tampered",
+            )?;
+        }
+        Ok(self.state()?.verifier.verify_flow_grant(&resource)?)
+    }
+
+    pub fn verify_budget_lease_with_empty_optional_field(
+        &self,
+        tampered: bool,
+    ) -> Result<HeldAuthority, ScenarioError> {
+        let mut resource = self.signed_resource_with_empty_optional_field(
+            BUDGET_LEASE_VALID,
+            "/spec/signed/backendRef",
+        )?;
+        if tampered {
+            set_string(&mut resource, "/spec/signed/leaseId", "lease-tampered")?;
+        }
+        Ok(self.state()?.verifier.verify_budget_lease(&resource)?)
+    }
+
+    pub fn verify_approval_record_with_empty_optional_field(
+        &self,
+        tampered: bool,
+        run_id: &str,
+        subject: &str,
+    ) -> Result<HeldAuthority, ScenarioError> {
+        let mut resource = self.signed_resource_with_empty_optional_field(
+            APPROVAL_RECORD_VALID,
+            "/spec/signed/runRef",
+        )?;
+        if tampered {
+            set_string(&mut resource, "/spec/signed/subjectRef", "step-tampered")?;
+        }
+        Ok(self
+            .state()?
+            .verifier
+            .verify_approval_record(&resource, run_id, subject)?)
     }
 
     pub fn canonicalize(value: &Value) -> Result<String, ScenarioError> {
@@ -163,7 +206,26 @@ impl AuthorityScenario {
         seconds: u64,
     ) -> Result<(), ScenarioError> {
         let mut response = self.renewal(held, seconds, BACKEND_ID, held.digest())?;
-        response.freshness.signature = "invalid".to_owned();
+        set_string(&mut response, "/freshness/signature", "invalid")?;
+        self.apply_response(held, &response)
+    }
+
+    pub fn apply_renewal_with_explicit_empty_flow_grants(
+        &self,
+        held: &mut HeldAuthority,
+        seconds: u64,
+        tampered: bool,
+    ) -> Result<(), ScenarioError> {
+        let mut response = self.renewal_with_flow_grants(
+            held,
+            seconds,
+            BACKEND_ID,
+            held.digest(),
+            Some(Vec::new()),
+        )?;
+        if tampered {
+            set_string(&mut response, "/freshness/backendId", OTHER_BACKEND_ID)?;
+        }
         self.apply_response(held, &response)
     }
 
@@ -184,13 +246,35 @@ impl AuthorityScenario {
         Ok(resource)
     }
 
+    fn signed_resource_with_empty_optional_field(
+        &self,
+        source: &str,
+        reference_pointer: &str,
+    ) -> Result<Value, ScenarioError> {
+        let mut resource = serde_json::from_str::<Value>(source).map_err(ScenarioError::setup)?;
+        insert_string(&mut resource, reference_pointer, "resourceVersion", "")?;
+        self.state()?.sign_resource(&mut resource)?;
+        Ok(resource)
+    }
+
     fn renewal(
         &self,
         held: &HeldAuthority,
         seconds: u64,
         backend_id: &str,
         digest: &str,
-    ) -> Result<AuthorityRenewResponse, ScenarioError> {
+    ) -> Result<Value, ScenarioError> {
+        self.renewal_with_flow_grants(held, seconds, backend_id, digest, None)
+    }
+
+    fn renewal_with_flow_grants(
+        &self,
+        held: &HeldAuthority,
+        seconds: u64,
+        backend_id: &str,
+        digest: &str,
+        flow_grants: Option<Vec<Value>>,
+    ) -> Result<Value, ScenarioError> {
         let mut freshness = json!({
             "backendId": backend_id,
             "budgetLease": {
@@ -200,6 +284,12 @@ impl AuthorityScenario {
             "keyId": TEST_KEY_ID,
             "validForSeconds": seconds,
         });
+        if let Some(flow_grants) = flow_grants {
+            freshness
+                .as_object_mut()
+                .ok_or_else(ScenarioError::invalid_fixture)?
+                .insert("flowGrants".to_owned(), Value::Array(flow_grants));
+        }
         let canonical = canonicalize_json(&freshness)?;
         let signature = self.state()?.signer.sign(canonical.as_bytes());
         freshness
@@ -209,13 +299,13 @@ impl AuthorityScenario {
                 "signature".to_owned(),
                 Value::String(URL_SAFE_NO_PAD.encode(signature.as_ref())),
             );
-        serde_json::from_value(json!({ "freshness": freshness })).map_err(ScenarioError::setup)
+        Ok(json!({ "freshness": freshness }))
     }
 
     fn apply_response(
         &self,
         held: &mut HeldAuthority,
-        response: &AuthorityRenewResponse,
+        response: &Value,
     ) -> Result<(), ScenarioError> {
         Ok(self
             .state()?
@@ -291,6 +381,20 @@ fn set_string(resource: &mut Value, pointer: &str, value: &str) -> Result<(), Sc
         .pointer_mut(pointer)
         .ok_or_else(ScenarioError::invalid_fixture)?;
     *target = Value::String(value.to_owned());
+    Ok(())
+}
+
+fn insert_string(
+    resource: &mut Value,
+    pointer: &str,
+    key: &str,
+    value: &str,
+) -> Result<(), ScenarioError> {
+    resource
+        .pointer_mut(pointer)
+        .and_then(Value::as_object_mut)
+        .ok_or_else(ScenarioError::invalid_fixture)?
+        .insert(key.to_owned(), Value::String(value.to_owned()));
     Ok(())
 }
 
