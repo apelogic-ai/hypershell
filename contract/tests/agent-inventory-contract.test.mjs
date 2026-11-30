@@ -144,6 +144,7 @@ test("portal discovery request operations are stable acting-user boundaries", ()
       operation.responses[status].content["application/json"].schema.$ref,
       `#/components/schemas/${responseSchema}`,
     );
+    assert.notEqual(openApi.components.schemas[responseSchema].additionalProperties, false);
   }
 });
 
@@ -161,11 +162,17 @@ test("DiscoveryRequest reuses the Governor resource and status operations", asyn
   }
 
   const schema = await readJson("discovery-request.schema.json");
-  assert.deepEqual(schema.$defs.phase.enum, ["pending", "running", "done", "failed"]);
+  assert.equal(schema.$defs.phase.type, "string");
+  assert.match(schema.$defs.phase.description, /pending, running, done, and failed/);
   assert.equal(
     openApi.components.schemas.StatusUpdate.properties.status.properties.phase.$ref,
     "./discovery-request.schema.json#/$defs/phase",
   );
+  const validate = await validator("discovery-request.schema.json");
+  const request = await readJson("examples/discovery-request.valid.json");
+  request.status.phase = "future-status";
+  request.futureField = true;
+  assert.equal(validate(request), true, validate.errors?.map(String).join("\n"));
 });
 
 test("inventory reports distinguish scheduled and requested scans", async () => {
@@ -180,13 +187,16 @@ test("inventory reports distinguish scheduled and requested scans", async () => 
   assert.equal(validate({ inventory }), true, validate.errors?.map(String).join("\n"));
   assert.equal(validate({ requestId: "", inventory }), false);
   assert.equal(validate({ requestId: "request-1", inventory }), true);
+  assert.equal(validate({ inventory, futureField: true }), true);
 });
 
 test("BackendList reports the latest inventory source by backend", () => {
   const inventories = openApi.components.schemas.BackendList.properties.inventories;
   const latestInventory = inventories.items;
   assert.deepEqual(latestInventory.required, ["backendId", "reportedAt", "source"]);
-  assert.deepEqual(latestInventory.properties.source.enum, ["scheduled", "requested"]);
+  assert.notEqual(latestInventory.additionalProperties, false);
+  assert.equal(latestInventory.properties.source.type, "string");
+  assert.match(latestInventory.properties.source.description, /scheduled and requested/);
   assert.equal(latestInventory.properties.requestId.minLength, 1);
   assert.equal(latestInventory.oneOf[0].properties.source.const, "scheduled");
   assert.deepEqual(latestInventory.oneOf[0].not.required, ["requestId"]);
