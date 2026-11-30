@@ -26,3 +26,8 @@ Every OpenAPI operation declares `x-hypershell-stability` as `stable` or
 pull request's merge base. Internal operations may use the narrow pre-release
 exception list. Stable operations are compatibility promises with no
 exceptions, and Governor operations must remain internal.
+
+The stability promise starts at the first `contract-v*` release tag. Before
+that tag exists, CI reports that it skipped the stable layer. Afterward, the
+stable layer compares against the latest matching release tag while the full
+layer continues to compare against the merge base.

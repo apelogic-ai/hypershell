@@ -5,20 +5,34 @@ import test from "node:test";
 
 const oasdiff = process.env.OASDIFF_BIN;
 const repository = fileURLToPath(new URL("../..", import.meta.url));
-const check = fileURLToPath(new URL("../check-stability.sh", import.meta.url));
+const check = process.env.STABILITY_CHECK ??
+  fileURLToPath(new URL("../check-stability.sh", import.meta.url));
 const fixture = (name) =>
   fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 
-function runCheck(base, revision = "openapi-stability-removed.json") {
+function runCheck(
+  base,
+  revision = "openapi-stability-removed.json",
+  stableBase,
+) {
+  const arguments_ = [check, fixture(base), fixture(revision)];
+  if (stableBase) arguments_.push(fixture(stableBase));
   return spawnSync(
     "bash",
-    [check, fixture(base), fixture(revision)],
+    arguments_,
     {
       cwd: repository,
       encoding: "utf8",
       env: { ...process.env, OASDIFF_BIN: oasdiff },
     },
   );
+}
+
+function assertBreakingRule(result, rule) {
+  const output = result.stdout + result.stderr;
+  assert.equal(result.status, 1, output);
+  assert.match(output, new RegExp(`\\[${rule}\\]`));
+  assert.doesNotMatch(output, /Usage:/);
 }
 
 test(
@@ -52,14 +66,28 @@ test(
 );
 
 test(
-  "a stable operation cannot use a listed pre-release exception",
+  "without a release contract a listed stable change passes the full layer",
   { skip: !oasdiff },
   () => {
     const result = runCheck(
       "openapi-stability-exception-stable.json",
       "openapi-stability-exception-stable-revision.json",
     );
-    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /no contract release tag/i);
+  },
+);
+
+test(
+  "a release contract refuses a listed stable change",
+  { skip: !oasdiff },
+  () => {
+    const result = runCheck(
+      "openapi-stability-exception-stable.json",
+      "openapi-stability-exception-stable-revision.json",
+      "openapi-stability-exception-stable.json",
+    );
+    assertBreakingRule(result, "new-required-request-property");
   },
 );
 
@@ -70,7 +98,8 @@ test(
     const result = runCheck(
       "openapi-stability-exception-stable.json",
       "openapi-stability-exception-internal-revision.json",
+      "openapi-stability-exception-stable.json",
     );
-    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assertBreakingRule(result, "api-stability-decreased");
   },
 );
