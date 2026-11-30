@@ -1,12 +1,11 @@
 use crate::startup::RegistrationSecret;
 use aws_sdk_bedrockagentcorecontrol::{Client as ControlClient, types::InterceptorConfiguration};
 use hypershell_governor_core::generated::{
-    AgentInventory, AgentInventoryFinding, AgentInventoryFindingCode, AgentInventoryGateway,
-    AgentInventoryGatewayInterceptor, AgentInventoryGatewayPolicyEngine,
-    AgentInventoryGatewayTarget, AgentInventoryPolicyEngine, AgentInventoryResourcePolicySummary,
-    AgentInventoryRuntime, AgentInventoryRuntimeEndpoint, AgentInventoryWorkloadIdentity,
-    DiscoveryRequest, DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate,
-    StatusUpdateStatus,
+    AgentInventory, AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
+    AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget, AgentInventoryPolicyEngine,
+    AgentInventoryResourcePolicySummary, AgentInventoryRuntime, AgentInventoryRuntimeEndpoint,
+    AgentInventoryWorkloadIdentity, DiscoveryRequest, DiscoveryRequestPhase, InventoryReport,
+    ResourceList, StatusUpdate, StatusUpdateStatus,
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
@@ -1029,7 +1028,9 @@ fn condition_restricts_caller(condition: &Value) -> bool {
         operators.iter().any(|(operator, clauses)| {
             condition_operator_is_allowlist(operator)
                 && clauses.as_object().is_some_and(|clauses| {
-                    clauses.keys().any(|key| is_principal_condition_key(key))
+                    clauses.iter().any(|(key, values)| {
+                        is_principal_condition_key(key) && condition_values_are_bounded(key, values)
+                    })
                 })
         })
     })
@@ -1037,11 +1038,7 @@ fn condition_restricts_caller(condition: &Value) -> bool {
 
 fn condition_operator_is_allowlist(operator: &str) -> bool {
     matches!(
-        operator
-            .to_ascii_lowercase()
-            .rsplit(':')
-            .next()
-            .unwrap_or_default(),
+        operator.to_ascii_lowercase().as_str(),
         "arnequals" | "arnlike" | "stringequals" | "stringequalsignorecase" | "stringlike"
     )
 }
@@ -1085,16 +1082,8 @@ fn condition_is_bounded_principal_exception_list(condition: &Value) -> bool {
 
 fn condition_operator_is_deny_unless(operator: &str) -> bool {
     matches!(
-        operator
-            .to_ascii_lowercase()
-            .rsplit(':')
-            .next()
-            .unwrap_or_default(),
-        "arnnotequals"
-            | "arnnotlike"
-            | "stringnotequals"
-            | "stringnotequalsignorecase"
-            | "stringnotlike"
+        operator.to_ascii_lowercase().as_str(),
+        "arnnotequals" | "arnnotlike" | "stringnotequals" | "stringnotlike"
     )
 }
 
@@ -1123,7 +1112,16 @@ fn principal_exception_is_bounded(key: &str, value: &str) -> bool {
         return false;
     }
     match key.to_ascii_lowercase().as_str() {
-        "aws:principalarn" => value.starts_with("arn:") && value.len() > 4,
+        "aws:principalarn" => {
+            let parts = value.splitn(6, ':').collect::<Vec<_>>();
+            parts.len() == 6
+                && parts[0] == "arn"
+                && !parts[1].is_empty()
+                && !parts[2].is_empty()
+                && parts[4].len() == 12
+                && parts[4].bytes().all(|byte| byte.is_ascii_digit())
+                && !parts[5].is_empty()
+        }
         "aws:principalaccount" => {
             value.len() == 12 && value.bytes().all(|byte| byte.is_ascii_digit())
         }
@@ -1187,8 +1185,7 @@ fn wildcard_matches(pattern: &str, value: &str) -> bool {
 
 fn finding(code: &'static str, resource_ref: String, evidence: Value) -> AgentInventoryFinding {
     AgentInventoryFinding {
-        code: AgentInventoryFindingCode::try_from(code)
-            .expect("scanner finding codes are part of the current contract"),
+        code: code.to_owned(),
         resource_ref,
         evidence: evidence.as_object().cloned().unwrap_or_else(Map::new),
     }
@@ -1196,10 +1193,7 @@ fn finding(code: &'static str, resource_ref: String, evidence: Value) -> AgentIn
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        POLICY_UNBOUNDED_EXCEPTION, POLICY_UNPARSEABLE, POLICY_WRONG_RESOURCE,
-        assess_resource_policy,
-    };
+    use super::*;
 
     const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example";
 
@@ -1369,5 +1363,74 @@ mod tests {
         assert!(assessment.summary.present);
         assert!(!assessment.summary.caller_restricted);
         assert_eq!(assessment.failure_reason, Some(POLICY_UNBOUNDED_EXCEPTION));
+    }
+
+    #[test]
+    fn wildcard_allow_condition_does_not_hide_an_unrestricted_invocation_path() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Deny",
+                    "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                    "Principal": "*",
+                    "Resource": "*",
+                    "Condition": {
+                        "ArnNotEquals": {
+                            "aws:PrincipalArn": "arn:aws:iam::123456789012:role/example"
+                        }
+                    }
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": "bedrock-agentcore:InvokeAgentRuntime",
+                    "Principal": "*",
+                    "Resource": "*",
+                    "Condition": {
+                        "ArnLike": {
+                            "aws:PrincipalArn": "arn:aws:iam::*:role/*"
+                        }
+                    }
+                }
+            ]
+        });
+
+        let summary = summarize_resource_policy(Some(&policy.to_string()));
+
+        assert!(summary.present);
+        assert!(!summary.caller_restricted);
+    }
+
+    #[test]
+    fn policy_assessment_reason_is_emitted_in_the_runtime_finding() {
+        for reason in [POLICY_WRONG_RESOURCE, POLICY_UNBOUNDED_EXCEPTION] {
+            let mut inventory: AgentInventory = serde_json::from_value(serde_json::json!({
+                "runtimes": [{
+                    "agentRuntimeArn": RUNTIME_ARN,
+                    "agentRuntimeId": "example",
+                    "agentRuntimeName": "example",
+                    "agentRuntimeVersion": "1",
+                    "status": "READY",
+                    "endpoints": [],
+                    "resourcePolicy": { "present": true, "callerRestricted": false }
+                }],
+                "gateways": [],
+                "policyEngines": [],
+                "workloadIdentities": [],
+                "findings": []
+            }))
+            .expect("inventory");
+            let reasons = HashMap::from([(RUNTIME_ARN.to_owned(), reason)]);
+
+            evaluate_findings_with_policy_reasons(&mut inventory, "unused", &reasons);
+
+            assert_eq!(
+                inventory.findings[0]
+                    .evidence
+                    .get("reason")
+                    .and_then(Value::as_str),
+                Some(reason)
+            );
+        }
     }
 }
