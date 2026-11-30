@@ -26,8 +26,8 @@ jobs:
           RUN_ADMISSION_REQUEST: ${{ secrets.HYPERSHELL_RUN_ADMISSION_REQUEST }}
           FLOW_GRANT: ${{ secrets.HYPERSHELL_FLOW_GRANT }}
         run: |
-          set -euo pipefail
           set +x
+          set -euo pipefail
           umask 077
           : "${RUN_ADMISSION_REQUEST:?The Run admission request is required.}"
           : "${FLOW_GRANT:?The FlowGrant is required.}"
@@ -38,14 +38,14 @@ jobs:
 
       - name: Admit the Run
         run: |
-          set -euo pipefail
           set +x
+          set -euo pipefail
           umask 077
           : "${API_URL:?The API URL repository variable is required.}"
           : "${API_OIDC_AUDIENCE:?The API audience repository variable is required.}"
           : "${ACTIONS_ID_TOKEN_REQUEST_URL:?GitHub OIDC is unavailable.}"
-          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?GitHub OIDC is unavailable.}"
           echo "::add-mask::${ACTIONS_ID_TOKEN_REQUEST_TOKEN}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?GitHub OIDC is unavailable.}"
           encoded_audience="$(jq -rn --arg value "${API_OIDC_AUDIENCE}" '$value | @uri')"
           curl --fail-with-body --silent --show-error \
             --header "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
@@ -85,8 +85,8 @@ jobs:
           ALLOWED_TOOL: ${{ secrets.HYPERSHELL_ALLOWED_TOOL }}
           REFUSED_TOOL: ${{ secrets.HYPERSHELL_REFUSED_TOOL }}
         run: |
-          set -euo pipefail
           set +x
+          set -euo pipefail
           umask 077
           : "${GOVERNOR_FUNCTION:?The Governor function secret is required.}"
           : "${CURRENT_STEP:?The current step secret is required.}"
@@ -113,8 +113,9 @@ jobs:
       - name: Remove private files
         if: ${{ always() }}
         run: |
-          set +e
           set +x
+          set +e
+          umask 077
           if [[ -n "${HYPERSHELL_EXIT_DIR:-}" && "${HYPERSHELL_EXIT_DIR}" == "${RUNNER_TEMP}/"* ]]; then
             rm -f \
               "${HYPERSHELL_EXIT_DIR}/run-request.json" \
