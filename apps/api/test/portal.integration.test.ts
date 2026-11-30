@@ -333,6 +333,12 @@ test("runs a tenant-scoped discovery request through Governor inventory and stat
   assert.equal(view.status, 200);
   assert.equal((await view.json() as { status: string }).status, "done");
 
+  const hiddenView = await fetch(
+    `${baseUrl}/api/v1/backends/${backend.backendId}/discovery-requests/${acceptedBody.requestId}`,
+    { headers: portalHeaders(await tokenFor(1)) },
+  );
+  assert.equal(hiddenView.status, 404);
+
   const repeatedReport = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
     method: "PUT",
     headers: { ...governorHeaders(backend), "content-type": "application/json" },

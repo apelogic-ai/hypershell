@@ -15,6 +15,7 @@ type Environment = Readonly<Record<string, string | undefined>>;
 
 export interface EnrollmentRecord {
   tokenId: string;
+  tenantId: string;
   secretDigest: Buffer;
   expiresAt: Date;
 }
@@ -26,6 +27,7 @@ export type StoreEnrollment = (
 
 interface PrivateEnrollmentConfig {
   credentialSecretArn: string;
+  tenantId: string;
   ttlSeconds: number;
 }
 
@@ -84,6 +86,7 @@ export async function provisionPrivateEnrollment(
   const value = `${tokenId}.${secret}`;
   const record: EnrollmentRecord = {
     tokenId,
+    tenantId: config.tenantId,
     secretDigest: createHash("sha256").update(secret, "utf8").digest(),
     expiresAt: new Date(dependencies.now().getTime() + config.ttlSeconds * 1000),
   };
@@ -99,8 +102,8 @@ export function databaseEnrollmentStore(databaseUrl: string): StoreEnrollment {
     try {
       await sql.begin(async (transaction) => {
         const inserted = await transaction<{ token_id: string }[]>`
-          INSERT INTO enrollment_tokens (token_id, secret_digest, expires_at)
-          VALUES (${record.tokenId}, ${record.secretDigest}, ${record.expiresAt})
+          INSERT INTO enrollment_tokens (token_id, tenant_id, secret_digest, expires_at)
+          VALUES (${record.tokenId}, ${record.tenantId}, ${record.secretDigest}, ${record.expiresAt})
           ON CONFLICT (token_id) DO NOTHING
           RETURNING token_id
         `;
@@ -147,6 +150,7 @@ export async function provisionPrivateEnrollmentFromEnvironment(
   await dependencies.migrateDatabase(databaseUrl);
   const config = {
     credentialSecretArn: required(environment, "GOVERNOR_CREDENTIAL_SECRET_ARN"),
+    tenantId: required(environment, "ENROLLMENT_TENANT_ID"),
     ttlSeconds: positiveInteger(environment, "ENROLLMENT_TOKEN_TTL_SECONDS"),
   };
   return provisionPrivateEnrollment(config, {

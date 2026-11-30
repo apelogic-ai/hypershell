@@ -33,6 +33,9 @@ runEventAjv.addSchema(JSON.parse(readFileSync(new URL("common.schema.json", cont
 const validateRunEvent = runEventAjv.compile(
   JSON.parse(readFileSync(new URL("run-event.schema.json", contractDirectory), "utf8")),
 );
+const validateAgentInventory = runEventAjv.compile(
+  JSON.parse(readFileSync(new URL("agent-inventory.schema.json", contractDirectory), "utf8")),
+);
 
 export type RegistrationRequest = components["schemas"]["RegistrationRequest"];
 export type RegistrationResponse = Omit<
@@ -42,6 +45,14 @@ export type RegistrationResponse = Omit<
   backend: BackendResource;
 };
 export type BackendResource = components["schemas"]["Backend"];
+type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
+type DiscoveryRequest = Omit<components["schemas"]["DiscoveryRequest"], "$defs">;
+
+export interface PortalClient {
+  tenantId: string;
+  clientId: string;
+  secretDigest: Buffer;
+}
 
 export interface ApiConfig {
   databaseUrl: string;
@@ -57,6 +68,9 @@ export interface ApiConfig {
   runTokenSigningKeyId: string;
   runTokenAudience: string;
   runTokenValidForSeconds: number;
+  portalClients?: readonly PortalClient[];
+  portalTokenAudience?: string;
+  portalTokenValidForSeconds?: number;
   supportedProtocolVersions?: readonly string[];
   supportedResourceApiVersions?: readonly string[];
 }
@@ -90,6 +104,7 @@ interface OpaqueToken {
 
 interface EnrollmentRow {
   token_id: string;
+  tenant_id: string | null;
   secret_digest: Buffer;
   expires_at: Date;
   consumed_at: Date | null;
@@ -106,6 +121,7 @@ interface CredentialRow {
 
 interface BackendRow {
   backend_id: string;
+  tenant_id: string | null;
   instance_id: string;
   lease_generation: string;
   active_session_id: string;
@@ -139,7 +155,32 @@ interface AuthorityRuntime {
 
 interface RunTokenRuntime {
   privateKey: KeyObject;
+  publicKey: KeyObject;
   publicJwk: JsonWebKey & { alg: "ES256"; kid: string; use: "sig" };
+}
+
+interface PortalIdentity {
+  tenantId: string;
+  clientId: string;
+  actingUser: string;
+}
+
+interface DiscoveryRow {
+  request_id: string;
+  tenant_id: string;
+  backend_id: string;
+  resource_version: string;
+  resource: DiscoveryRequest;
+  phase: string;
+  failure_reason: string | null;
+  inventory_reported_at: Date | null;
+}
+
+interface InventoryRow {
+  backend_id: string;
+  request_id: string | null;
+  inventory: AgentInventory;
+  reported_at: Date;
 }
 
 interface AuthorityRow {
@@ -503,6 +544,7 @@ function loadRunTokenRuntime(config: ApiConfig): RunTokenRuntime {
   const publicJwk = createPublicKey(privateKey).export({ format: "jwk" });
   return {
     privateKey,
+    publicKey: createPublicKey(privateKey),
     publicJwk: {
       ...publicJwk,
       alg: "ES256",
@@ -707,7 +749,7 @@ async function enrollmentRow(
   tokenId: string,
 ): Promise<EnrollmentRow | undefined> {
   const rows = await sql<EnrollmentRow[]>`
-    SELECT token_id, secret_digest, expires_at, consumed_at, request_digest,
+    SELECT token_id, tenant_id, secret_digest, expires_at, consumed_at, request_digest,
            registration_response
     FROM enrollment_tokens
     WHERE token_id = ${tokenId}
@@ -734,7 +776,7 @@ async function backendRow(
   backendId: string,
 ): Promise<BackendRow | undefined> {
   const rows = await sql<BackendRow[]>`
-    SELECT backend_id, instance_id, lease_generation::text, active_session_id,
+    SELECT backend_id, tenant_id, instance_id, lease_generation::text, active_session_id,
            resource_version, backend_resource, created_at
     FROM backend_registrations
     WHERE backend_id = ${backendId}
@@ -774,6 +816,9 @@ async function registerWithEnrollment(
   digest: Buffer,
   config: ApiConfig,
 ): Promise<RegistrationResult> {
+  if (enrollment.tenant_id === null) {
+    throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+  }
   if (enrollment.consumed_at !== null) {
     if (
       enrollment.request_digest !== null &&
@@ -838,10 +883,10 @@ async function registerWithEnrollment(
 
   await sql`
     INSERT INTO backend_registrations (
-      backend_id, instance_id, lease_generation, active_session_id,
+      backend_id, tenant_id, instance_id, lease_generation, active_session_id,
       resource_version, backend_resource, created_at, updated_at
     ) VALUES (
-      ${backendId}, ${instanceId}, ${leaseGeneration}, ${sessionId},
+      ${backendId}, ${enrollment.tenant_id}, ${instanceId}, ${leaseGeneration}, ${sessionId},
       ${resourceVersion}, ${sql.json(backend)}, ${now}, ${now}
     )
   `;
@@ -1010,6 +1055,524 @@ class RegistrationStore {
         throw new ApiError(409, "SESSION_FENCED", "A newer Governor process is already registered.");
       }
       return backend.backend_resource;
+    });
+  }
+}
+
+async function authenticateGovernor(
+  transaction: TransactionSql,
+  token: OpaqueToken,
+  sessionId: string,
+  leaseGeneration: string,
+): Promise<BackendRow> {
+  const credential = await credentialRow(transaction, token.id);
+  const backend = credential === undefined
+    ? undefined
+    : await backendRow(transaction, credential.backend_id);
+  return validateGovernorSession(credential, backend, token, sessionId, leaseGeneration);
+}
+
+function validateInventory(value: unknown): AgentInventory {
+  if (!validateAgentInventory(value)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The inventory report is not valid.");
+  }
+  return value as AgentInventory;
+}
+
+function discoveryView(row: DiscoveryRow): {
+  requestId: string;
+  status: string;
+  failureReason?: string;
+  inventoryReportedAt?: string;
+} {
+  return {
+    requestId: row.request_id,
+    status: row.phase,
+    ...(row.failure_reason === null ? {} : { failureReason: row.failure_reason }),
+    ...(row.inventory_reported_at === null
+      ? {}
+      : { inventoryReportedAt: row.inventory_reported_at.toISOString() }),
+  };
+}
+
+class PortalStore {
+  private readonly sql: Sql;
+  private readonly config: ApiConfig;
+  private readonly tokenRuntime: RunTokenRuntime;
+
+  constructor(
+    sql: Sql,
+    config: ApiConfig,
+    tokenRuntime: RunTokenRuntime,
+  ) {
+    this.sql = sql;
+    this.config = config;
+    this.tokenRuntime = tokenRuntime;
+  }
+
+  async issueToken(clientId: string, secret: string, issuer: string): Promise<{
+    access_token: string;
+    token_type: "Bearer";
+    expires_in: number;
+  }> {
+    const client = this.config.portalClients?.find((candidate) => candidate.clientId === clientId);
+    const valid = verifySecret(secret, client?.secretDigest ?? defaultDigest);
+    if (client === undefined || !valid) {
+      throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+    }
+    const validForSeconds = this.config.portalTokenValidForSeconds ?? 300;
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({
+      tenant_id: client.tenantId,
+      client_id: client.clientId,
+    })
+      .setProtectedHeader({ alg: "ES256", kid: this.config.runTokenSigningKeyId, typ: "JWT" })
+      .setIssuer(issuer)
+      .setSubject(client.clientId)
+      .setAudience(this.config.portalTokenAudience ?? "portal")
+      .setIssuedAt(issuedAt)
+      .setExpirationTime(issuedAt + validForSeconds)
+      .sign(this.tokenRuntime.privateKey);
+    return { access_token: token, token_type: "Bearer", expires_in: validForSeconds };
+  }
+
+  async authenticate(request: IncomingMessage): Promise<PortalIdentity> {
+    let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
+    try {
+      ({ payload } = await jwtVerify(jwtBearer(request), this.tokenRuntime.publicKey, {
+        issuer: requestOrigin(request),
+        audience: this.config.portalTokenAudience ?? "portal",
+        algorithms: ["ES256"],
+      }));
+    } catch {
+      throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+    }
+    const tenantId = payload.tenant_id;
+    const clientId = payload.client_id;
+    if (
+      typeof tenantId !== "string" || tenantId.length === 0 ||
+      typeof clientId !== "string" || clientId.length === 0 ||
+      !this.config.portalClients?.some(
+      (client) => client.clientId === clientId && client.tenantId === tenantId,
+      )
+    ) {
+      throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+    }
+    return {
+      tenantId,
+      clientId,
+      actingUser: requiredHeader(request, "x-acting-user", "X-Acting-User"),
+    };
+  }
+
+  private async audit(
+    transaction: TransactionSql,
+    identity: PortalIdentity,
+    operation: string,
+    resourceId?: string,
+  ): Promise<void> {
+    await transaction`
+      INSERT INTO portal_read_audit (
+        audit_id, tenant_id, client_id, acting_user, operation, resource_id, created_at
+      ) VALUES (
+        ${randomUUID()}, ${identity.tenantId}, ${identity.clientId}, ${identity.actingUser},
+        ${operation}, ${resourceId ?? null}, ${new Date()}
+      )
+    `;
+  }
+
+  async listBackends(identity: PortalIdentity): Promise<{
+    items: BackendResource[];
+    inventories?: Array<{
+      backendId: string;
+      reportedAt: string;
+      source: string;
+      requestId?: string;
+    }>;
+  }> {
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<Array<BackendRow & {
+        request_id: string | null;
+        reported_at: Date | null;
+      }>>`
+        SELECT backend.backend_id, backend.tenant_id, backend.instance_id,
+               backend.lease_generation::text, backend.active_session_id,
+               backend.resource_version, backend.backend_resource, backend.created_at,
+               inventory.request_id, inventory.reported_at
+        FROM backend_registrations AS backend
+        LEFT JOIN backend_inventories AS inventory USING (backend_id)
+        WHERE backend.tenant_id = ${identity.tenantId}
+        ORDER BY backend.backend_id
+      `;
+      await this.audit(transaction, identity, "backends.list");
+      const inventories = rows.flatMap((row) => row.reported_at === null ? [] : [{
+        backendId: row.backend_id,
+        reportedAt: row.reported_at.toISOString(),
+        source: row.request_id === null ? "scheduled" : "requested",
+        ...(row.request_id === null ? {} : { requestId: row.request_id }),
+      }]);
+      return {
+        items: rows.map((row) => row.backend_resource),
+        ...(inventories.length === 0 ? {} : { inventories }),
+      };
+    });
+  }
+
+  async listAgents(identity: PortalIdentity): Promise<{ items: AgentInventory["runtimes"] }> {
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<InventoryRow[]>`
+        SELECT backend_id, request_id, inventory, reported_at
+        FROM backend_inventories
+        WHERE tenant_id = ${identity.tenantId}
+        ORDER BY backend_id
+      `;
+      await this.audit(transaction, identity, "agents.list");
+      return { items: rows.flatMap((row) => row.inventory.runtimes) };
+    });
+  }
+
+  async readAgent(identity: PortalIdentity, agentId: string): Promise<AgentInventory> {
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<InventoryRow[]>`
+        SELECT backend_id, request_id, inventory, reported_at
+        FROM backend_inventories
+        WHERE tenant_id = ${identity.tenantId}
+        ORDER BY reported_at DESC
+      `;
+      for (const row of rows) {
+        const runtime = row.inventory.runtimes.find((item) => item.agentRuntimeId === agentId);
+        if (runtime === undefined) continue;
+        const references = new Set([
+          runtime.agentRuntimeArn,
+          ...(runtime.workloadIdentityArn === undefined ? [] : [runtime.workloadIdentityArn]),
+          ...runtime.endpoints.map((endpoint) => endpoint.agentRuntimeEndpointArn),
+        ]);
+        const gateways = row.inventory.gateways.filter((gateway) =>
+          gateway.targets.some((target) => target.targetId === agentId)
+        );
+        for (const gateway of gateways) references.add(gateway.gatewayArn);
+        await this.audit(transaction, identity, "agents.read", agentId);
+        return {
+          runtimes: [runtime],
+          gateways,
+          policyEngines: row.inventory.policyEngines.filter((engine) =>
+            references.has(engine.policyEngineArn)
+          ),
+          workloadIdentities: row.inventory.workloadIdentities.filter((workload) =>
+            references.has(workload.workloadIdentityArn)
+          ),
+          findings: row.inventory.findings.filter((finding) => references.has(finding.resourceRef)),
+        };
+      }
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+    });
+  }
+
+  async createDiscovery(identity: PortalIdentity, backendId: string): Promise<{
+    requestId: string;
+    status: string;
+  }> {
+    return this.sql.begin(async (transaction) => {
+      const backends = await transaction<{ backend_id: string }[]>`
+        SELECT backend_id FROM backend_registrations
+        WHERE backend_id = ${backendId} AND tenant_id = ${identity.tenantId}
+      `;
+      if (backends[0] === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      const requestId = randomUUID();
+      const resourceVersion = randomUUID();
+      const now = new Date();
+      const resource: DiscoveryRequest = {
+        apiVersion: "v0",
+        kind: "DiscoveryRequest",
+        metadata: {
+          id: requestId,
+          generation: 1,
+          resourceVersion,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+        spec: { backendRef: { id: backendId } },
+        status: { observedGeneration: 0, conditions: [], phase: "pending" },
+      };
+      await transaction`
+        INSERT INTO discovery_requests (
+          request_id, tenant_id, backend_id, resource_version, resource, phase,
+          created_at, updated_at
+        ) VALUES (
+          ${requestId}, ${identity.tenantId}, ${backendId}, ${resourceVersion},
+          ${transaction.json(resource)}, 'pending', ${now}, ${now}
+        )
+      `;
+      await this.audit(transaction, identity, "discovery.create", requestId);
+      return { requestId, status: "pending" };
+    });
+  }
+
+  async readDiscovery(
+    identity: PortalIdentity,
+    backendId: string,
+    requestId: string,
+  ): Promise<ReturnType<typeof discoveryView>> {
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<DiscoveryRow[]>`
+        SELECT request_id, tenant_id, backend_id, resource_version, resource, phase,
+               failure_reason, inventory_reported_at
+        FROM discovery_requests
+        WHERE request_id = ${requestId} AND backend_id = ${backendId}
+          AND tenant_id = ${identity.tenantId}
+      `;
+      if (rows[0] === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      await this.audit(transaction, identity, "discovery.read", requestId);
+      return discoveryView(rows[0]);
+    });
+  }
+
+  async reportInventory(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    value: unknown,
+  ): Promise<void> {
+    const input = record(value);
+    if (input === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The inventory report must be a JSON object.");
+    }
+    exactProperties(input, ["requestId", "inventory"], "inventory report");
+    const requestId = input.requestId === undefined
+      ? undefined
+      : requiredString(input.requestId, "requestId");
+    const inventory = validateInventory(input.inventory);
+    await this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(
+        transaction,
+        token,
+        sessionId,
+        leaseGeneration,
+      );
+      if (backend.tenant_id === null) {
+        throw new ApiError(403, "PERMISSION_DENIED", "The backend is not assigned to a tenant.");
+      }
+      if (requestId !== undefined) {
+        const requests = await transaction<DiscoveryRow[]>`
+          SELECT request_id, tenant_id, backend_id, resource_version, resource, phase,
+                 failure_reason, inventory_reported_at
+          FROM discovery_requests
+          WHERE request_id = ${requestId}
+          FOR UPDATE
+        `;
+        const request = requests[0];
+        if (request === undefined || request.backend_id !== backend.backend_id) {
+          throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+        }
+        if (request.phase === "done" || request.phase === "failed") {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The discovery request is already complete.");
+        }
+      }
+      await transaction`
+        INSERT INTO backend_inventories (
+          backend_id, tenant_id, request_id, inventory, reported_at
+        ) VALUES (
+          ${backend.backend_id}, ${backend.tenant_id}, ${requestId ?? null},
+          ${transaction.json(inventory)}, ${new Date()}
+        )
+        ON CONFLICT (backend_id) DO UPDATE SET
+          tenant_id = EXCLUDED.tenant_id,
+          request_id = EXCLUDED.request_id,
+          inventory = EXCLUDED.inventory,
+          reported_at = EXCLUDED.reported_at
+      `;
+    });
+  }
+
+  async listDiscovery(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    limit: number,
+    cursor?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(
+        transaction,
+        token,
+        sessionId,
+        leaseGeneration,
+      );
+      const rows = await transaction<DiscoveryRow[]>`
+        SELECT request_id, tenant_id, backend_id, resource_version, resource, phase,
+               failure_reason, inventory_reported_at
+        FROM discovery_requests
+        WHERE backend_id = ${backend.backend_id}
+          AND request_id > ${cursor ?? ""}
+        ORDER BY request_id
+        LIMIT ${limit + 1}
+      `;
+      const page = rows.slice(0, limit);
+      return {
+        apiVersion: "v0",
+        resourceVersion: page.at(-1)?.resource_version ?? backend.resource_version,
+        ...(rows.length > limit ? { continue: page.at(-1)?.request_id } : {}),
+        items: page.map((row) => row.resource),
+      };
+    });
+  }
+
+  async readDiscoveryForGovernor(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    requestId: string,
+  ): Promise<DiscoveryRequest> {
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(
+        transaction,
+        token,
+        sessionId,
+        leaseGeneration,
+      );
+      const rows = await transaction<DiscoveryRow[]>`
+        SELECT request_id, tenant_id, backend_id, resource_version, resource, phase,
+               failure_reason, inventory_reported_at
+        FROM discovery_requests
+        WHERE request_id = ${requestId} AND backend_id = ${backend.backend_id}
+      `;
+      if (rows[0] === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      return rows[0].resource;
+    });
+  }
+
+  async updateDiscoveryStatus(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    requestId: string,
+    value: unknown,
+  ): Promise<DiscoveryRequest> {
+    const input = record(value);
+    if (input === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The status update must be a JSON object.");
+    }
+    exactProperties(input, ["updateId", "resourceVersion", "status"], "status update");
+    const updateId = requiredString(input.updateId, "updateId");
+    const resourceVersion = requiredString(input.resourceVersion, "resourceVersion");
+    const status = record(input.status);
+    if (status === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The status field must be an object.");
+    }
+    exactProperties(
+      status,
+      ["observedGeneration", "conditions", "phase", "failureReason", "inventoryReportedAt"],
+      "status",
+    );
+    if (!Number.isInteger(status.observedGeneration) || (status.observedGeneration as number) < 0) {
+      throw new ApiError(400, "INVALID_REQUEST", "The observedGeneration field must be non-negative.");
+    }
+    const phase = requiredString(status.phase, "phase");
+    if (!["pending", "running", "done", "failed"].includes(phase)) {
+      throw new ApiError(400, "INVALID_REQUEST", "The discovery status phase is not supported.");
+    }
+    const conditions = status.conditions === undefined ? [] : status.conditions;
+    if (!Array.isArray(conditions)) {
+      throw new ApiError(400, "INVALID_REQUEST", "The conditions field must be an array.");
+    }
+    const failureReason = status.failureReason === undefined
+      ? undefined
+      : requiredString(status.failureReason, "failureReason");
+    const reportedAtValue = status.inventoryReportedAt === undefined
+      ? undefined
+      : requiredString(status.inventoryReportedAt, "inventoryReportedAt");
+    const reportedAt = reportedAtValue === undefined ? undefined : new Date(reportedAtValue);
+    if (reportedAt !== undefined && !Number.isFinite(reportedAt.getTime())) {
+      throw new ApiError(400, "INVALID_REQUEST", "The inventoryReportedAt field must be a date-time.");
+    }
+    if (phase === "failed" && failureReason === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "A failed discovery requires a reason.");
+    }
+    if (phase === "done" && reportedAt === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "A completed discovery requires an inventory time.");
+    }
+    const normalizedStatus = {
+      observedGeneration: status.observedGeneration as number,
+      conditions,
+      phase,
+      ...(failureReason === undefined ? {} : { failureReason }),
+      ...(reportedAt === undefined ? {} : { inventoryReportedAt: reportedAt.toISOString() }),
+    };
+    const digest = hashSecret(canonicalJson({ requestId, resourceVersion, status: normalizedStatus }));
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(
+        transaction,
+        token,
+        sessionId,
+        leaseGeneration,
+      );
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${updateId}, 0))`;
+      const attempts = await transaction<Array<{
+        backend_id: string;
+        request_digest: Buffer;
+        response: DiscoveryRequest;
+      }>>`
+        SELECT backend_id, request_digest, response
+        FROM discovery_status_updates
+        WHERE update_id = ${updateId}
+      `;
+      if (attempts[0] !== undefined) {
+        if (
+          attempts[0].backend_id === backend.backend_id &&
+          equalDigest(attempts[0].request_digest, digest)
+        ) return attempts[0].response;
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The update identity was already used.");
+      }
+      const rows = await transaction<DiscoveryRow[]>`
+        SELECT request_id, tenant_id, backend_id, resource_version, resource, phase,
+               failure_reason, inventory_reported_at
+        FROM discovery_requests
+        WHERE request_id = ${requestId}
+        FOR UPDATE
+      `;
+      const row = rows[0];
+      if (row === undefined || row.backend_id !== backend.backend_id) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (row.resource_version !== resourceVersion) {
+        throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The resource version is stale.");
+      }
+      if (phase === "done") {
+        const reports = await transaction<{ request_id: string | null }[]>`
+          SELECT request_id FROM backend_inventories WHERE backend_id = ${backend.backend_id}
+        `;
+        if (reports[0]?.request_id !== requestId) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The discovery inventory has not been reported.");
+        }
+      }
+      const nextVersion = randomUUID();
+      const now = new Date();
+      const resource: DiscoveryRequest = {
+        ...row.resource,
+        metadata: { ...row.resource.metadata, resourceVersion: nextVersion, updatedAt: now.toISOString() },
+        status: normalizedStatus,
+      };
+      await transaction`
+        UPDATE discovery_requests
+        SET resource_version = ${nextVersion}, resource = ${transaction.json(resource)},
+            phase = ${phase}, failure_reason = ${failureReason ?? null},
+            inventory_reported_at = ${reportedAt ?? null}, updated_at = ${now}
+        WHERE request_id = ${requestId}
+      `;
+      await transaction`
+        INSERT INTO discovery_status_updates (
+          update_id, request_id, backend_id, request_digest, response
+        ) VALUES (
+          ${updateId}, ${requestId}, ${backend.backend_id}, ${digest}, ${transaction.json(resource)}
+        )
+      `;
+      return resource;
     });
   }
 }
@@ -1741,6 +2304,36 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   }
 }
 
+async function readForm(request: IncomingMessage): Promise<URLSearchParams> {
+  const contentType = header(request, "content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (contentType !== "application/x-www-form-urlencoded") {
+    throw new ApiError(400, "INVALID_REQUEST", "The request must use form encoding.");
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
+function clientCredentials(request: IncomingMessage): { clientId: string; secret: string } {
+  const match = header(request, "authorization")?.match(/^Basic ([A-Za-z0-9+/]+={0,2})$/i);
+  if (match?.[1] === undefined) {
+    throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+  }
+  let decoded: string;
+  try {
+    decoded = Buffer.from(match[1], "base64").toString("utf8");
+  } catch {
+    throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+  }
+  const separator = decoded.indexOf(":");
+  if (separator < 1) {
+    throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+  }
+  return { clientId: decoded.slice(0, separator), secret: decoded.slice(separator + 1) };
+}
+
 function header(request: IncomingMessage, name: string): string | undefined {
   const value = request.headers[name];
   return Array.isArray(value) ? value[0] : value;
@@ -1835,6 +2428,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   const store = new RegistrationStore(sql, config);
   const authorities = new AuthorityStore(sql, config, authorityRuntime);
   const runs = new RunStore(sql, config, runTokenRuntime);
+  const portal = new PortalStore(sql, config, runTokenRuntime);
   const server = createServer(async (request, response) => {
     const requestId = header(request, "x-request-id");
     try {
@@ -1852,6 +2446,74 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         sendJson(response, 200, { keys: [runTokenRuntime.publicJwk] }, {
           "cache-control": "public, max-age=300",
         });
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/v1/auth/token") {
+        const form = await readForm(request);
+        if (
+          form.get("grant_type") !== "client_credentials" ||
+          [...form.keys()].some((key) => key !== "grant_type") ||
+          form.getAll("grant_type").length !== 1
+        ) {
+          throw new ApiError(400, "INVALID_REQUEST", "Only the client_credentials grant is supported.");
+        }
+        const credentials = clientCredentials(request);
+        const result = await portal.issueToken(
+          credentials.clientId,
+          credentials.secret,
+          requestOrigin(request),
+        );
+        sendJson(response, 200, result, { "cache-control": "no-store" });
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/v1/agents") {
+        sendJson(response, 200, await portal.listAgents(await portal.authenticate(request)));
+        return;
+      }
+      const agentMatch = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)$/);
+      if (request.method === "GET" && agentMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await portal.readAgent(
+            await portal.authenticate(request),
+            decodeURIComponent(agentMatch[1]!),
+          ),
+        );
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/v1/backends") {
+        sendJson(response, 200, await portal.listBackends(await portal.authenticate(request)));
+        return;
+      }
+      const discoveryCreateMatch = url.pathname.match(
+        /^\/api\/v1\/backends\/([^/]+)\/discovery-requests$/,
+      );
+      if (request.method === "POST" && discoveryCreateMatch !== null) {
+        sendJson(
+          response,
+          202,
+          await portal.createDiscovery(
+            await portal.authenticate(request),
+            decodeURIComponent(discoveryCreateMatch[1]!),
+          ),
+        );
+        return;
+      }
+      const discoveryReadMatch = url.pathname.match(
+        /^\/api\/v1\/backends\/([^/]+)\/discovery-requests\/([^/]+)$/,
+      );
+      if (request.method === "GET" && discoveryReadMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await portal.readDiscovery(
+            await portal.authenticate(request),
+            decodeURIComponent(discoveryReadMatch[1]!),
+            decodeURIComponent(discoveryReadMatch[2]!),
+          ),
+        );
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/v1/runs") {
@@ -1918,6 +2580,37 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         return;
       }
 
+      if (request.method === "PUT" && url.pathname === "/api/v1/governor/inventory") {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        await portal.reportInventory(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          await readJson(request),
+        );
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/v1/governor/resources") {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const limitValue = url.searchParams.get("limit");
+        if (limitValue === null || !/^[1-9][0-9]*$/.test(limitValue)) {
+          throw new ApiError(400, "INVALID_REQUEST", "The limit parameter must be positive.");
+        }
+        const identity = governorRequestIdentity(request);
+        sendJson(response, 200, await portal.listDiscovery(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          Number(limitValue),
+          url.searchParams.get("continue") ?? undefined,
+        ));
+        return;
+      }
+
       const eventsMatch = url.pathname.match(/^\/api\/v1\/governor\/runs\/([^/]+)\/events$/);
       if (request.method === "POST" && eventsMatch !== null) {
         const requestId = requiredHeader(request, "x-request-id", "X-Request-Id");
@@ -1939,11 +2632,23 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
       );
       if (request.method === "PUT" && statusMatch !== null) {
         requiredHeader(request, "x-request-id", "X-Request-Id");
-        const kind = authorityKind(decodeURIComponent(statusMatch[1]!));
+        const kindName = decodeURIComponent(statusMatch[1]!);
+        const identity = governorRequestIdentity(request);
+        if (kindName === "DiscoveryRequest") {
+          const result = await portal.updateDiscoveryStatus(
+            identity.token,
+            identity.sessionId,
+            identity.leaseGeneration,
+            decodeURIComponent(statusMatch[2]!),
+            await readJson(request),
+          );
+          sendJson(response, 200, result);
+          return;
+        }
+        const kind = authorityKind(kindName);
         if (kind === undefined) {
           throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
         }
-        const identity = governorRequestIdentity(request);
         const result = await authorities.updateStatus(
           kind,
           decodeURIComponent(statusMatch[2]!),
@@ -1969,6 +2674,16 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
             identity.leaseGeneration,
           );
           sendJson(response, 200, backend);
+          return;
+        }
+        if (kindName === "DiscoveryRequest") {
+          const resource = await portal.readDiscoveryForGovernor(
+            identity.token,
+            identity.sessionId,
+            identity.leaseGeneration,
+            decodeURIComponent(match[2]!),
+          );
+          sendJson(response, 200, resource);
           return;
         }
         const kind = authorityKind(kindName);
@@ -2014,6 +2729,7 @@ export async function migrateDatabase(databaseUrl: string): Promise<void> {
     await sql.file(fileURLToPath(new URL("../migrations/001_registration.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/002_authority.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/003_runs.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/004_portal_inventory.sql", import.meta.url)));
   } finally {
     await sql.end();
   }
@@ -2021,6 +2737,7 @@ export async function migrateDatabase(databaseUrl: string): Promise<void> {
 
 export async function issueEnrollmentToken(
   databaseUrl: string,
+  tenantId: string,
   ttlSeconds: number,
 ): Promise<string> {
   if (!Number.isInteger(ttlSeconds) || ttlSeconds <= 0) {
@@ -2030,9 +2747,10 @@ export async function issueEnrollmentToken(
   const sql = postgres(databaseUrl, { max: 1 });
   try {
     await sql`
-      INSERT INTO enrollment_tokens (token_id, secret_digest, expires_at)
+      INSERT INTO enrollment_tokens (token_id, tenant_id, secret_digest, expires_at)
       VALUES (
         ${token.id},
+        ${tenantId},
         ${hashSecret(token.secret)},
         ${new Date(Date.now() + ttlSeconds * 1000)}
       )

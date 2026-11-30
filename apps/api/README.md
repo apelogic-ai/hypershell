@@ -6,11 +6,15 @@ approval records are signed at admission, scoped to their referenced backend,
 and support idempotent observations and exact freshness renewal.
 
 Copy `.env.example` values into the environment before running a command.
-`DATABASE_URL`, `ENROLLMENT_TOKEN_TTL_SECONDS`, and
+`DATABASE_URL`, `ENROLLMENT_TENANT_ID`, `ENROLLMENT_TOKEN_TTL_SECONDS`, and
 `GOVERNOR_LEASE_DURATION_SECONDS` are required where used. API startup also
 requires `AUTHORITY_SIGNING_PRIVATE_KEY_FILE`, `AUTHORITY_SIGNING_KEY_ID`,
 `AUTHORITY_FRESHNESS_VALID_FOR_SECONDS`, and
-`AUTHORITY_ADMISSION_BEARER_SHA256`. `PORT` is optional and defaults to `3000`.
+`AUTHORITY_ADMISSION_BEARER_SHA256`. Portal access additionally requires
+`PORTAL_SERVICE_CLIENTS_JSON`, `PORTAL_TOKEN_AUDIENCE`, and
+`PORTAL_TOKEN_VALID_FOR_SECONDS`. Each configured client has `tenantId`,
+`clientId`, and `secretSha256` fields; the secret digest is lowercase
+hexadecimal. `PORT` is optional and defaults to `3000`.
 
 Apply the forward-only plain SQL migrations:
 
@@ -25,7 +29,8 @@ pnpm --silent api:enroll
 ```
 
 The command stores only the token's SHA-256 digest and prints the token once.
-`ENROLLMENT_TOKEN_TTL_SECONDS` controls its lifetime.
+`ENROLLMENT_TENANT_ID` binds the enrolled backend to its tenant, and
+`ENROLLMENT_TOKEN_TTL_SECONDS` controls the token lifetime.
 
 For a private database, the deployment module uses the same image's
 `private-enrollment-server.ts` entrypoint. Lambda Web Adapter sends a direct

@@ -143,12 +143,19 @@ test("server configuration refuses malformed or duplicate portal clients", () =>
 
 test("enrollment configuration requires its database URL and TTL", () => {
   assert.throws(
-    () => readEnrollmentConfig({ ENROLLMENT_TOKEN_TTL_SECONDS: "600" }),
+    () => readEnrollmentConfig({
+      ENROLLMENT_TENANT_ID: "tenant-one",
+      ENROLLMENT_TOKEN_TTL_SECONDS: "600",
+    }),
     /DATABASE_URL is required/,
   );
   assert.throws(
-    () => readEnrollmentConfig({ DATABASE_URL: databaseUrl }),
+    () => readEnrollmentConfig({ DATABASE_URL: databaseUrl, ENROLLMENT_TENANT_ID: "tenant-one" }),
     /ENROLLMENT_TOKEN_TTL_SECONDS is required/,
+  );
+  assert.throws(
+    () => readEnrollmentConfig({ DATABASE_URL: databaseUrl, ENROLLMENT_TOKEN_TTL_SECONDS: "600" }),
+    /ENROLLMENT_TENANT_ID is required/,
   );
 });
 

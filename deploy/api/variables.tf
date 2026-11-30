@@ -153,6 +153,8 @@ variable "runtime" {
     run_token_key_id                  = string
     run_token_audience                = string
     run_token_valid_seconds           = number
+    portal_token_audience             = string
+    portal_token_valid_seconds        = number
   })
 
   validation {
@@ -161,6 +163,7 @@ variable "runtime" {
       var.runtime.authority_freshness_seconds > 0 &&
       var.runtime.governor_lease_seconds > 0 &&
       var.runtime.run_token_valid_seconds > 0 &&
+      var.runtime.portal_token_valid_seconds > 0 &&
       alltrue([
         for value in [
           var.runtime.authority_key_id,
@@ -168,6 +171,7 @@ variable "runtime" {
           var.runtime.github_oidc_audience,
           var.runtime.run_token_key_id,
           var.runtime.run_token_audience,
+          var.runtime.portal_token_audience,
         ] : trimspace(value) != ""
       ])
     )
@@ -175,16 +179,42 @@ variable "runtime" {
   }
 }
 
+variable "portal_clients" {
+  description = "Tenant-bound portal service client identifiers and secret digests."
+  sensitive   = true
+  type = list(object({
+    tenant_id     = string
+    client_id     = string
+    secret_sha256 = string
+  }))
+
+  validation {
+    condition = (
+      length(var.portal_clients) > 0 &&
+      length(distinct([for client in var.portal_clients : client.client_id])) == length(var.portal_clients) &&
+      alltrue([
+        for client in var.portal_clients :
+        trimspace(client.tenant_id) != "" &&
+        trimspace(client.client_id) != "" &&
+        length(regexall("^[0-9a-f]{64}$", client.secret_sha256)) == 1
+      ])
+    )
+    error_message = "portal_clients must contain unique client identifiers, tenant identifiers, and lowercase SHA-256 secret digests."
+  }
+}
+
 variable "private_enrollment" {
   description = "One-shot private enrollment settings and the existing Governor credential secret coordinate."
   type = object({
     credential_secret_arn = string
+    tenant_id             = string
     token_ttl_seconds     = number
   })
 
   validation {
     condition = (
       trimspace(var.private_enrollment.credential_secret_arn) != "" &&
+      trimspace(var.private_enrollment.tenant_id) != "" &&
       var.private_enrollment.token_ttl_seconds > 0 &&
       floor(var.private_enrollment.token_ttl_seconds) == var.private_enrollment.token_ttl_seconds
     )

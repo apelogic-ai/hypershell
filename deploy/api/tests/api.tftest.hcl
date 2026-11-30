@@ -189,7 +189,11 @@ run "hosts_the_api_with_managed_credentials" {
     condition = (
       aws_lambda_function.api.environment[0].variables["PORTAL_TOKEN_AUDIENCE"] == var.runtime.portal_token_audience &&
       aws_lambda_function.api.environment[0].variables["PORTAL_TOKEN_VALID_FOR_SECONDS"] == tostring(var.runtime.portal_token_valid_seconds) &&
-      jsondecode(aws_lambda_function.api.environment[0].variables["PORTAL_SERVICE_CLIENTS_JSON"]) == var.portal_clients
+      aws_lambda_function.api.environment[0].variables["PORTAL_SERVICE_CLIENTS_JSON"] == jsonencode([{
+        tenantId     = var.portal_clients[0].tenant_id
+        clientId     = var.portal_clients[0].client_id
+        secretSha256 = var.portal_clients[0].secret_sha256
+      }])
     )
     error_message = "The API must receive only tenant-bound portal client digests and token settings."
   }

@@ -18,6 +18,9 @@ const {
   runTokenSigningKeyId,
   runTokenAudience,
   runTokenValidForSeconds,
+  portalClients,
+  portalTokenAudience,
+  portalTokenValidForSeconds,
 } = readServerConfig();
 
 await migrateDatabase(databaseUrl);
@@ -34,6 +37,9 @@ const application = createApiApplication({
   runTokenSigningKeyId,
   runTokenAudience,
   runTokenValidForSeconds,
+  portalClients,
+  portalTokenAudience,
+  portalTokenValidForSeconds,
 });
 application.server.listen(port, "0.0.0.0", () => {
   const address = application.server.address();

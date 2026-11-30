@@ -98,6 +98,7 @@ async function issueToken(): Promise<string> {
       env: {
         ...process.env,
         DATABASE_URL: databaseUrl,
+        ENROLLMENT_TENANT_ID: "tenant-one",
         ENROLLMENT_TOKEN_TTL_SECONDS: "600",
       },
     },
@@ -200,7 +201,8 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE run_event_batches, run_events, run_admission_attempts, runs,
+    TRUNCATE portal_read_audit, backend_inventories, discovery_status_updates,
+             discovery_requests, run_event_batches, run_events, run_admission_attempts, runs,
              authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts, governor_credentials,
              backend_registrations, enrollment_tokens
@@ -257,6 +259,12 @@ test("registers a backend and reads it as fully observed", async () => {
   `;
   assert.deepEqual(enrollmentDigests[0]?.secret_digest, hashSecret(enrollmentSecret));
   assert.deepEqual(credentialDigests[0]?.secret_digest, hashSecret(credentialSecret));
+  const registeredBackendId = response.backendId;
+  assert.ok(registeredBackendId);
+  const tenants = await sql<{ tenant_id: string }[]>`
+    SELECT tenant_id FROM backend_registrations WHERE backend_id = ${registeredBackendId}
+  `;
+  assert.equal(tenants[0]?.tenant_id, "tenant-one");
 });
 
 test("replays an identical enrollment registration", async () => {
