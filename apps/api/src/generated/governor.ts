@@ -1443,21 +1443,15 @@ export interface components {
                 backendId: string;
                 /** Format: date-time */
                 reportedAt: string;
-                /** @enum {unknown} */
-                source: "scheduled" | "requested";
+                /** @description Known values are scheduled and requested. Clients accept unknown values. */
+                source: string;
                 requestId?: string;
-            } & ({
-                /** @constant */
-                source?: "scheduled";
-            } | {
-                /** @constant */
-                source?: "requested";
-            }))[];
+            } & (unknown & unknown))[];
         };
         DiscoveryRequestAccepted: {
             requestId: string;
-            /** @constant */
-            status: "pending";
+            /** @description The known value returned when a request is accepted is pending. Clients accept unknown values. */
+            status: string;
         };
         DiscoveryRequestView: {
             requestId: string;
@@ -1917,8 +1911,8 @@ export interface components {
             };
             status: components["schemas"]["resourceStatus"];
         };
-        /** @enum {unknown} */
-        phase: "pending" | "running" | "done" | "failed";
+        /** @description Known values are pending, running, done, and failed. Clients accept unknown values. */
+        phase: string;
         objectReference: {
             id: string;
             generation?: number;
@@ -2199,8 +2193,8 @@ export interface components {
             };
             status: components["schemas"]["status"];
             $defs: {
-                /** @enum {unknown} */
-                phase: "pending" | "running" | "done" | "failed";
+                /** @description Known values are pending, running, done, and failed. Clients accept unknown values. */
+                phase: string;
                 status: {
                     observedGeneration: number;
                     conditions: components["schemas"]["condition"][];

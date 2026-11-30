@@ -1184,22 +1184,25 @@
             "description": "Latest inventory report metadata keyed by backend. Omitted until an inventory has been reported.",
             "items": {
               "type": "object",
-              "additionalProperties": false,
               "required": ["backendId", "reportedAt", "source"],
               "properties": {
                 "backendId": { "type": "string", "minLength": 1 },
                 "reportedAt": { "type": "string", "format": "date-time" },
-                "source": { "enum": ["scheduled", "requested"] },
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Known values are scheduled and requested. Clients accept unknown values."
+                },
                 "requestId": { "type": "string", "minLength": 1 }
               },
-              "oneOf": [
+              "allOf": [
                 {
-                  "properties": { "source": { "const": "scheduled" } },
-                  "not": { "required": ["requestId"] }
+                  "if": { "properties": { "source": { "const": "scheduled" } } },
+                  "then": { "not": { "required": ["requestId"] } }
                 },
                 {
-                  "properties": { "source": { "const": "requested" } },
-                  "required": ["requestId"]
+                  "if": { "properties": { "source": { "const": "requested" } } },
+                  "then": { "required": ["requestId"] }
                 }
               ]
             }
@@ -1208,16 +1211,18 @@
       },
       "DiscoveryRequestAccepted": {
         "type": "object",
-        "additionalProperties": false,
         "required": ["requestId", "status"],
         "properties": {
           "requestId": { "type": "string", "minLength": 1 },
-          "status": { "const": "pending" }
+          "status": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The known value returned when a request is accepted is pending. Clients accept unknown values."
+          }
         }
       },
       "DiscoveryRequestView": {
         "type": "object",
-        "additionalProperties": false,
         "required": ["requestId", "status"],
         "properties": {
           "requestId": { "type": "string", "minLength": 1 },

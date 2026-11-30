@@ -198,8 +198,18 @@ test("BackendList reports the latest inventory source by backend", () => {
   assert.equal(latestInventory.properties.source.type, "string");
   assert.match(latestInventory.properties.source.description, /scheduled and requested/);
   assert.equal(latestInventory.properties.requestId.minLength, 1);
-  assert.equal(latestInventory.oneOf[0].properties.source.const, "scheduled");
-  assert.deepEqual(latestInventory.oneOf[0].not.required, ["requestId"]);
-  assert.equal(latestInventory.oneOf[1].properties.source.const, "requested");
-  assert.deepEqual(latestInventory.oneOf[1].required, ["requestId"]);
+  assert.equal(latestInventory.allOf[0].if.properties.source.const, "scheduled");
+  assert.deepEqual(latestInventory.allOf[0].then.not.required, ["requestId"]);
+  assert.equal(latestInventory.allOf[1].if.properties.source.const, "requested");
+  assert.deepEqual(latestInventory.allOf[1].then.required, ["requestId"]);
+
+  const validate = new Ajv2020({
+    strict: true,
+    strictRequired: false,
+    validateFormats: false,
+  }).compile(latestInventory);
+  const base = { backendId: "backend-1", reportedAt: "2026-11-30T00:00:00Z" };
+  assert.equal(validate({ ...base, source: "future-source", futureField: true }), true);
+  assert.equal(validate({ ...base, source: "requested" }), false);
+  assert.equal(validate({ ...base, source: "scheduled", requestId: "request-1" }), false);
 });
