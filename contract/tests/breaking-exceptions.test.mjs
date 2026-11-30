@@ -2,16 +2,19 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const expected = `# Pre-release compatibility exceptions for backend authority binding, Run event ordering, and discovery inventory binding.
-# Contract v0 is not released or deployed. These fields establish backend isolation, unambiguous event order, and explicit inventory provenance before release.
+const expected = `# Pre-release compatibility exceptions for authority binding, event ordering, and discovery inventory evolution.
+# Contract v0 has no release tag. These entries establish isolation and ordering, bind inventory provenance, and let inventory read models accept future fields and finding codes before stable promises begin.
 
 POST /api/v1/authority/flow-grants added the new required request property \`backendRef\`
 POST /api/v1/runs/{run_id}/approval-records added the new required request property \`backendRef\`
 POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/sequence\` became required
 PUT /api/v1/governor/inventory added the new required request property \`inventory\`
+GET /api/v1/agents/{agent_id} removed the enum constraint from the \`findings/items/code\` response property
+PUT /api/v1/governor/inventory the \`inventory/findings/items/code\` request property's minLength was set to \`1\`
+PUT /api/v1/governor/inventory the \`inventory/findings/items/code\` request property \`type\` changed from \`any\` to \`string\`
 `;
 
-test("the breaking-change exception is limited to four pre-release bindings", async () => {
+test("the breaking-change exception is limited to seven pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",
