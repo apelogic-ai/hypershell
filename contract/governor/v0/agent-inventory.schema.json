@@ -3,7 +3,6 @@
   "$id": "agent-inventory.schema.json",
   "title": "AgentInventory",
   "type": "object",
-  "additionalProperties": false,
   "required": ["runtimes", "gateways", "policyEngines", "workloadIdentities", "findings"],
   "properties": {
     "runtimes": {
@@ -30,7 +29,6 @@
   "$defs": {
     "runtimeEndpoint": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["agentRuntimeEndpointArn", "id", "name", "status"],
       "properties": {
         "agentRuntimeEndpointArn": { "type": "string", "minLength": 1 },
@@ -43,7 +41,6 @@
     },
     "resourcePolicySummary": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["present", "callerRestricted"],
       "properties": {
         "present": { "type": "boolean" },
@@ -52,7 +49,6 @@
     },
     "runtime": {
       "type": "object",
-      "additionalProperties": false,
       "required": [
         "agentRuntimeArn",
         "agentRuntimeId",
@@ -78,7 +74,6 @@
     },
     "gatewayTarget": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["targetId", "name", "status", "targetType"],
       "properties": {
         "targetId": { "type": "string", "minLength": 1 },
@@ -89,7 +84,6 @@
     },
     "gatewayInterceptor": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["interceptionPoints", "lambdaArn"],
       "properties": {
         "interceptionPoints": {
@@ -103,7 +97,6 @@
     },
     "gatewayPolicyEngine": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["arn", "mode"],
       "properties": {
         "arn": { "type": "string", "minLength": 1 },
@@ -112,7 +105,6 @@
     },
     "gateway": {
       "type": "object",
-      "additionalProperties": false,
       "required": [
         "gatewayArn",
         "gatewayId",
@@ -142,7 +134,6 @@
     },
     "policyEngine": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["policyEngineArn", "policyEngineId", "name", "status"],
       "properties": {
         "policyEngineArn": { "type": "string", "minLength": 1 },
@@ -153,7 +144,6 @@
     },
     "workloadIdentity": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["workloadIdentityArn", "name"],
       "properties": {
         "workloadIdentityArn": { "type": "string", "minLength": 1 },
@@ -162,16 +152,12 @@
     },
     "finding": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["code", "resourceRef", "evidence"],
       "properties": {
         "code": {
-          "enum": [
-            "gateway.interceptor.missing",
-            "gateway.authorizer.none",
-            "runtime.resource-policy.unrestricted",
-            "gateway.policy-engine.missing"
-          ]
+          "type": "string",
+          "minLength": 1,
+          "description": "Known codes are gateway.interceptor.missing, gateway.authorizer.none, runtime.resource-policy.unrestricted, and gateway.policy-engine.missing; consumers must handle unknown codes."
         },
         "resourceRef": { "type": "string", "minLength": 1 },
         "evidence": {

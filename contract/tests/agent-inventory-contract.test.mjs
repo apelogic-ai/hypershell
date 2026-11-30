@@ -78,7 +78,7 @@ test("the stable portal contract uses client credentials and an acting user per 
   }
 });
 
-test("AgentInventory exposes only the agreed discovery fields and finding codes", async () => {
+test("AgentInventory documents its required discovery fields and known finding codes", async () => {
   const schema = await readJson("agent-inventory.schema.json");
   assert.deepEqual(schema.required, [
     "runtimes",
@@ -88,7 +88,10 @@ test("AgentInventory exposes only the agreed discovery fields and finding codes"
     "findings",
   ]);
   assert.deepEqual(schema.$defs.finding.required, ["code", "resourceRef", "evidence"]);
-  assert.deepEqual(schema.$defs.finding.properties.code.enum, findingCodes);
+  assert.equal(schema.$defs.finding.properties.code.type, "string");
+  for (const code of findingCodes) {
+    assert.match(schema.$defs.finding.properties.code.description, new RegExp(code));
+  }
   assert.deepEqual(schema.$defs.runtime.required, [
     "agentRuntimeArn",
     "agentRuntimeId",
@@ -107,6 +110,28 @@ test("AgentInventory exposes only the agreed discovery fields and finding codes"
     "targets",
     "interceptors",
   ]);
+});
+
+test("AgentInventory accepts future fields and finding codes", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  const closedObjects = [];
+  const visit = (value, path = "$") => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    if (value.additionalProperties === false) closedObjects.push(path);
+    for (const [key, child] of Object.entries(value)) visit(child, `${path}.${key}`);
+  };
+  visit(schema);
+  assert.deepEqual(closedObjects, []);
+
+  const validate = await validator("agent-inventory.schema.json");
+  assert.ok(validate);
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  inventory.futureField = true;
+  inventory.runtimes[0].futureField = true;
+  inventory.runtimes[0].endpoints[0].futureField = true;
+  inventory.findings[0].futureField = true;
+  inventory.findings[0].code = "future.finding.code";
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
 });
 
 test("the valid inventory binds endpoint ARNs to runtime IDs and endpoint names", async () => {
