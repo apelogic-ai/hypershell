@@ -129,10 +129,9 @@ run "hosts_the_api_with_managed_credentials" {
   assert {
     condition = (
       time_sleep.iam_propagation.create_duration == "15s" &&
-      time_sleep.iam_propagation.triggers == {
-        api_policy_id                = "api-policy"
-        private_enrollment_policy_id = "private-enrollment-policy"
-      }
+      length(time_sleep.iam_propagation.triggers) == 2 &&
+      time_sleep.iam_propagation.triggers["api_policy_id"] == "api-policy" &&
+      time_sleep.iam_propagation.triggers["private_enrollment_policy_id"] == "private-enrollment-policy"
     )
     error_message = "Lambda creation must wait after both role policies are attached."
   }
