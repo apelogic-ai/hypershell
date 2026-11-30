@@ -74,7 +74,11 @@ fn findings_include_each_first_discovery_control_with_direct_evidence() {
             {
                 "code": "runtime.resource-policy.unrestricted",
                 "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example",
-                "evidence": { "present": false, "callerRestricted": false }
+                "evidence": {
+                    "present": false,
+                    "callerRestricted": false,
+                    "reason": "The resource policy is missing."
+                }
             },
             {
                 "code": "gateway.interceptor.missing",

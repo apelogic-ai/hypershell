@@ -757,6 +757,11 @@ pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_ar
                 json!({
                     "present": runtime.resource_policy.present,
                     "callerRestricted": runtime.resource_policy.caller_restricted,
+                    "reason": if runtime.resource_policy.present {
+                        "The resource policy does not prove that every unlisted caller is blocked."
+                    } else {
+                        "The resource policy is missing."
+                    },
                 }),
             ));
         }
@@ -821,9 +826,13 @@ fn summarize_resource_policy(policy: Option<&str>) -> AgentInventoryResourcePoli
                 .as_array()
                 .cloned()
                 .unwrap_or_else(|| vec![statements]);
-            !statements
-                .iter()
-                .any(statement_allows_unrestricted_runtime_invocation)
+            statements.iter().all(statement_is_unambiguous)
+                && statements
+                    .iter()
+                    .any(statement_denies_unlisted_runtime_invocation)
+                && !statements
+                    .iter()
+                    .any(statement_allows_unrestricted_runtime_invocation)
         });
     AgentInventoryResourcePolicySummary {
         present: true,
@@ -843,13 +852,74 @@ fn statement_allows_unrestricted_runtime_invocation(statement: &Value) -> bool {
             .is_some_and(condition_restricts_caller)
 }
 
+fn statement_denies_unlisted_runtime_invocation(statement: &Value) -> bool {
+    statement
+        .get("Effect")
+        .and_then(Value::as_str)
+        .is_some_and(|effect| effect.eq_ignore_ascii_case("Deny"))
+        && statement_action_allows_runtime_invocation(statement)
+        && statement.get("Principal").is_some_and(principal_allows_all)
+        && statement
+            .get("Condition")
+            .is_none_or(condition_is_principal_exception_list)
+}
+
 fn statement_action_allows_runtime_invocation(statement: &Value) -> bool {
     if let Some(action) = statement.get("Action") {
         return value_allows_runtime_invocation(action);
     }
-    !statement
+    statement
         .get("NotAction")
-        .is_some_and(value_allows_runtime_invocation)
+        .is_some_and(|action| !value_allows_runtime_invocation(action))
+}
+
+fn statement_is_unambiguous(statement: &Value) -> bool {
+    let Some(statement) = statement.as_object() else {
+        return false;
+    };
+    let effect_is_known = statement
+        .get("Effect")
+        .and_then(Value::as_str)
+        .is_some_and(|effect| {
+            effect.eq_ignore_ascii_case("Allow") || effect.eq_ignore_ascii_case("Deny")
+        });
+    let action_is_explicit = match (statement.get("Action"), statement.get("NotAction")) {
+        (Some(action), None) | (None, Some(action)) => action_values_are_explicit(action),
+        _ => false,
+    };
+    let principal_is_explicit = match (statement.get("Principal"), statement.get("NotPrincipal")) {
+        (Some(principal), None) | (None, Some(principal)) => {
+            principal_values_are_explicit(principal)
+        }
+        _ => false,
+    };
+    let condition_is_understood = statement.get("Condition").is_none_or(|condition| {
+        condition_restricts_caller(condition) || condition_is_principal_exception_list(condition)
+    });
+    effect_is_known && action_is_explicit && principal_is_explicit && condition_is_understood
+}
+
+fn action_values_are_explicit(actions: &Value) -> bool {
+    match actions {
+        Value::String(action) => !action.is_empty(),
+        Value::Array(actions) => {
+            !actions.is_empty() && actions.iter().all(action_values_are_explicit)
+        }
+        _ => false,
+    }
+}
+
+fn principal_values_are_explicit(principals: &Value) -> bool {
+    match principals {
+        Value::String(principal) => !principal.is_empty(),
+        Value::Array(principals) => {
+            !principals.is_empty() && principals.iter().all(principal_values_are_explicit)
+        }
+        Value::Object(principals) => {
+            !principals.is_empty() && principals.values().all(principal_values_are_explicit)
+        }
+        _ => false,
+    }
 }
 
 fn value_allows_runtime_invocation(value: &Value) -> bool {
@@ -882,12 +952,7 @@ fn condition_restricts_caller(condition: &Value) -> bool {
         operators.iter().any(|(operator, clauses)| {
             condition_operator_is_allowlist(operator)
                 && clauses.as_object().is_some_and(|clauses| {
-                    clauses.keys().any(|key| {
-                        matches!(
-                            key.to_ascii_lowercase().as_str(),
-                            "aws:principalarn" | "aws:principalaccount" | "aws:principalorgid"
-                        )
-                    })
+                    clauses.keys().any(|key| is_principal_condition_key(key))
                 })
         })
     })
@@ -902,6 +967,54 @@ fn condition_operator_is_allowlist(operator: &str) -> bool {
             .unwrap_or_default(),
         "arnequals" | "arnlike" | "stringequals" | "stringequalsignorecase" | "stringlike"
     )
+}
+
+fn condition_is_principal_exception_list(condition: &Value) -> bool {
+    condition.as_object().is_some_and(|operators| {
+        !operators.is_empty()
+            && operators.iter().all(|(operator, clauses)| {
+                condition_operator_is_deny_unless(operator)
+                    && clauses.as_object().is_some_and(|clauses| {
+                        !clauses.is_empty()
+                            && clauses.iter().all(|(key, values)| {
+                                is_principal_condition_key(key)
+                                    && condition_values_are_explicit(values)
+                            })
+                    })
+            })
+    })
+}
+
+fn condition_operator_is_deny_unless(operator: &str) -> bool {
+    matches!(
+        operator
+            .to_ascii_lowercase()
+            .rsplit(':')
+            .next()
+            .unwrap_or_default(),
+        "arnnotequals"
+            | "arnnotlike"
+            | "stringnotequals"
+            | "stringnotequalsignorecase"
+            | "stringnotlike"
+    )
+}
+
+fn is_principal_condition_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "aws:principalarn" | "aws:principalaccount" | "aws:principalorgid"
+    )
+}
+
+fn condition_values_are_explicit(values: &Value) -> bool {
+    match values {
+        Value::String(value) => !value.is_empty() && value != "*",
+        Value::Array(values) => {
+            !values.is_empty() && values.iter().all(condition_values_are_explicit)
+        }
+        _ => false,
+    }
 }
 
 fn finding(code: &'static str, resource_ref: String, evidence: Value) -> AgentInventoryFinding {
@@ -954,6 +1067,72 @@ mod tests {
                         "aws:PrincipalArn": "arn:aws:iam::123456789012:role/example"
                     }
                 }
+            }]
+        });
+
+        let summary = summarize_resource_policy(Some(&policy.to_string()));
+
+        assert!(summary.present);
+        assert!(!summary.caller_restricted);
+    }
+
+    #[test]
+    fn role_specific_allow_without_a_deny_boundary_is_not_proven_restricted() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime",
+                "Principal": { "AWS": "arn:aws:iam::123456789012:role/example" }
+            }]
+        });
+
+        let summary = summarize_resource_policy(Some(&policy.to_string()));
+
+        assert!(summary.present);
+        assert!(!summary.caller_restricted);
+    }
+
+    #[test]
+    fn deny_unless_listed_principal_proves_the_caller_boundary() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                "Principal": "*",
+                "Condition": {
+                    "ArnNotEquals": {
+                        "aws:PrincipalArn": "arn:aws:iam::123456789012:role/example"
+                    }
+                }
+            }]
+        });
+
+        let summary = summarize_resource_policy(Some(&policy.to_string()));
+
+        assert!(summary.present);
+        assert!(summary.caller_restricted);
+    }
+
+    #[test]
+    fn missing_or_unparseable_policy_is_not_proven_restricted() {
+        let missing = summarize_resource_policy(None);
+        let malformed = summarize_resource_policy(Some("not-json"));
+
+        assert!(!missing.present);
+        assert!(!missing.caller_restricted);
+        assert!(malformed.present);
+        assert!(!malformed.caller_restricted);
+    }
+
+    #[test]
+    fn ambiguous_statement_does_not_prove_the_caller_boundary() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Principal": "*"
             }]
         });
 
