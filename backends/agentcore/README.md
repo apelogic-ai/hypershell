@@ -98,6 +98,15 @@ The probe requires:
 The values are deployment configuration. Tool names must be the exact
 Gateway-visible names; neither name is embedded in platform code.
 
+Apply `deploy/agentcore-bootstrap` first with the existing Governor credential
+secret containing its one-use enrollment token. Pass that root's `backend_id`
+output to `deploy/agentcore.handler_contract.backend_id`, then apply
+`deploy/agentcore` with separate Terraform state. The main root injects its own
+Gateway URL into the Runtime environment during that apply; callers configure
+only the allowed and refused Gateway-visible tool names. The registration root
+can be destroyed after the main root is successfully applied because the
+registered credential remains in the external secret.
+
 The interceptor role needs `dynamodb:GetItem` on the authority table and log
 write access. The Governor role needs `secretsmanager:GetSecretValue` on the
 registration secret, `dynamodb:PutItem` on that table,

@@ -1,0 +1,139 @@
+mock_provider "aws" {
+  override_during = plan
+
+  override_resource {
+    target = aws_cloudwatch_log_group.governor_bootstrap
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/governor-bootstrap"
+    }
+  }
+
+  override_resource {
+    target = aws_lambda_invocation.governor_bootstrap
+    values = {
+      result = "{\"backendId\":\"example-backend\"}"
+    }
+  }
+}
+
+variables {
+  aws_region = "us-east-2"
+
+  names = {
+    function  = "example-governor-bootstrap"
+    role      = "example-governor-bootstrap-role"
+    policy    = "example-governor-bootstrap-policy"
+    log_group = "/aws/lambda/example-governor-bootstrap"
+  }
+
+  governor_artifact = {
+    filename         = "../agentcore/fixtures/hypershell-agentcore-governor.zip"
+    source_code_hash = "fixture-governor-hash"
+    handler          = "bootstrap"
+    runtime          = "provided.al2023"
+  }
+
+  registration = {
+    api_url          = "https://api.example.invalid"
+    backend_identity = "example-backend-identity"
+  }
+
+  governor_credential_secret = {
+    secret_arn  = "arn:aws:secretsmanager:us-east-2:aws:secret:example-governor"
+    kms_key_arn = "arn:aws:kms:us-east-2:aws:key/example"
+  }
+}
+
+run "registers_once_and_outputs_only_the_backend_id" {
+  command = plan
+
+  assert {
+    condition     = aws_lambda_function.governor_bootstrap.filename == var.governor_artifact.filename && contains(aws_lambda_function.governor_bootstrap.architectures, "arm64")
+    error_message = "Registration must use the arm64 Governor artifact."
+  }
+
+  assert {
+    condition = (
+      length(aws_lambda_function.governor_bootstrap.environment[0].variables) == 4 &&
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_API_URL"] == var.registration.api_url &&
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_BACKEND_IDENTITY"] == var.registration.backend_identity &&
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "register"
+    )
+    error_message = "Registration must receive only its API, identity, secret, and mode coordinates."
+  }
+
+  assert {
+    condition     = aws_lambda_invocation.governor_bootstrap.function_name == aws_lambda_function.governor_bootstrap.function_name && aws_lambda_invocation.governor_bootstrap.lifecycle_scope == "CREATE_ONLY"
+    error_message = "Registration must run once when this root is first applied."
+  }
+
+  assert {
+    condition     = output.backend_id == "example-backend"
+    error_message = "The registration root must output the backend ID returned by the invocation."
+  }
+
+  assert {
+    condition     = toset(keys(jsondecode(aws_lambda_invocation.governor_bootstrap.result))) == toset(["backendId"])
+    error_message = "The registration invocation result must contain no credential or session material."
+  }
+}
+
+run "keeps_the_registration_role_permission_table_exact" {
+  command = plan
+
+  assert {
+    condition = (
+      toset(keys(aws_iam_role.execution)) == toset(keys(local.execution_role_inventory)) &&
+      toset(keys(aws_iam_role_policy.execution)) == toset(keys(local.execution_role_inventory)) &&
+      toset(keys(local.execution_role_inventory)) == toset(["governor_bootstrap"]) &&
+      toset(flatten([
+        for statement in jsondecode(aws_iam_role_policy.execution["governor_bootstrap"].policy).Statement : [
+          for action in statement.Action : [
+            for resource in statement.Resource : "${statement.Effect}|${action}|${resource}"
+          ]
+        ]
+        ])) == toset([
+        "Allow|logs:CreateLogStream|${aws_cloudwatch_log_group.governor_bootstrap.arn}:*",
+        "Allow|logs:PutLogEvents|${aws_cloudwatch_log_group.governor_bootstrap.arn}:*",
+        "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
+        "Allow|secretsmanager:PutSecretValue|${var.governor_credential_secret.secret_arn}",
+        "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
+        "Allow|kms:GenerateDataKey|${var.governor_credential_secret.kms_key_arn}",
+      ])
+    )
+    error_message = "The registration root must create only its inventoried role with exact permissions."
+  }
+
+  assert {
+    condition = (
+      length(regexall("resource\\s+\"aws_iam_role\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1
+    )
+    error_message = "Registration roles and policies must be created only from the shared inventory."
+  }
+}
+
+run "omits_customer_key_permissions_when_no_key_is_configured" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn = "arn:aws:secretsmanager:us-east-2:aws:secret:example-governor"
+    }
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["governor_bootstrap"].policy).Statement : statement.Action
+      ])) == toset([
+      "logs:CreateLogStream",
+      "logs:PutLogEvents",
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue",
+    ])
+    error_message = "Registration must omit KMS permissions when no customer key is configured."
+  }
+}

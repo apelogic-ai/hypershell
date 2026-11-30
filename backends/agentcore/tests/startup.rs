@@ -72,6 +72,13 @@ fn registration() -> RegistrationSecret {
     }
 }
 
+#[test]
+fn registration_invocation_result_exposes_only_the_backend_id() {
+    let result = serde_json::to_value(registration().invocation_result()).expect("result JSON");
+
+    assert_eq!(result, serde_json::json!({ "backendId": "backend-1" }));
+}
+
 impl CredentialSource for FakeSecret {
     type Error = std::io::Error;
 

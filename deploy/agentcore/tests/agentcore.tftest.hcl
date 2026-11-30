@@ -44,20 +44,6 @@ mock_provider "aws" {
   }
 
   override_resource {
-    target = aws_cloudwatch_log_group.governor_bootstrap
-    values = {
-      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/governor-bootstrap"
-    }
-  }
-
-  override_resource {
-    target = aws_lambda_function.governor_bootstrap
-    values = {
-      arn = "arn:aws:lambda:us-east-2:aws:function:governor-bootstrap"
-    }
-  }
-
-  override_resource {
     target = aws_cloudwatch_log_group.governor_renewal
     values = {
       arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/governor-renewal"
@@ -122,35 +108,31 @@ variables {
   aws_region = "us-east-2"
 
   names = {
-    gateway                      = "example-gateway"
-    gateway_role                 = "example-gateway-role"
-    gateway_policy               = "example-gateway-policy"
-    gateway_target               = "example-tool-target"
-    authority_table              = "example-authority"
-    runtime                      = "example_runtime"
-    runtime_role                 = "example-runtime-role"
-    runtime_policy               = "example-runtime-policy"
-    interceptor_function         = "example-interceptor"
-    interceptor_role             = "example-interceptor-role"
-    interceptor_policy           = "example-interceptor-policy"
-    interceptor_log_group        = "/aws/lambda/example-interceptor"
-    governor_function            = "example-governor"
-    governor_role                = "example-governor-role"
-    governor_policy              = "example-governor-policy"
-    governor_log_group           = "/aws/lambda/example-governor"
-    governor_bootstrap_function  = "example-governor-bootstrap"
-    governor_bootstrap_role      = "example-governor-bootstrap-role"
-    governor_bootstrap_policy    = "example-governor-bootstrap-policy"
-    governor_bootstrap_log_group = "/aws/lambda/example-governor-bootstrap"
-    governor_renewal_function    = "example-governor-renewal"
-    governor_renewal_role        = "example-governor-renewal-role"
-    governor_renewal_policy      = "example-governor-renewal-policy"
-    governor_renewal_log_group   = "/aws/lambda/example-governor-renewal"
-    governor_renewal_schedule    = "example-governor-renewal"
-    tool_function                = "example-tool-function"
-    tool_role                    = "example-tool-role"
-    tool_policy                  = "example-tool-policy"
-    tool_log_group               = "/aws/lambda/example-tool-function"
+    gateway                    = "example-gateway"
+    gateway_role               = "example-gateway-role"
+    gateway_policy             = "example-gateway-policy"
+    gateway_target             = "example-tool-target"
+    authority_table            = "example-authority"
+    runtime                    = "example_runtime"
+    runtime_role               = "example-runtime-role"
+    runtime_policy             = "example-runtime-policy"
+    interceptor_function       = "example-interceptor"
+    interceptor_role           = "example-interceptor-role"
+    interceptor_policy         = "example-interceptor-policy"
+    interceptor_log_group      = "/aws/lambda/example-interceptor"
+    governor_function          = "example-governor"
+    governor_role              = "example-governor-role"
+    governor_policy            = "example-governor-policy"
+    governor_log_group         = "/aws/lambda/example-governor"
+    governor_renewal_function  = "example-governor-renewal"
+    governor_renewal_role      = "example-governor-renewal-role"
+    governor_renewal_policy    = "example-governor-renewal-policy"
+    governor_renewal_log_group = "/aws/lambda/example-governor-renewal"
+    governor_renewal_schedule  = "example-governor-renewal"
+    tool_function              = "example-tool-function"
+    tool_role                  = "example-tool-role"
+    tool_policy                = "example-tool-policy"
+    tool_log_group             = "/aws/lambda/example-tool-function"
   }
 
   interceptor_artifact = {
@@ -233,6 +215,11 @@ variables {
       ]
     }
   ]
+
+  runtime_environment = {
+    HYPERSHELL_ALLOWED_TOOL = "example-target___allowed"
+    HYPERSHELL_REFUSED_TOOL = "example-target___refused"
+  }
 }
 
 run "plans_smallest_agentcore_path" {
@@ -296,6 +283,16 @@ run "plans_smallest_agentcore_path" {
   assert {
     condition     = contains(aws_bedrockagentcore_agent_runtime.agent.request_header_configuration[0].request_header_allowlist, "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token")
     error_message = "The Runtime must accept the custom run-token handoff header."
+  }
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_agent_runtime.agent.environment_variables) == 3 &&
+      aws_bedrockagentcore_agent_runtime.agent.environment_variables["HYPERSHELL_ALLOWED_TOOL"] == var.runtime_environment["HYPERSHELL_ALLOWED_TOOL"] &&
+      aws_bedrockagentcore_agent_runtime.agent.environment_variables["HYPERSHELL_REFUSED_TOOL"] == var.runtime_environment["HYPERSHELL_REFUSED_TOOL"] &&
+      aws_bedrockagentcore_agent_runtime.agent.environment_variables["HYPERSHELL_GATEWAY_URL"] == aws_bedrockagentcore_gateway.tools.gateway_url
+    )
+    error_message = "The Runtime must receive this apply's Gateway URL together with its configured environment."
   }
 
   assert {
@@ -396,20 +393,12 @@ run "enforces_sensitive_role_permissions" {
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target.arn}",
           ]
           governor = concat([
-            "Allow|bedrock-agentcore:InvokeAgentRuntime|${aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority.arn}",
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
-          ])
-          governor_bootstrap = concat([
-            "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
-            "Allow|secretsmanager:PutSecretValue|${var.governor_credential_secret.secret_arn}",
-            ], var.governor_credential_secret.kms_key_arn == null ? [] : [
-            "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
-            "Allow|kms:GenerateDataKey|${var.governor_credential_secret.kms_key_arn}",
           ])
           governor_renewal = concat([
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
@@ -427,12 +416,29 @@ run "enforces_sensitive_role_permissions" {
 
   assert {
     condition = (
+      length(aws_iam_role_policy.governor_runtime) == 1 &&
+      toset(flatten([
+        for statement in jsondecode(aws_iam_role_policy.governor_runtime[0].policy).Statement : [
+          for action in statement.Action : [
+            for resource in statement.Resource : "${statement.Effect}|${action}|${resource}"
+          ]
+        ]
+        ])) == toset([
+        "Allow|bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn}",
+      ])
+    )
+    error_message = "The optional Governor Runtime policy must allow only this Runtime."
+  }
+
+  assert {
+    condition = (
       length(regexall("resource\\s+\"aws_iam_role\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
-      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 2
     )
-    error_message = "All module execution roles and inline policies must be created only from the shared inventory."
+    error_message = "All module roles and inline policies must come from the inventoried base table and one tested Runtime grant."
   }
 }
 
@@ -512,10 +518,6 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
-          governor_bootstrap = [
-            "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
-            "Allow|secretsmanager:PutSecretValue|${var.governor_credential_secret.secret_arn}",
-          ]
           governor_renewal = [
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
@@ -529,36 +531,16 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
   }
 
   assert {
+    condition     = length(aws_iam_role_policy.governor_runtime) == 0
+    error_message = "Runtime invocation permission must be omitted when the Governor does not invoke it."
+  }
+
+  assert {
     condition = !contains(
       flatten([for statement in jsondecode(aws_iam_role_policy.execution["runtime"].policy).Statement : statement.Action]),
       "bedrock:InvokeModel"
     )
     error_message = "Model invocation permissions must be omitted when no model ARNs are supplied."
-  }
-}
-
-run "bootstraps_registration_once" {
-  command = plan
-
-  assert {
-    condition     = aws_lambda_function.governor_bootstrap.filename == var.governor_artifact.filename && aws_lambda_function.governor_bootstrap.runtime == var.governor_artifact.runtime && aws_lambda_function.governor_bootstrap.handler == var.governor_artifact.handler && contains(aws_lambda_function.governor_bootstrap.architectures, "arm64")
-    error_message = "The one-shot bootstrap must use the Governor artifact contract."
-  }
-
-  assert {
-    condition = (
-      length(aws_lambda_function.governor_bootstrap.environment[0].variables) == 4 &&
-      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
-      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_BACKEND_IDENTITY"] == var.handler_contract.backend_identity &&
-      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
-      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "register"
-    )
-    error_message = "The bootstrap must receive only registration coordinates and register mode."
-  }
-
-  assert {
-    condition     = aws_lambda_invocation.governor_bootstrap.function_name == aws_lambda_function.governor_bootstrap.function_name && aws_lambda_invocation.governor_bootstrap.lifecycle_scope == "CREATE_ONLY"
-    error_message = "Registration bootstrap must run once when its invocation resource is created."
   }
 }
 
