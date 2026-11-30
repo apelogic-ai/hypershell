@@ -28,21 +28,57 @@ variable "names" {
 }
 
 variable "network" {
-  description = "Existing VPC, private subnets, and their explicit outbound HTTPS path. This module creates no NAT gateway or route."
+  description = "Existing VPC, optional existing private subnets, and the outbound HTTPS path."
   type = object({
     vpc_id             = string
-    private_subnet_ids = list(string)
+    private_subnet_ids = optional(list(string), [])
     egress_path        = string
   })
 
   validation {
     condition = (
       trimspace(var.network.vpc_id) != "" &&
-      length(var.network.private_subnet_ids) >= 2 &&
+      (length(var.network.private_subnet_ids) == 0 || length(var.network.private_subnet_ids) >= 2) &&
       alltrue([for subnet_id in var.network.private_subnet_ids : trimspace(subnet_id) != ""]) &&
       trimspace(var.network.egress_path) != ""
     )
-    error_message = "network must include a VPC, at least two private subnets, and a description of their existing outbound HTTPS path."
+    error_message = "network must include a VPC, zero or at least two private subnets, and a description of the outbound HTTPS path."
+  }
+}
+
+variable "managed_egress" {
+  description = "Optional managed NAT path built from one existing public subnet and exactly two new private subnets."
+  type = object({
+    public_subnet_id = string
+    eip_name         = string
+    nat_gateway_name = string
+    route_table_name = string
+    private_subnets = list(object({
+      name              = string
+      availability_zone = string
+      cidr_block        = string
+    }))
+  })
+  default = null
+
+  validation {
+    condition = var.managed_egress == null ? true : (
+      trimspace(var.managed_egress.public_subnet_id) != "" &&
+      trimspace(var.managed_egress.eip_name) != "" &&
+      trimspace(var.managed_egress.nat_gateway_name) != "" &&
+      trimspace(var.managed_egress.route_table_name) != "" &&
+      length(var.managed_egress.private_subnets) == 2 &&
+      alltrue([
+        for subnet in var.managed_egress.private_subnets :
+        trimspace(subnet.name) != "" &&
+        trimspace(subnet.availability_zone) != "" &&
+        can(cidrhost(subnet.cidr_block, 0))
+      ]) &&
+      length(distinct([for subnet in var.managed_egress.private_subnets : subnet.name])) == 2 &&
+      length(distinct([for subnet in var.managed_egress.private_subnets : subnet.availability_zone])) == 2 &&
+      length(distinct([for subnet in var.managed_egress.private_subnets : subnet.cidr_block])) == 2
+    )
+    error_message = "managed_egress must name one public subnet and exactly two uniquely named private subnet CIDRs in different availability zones."
   }
 }
 
