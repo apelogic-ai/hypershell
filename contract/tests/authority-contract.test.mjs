@@ -39,7 +39,7 @@ for (const name of ["flow-grant", "approval-record"]) {
     assert.ok(document.$defs.signed.required.includes("backendRef"));
     assert.deepEqual(
       document.$defs.signed.properties.backendRef,
-      { "$ref": "common.schema.json#/$defs/objectReference" },
+      { "$ref": "common.schema.json#/$defs/strictObjectReference" },
     );
   });
 }

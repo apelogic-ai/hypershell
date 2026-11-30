@@ -56,6 +56,7 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
+                "description": "Strict because the credential request supports only the client_credentials grant selector.",
                 "required": ["grant_type"],
                 "properties": {
                   "grant_type": { "type": "string", "const": "client_credentials" }
@@ -1146,12 +1147,82 @@
       "FlowGrant": { "$ref": "./flow-grant.schema.json" },
       "InventoryReport": { "$ref": "./inventory-report.schema.json" },
       "PolicySnapshot": { "$ref": "./policy-snapshot.schema.json" },
-      "RunEvent": { "$ref": "./run-event.schema.json" },
+      "RunEvent": {
+        "type": "object",
+        "description": "Strict because unknown event fields could change the meaning of a Governor control input.",
+        "unevaluatedProperties": false,
+        "oneOf": [
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "step" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/step" }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "toolCall" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/toolCall" }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "modelUsage" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/modelUsage" }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "logChunk" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/logChunk" }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "output" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/output" }
+                }
+              }
+            ]
+          }
+        ]
+      },
       "Run": { "$ref": "./run.schema.json" },
       "Money": { "$ref": "./common.schema.json#/$defs/money" },
       "AccessTokenResponse": {
         "type": "object",
-        "additionalProperties": false,
         "required": ["access_token", "token_type", "expires_in"],
         "properties": {
           "access_token": { "type": "string", "minLength": 1 },
@@ -1161,7 +1232,6 @@
       },
       "AgentList": {
         "type": "object",
-        "additionalProperties": false,
         "required": ["items"],
         "properties": {
           "items": {
@@ -1387,7 +1457,11 @@
               "type": "object",
               "properties": {
                 "acknowledgementId": { "type": "string" },
-                "operation": { "enum": ["upsert", "delete"] },
+                "operation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Known values are upsert and delete; consumers must handle unknown values."
+                },
                 "resource": { "type": "object" },
                 "tombstone": {
                   "type": "object",
@@ -1462,6 +1536,7 @@
       "RunAdmissionRequest": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Strict because unknown admission fields could change the authority used to create a Run.",
         "required": [
           "attemptId",
           "flowGrantRef",
@@ -1474,6 +1549,7 @@
           "flowGrantRef": {
             "type": "object",
             "additionalProperties": false,
+            "description": "Strict because unknown grant-reference fields could change admitted authority.",
             "required": ["id", "resourceVersion", "digest"],
             "properties": {
               "id": { "type": "string", "minLength": 1 },
@@ -1487,13 +1563,14 @@
           "policySnapshotRef": {
             "type": "object",
             "additionalProperties": false,
+            "description": "Strict because unknown policy-reference fields could change the admitted policy sequence.",
             "required": ["id", "sequence"],
             "properties": {
               "id": { "type": "string", "minLength": 1 },
               "sequence": { "type": "integer", "minimum": 1 }
             }
           },
-          "agentDefinitionRef": { "$ref": "./common.schema.json#/$defs/objectReference" },
+          "agentDefinitionRef": { "$ref": "./common.schema.json#/$defs/strictObjectReference" },
           "inputs": {
             "type": "object",
             "additionalProperties": true
@@ -1502,7 +1579,6 @@
       },
       "RunAdmissionResponse": {
         "type": "object",
-        "additionalProperties": false,
         "required": ["run", "runToken"],
         "properties": {
           "run": { "$ref": "#/components/schemas/Run" },
@@ -1511,31 +1587,19 @@
       },
       "RunEventBatch": {
         "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because unknown batch fields could change ordered event ingestion.",
+        "required": ["attemptId", "events"],
         "properties": {
           "attemptId": { "type": "string" },
           "events": {
             "type": "array",
-            "items": {
-              "type": "object",
-              "required": ["sequence"],
-              "properties": {
-                "apiVersion": { "type": "string" },
-                "kind": { "type": "string" },
-                "eventId": { "type": "string" },
-                "sequence": { "type": "integer", "minimum": 1 },
-                "eventType": { "type": "string" },
-                "runRef": { "$ref": "./common.schema.json#/$defs/objectReference" },
-                "attemptId": { "type": "string" },
-                "occurredAt": { "type": "string", "format": "date-time" },
-                "payload": { "type": "object" }
-              }
-            }
+            "items": { "$ref": "#/components/schemas/RunEvent" }
           }
         }
       },
       "RunEventBatchResponse": {
         "type": "object",
-        "additionalProperties": false,
         "required": ["acceptedEventIds"],
         "properties": {
           "acceptedEventIds": {
@@ -1627,7 +1691,6 @@
       },
       "AuthorityRenewResponse": {
         "type": "object",
-        "additionalProperties": false,
         "required": ["freshness"],
         "properties": {
           "freshness": {
@@ -1639,13 +1702,14 @@
               "keyId",
               "signature"
             ],
-            "description": "The signature is Ed25519 over the RFC 8785 JCS canonical UTF-8 bytes of this freshness object with signature excluded, encoded as unpadded base64url. Authority that is missing or no longer matches the request is omitted.",
+            "description": "Strict because unknown fields would change the canonical signed freshness payload. The signature is Ed25519 over the RFC 8785 JCS canonical UTF-8 bytes of this object with signature excluded, encoded as unpadded base64url; authority that is missing or no longer matches the request is omitted.",
             "properties": {
               "backendId": { "type": "string" },
               "validForSeconds": { "type": "integer", "minimum": 1 },
               "policySnapshot": {
                 "type": "object",
                 "additionalProperties": false,
+                "description": "Strict because unknown policy fields would change the signed freshness payload.",
                 "required": ["id", "sequence", "digest"],
                 "properties": {
                   "id": { "type": "string" },
@@ -1661,6 +1725,7 @@
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
+                  "description": "Strict because unknown grant fields would change the signed freshness payload.",
                   "required": ["id", "digest"],
                   "properties": {
                     "id": { "type": "string" },
@@ -1674,6 +1739,7 @@
               "budgetLease": {
                 "type": "object",
                 "additionalProperties": false,
+                "description": "Strict because unknown lease fields would change the signed freshness payload.",
                 "required": ["id", "digest"],
                 "properties": {
                   "id": { "type": "string" },
@@ -1711,7 +1777,10 @@
       "ArtifactAccessResult": {
         "type": "object",
         "properties": {
-          "result": { "enum": ["ready", "failed"] },
+          "result": {
+            "enum": ["ready", "failed"],
+            "description": "Strict because any other result lacks defined Governor control semantics."
+          },
           "url": { "type": "string" },
           "expiresAt": { "type": "string", "format": "date-time" }
         }

@@ -3,7 +3,6 @@
   "$id": "flow-grant.schema.json",
   "title": "FlowGrant",
   "type": "object",
-  "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec", "status"],
   "properties": {
     "apiVersion": { "const": "v0" },
@@ -11,7 +10,6 @@
     "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
     "spec": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["signed", "signature"],
       "properties": {
         "signed": { "$ref": "#/$defs/signed" },
@@ -24,6 +22,7 @@
     "signed": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Strict because unknown fields would change the canonical signed flow authority.",
       "required": [
         "grantId",
         "backendRef",
@@ -37,7 +36,7 @@
       ],
       "properties": {
         "grantId": { "type": "string", "minLength": 1 },
-        "backendRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "backendRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
         "workflowDigest": { "type": "string", "minLength": 1 },
         "principal": {
           "type": "object",
@@ -54,6 +53,7 @@
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,
+            "description": "Strict because unknown loop-bound fields would change signed traversal authority.",
             "required": ["maxTraversals"],
             "properties": {
               "maxTraversals": { "type": "integer", "minimum": 1 }

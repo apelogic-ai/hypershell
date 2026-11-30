@@ -1424,7 +1424,28 @@ export interface components {
         FlowGrant: components["schemas"]["flow-grant.schema"];
         InventoryReport: components["schemas"]["inventory-report.schema"];
         PolicySnapshot: components["schemas"]["policy-snapshot.schema"];
-        RunEvent: components["schemas"]["run-event.schema"];
+        /** @description Strict because unknown event fields could change the meaning of a Governor control input. */
+        RunEvent: (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "step";
+            payload: components["schemas"]["step"];
+        }) | (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "toolCall";
+            payload: components["schemas"]["toolCall"];
+        }) | (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "modelUsage";
+            payload: components["schemas"]["modelUsage"];
+        }) | (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "logChunk";
+            payload: components["schemas"]["logChunk"];
+        }) | (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "output";
+            payload: components["schemas"]["output"];
+        });
         Run: components["schemas"]["run.schema"];
         Money: components["schemas"]["money"];
         AccessTokenResponse: {
@@ -1542,8 +1563,8 @@ export interface components {
             nextCursor?: string;
             events?: {
                 acknowledgementId?: string;
-                /** @enum {unknown} */
-                operation?: "upsert" | "delete";
+                /** @description Known values are upsert and delete; consumers must handle unknown values. */
+                operation?: string;
                 resource?: Record<string, never>;
                 tombstone?: {
                     apiVersion?: string;
@@ -1585,18 +1606,21 @@ export interface components {
             byteLength?: number;
             mediaType?: string;
         };
+        /** @description Strict because unknown admission fields could change the authority used to create a Run. */
         RunAdmissionRequest: {
             attemptId: string;
+            /** @description Strict because unknown grant-reference fields could change admitted authority. */
             flowGrantRef: {
                 id: string;
                 resourceVersion: string;
                 digest: string;
             };
+            /** @description Strict because unknown policy-reference fields could change the admitted policy sequence. */
             policySnapshotRef: {
                 id: string;
                 sequence: number;
             };
-            agentDefinitionRef: components["schemas"]["objectReference"];
+            agentDefinitionRef: components["schemas"]["strictObjectReference"];
             inputs: {
                 [key: string]: unknown;
             };
@@ -1605,20 +1629,10 @@ export interface components {
             run: components["schemas"]["run.schema"];
             runToken: string;
         };
+        /** @description Strict because unknown batch fields could change ordered event ingestion. */
         RunEventBatch: {
-            attemptId?: string;
-            events?: {
-                apiVersion?: string;
-                kind?: string;
-                eventId?: string;
-                sequence: number;
-                eventType?: string;
-                runRef?: components["schemas"]["objectReference"];
-                attemptId?: string;
-                /** Format: date-time */
-                occurredAt?: string;
-                payload?: Record<string, never>;
-            }[];
+            attemptId: string;
+            events: components["schemas"]["RunEvent"][];
         };
         RunEventBatchResponse: {
             acceptedEventIds: string[];
@@ -1669,10 +1683,11 @@ export interface components {
             budgetLease?: components["schemas"]["AuthorityReference"];
         };
         AuthorityRenewResponse: {
-            /** @description The signature is Ed25519 over the RFC 8785 JCS canonical UTF-8 bytes of this freshness object with signature excluded, encoded as unpadded base64url. Authority that is missing or no longer matches the request is omitted. */
+            /** @description Strict because unknown fields would change the canonical signed freshness payload. The signature is Ed25519 over the RFC 8785 JCS canonical UTF-8 bytes of this object with signature excluded, encoded as unpadded base64url; authority that is missing or no longer matches the request is omitted. */
             freshness: {
                 backendId: string;
                 validForSeconds: number;
+                /** @description Strict because unknown policy fields would change the signed freshness payload. */
                 policySnapshot?: {
                     id: string;
                     sequence: number;
@@ -1684,6 +1699,7 @@ export interface components {
                     /** @description A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters. */
                     digest: string;
                 }[];
+                /** @description Strict because unknown lease fields would change the signed freshness payload. */
                 budgetLease?: {
                     id: string;
                     /** @description A SHA-256 authority digest in `sha256:` followed by 64 lowercase hexadecimal characters. */
@@ -1701,7 +1717,10 @@ export interface components {
             redirectAfter?: string;
         };
         ArtifactAccessResult: {
-            /** @enum {unknown} */
+            /**
+             * @description Strict because any other result lacks defined Governor control semantics.
+             * @enum {unknown}
+             */
             result?: "ready" | "failed";
             url?: string;
             /** Format: date-time */
@@ -1868,8 +1887,8 @@ export interface components {
         };
         condition: {
             type: string;
-            /** @enum {unknown} */
-            status: "True" | "False" | "Unknown";
+            /** @description Known values are True, False, and Unknown; consumers must handle unknown values. */
+            status: string;
             reason: string;
             /** Format: date-time */
             lastTransitionTime: string;
@@ -1904,8 +1923,8 @@ export interface components {
                     };
                     modelGateway: {
                         kind: string;
-                        /** @enum {unknown} */
-                        spendLevel: "enforced" | "observed" | "none";
+                        /** @description Known values are enforced, observed, and none; consumers must handle unknown values. */
+                        spendLevel: string;
                     };
                 };
             };
@@ -1913,6 +1932,12 @@ export interface components {
         };
         /** @description Known values are pending, running, done, and failed. Clients accept unknown values. */
         phase: string;
+        /** @description Strict because unknown reference fields would change canonical authority or a meaning-sensitive Governor input. */
+        strictObjectReference: {
+            id: string;
+            generation?: number;
+            resourceVersion?: string;
+        };
         objectReference: {
             id: string;
             generation?: number;
@@ -1920,8 +1945,8 @@ export interface components {
         };
         /** Contract error */
         "error.schema": {
-            /** @enum {unknown} */
-            code: "INVALID_REQUEST" | "AUTHENTICATION_FAILED" | "PERMISSION_DENIED" | "RESOURCE_NOT_FOUND" | "RESOURCE_CONFLICT" | "RESOURCE_VERSION_CONFLICT" | "CURSOR_EXPIRED" | "IDEMPOTENCY_CONFLICT" | "POLICY_SNAPSHOT_INVALID" | "CONNECTION_UNAVAILABLE" | "BACKEND_UNAVAILABLE" | "ATTEMPT_LOST" | "INTERNAL_ERROR";
+            /** @description Known values are INVALID_REQUEST, AUTHENTICATION_FAILED, PERMISSION_DENIED, RESOURCE_NOT_FOUND, RESOURCE_CONFLICT, RESOURCE_VERSION_CONFLICT, CURSOR_EXPIRED, IDEMPOTENCY_CONFLICT, POLICY_SNAPSHOT_INVALID, CONNECTION_UNAVAILABLE, BACKEND_UNAVAILABLE, ATTEMPT_LOST, and INTERNAL_ERROR; consumers must handle unknown values. */
+            code: string;
             /** @description Plain-English explanation suitable for people; never an internal code. */
             reason: string;
             retryable?: boolean;
@@ -1938,8 +1963,8 @@ export interface components {
             metadata: components["schemas"]["metadata"];
             spec: {
                 attemptId: string;
-                /** @enum {unknown} */
-                desiredState: "Active" | "Cancelled";
+                /** @description Known values are Active and Cancelled; consumers must handle unknown values. */
+                desiredState: string;
                 principal: {
                     userRef?: components["schemas"]["objectReference"];
                     roleRef?: components["schemas"]["objectReference"];
@@ -1964,8 +1989,8 @@ export interface components {
             status: {
                 observedGeneration: number;
                 conditions: components["schemas"]["condition"][];
-                /** @enum {unknown} */
-                phase: "Pending" | "Claimed" | "Running" | "Succeeded" | "Failed" | "Lost" | "Cancelled";
+                /** @description Known values are Pending, Claimed, Running, Succeeded, Failed, Lost, and Cancelled; consumers must handle unknown values. */
+                phase: string;
                 backendJobRef?: string;
                 /** Format: date-time */
                 startedAt?: string;
@@ -1983,14 +2008,111 @@ export interface components {
             algorithm: string;
             value: string;
         };
+        /** @constant */
+        apiVersion: "v0";
+        /** @constant */
+        kind: "RunEvent";
+        eventId: string;
+        sequence: number;
+        attemptId: string;
+        /** Format: date-time */
+        occurredAt: string;
+        eventFields: {
+            apiVersion: components["schemas"]["apiVersion"];
+            kind: components["schemas"]["kind"];
+            eventId: components["schemas"]["eventId"];
+            sequence: components["schemas"]["sequence"];
+            runRef: components["schemas"]["strictObjectReference"];
+            attemptId: components["schemas"]["attemptId"];
+            occurredAt: components["schemas"]["occurredAt"];
+        };
+        /** @description Strict because unknown step fields could change recorded execution state. */
+        step: {
+            stepId: string;
+            name: string;
+            /**
+             * @description Strict because any other step phase lacks defined execution semantics.
+             * @enum {unknown}
+             */
+            phase: "started" | "completed" | "failed";
+            reason?: string;
+        };
+        /** @description Strict because unknown tool-call fields could change the audited decision or outcome. */
+        toolCall: {
+            callId: string;
+            toolName: string;
+            /** @description Strict because unknown decision fields could change the recorded policy result. */
+            decision: {
+                /**
+                 * @description Strict because any other effect lacks defined policy semantics.
+                 * @enum {unknown}
+                 */
+                effect: "allow" | "deny" | "ask";
+                reason: string;
+                policySnapshotRef: components["schemas"]["strictObjectReference"];
+            };
+            /** @description Strict because unknown outcome fields could change recorded tool execution. */
+            outcome: {
+                /**
+                 * @description Strict because any other outcome status lacks defined execution semantics.
+                 * @enum {unknown}
+                 */
+                status: "succeeded" | "failed" | "notExecuted";
+                reason?: string;
+                outputRef?: string;
+            };
+            /** @description Strict because unknown token-exchange fields could change the credential audit record. */
+            tokenExchange?: {
+                issuer: string;
+                audience: string;
+                requestedScopes: string[];
+                grantedScopes: string[];
+                tokenId: string;
+            };
+        };
+        /** @description Strict because unknown usage fields could change metering semantics. */
+        modelUsage: {
+            model: string;
+            inputTokens?: number;
+            outputTokens?: number;
+            cachedInputTokens?: number;
+            /** @description Strict because unknown cost fields could change recorded spend. */
+            cost?: {
+                amount: number;
+                currency: string;
+            };
+        } | unknown | unknown | unknown | unknown;
+        /** @description Strict because unknown digest fields would change the meaning of a Governor control input. */
+        strictDigest: {
+            algorithm: string;
+            value: string;
+        };
+        /** @description Strict because unknown log fields could change artifact integrity semantics. */
+        logChunk: {
+            stream: string;
+            ref: string;
+            digest: components["schemas"]["strictDigest"];
+            byteLength?: number;
+        };
+        /** @description Strict because unknown output fields could change artifact reporting semantics. */
+        output: {
+            outputs: {
+                name: string;
+                ref: string;
+                mediaType: string;
+                digest: components["schemas"]["strictDigest"];
+            }[];
+        };
+        /** @description Strict because unknown monetary fields would change canonical signed spending authority. */
         money: {
             /** @description A non-negative decimal amount represented as a string without exponent notation. */
             amount: string;
             currency: string;
         };
+        /** @description Strict because unknown fields would change the canonical signed flow authority. */
         signed: {
             grantId: string;
-            backendRef: components["schemas"]["objectReference"];
+            backendRef: components["schemas"]["strictObjectReference"];
             workflowDigest: string;
             /** @description The admitted principal. Its exact identity shape remains open. */
             principal: {
@@ -2010,7 +2132,7 @@ export interface components {
             /** Format: date-time */
             notAfter: string;
         };
-        /** @description Ed25519 over the RFC 8785 JSON Canonicalization Scheme UTF-8 bytes of the sibling signed object. The signature object is excluded. The value is unpadded base64url. */
+        /** @description Strict because unknown signature fields could change authority verification. Ed25519 covers the RFC 8785 JSON Canonicalization Scheme UTF-8 bytes of the sibling signed object, excluding this signature object; value is unpadded base64url. */
         authoritySignature: {
             /** @constant */
             algorithm: "Ed25519";
@@ -2030,9 +2152,10 @@ export interface components {
             };
             status: components["schemas"]["resourceStatus"];
             $defs: {
+                /** @description Strict because unknown fields would change the canonical signed flow authority. */
                 signed: {
                     grantId: string;
-                    backendRef: components["schemas"]["objectReference"];
+                    backendRef: components["schemas"]["strictObjectReference"];
                     workflowDigest: string;
                     /** @description The admitted principal. Its exact identity shape remains open. */
                     principal: {
@@ -2054,9 +2177,10 @@ export interface components {
                 };
             };
         };
+        /** @description Strict because unknown fields would change the canonical signed budget authority. */
         "$defs-signed": {
             leaseId: string;
-            backendRef: components["schemas"]["objectReference"];
+            backendRef: components["schemas"]["strictObjectReference"];
             /** @description The leased amount. It must not exceed cap and must use the same currency. */
             amount: components["schemas"]["money"];
             cap: components["schemas"]["money"];
@@ -2076,9 +2200,10 @@ export interface components {
             };
             status: components["schemas"]["resourceStatus"];
             $defs: {
+                /** @description Strict because unknown fields would change the canonical signed budget authority. */
                 signed: {
                     leaseId: string;
-                    backendRef: components["schemas"]["objectReference"];
+                    backendRef: components["schemas"]["strictObjectReference"];
                     /** @description The leased amount. It must not exceed cap and must use the same currency. */
                     amount: components["schemas"]["money"];
                     cap: components["schemas"]["money"];
@@ -2087,13 +2212,17 @@ export interface components {
                 };
             };
         };
+        /** @description Strict because unknown fields would change the canonical signed approval authority. */
         "approval-record.schema_$defs-signed": {
             approvalId: string;
-            backendRef: components["schemas"]["objectReference"];
-            runRef: components["schemas"]["objectReference"];
+            backendRef: components["schemas"]["strictObjectReference"];
+            runRef: components["schemas"]["strictObjectReference"];
             decisionRequestId: string;
             subjectRef: string;
-            /** @enum {unknown} */
+            /**
+             * @description Strict because any other decision value would change signed approval authority.
+             * @enum {unknown}
+             */
             decision: "approved" | "denied";
             /** Format: date-time */
             notAfter: string;
@@ -2111,13 +2240,17 @@ export interface components {
             };
             status: components["schemas"]["resourceStatus"];
             $defs: {
+                /** @description Strict because unknown fields would change the canonical signed approval authority. */
                 signed: {
                     approvalId: string;
-                    backendRef: components["schemas"]["objectReference"];
-                    runRef: components["schemas"]["objectReference"];
+                    backendRef: components["schemas"]["strictObjectReference"];
+                    runRef: components["schemas"]["strictObjectReference"];
                     decisionRequestId: string;
                     subjectRef: string;
-                    /** @enum {unknown} */
+                    /**
+                     * @description Strict because any other decision value would change signed approval authority.
+                     * @enum {unknown}
+                     */
                     decision: "approved" | "denied";
                     /** Format: date-time */
                     notAfter: string;
@@ -2131,18 +2264,21 @@ export interface components {
             /** @constant */
             kind: "AgentDefinition";
             metadata: components["schemas"]["metadata"];
+            /** @description Strict because unknown specification fields could change the agent configuration executed by a Governor. */
             spec: {
                 displayName: string;
+                /** @description Strict because unknown source fields could change the executable artifact selected by a Governor. */
                 source: {
                     uri: string;
-                    digest: components["schemas"]["digest"];
+                    digest: components["schemas"]["strictDigest"];
                 };
                 /** @description Harness-neutral, non-secret configuration interpreted by the selected backend. */
                 configuration: {
                     [key: string]: unknown;
                 };
-                connectionRefs: components["schemas"]["objectReference"][];
-                policySnapshotRef: components["schemas"]["objectReference"];
+                connectionRefs: components["schemas"]["strictObjectReference"][];
+                policySnapshotRef: components["schemas"]["strictObjectReference"];
+                /** @description Strict because unknown selector fields could change backend placement. */
                 backendSelector?: {
                     matchLabels?: {
                         [key: string]: string;
@@ -2158,12 +2294,14 @@ export interface components {
             /** @constant */
             kind: "Connection";
             metadata: components["schemas"]["metadata"];
+            /** @description Strict because unknown connection fields could change credential use by a Governor. */
             spec: {
                 displayName: string;
                 connectionKind: string;
-                backendRef: components["schemas"]["objectReference"];
+                backendRef: components["schemas"]["strictObjectReference"];
                 /** @description Opaque reference into the backend secret store; never a credential value. */
                 credentialRef?: string;
+                /** @description Strict because unknown authorization fields could change delegated access. */
                 authorization: {
                     mode: string;
                     subjectRef?: string;
@@ -2214,6 +2352,7 @@ export interface components {
             kind: "PolicySnapshot";
             metadata: components["schemas"]["metadata"];
             spec: {
+                /** @description Strict because unknown fields would change the canonical signed policy snapshot. */
                 signed: {
                     policyVersion: string;
                     sequence: number;
@@ -2239,132 +2378,6 @@ export interface components {
             };
             status: components["schemas"]["resourceStatus"];
         };
-        step: {
-            stepId: string;
-            name: string;
-            /** @enum {unknown} */
-            phase: "started" | "completed" | "failed";
-            reason?: string;
-        };
-        toolCall: {
-            callId: string;
-            toolName: string;
-            decision: {
-                /** @enum {unknown} */
-                effect: "allow" | "deny" | "ask";
-                reason: string;
-                policySnapshotRef: components["schemas"]["objectReference"];
-            };
-            outcome: {
-                /** @enum {unknown} */
-                status: "succeeded" | "failed" | "notExecuted";
-                reason?: string;
-                outputRef?: string;
-            };
-            tokenExchange?: {
-                issuer: string;
-                audience: string;
-                requestedScopes: string[];
-                grantedScopes: string[];
-                tokenId: string;
-            };
-        };
-        modelUsage: {
-            model: string;
-            inputTokens?: number;
-            outputTokens?: number;
-            cachedInputTokens?: number;
-            cost?: {
-                amount: number;
-                currency: string;
-            };
-        } | unknown | unknown | unknown | unknown;
-        logChunk: {
-            stream: string;
-            ref: string;
-            digest: components["schemas"]["digest"];
-            byteLength?: number;
-        };
-        output: {
-            outputs: {
-                name: string;
-                ref: string;
-                mediaType: string;
-                digest: components["schemas"]["digest"];
-            }[];
-        };
-        /** Run event */
-        "run-event.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "RunEvent";
-            eventId: string;
-            sequence: number;
-            /** @enum {unknown} */
-            eventType: "step" | "toolCall" | "modelUsage" | "logChunk" | "output";
-            runRef: components["schemas"]["objectReference"];
-            attemptId: string;
-            /** Format: date-time */
-            occurredAt: string;
-            payload: Record<string, never>;
-            $defs: {
-                step: {
-                    stepId: string;
-                    name: string;
-                    /** @enum {unknown} */
-                    phase: "started" | "completed" | "failed";
-                    reason?: string;
-                };
-                toolCall: {
-                    callId: string;
-                    toolName: string;
-                    decision: {
-                        /** @enum {unknown} */
-                        effect: "allow" | "deny" | "ask";
-                        reason: string;
-                        policySnapshotRef: components["schemas"]["objectReference"];
-                    };
-                    outcome: {
-                        /** @enum {unknown} */
-                        status: "succeeded" | "failed" | "notExecuted";
-                        reason?: string;
-                        outputRef?: string;
-                    };
-                    tokenExchange?: {
-                        issuer: string;
-                        audience: string;
-                        requestedScopes: string[];
-                        grantedScopes: string[];
-                        tokenId: string;
-                    };
-                };
-                modelUsage: {
-                    model: string;
-                    inputTokens?: number;
-                    outputTokens?: number;
-                    cachedInputTokens?: number;
-                    cost?: {
-                        amount: number;
-                        currency: string;
-                    };
-                } | unknown | unknown | unknown | unknown;
-                logChunk: {
-                    stream: string;
-                    ref: string;
-                    digest: components["schemas"]["digest"];
-                    byteLength?: number;
-                };
-                output: {
-                    outputs: {
-                        name: string;
-                        ref: string;
-                        mediaType: string;
-                        digest: components["schemas"]["digest"];
-                    }[];
-                };
-            };
-        } & (unknown & unknown & unknown & unknown & unknown);
     };
     responses: {
         /** @description The request was not accepted. */

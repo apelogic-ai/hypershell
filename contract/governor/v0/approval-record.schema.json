@@ -3,7 +3,6 @@
   "$id": "approval-record.schema.json",
   "title": "ApprovalRecord",
   "type": "object",
-  "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec", "status"],
   "properties": {
     "apiVersion": { "const": "v0" },
@@ -11,7 +10,6 @@
     "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
     "spec": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["signed", "signature"],
       "properties": {
         "signed": { "$ref": "#/$defs/signed" },
@@ -24,6 +22,7 @@
     "signed": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Strict because unknown fields would change the canonical signed approval authority.",
       "required": [
         "approvalId",
         "backendRef",
@@ -35,11 +34,14 @@
       ],
       "properties": {
         "approvalId": { "type": "string", "minLength": 1 },
-        "backendRef": { "$ref": "common.schema.json#/$defs/objectReference" },
-        "runRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "backendRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
+        "runRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
         "decisionRequestId": { "type": "string", "minLength": 1 },
         "subjectRef": { "type": "string", "minLength": 1 },
-        "decision": { "enum": ["approved", "denied"] },
+        "decision": {
+          "enum": ["approved", "denied"],
+          "description": "Strict because any other decision value would change signed approval authority."
+        },
         "notAfter": { "type": "string", "format": "date-time" }
       }
     }

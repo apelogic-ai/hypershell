@@ -3,7 +3,6 @@
   "$id": "agent-definition.schema.json",
   "title": "AgentDefinition",
   "type": "object",
-  "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec", "status"],
   "properties": {
     "apiVersion": { "const": "v0" },
@@ -12,16 +11,18 @@
     "spec": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Strict because unknown specification fields could change the agent configuration executed by a Governor.",
       "required": ["displayName", "source", "configuration", "connectionRefs", "policySnapshotRef"],
       "properties": {
         "displayName": { "type": "string" },
         "source": {
           "type": "object",
           "additionalProperties": false,
+          "description": "Strict because unknown source fields could change the executable artifact selected by a Governor.",
           "required": ["uri", "digest"],
           "properties": {
             "uri": { "type": "string" },
-            "digest": { "$ref": "common.schema.json#/$defs/digest" }
+            "digest": { "$ref": "common.schema.json#/$defs/strictDigest" }
           }
         },
         "configuration": {
@@ -31,12 +32,13 @@
         },
         "connectionRefs": {
           "type": "array",
-          "items": { "$ref": "common.schema.json#/$defs/objectReference" }
+          "items": { "$ref": "common.schema.json#/$defs/strictObjectReference" }
         },
-        "policySnapshotRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "policySnapshotRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
         "backendSelector": {
           "type": "object",
           "additionalProperties": false,
+          "description": "Strict because unknown selector fields could change backend placement.",
           "properties": {
             "matchLabels": {
               "type": "object",

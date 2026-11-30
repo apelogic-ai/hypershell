@@ -131,6 +131,8 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         "money",
         "objectReference",
         "resourceStatus",
+        "strictDigest",
+        "strictObjectReference",
     ] {
         definitions.insert(
             name.to_owned(),
@@ -317,6 +319,7 @@ fn rewrite_references(value: &mut Value) {
                     "./discovery-request.schema.json#/$defs/phase" => {
                         Some("#/definitions/DiscoveryRequestPhase".to_owned())
                     }
+                    "./run-event.schema.json" => Some("#/definitions/RunEvent".to_owned()),
                     _ => reference
                         .strip_prefix("#/components/schemas/")
                         .or_else(|| reference.strip_prefix("#/$defs/"))

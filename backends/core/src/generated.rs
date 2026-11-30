@@ -133,7 +133,6 @@ pub struct AgentInventoryWorkloadIdentity {
 }
 #[doc = "`ApprovalRecord`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct ApprovalRecord {
     #[serde(rename = "apiVersion")]
     pub api_version: ::serde_json::Value,
@@ -142,25 +141,26 @@ pub struct ApprovalRecord {
     pub spec: ApprovalRecordSpec,
     pub status: ResourceStatus,
 }
-#[doc = "`ApprovalRecordSigned`"]
+#[doc = "Strict because unknown fields would change the canonical signed approval authority."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalRecordSigned {
     #[serde(rename = "approvalId")]
     pub approval_id: std::string::String,
     #[serde(rename = "backendRef")]
-    pub backend_ref: ObjectReference,
+    pub backend_ref: StrictObjectReference,
+    #[doc = "Strict because any other decision value would change signed approval authority."]
     pub decision: ApprovalRecordSignedDecision,
     #[serde(rename = "decisionRequestId")]
     pub decision_request_id: std::string::String,
     #[serde(rename = "notAfter")]
     pub not_after: std::string::String,
     #[serde(rename = "runRef")]
-    pub run_ref: ObjectReference,
+    pub run_ref: StrictObjectReference,
     #[serde(rename = "subjectRef")]
     pub subject_ref: std::string::String,
 }
-#[doc = "`ApprovalRecordSignedDecision`"]
+#[doc = "Strict because any other decision value would change signed approval authority."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
@@ -213,7 +213,6 @@ impl ::std::convert::TryFrom<::std::string::String> for ApprovalRecordSignedDeci
 }
 #[doc = "`ApprovalRecordSpec`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct ApprovalRecordSpec {
     pub signature: AuthoritySignature,
     pub signed: ApprovalRecordSigned,
@@ -270,11 +269,10 @@ pub struct AuthorityRenewRequestPolicySnapshot {
 }
 #[doc = "`AuthorityRenewResponse`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct AuthorityRenewResponse {
     pub freshness: AuthorityRenewResponseFreshness,
 }
-#[doc = "The signature is Ed25519 over the RFC 8785 JCS canonical UTF-8 bytes of this freshness object with signature excluded, encoded as unpadded base64url. Authority that is missing or no longer matches the request is omitted."]
+#[doc = "Strict because unknown fields would change the canonical signed freshness payload. The signature is Ed25519 over the RFC 8785 JCS canonical UTF-8 bytes of this object with signature excluded, encoded as unpadded base64url; authority that is missing or no longer matches the request is omitted."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityRenewResponseFreshness {
@@ -302,7 +300,7 @@ pub struct AuthorityRenewResponseFreshness {
     #[serde(rename = "validForSeconds")]
     pub valid_for_seconds: ::std::num::NonZeroU64,
 }
-#[doc = "`AuthorityRenewResponseFreshnessBudgetLease`"]
+#[doc = "Strict because unknown lease fields would change the signed freshness payload."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityRenewResponseFreshnessBudgetLease {
@@ -310,7 +308,7 @@ pub struct AuthorityRenewResponseFreshnessBudgetLease {
     pub digest: ::std::string::String,
     pub id: ::std::string::String,
 }
-#[doc = "`AuthorityRenewResponseFreshnessFlowGrantsItem`"]
+#[doc = "Strict because unknown grant fields would change the signed freshness payload."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityRenewResponseFreshnessFlowGrantsItem {
@@ -318,7 +316,7 @@ pub struct AuthorityRenewResponseFreshnessFlowGrantsItem {
     pub digest: ::std::string::String,
     pub id: ::std::string::String,
 }
-#[doc = "`AuthorityRenewResponseFreshnessPolicySnapshot`"]
+#[doc = "Strict because unknown policy fields would change the signed freshness payload."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityRenewResponseFreshnessPolicySnapshot {
@@ -327,7 +325,7 @@ pub struct AuthorityRenewResponseFreshnessPolicySnapshot {
     pub id: ::std::string::String,
     pub sequence: ::std::num::NonZeroU64,
 }
-#[doc = "Ed25519 over the RFC 8785 JSON Canonicalization Scheme UTF-8 bytes of the sibling signed object. The signature object is excluded. The value is unpadded base64url."]
+#[doc = "Strict because unknown signature fields could change authority verification. Ed25519 covers the RFC 8785 JSON Canonicalization Scheme UTF-8 bytes of the sibling signed object, excluding this signature object; value is unpadded base64url."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AuthoritySignature {
@@ -338,7 +336,6 @@ pub struct AuthoritySignature {
 }
 #[doc = "`Backend`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Backend {
     #[serde(rename = "apiVersion")]
     pub api_version: ::serde_json::Value,
@@ -349,7 +346,6 @@ pub struct Backend {
 }
 #[doc = "`BackendSpec`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BackendSpec {
     pub capabilities: BackendSpecCapabilities,
     #[serde(rename = "displayName")]
@@ -357,7 +353,6 @@ pub struct BackendSpec {
 }
 #[doc = "`BackendSpecCapabilities`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BackendSpecCapabilities {
     #[serde(rename = "modelGateway")]
     pub model_gateway: BackendSpecCapabilitiesModelGateway,
@@ -368,79 +363,20 @@ pub struct BackendSpecCapabilities {
 }
 #[doc = "`BackendSpecCapabilitiesModelGateway`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BackendSpecCapabilitiesModelGateway {
     pub kind: ::std::string::String,
+    #[doc = "Known values are enforced, observed, and none; consumers must handle unknown values."]
     #[serde(rename = "spendLevel")]
-    pub spend_level: BackendSpecCapabilitiesModelGatewaySpendLevel,
-}
-#[doc = "`BackendSpecCapabilitiesModelGatewaySpendLevel`"]
-#[derive(
-    :: serde :: Deserialize,
-    :: serde :: Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-)]
-pub enum BackendSpecCapabilitiesModelGatewaySpendLevel {
-    #[serde(rename = "enforced")]
-    Enforced,
-    #[serde(rename = "observed")]
-    Observed,
-    #[serde(rename = "none")]
-    None,
-}
-impl ::std::fmt::Display for BackendSpecCapabilitiesModelGatewaySpendLevel {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Enforced => f.write_str("enforced"),
-            Self::Observed => f.write_str("observed"),
-            Self::None => f.write_str("none"),
-        }
-    }
-}
-impl ::std::str::FromStr for BackendSpecCapabilitiesModelGatewaySpendLevel {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "enforced" => Ok(Self::Enforced),
-            "observed" => Ok(Self::Observed),
-            "none" => Ok(Self::None),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str> for BackendSpecCapabilitiesModelGatewaySpendLevel {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String>
-    for BackendSpecCapabilitiesModelGatewaySpendLevel
-{
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
+    pub spend_level: std::string::String,
 }
 #[doc = "`BackendSpecCapabilitiesRuntimeContainment`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BackendSpecCapabilitiesRuntimeContainment {
     pub controls: ::std::vec::Vec<BackendSpecCapabilitiesRuntimeContainmentControlsItem>,
     pub description: ::std::string::String,
 }
 #[doc = "`BackendSpecCapabilitiesRuntimeContainmentControlsItem`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BackendSpecCapabilitiesRuntimeContainmentControlsItem {
     pub description: ::std::string::String,
     pub kind: ::std::string::String,
@@ -449,7 +385,6 @@ pub struct BackendSpecCapabilitiesRuntimeContainmentControlsItem {
 }
 #[doc = "`BudgetLease`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BudgetLease {
     #[serde(rename = "apiVersion")]
     pub api_version: ::serde_json::Value,
@@ -458,14 +393,14 @@ pub struct BudgetLease {
     pub spec: BudgetLeaseSpec,
     pub status: ResourceStatus,
 }
-#[doc = "`BudgetLeaseSigned`"]
+#[doc = "Strict because unknown fields would change the canonical signed budget authority."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetLeaseSigned {
     #[doc = "The leased amount. It must not exceed cap and must use the same currency."]
     pub amount: Money,
     #[serde(rename = "backendRef")]
-    pub backend_ref: ObjectReference,
+    pub backend_ref: StrictObjectReference,
     pub cap: Money,
     #[serde(rename = "leaseId")]
     pub lease_id: std::string::String,
@@ -474,75 +409,22 @@ pub struct BudgetLeaseSigned {
 }
 #[doc = "`BudgetLeaseSpec`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct BudgetLeaseSpec {
     pub signature: AuthoritySignature,
     pub signed: BudgetLeaseSigned,
 }
 #[doc = "`Condition`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Condition {
     #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
     pub details: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[serde(rename = "lastTransitionTime")]
     pub last_transition_time: std::string::String,
     pub reason: ::std::string::String,
-    pub status: ConditionStatus,
+    #[doc = "Known values are True, False, and Unknown; consumers must handle unknown values."]
+    pub status: std::string::String,
     #[serde(rename = "type")]
     pub type_: ::std::string::String,
-}
-#[doc = "`ConditionStatus`"]
-#[derive(
-    :: serde :: Deserialize,
-    :: serde :: Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-)]
-pub enum ConditionStatus {
-    True,
-    False,
-    Unknown,
-}
-impl ::std::fmt::Display for ConditionStatus {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::True => f.write_str("True"),
-            Self::False => f.write_str("False"),
-            Self::Unknown => f.write_str("Unknown"),
-        }
-    }
-}
-impl ::std::str::FromStr for ConditionStatus {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "True" => Ok(Self::True),
-            "False" => Ok(Self::False),
-            "Unknown" => Ok(Self::Unknown),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str> for ConditionStatus {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for ConditionStatus {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
 }
 #[doc = "`DiscoveryRequest`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -632,7 +514,6 @@ pub struct EncryptedCredentialMaterial {
 }
 #[doc = "`FlowGrant`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct FlowGrant {
     #[serde(rename = "apiVersion")]
     pub api_version: ::serde_json::Value,
@@ -641,12 +522,12 @@ pub struct FlowGrant {
     pub spec: FlowGrantSpec,
     pub status: ResourceStatus,
 }
-#[doc = "`FlowGrantSigned`"]
+#[doc = "Strict because unknown fields would change the canonical signed flow authority."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct FlowGrantSigned {
     #[serde(rename = "backendRef")]
-    pub backend_ref: ObjectReference,
+    pub backend_ref: StrictObjectReference,
     #[serde(rename = "grantId")]
     pub grant_id: std::string::String,
     #[serde(rename = "loopBounds")]
@@ -666,7 +547,7 @@ pub struct FlowGrantSigned {
     #[serde(rename = "workflowDigest")]
     pub workflow_digest: std::string::String,
 }
-#[doc = "`FlowGrantSignedLoopBoundsValue`"]
+#[doc = "Strict because unknown loop-bound fields would change signed traversal authority."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct FlowGrantSignedLoopBoundsValue {
@@ -675,7 +556,6 @@ pub struct FlowGrantSignedLoopBoundsValue {
 }
 #[doc = "`FlowGrantSpec`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct FlowGrantSpec {
     pub signature: AuthoritySignature,
     pub signed: FlowGrantSigned,
@@ -716,7 +596,6 @@ pub struct InventoryReport {
 }
 #[doc = "`Metadata`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct Metadata {
     #[serde(
         rename = "createdAt",
@@ -738,7 +617,7 @@ pub struct Metadata {
     )]
     pub updated_at: ::std::option::Option<std::string::String>,
 }
-#[doc = "`Money`"]
+#[doc = "Strict because unknown monetary fields would change canonical signed spending authority."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Money {
@@ -748,7 +627,6 @@ pub struct Money {
 }
 #[doc = "`ObjectReference`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct ObjectReference {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub generation: ::std::option::Option<::std::num::NonZeroU64>,
@@ -990,13 +868,12 @@ pub struct ResourceList {
 }
 #[doc = "`ResourceStatus`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct ResourceStatus {
     pub conditions: ::std::vec::Vec<Condition>,
     #[serde(rename = "observedGeneration")]
     pub observed_generation: u64,
 }
-#[doc = "`RunEvent`"]
+#[doc = "Strict because unknown event fields could change the meaning of a Governor control input."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct RunEvent {
@@ -1006,6 +883,7 @@ pub struct RunEvent {
     pub attempt_id: ::std::string::String,
     #[serde(rename = "eventId")]
     pub event_id: ::std::string::String,
+    #[doc = "Strict because any other event type lacks a defined Governor payload interpretation."]
     #[serde(rename = "eventType")]
     pub event_type: RunEventEventType,
     pub kind: ::serde_json::Value,
@@ -1013,67 +891,24 @@ pub struct RunEvent {
     pub occurred_at: std::string::String,
     pub payload: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[serde(rename = "runRef")]
-    pub run_ref: ObjectReference,
+    pub run_ref: StrictObjectReference,
     pub sequence: ::std::num::NonZeroU64,
 }
-#[doc = "`RunEventBatch`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
-pub struct RunEventBatch {
-    #[serde(
-        rename = "attemptId",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub attempt_id: ::std::option::Option<::std::string::String>,
-    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
-    pub events: ::std::vec::Vec<RunEventBatchEventsItem>,
-}
-#[doc = "`RunEventBatchEventsItem`"]
+#[doc = "Strict because unknown batch fields could change ordered event ingestion."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct RunEventBatchEventsItem {
-    #[serde(
-        rename = "apiVersion",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub api_version: ::std::option::Option<::std::string::String>,
-    #[serde(
-        rename = "attemptId",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub attempt_id: ::std::option::Option<::std::string::String>,
-    #[serde(
-        rename = "eventId",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub event_id: ::std::option::Option<::std::string::String>,
-    #[serde(
-        rename = "eventType",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub event_type: ::std::option::Option<::std::string::String>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub kind: ::std::option::Option<::std::string::String>,
-    #[serde(
-        rename = "occurredAt",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub occurred_at: ::std::option::Option<std::string::String>,
-    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
-    pub payload: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
-    #[serde(
-        rename = "runRef",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub run_ref: ::std::option::Option<ObjectReference>,
-    pub sequence: ::std::num::NonZeroU64,
+#[serde(deny_unknown_fields)]
+pub struct RunEventBatch {
+    #[serde(rename = "attemptId")]
+    pub attempt_id: ::std::string::String,
+    pub events: ::std::vec::Vec<RunEvent>,
 }
 #[doc = "`RunEventBatchResponse`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct RunEventBatchResponse {
     #[serde(rename = "acceptedEventIds")]
     pub accepted_event_ids: ::std::vec::Vec<::std::string::String>,
 }
-#[doc = "`RunEventEventType`"]
+#[doc = "Strict because any other event type lacks a defined Governor payload interpretation."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
@@ -1175,6 +1010,26 @@ pub struct StatusUpdateStatus {
     pub observed_generation: ::std::option::Option<u64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub phase: ::std::option::Option<DiscoveryRequestPhase>,
+}
+#[doc = "Strict because unknown digest fields would change the meaning of a Governor control input."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StrictDigest {
+    pub algorithm: ::std::string::String,
+    pub value: ::std::string::String,
+}
+#[doc = "Strict because unknown reference fields would change canonical authority or a meaning-sensitive Governor input."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StrictObjectReference {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub generation: ::std::option::Option<::std::num::NonZeroU64>,
+    pub id: ::std::string::String,
+    #[serde(
+        rename = "resourceVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resource_version: ::std::option::Option<::std::string::String>,
 }
 #[doc = " Error types."]
 pub mod error {

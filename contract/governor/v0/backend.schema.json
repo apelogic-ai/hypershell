@@ -3,7 +3,6 @@
   "$id": "backend.schema.json",
   "title": "Backend",
   "type": "object",
-  "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec", "status"],
   "properties": {
     "apiVersion": { "const": "v0" },
@@ -11,13 +10,11 @@
     "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
     "spec": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["displayName", "capabilities"],
       "properties": {
         "displayName": { "type": "string" },
         "capabilities": {
           "type": "object",
-          "additionalProperties": false,
           "required": ["supportedFeatures", "runtimeContainment", "modelGateway"],
           "properties": {
             "supportedFeatures": {
@@ -27,7 +24,6 @@
             },
             "runtimeContainment": {
               "type": "object",
-              "additionalProperties": false,
               "required": ["description", "controls"],
               "properties": {
                 "description": { "type": "string" },
@@ -35,7 +31,6 @@
                   "type": "array",
                   "items": {
                     "type": "object",
-                    "additionalProperties": false,
                     "required": ["kind", "description"],
                     "properties": {
                       "kind": { "type": "string" },
@@ -51,11 +46,14 @@
             },
             "modelGateway": {
               "type": "object",
-              "additionalProperties": false,
               "required": ["kind", "spendLevel"],
               "properties": {
                 "kind": { "type": "string" },
-                "spendLevel": { "enum": ["enforced", "observed", "none"] }
+                "spendLevel": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Known values are enforced, observed, and none; consumers must handle unknown values."
+                }
               }
             }
           }
