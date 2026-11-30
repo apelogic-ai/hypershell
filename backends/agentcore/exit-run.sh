@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 --profile PROFILE --region REGION --api-url URL --governor-function FUNCTION --run-id ID --attempt-id ID --current-step ID --step-name NAME --policy-snapshot-id ID --run-token-file FILE --flow-grant-file FILE --allowed-tool NAME --refused-tool NAME" >&2
+  echo "usage: $0 [--profile PROFILE] --region REGION --api-url URL --governor-function FUNCTION --run-id ID --attempt-id ID --current-step ID --step-name NAME --policy-snapshot-id ID --run-token-file FILE --flow-grant-file FILE --allowed-tool NAME --refused-tool NAME" >&2
   exit 2
 }
 
@@ -39,14 +39,18 @@ while (($#)); do
   esac
 done
 
-for value in "$profile" "$region" "$api_url" "$governor_function" "$run_id" "$attempt_id" "$current_step" "$step_name" "$policy_snapshot_id" "$run_token_file" "$flow_grant_file" "$allowed_tool" "$refused_tool"; do
+for value in "$region" "$api_url" "$governor_function" "$run_id" "$attempt_id" "$current_step" "$step_name" "$policy_snapshot_id" "$run_token_file" "$flow_grant_file" "$allowed_tool" "$refused_tool"; do
   [[ -n "$value" ]] || usage
 done
 [[ -f "$run_token_file" && -f "$flow_grant_file" ]] || usage
 command -v aws >/dev/null
 command -v jq >/dev/null
 
-configured_api_url="$(aws --profile "$profile" --region "$region" lambda get-function-configuration \
+aws_args=()
+[[ -z "$profile" ]] || aws_args+=(--profile "$profile")
+aws_args+=(--region "$region")
+
+configured_api_url="$(aws "${aws_args[@]}" lambda get-function-configuration \
   --function-name "$governor_function" \
   --query 'Environment.Variables.HYPERSHELL_API_URL' \
   --output text)"
@@ -82,7 +86,7 @@ jq -n \
     }
   }' >"$input_file"
 
-aws --profile "$profile" --region "$region" lambda invoke \
+aws "${aws_args[@]}" lambda invoke \
   --function-name "$governor_function" \
   --cli-binary-format raw-in-base64-out \
   --payload "fileb://$input_file" \
