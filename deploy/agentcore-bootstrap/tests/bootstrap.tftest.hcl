@@ -138,6 +138,20 @@ run "omits_customer_key_permissions_when_no_key_is_configured" {
   }
 }
 
+run "uses_default_function_sizing" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_lambda_function.governor_bootstrap.memory_size != null &&
+      aws_lambda_function.governor_bootstrap.timeout != null &&
+      aws_lambda_function.governor_bootstrap.memory_size == var.functions.governor_bootstrap.memory_mb &&
+      aws_lambda_function.governor_bootstrap.timeout == var.functions.governor_bootstrap.timeout
+    )
+    error_message = "Registration must apply its default memory and timeout settings."
+  }
+}
+
 run "uses_configured_function_sizing" {
   command = plan
 
