@@ -134,8 +134,8 @@ test("production wiring reads the database, migrates, and writes exactly one cre
   const output = await captureAllOutput(async () => {
     result = await provisionPrivateEnrollmentFromEnvironment({
       DATABASE_NAME: "hypershell",
-    DATABASE_HOST: "database.example.test",
-    DATABASE_PORT: "5432",
+      DATABASE_HOST: "database.example.test",
+      DATABASE_PORT: "5432",
       DATABASE_SECRET_ARN: "database-secret",
       ENROLLMENT_TOKEN_TTL_SECONDS: "600",
       GOVERNOR_CREDENTIAL_SECRET_ARN: "credential-secret",
