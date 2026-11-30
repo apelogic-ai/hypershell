@@ -45,7 +45,11 @@ test("every closed object and fixed value set states its strictness reason", asy
     (name) => name === "openapi.json" || name.endsWith(".schema.json"),
   )) {
     visit(await readJson(entry), (value, path) => {
-      if (value.additionalProperties === false || Array.isArray(value.enum)) {
+      if (
+        value.additionalProperties === false ||
+        value.unevaluatedProperties === false ||
+        Array.isArray(value.enum)
+      ) {
         if (!/^Strict because /.test(value.description ?? "")) {
           failures.push(`${entry} ${path}`);
         }

@@ -1147,7 +1147,78 @@
       "FlowGrant": { "$ref": "./flow-grant.schema.json" },
       "InventoryReport": { "$ref": "./inventory-report.schema.json" },
       "PolicySnapshot": { "$ref": "./policy-snapshot.schema.json" },
-      "RunEvent": { "$ref": "./run-event.schema.json" },
+      "RunEvent": {
+        "type": "object",
+        "description": "Strict because unknown event fields could change the meaning of a Governor control input.",
+        "unevaluatedProperties": false,
+        "oneOf": [
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "step" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/step" }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "toolCall" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/toolCall" }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "modelUsage" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/modelUsage" }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "logChunk" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/logChunk" }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "output" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/output" }
+                }
+              }
+            ]
+          }
+        ]
+      },
       "Run": { "$ref": "./run.schema.json" },
       "Money": { "$ref": "./common.schema.json#/$defs/money" },
       "AccessTokenResponse": {
@@ -1523,7 +1594,7 @@
           "attemptId": { "type": "string" },
           "events": {
             "type": "array",
-            "items": { "$ref": "./run-event.schema.json" }
+            "items": { "$ref": "#/components/schemas/RunEvent" }
           }
         }
       },

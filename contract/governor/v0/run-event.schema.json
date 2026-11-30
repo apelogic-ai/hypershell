@@ -43,6 +43,19 @@
     }
   ],
   "$defs": {
+    "eventFields": {
+      "type": "object",
+      "required": ["apiVersion", "kind", "eventId", "sequence", "runRef", "attemptId", "occurredAt"],
+      "properties": {
+        "apiVersion": { "$ref": "#/properties/apiVersion" },
+        "kind": { "$ref": "#/properties/kind" },
+        "eventId": { "$ref": "#/properties/eventId" },
+        "sequence": { "$ref": "#/properties/sequence" },
+        "runRef": { "$ref": "#/properties/runRef" },
+        "attemptId": { "$ref": "#/properties/attemptId" },
+        "occurredAt": { "$ref": "#/properties/occurredAt" }
+      }
+    },
     "step": {
       "type": "object",
       "additionalProperties": false,

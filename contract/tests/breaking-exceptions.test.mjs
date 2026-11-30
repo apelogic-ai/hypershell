@@ -8,20 +8,8 @@ const expected = `# Pre-release compatibility exceptions for authority binding, 
 POST /api/v1/authority/flow-grants added the new required request property \`backendRef\`
 POST /api/v1/runs/{run_id}/approval-records added the new required request property \`backendRef\`
 POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/sequence\` became required
-POST /api/v1/governor/runs/{run_id}/events added \`subschema #1, subschema #2, subschema #3, subschema #4, subschema #5\` to the \`events/items\` request property \`allOf\` list
-POST /api/v1/governor/runs/{run_id}/events request property \`events/items/eventType\` was restricted to a list of enum values
 POST /api/v1/governor/runs/{run_id}/events the request property \`attemptId\` became required
 POST /api/v1/governor/runs/{run_id}/events the request property \`events\` became required
-POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/apiVersion\` became required
-POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/attemptId\` became required
-POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/eventId\` became required
-POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/eventType\` became required
-POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/kind\` became required
-POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/occurredAt\` became required
-POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/payload\` became required
-POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/runRef\` became required
-POST /api/v1/governor/runs/{run_id}/events the \`apiVersion\` request property const value \`v0\` was added
-POST /api/v1/governor/runs/{run_id}/events the \`kind\` request property const value \`RunEvent\` was added
 PUT /api/v1/governor/inventory added the new required request property \`inventory\`
 GET /api/v1/agents/{agent_id} removed the enum constraint from the \`findings/items/code\` response property for the response status \`200\`
 PUT /api/v1/governor/inventory the \`inventory/findings/items/code\` request property's minLength was set to \`1\`
@@ -47,7 +35,7 @@ POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the
 POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`201\`
 `;
 
-test("the breaking-change exception is limited to 40 pre-release changes", async () => {
+test("the breaking-change exception is limited to 28 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",

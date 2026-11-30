@@ -32,9 +32,19 @@ async function actualRequestValidator() {
   });
   ajv.addSchema(await readJson("common.schema.json"));
   ajv.addSchema(await readJson("run-event.schema.json"));
+  ajv.addKeyword("components");
+  const schemas = openApi.components.schemas;
   return {
-    schema: openApi.components.schemas.RunEventBatch,
-    validate: ajv.compile(openApi.components.schemas.RunEventBatch),
+    schema: schemas.RunEventBatch,
+    validate: ajv.compile({
+      $ref: "#/components/schemas/RunEventBatch",
+      components: {
+        schemas: {
+          RunEvent: schemas.RunEvent,
+          RunEventBatch: schemas.RunEventBatch,
+        },
+      },
+    }),
   };
 }
 
@@ -48,7 +58,7 @@ test("the actual RunEventBatch request reuses the strict RunEvent schema", async
   assert.equal(schema.additionalProperties, false);
   assert.match(schema.description, /^Strict because /);
   assert.deepEqual(schema.required, ["attemptId", "events"]);
-  assert.deepEqual(schema.properties.events.items, { $ref: "./run-event.schema.json" });
+  assert.deepEqual(schema.properties.events.items, { $ref: "#/components/schemas/RunEvent" });
 });
 
 test("the actual RunEventBatch request refuses an unknown batch field", async () => {

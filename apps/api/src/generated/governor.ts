@@ -1424,7 +1424,28 @@ export interface components {
         FlowGrant: components["schemas"]["flow-grant.schema"];
         InventoryReport: components["schemas"]["inventory-report.schema"];
         PolicySnapshot: components["schemas"]["policy-snapshot.schema"];
-        RunEvent: components["schemas"]["run-event.schema"];
+        /** @description Strict because unknown event fields could change the meaning of a Governor control input. */
+        RunEvent: (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "step";
+            payload: components["schemas"]["step"];
+        }) | (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "toolCall";
+            payload: components["schemas"]["toolCall"];
+        }) | (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "modelUsage";
+            payload: components["schemas"]["modelUsage"];
+        }) | (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "logChunk";
+            payload: components["schemas"]["logChunk"];
+        }) | (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "output";
+            payload: components["schemas"]["output"];
+        });
         Run: components["schemas"]["run.schema"];
         Money: components["schemas"]["money"];
         AccessTokenResponse: {
@@ -1611,7 +1632,7 @@ export interface components {
         /** @description Strict because unknown batch fields could change ordered event ingestion. */
         RunEventBatch: {
             attemptId: string;
-            events: components["schemas"]["run-event.schema"][];
+            events: components["schemas"]["RunEvent"][];
         };
         RunEventBatchResponse: {
             acceptedEventIds: string[];
@@ -1987,10 +2008,23 @@ export interface components {
             algorithm: string;
             value: string;
         };
-        /** @description Strict because unknown digest fields would change the meaning of a Governor control input. */
-        strictDigest: {
-            algorithm: string;
-            value: string;
+        /** @constant */
+        apiVersion: "v0";
+        /** @constant */
+        kind: "RunEvent";
+        eventId: string;
+        sequence: number;
+        attemptId: string;
+        /** Format: date-time */
+        occurredAt: string;
+        eventFields: {
+            apiVersion: components["schemas"]["apiVersion"];
+            kind: components["schemas"]["kind"];
+            eventId: components["schemas"]["eventId"];
+            sequence: components["schemas"]["sequence"];
+            runRef: components["schemas"]["strictObjectReference"];
+            attemptId: components["schemas"]["attemptId"];
+            occurredAt: components["schemas"]["occurredAt"];
         };
         /** @description Strict because unknown step fields could change recorded execution state. */
         step: {
@@ -2048,6 +2082,11 @@ export interface components {
                 currency: string;
             };
         } | unknown | unknown | unknown | unknown;
+        /** @description Strict because unknown digest fields would change the meaning of a Governor control input. */
+        strictDigest: {
+            algorithm: string;
+            value: string;
+        };
         /** @description Strict because unknown log fields could change artifact integrity semantics. */
         logChunk: {
             stream: string;
@@ -2064,102 +2103,6 @@ export interface components {
                 digest: components["schemas"]["strictDigest"];
             }[];
         };
-        /**
-         * Run event
-         * @description Strict because unknown event fields could change the meaning of a Governor control input.
-         */
-        "run-event.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "RunEvent";
-            eventId: string;
-            sequence: number;
-            /**
-             * @description Strict because any other event type lacks a defined Governor payload interpretation.
-             * @enum {unknown}
-             */
-            eventType: "step" | "toolCall" | "modelUsage" | "logChunk" | "output";
-            runRef: components["schemas"]["strictObjectReference"];
-            attemptId: string;
-            /** Format: date-time */
-            occurredAt: string;
-            payload: Record<string, never>;
-            $defs: {
-                /** @description Strict because unknown step fields could change recorded execution state. */
-                step: {
-                    stepId: string;
-                    name: string;
-                    /**
-                     * @description Strict because any other step phase lacks defined execution semantics.
-                     * @enum {unknown}
-                     */
-                    phase: "started" | "completed" | "failed";
-                    reason?: string;
-                };
-                /** @description Strict because unknown tool-call fields could change the audited decision or outcome. */
-                toolCall: {
-                    callId: string;
-                    toolName: string;
-                    /** @description Strict because unknown decision fields could change the recorded policy result. */
-                    decision: {
-                        /**
-                         * @description Strict because any other effect lacks defined policy semantics.
-                         * @enum {unknown}
-                         */
-                        effect: "allow" | "deny" | "ask";
-                        reason: string;
-                        policySnapshotRef: components["schemas"]["strictObjectReference"];
-                    };
-                    /** @description Strict because unknown outcome fields could change recorded tool execution. */
-                    outcome: {
-                        /**
-                         * @description Strict because any other outcome status lacks defined execution semantics.
-                         * @enum {unknown}
-                         */
-                        status: "succeeded" | "failed" | "notExecuted";
-                        reason?: string;
-                        outputRef?: string;
-                    };
-                    /** @description Strict because unknown token-exchange fields could change the credential audit record. */
-                    tokenExchange?: {
-                        issuer: string;
-                        audience: string;
-                        requestedScopes: string[];
-                        grantedScopes: string[];
-                        tokenId: string;
-                    };
-                };
-                /** @description Strict because unknown usage fields could change metering semantics. */
-                modelUsage: {
-                    model: string;
-                    inputTokens?: number;
-                    outputTokens?: number;
-                    cachedInputTokens?: number;
-                    /** @description Strict because unknown cost fields could change recorded spend. */
-                    cost?: {
-                        amount: number;
-                        currency: string;
-                    };
-                } | unknown | unknown | unknown | unknown;
-                /** @description Strict because unknown log fields could change artifact integrity semantics. */
-                logChunk: {
-                    stream: string;
-                    ref: string;
-                    digest: components["schemas"]["strictDigest"];
-                    byteLength?: number;
-                };
-                /** @description Strict because unknown output fields could change artifact reporting semantics. */
-                output: {
-                    outputs: {
-                        name: string;
-                        ref: string;
-                        mediaType: string;
-                        digest: components["schemas"]["strictDigest"];
-                    }[];
-                };
-            };
-        } & (unknown & unknown & unknown & unknown & unknown);
         /** @description Strict because unknown monetary fields would change canonical signed spending authority. */
         money: {
             /** @description A non-negative decimal amount represented as a string without exponent notation. */
