@@ -3,6 +3,7 @@ use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_dynamodb::Client as DynamoClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
+    AgentCoreDriver,
     aws::{AwsGovernorConfig, AwsGovernorEffects, HttpLeaseClient, SecretsManagerCredentialSource},
     governor::{RunInput, execute_durably},
     startup::{
@@ -10,9 +11,7 @@ use hypershell_agentcore::{
         load_registration_credential, register_handler, renew_handler,
     },
 };
-use hypershell_governor_core::{
-    Driver, HttpControlPlane, generated::RegistrationRequestCapabilities,
-};
+use hypershell_governor_core::HttpControlPlane;
 use lambda_runtime::{LambdaEvent, service_fn};
 use serde_json::Value;
 use std::{env, io};
@@ -22,14 +21,6 @@ const API_URL_ENV: &str = "HYPERSHELL_API_URL";
 const AUTHORITY_TABLE_ENV: &str = "HYPERSHELL_AUTHORITY_TABLE";
 const BACKEND_IDENTITY_ENV: &str = "HYPERSHELL_BACKEND_IDENTITY";
 const MODE_ENV: &str = "HYPERSHELL_GOVERNOR_MODE";
-
-struct AgentCoreDriver;
-
-impl Driver for AgentCoreDriver {
-    fn capabilities(&self) -> RegistrationRequestCapabilities {
-        RegistrationRequestCapabilities::default()
-    }
-}
 
 #[tokio::main]
 async fn main() -> Result<(), lambda_runtime::Error> {

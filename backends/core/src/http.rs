@@ -15,7 +15,7 @@ use aws_lc_rs::{
     signature::KeyPair as _,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use reqwest::{Client, StatusCode};
+use reqwest::Client;
 use serde_json::{Map, Value};
 
 const REGISTRATION_PATH: &str = "/api/v1/governor/registration";
@@ -58,7 +58,7 @@ impl ControlPlane for HttpControlPlane {
             .await
             .map_err(|_| GovernorError::transport("The registration request failed."))?;
         if !response.status().is_success() {
-            return Err(status_error(response.status()));
+            return Err(status_error(response).await);
         }
         let response: RegistrationResponse = response
             .json()
@@ -87,7 +87,7 @@ impl ControlPlane for HttpControlPlane {
             .await
             .map_err(|_| GovernorError::transport("The Backend read request failed."))?;
         if !response.status().is_success() {
-            return Err(status_error(response.status()));
+            return Err(status_error(response).await);
         }
         response
             .json()
@@ -108,8 +108,9 @@ fn required<'a>(value: Option<&'a str>, field: &str) -> Result<&'a str, Governor
     })
 }
 
-fn status_error(status: StatusCode) -> GovernorError {
-    match status.as_u16() {
+async fn status_error(response: reqwest::Response) -> GovernorError {
+    let status = response.status();
+    let error = match status.as_u16() {
         400 => GovernorError::protocol("The control plane refused an invalid request."),
         401 | 403 => GovernorError::authentication("The request could not be authenticated."),
         409 => GovernorError::protocol("The control plane refused conflicting state."),
@@ -117,7 +118,17 @@ fn status_error(status: StatusCode) -> GovernorError {
             "The control plane does not support a compatible protocol version.",
         ),
         _ => GovernorError::protocol("The control plane refused the request."),
+    };
+    if status.is_client_error() {
+        let details = response
+            .json::<crate::generated::ProtocolError>()
+            .await
+            .ok();
+        if let Some(details) = details {
+            return error.with_response_details(details.code, details.reason);
+        }
     }
+    error
 }
 
 struct EncryptionKey {
@@ -215,6 +226,60 @@ mod tests {
     use super::*;
     use crate::generated::{EncryptedCredential, EncryptedCredentialMaterial};
     use aws_lc_rs::rsa::{OaepPublicEncryptingKey, PublicEncryptingKey};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    #[tokio::test]
+    async fn client_error_keeps_safe_code_and_message() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("test server binds");
+        let address = listener.local_addr().expect("test server address");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("test request arrives");
+            let mut request = [0_u8; 8192];
+            let size = stream.read(&mut request).expect("test request is read");
+            let request = String::from_utf8_lossy(&request[..size]);
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer enrollment-secret")
+            );
+
+            let body = r#"{"code":"INVALID_REQUEST","reason":"The capabilities field is incomplete.","retryable":false}"#;
+            write!(
+                stream,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("test response is written");
+            stream.flush().expect("test response is flushed");
+        });
+        let control_plane = HttpControlPlane::new(format!("http://{address}"))
+            .expect("HTTP control plane is created");
+        let request = RegistrationRequest {
+            instance_id: Some("request-body-secret".to_owned()),
+            ..RegistrationRequest::default()
+        };
+
+        let result = control_plane
+            .register(&SecretString::new("enrollment-secret".to_owned()), &request)
+            .await;
+        let error = match result {
+            Ok(_) => panic!("registration should be refused"),
+            Err(error) => error,
+        };
+
+        server.join().expect("test server finishes");
+        assert!(error.is_protocol());
+        assert_eq!(error.code(), Some("INVALID_REQUEST"));
+        assert_eq!(error.message(), "The capabilities field is incomplete.");
+        assert_eq!(error.to_string(), "The capabilities field is incomplete.");
+        let diagnostic = format!("{error:?}");
+        assert!(!diagnostic.contains("enrollment-secret"));
+        assert!(!diagnostic.contains("request-body-secret"));
+    }
 
     #[test]
     fn generated_jwk_round_trips_an_encrypted_credential() {

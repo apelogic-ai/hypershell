@@ -8,7 +8,7 @@ pub mod generated;
 use generated::{
     Backend, RegistrationRequest, RegistrationRequestCapabilities, RegistrationResponse,
 };
-use std::{env, fmt};
+use std::{borrow::Cow, env, fmt};
 use zeroize::Zeroize;
 
 pub use http::HttpControlPlane;
@@ -339,7 +339,8 @@ pub enum GovernorErrorKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GovernorError {
     kind: GovernorErrorKind,
-    message: &'static str,
+    code: Option<String>,
+    message: Cow<'static, str>,
 }
 
 impl GovernorError {
@@ -369,7 +370,29 @@ impl GovernorError {
     }
 
     const fn new(kind: GovernorErrorKind, message: &'static str) -> Self {
-        Self { kind, message }
+        Self {
+            kind,
+            code: None,
+            message: Cow::Borrowed(message),
+        }
+    }
+
+    fn with_response_details(mut self, code: Option<String>, message: Option<String>) -> Self {
+        self.code = code.filter(|value| !value.is_empty());
+        if let Some(message) = message.filter(|value| !value.is_empty()) {
+            self.message = Cow::Owned(message);
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
+
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
     }
 
     #[must_use]
@@ -390,7 +413,7 @@ impl GovernorError {
 
 impl fmt::Display for GovernorError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.message)
+        formatter.write_str(&self.message)
     }
 }
 
