@@ -1,5 +1,5 @@
-use serde_yaml_ng::{Mapping, Value};
 use std::{collections::BTreeSet, fs, path::Path};
+use yaml_rust2::{Yaml, YamlLoader, yaml::Hash};
 
 fn source() -> String {
     let path =
@@ -7,32 +7,33 @@ fn source() -> String {
     fs::read_to_string(path).expect("governed exit workflow")
 }
 
-fn parse(source: &str) -> Value {
-    serde_yaml_ng::from_str(source).expect("valid workflow YAML")
+fn parse(source: &str) -> Yaml {
+    let mut documents = YamlLoader::load_from_str(source).expect("valid workflow YAML");
+    assert_eq!(documents.len(), 1);
+    documents.remove(0)
 }
 
-fn mapping(value: &Value) -> &Mapping {
-    value.as_mapping().expect("YAML mapping")
+fn mapping(value: &Yaml) -> &Hash {
+    value.as_hash().expect("YAML mapping")
 }
 
-fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
+fn get<'a>(value: &'a Yaml, key: &str) -> &'a Yaml {
     mapping(value)
-        .get(Value::String(key.to_owned()))
+        .get(&Yaml::String(key.to_owned()))
         .unwrap_or_else(|| panic!("missing {key}"))
 }
 
-fn steps(root: &Value) -> Vec<&Mapping> {
+fn steps(root: &Yaml) -> Vec<&Hash> {
     mapping(get(root, "jobs"))
         .values()
-        .flat_map(|job| get(job, "steps").as_sequence().expect("job steps").iter())
+        .flat_map(|job| get(job, "steps").as_vec().expect("job steps").iter())
         .map(mapping)
         .collect()
 }
 
 #[test]
 fn identity_boundary_is_exact() {
-    let source = source();
-    let root = parse(&source);
+    let root = parse(&source());
 
     let triggers: BTreeSet<_> = mapping(get(&root, "on"))
         .keys()
@@ -56,12 +57,12 @@ fn identity_boundary_is_exact() {
     assert!(
         mapping(get(&root, "jobs"))
             .values()
-            .all(|job| !mapping(job).contains_key(Value::String("permissions".into())))
+            .all(|job| !mapping(job).contains_key(&Yaml::String("permissions".into())))
     );
 }
 
 #[test]
-fn actions_are_pinned_and_shell_blocks_fail_closed_without_tracing() {
+fn workflow_only_wires_pinned_actions_and_the_exit_script() {
     let source = source();
     let root = parse(&source);
     let steps = steps(&root);
@@ -69,8 +70,8 @@ fn actions_are_pinned_and_shell_blocks_fail_closed_without_tracing() {
     let actions: Vec<_> = steps
         .iter()
         .filter_map(|step| {
-            step.get(Value::String("uses".into()))
-                .and_then(Value::as_str)
+            step.get(&Yaml::String("uses".into()))
+                .and_then(Yaml::as_str)
         })
         .collect();
     assert_eq!(actions.len(), 2);
@@ -79,109 +80,15 @@ fn actions_are_pinned_and_shell_blocks_fail_closed_without_tracing() {
         revision.len() == 40 && revision.chars().all(|value| value.is_ascii_hexdigit())
     }));
 
-    for forbidden in [
-        "set -x",
-        "set -o xtrace",
-        "bash -x",
-        "curl -v",
-        "--verbose",
-        "--trace",
-    ] {
-        assert!(
-            !source.contains(forbidden),
-            "forbidden workflow text: {forbidden}"
-        );
-    }
-
-    let run_blocks: Vec<_> = steps
+    let commands: Vec<_> = steps
         .iter()
-        .filter_map(|step| {
-            step.get(Value::String("run".into()))
-                .and_then(Value::as_str)
-        })
+        .filter_map(|step| step.get(&Yaml::String("run".into())).and_then(Yaml::as_str))
         .collect();
-    assert_eq!(run_blocks.len(), 4);
-    for run in run_blocks {
-        let commands: Vec<_> = run
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        assert_eq!(commands.first(), Some(&"set -euo pipefail"));
-        assert_eq!(commands.get(1), Some(&"set +x"));
-
-        for (index, command) in commands.iter().enumerate() {
-            if !command.starts_with("curl ") {
-                continue;
-            }
-            let curl = commands[index..]
-                .iter()
-                .take_while(|line| line.ends_with('\\'))
-                .chain(
-                    commands[index..]
-                        .iter()
-                        .skip_while(|line| line.ends_with('\\'))
-                        .take(1),
-                )
-                .copied()
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert!(curl.contains("--silent"));
-            assert!(curl.contains("--output"));
-        }
-    }
-}
-
-#[test]
-fn always_cleanup_removes_exactly_the_private_files() {
-    let source = source();
-    let root = parse(&source);
-    let cleanup = steps(&root)
-        .into_iter()
-        .find(|step| {
-            step.get(Value::String("name".into()))
-                .and_then(Value::as_str)
-                == Some("Remove private files")
-        })
-        .expect("cleanup step");
     assert_eq!(
-        cleanup
-            .get(Value::String("if".into()))
-            .and_then(Value::as_str),
-        Some("${{ always() }}")
+        commands,
+        ["bash backends/agentcore/exit-admit.sh"],
+        "the workflow must leave token handling and cleanup to the reviewed script"
     );
-
-    let run = cleanup
-        .get(Value::String("run".into()))
-        .and_then(Value::as_str)
-        .expect("cleanup shell");
-    let mut removing = false;
-    let mut removed = BTreeSet::new();
-    for line in run.lines().map(str::trim) {
-        if line == r"rm -f \" {
-            removing = true;
-            continue;
-        }
-        if !removing {
-            continue;
-        }
-        let Some(file) = line.strip_prefix("\"${HYPERSHELL_EXIT_DIR}/") else {
-            break;
-        };
-        removed.insert(file.trim_end_matches('\\').trim().trim_end_matches('"'));
-        if !line.ends_with('\\') {
-            break;
-        }
-    }
-    assert_eq!(
-        removed,
-        BTreeSet::from([
-            "api-oidc-response.json",
-            "api-oidc-token",
-            "flow-grant.json",
-            "run-request.json",
-            "run-response.json",
-            "run-token",
-        ])
-    );
+    assert!(!source.contains("curl"));
+    assert!(!source.contains("ACTIONS_ID_TOKEN_REQUEST_TOKEN"));
 }
