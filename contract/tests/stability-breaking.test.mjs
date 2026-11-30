@@ -9,10 +9,16 @@ const check = fileURLToPath(new URL("../check-stability.sh", import.meta.url));
 const fixture = (name) =>
   fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 
-function runCheck(base, revision = "openapi-stability-removed.json") {
+function runCheck(
+  base,
+  revision = "openapi-stability-removed.json",
+  stableBase,
+) {
+  const arguments_ = [check, fixture(base), fixture(revision)];
+  if (stableBase) arguments_.push(fixture(stableBase));
   return spawnSync(
     "bash",
-    [check, fixture(base), fixture(revision)],
+    arguments_,
     {
       cwd: repository,
       encoding: "utf8",
@@ -52,12 +58,26 @@ test(
 );
 
 test(
-  "a stable operation cannot use a listed pre-release exception",
+  "without a release contract a listed stable change passes the full layer",
   { skip: !oasdiff },
   () => {
     const result = runCheck(
       "openapi-stability-exception-stable.json",
       "openapi-stability-exception-stable-revision.json",
+    );
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /no contract release tag/i);
+  },
+);
+
+test(
+  "a release contract refuses a listed stable change",
+  { skip: !oasdiff },
+  () => {
+    const result = runCheck(
+      "openapi-stability-exception-stable.json",
+      "openapi-stability-exception-stable-revision.json",
+      "openapi-stability-exception-stable.json",
     );
     assert.notEqual(result.status, 0, result.stdout + result.stderr);
   },
@@ -70,6 +90,7 @@ test(
     const result = runCheck(
       "openapi-stability-exception-stable.json",
       "openapi-stability-exception-internal-revision.json",
+      "openapi-stability-exception-stable.json",
     );
     assert.notEqual(result.status, 0, result.stdout + result.stderr);
   },
