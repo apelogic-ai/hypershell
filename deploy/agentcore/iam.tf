@@ -59,11 +59,6 @@ locals {
       policy_name        = var.names.governor_policy
       assume_role_policy = local.lambda_assume_role_policy
     }
-    governor_bootstrap = {
-      role_name          = var.names.governor_bootstrap_role
-      policy_name        = var.names.governor_bootstrap_policy
-      assume_role_policy = local.lambda_assume_role_policy
-    }
     governor_renewal = {
       role_name          = var.names.governor_renewal_role
       policy_name        = var.names.governor_renewal_policy
@@ -162,34 +157,6 @@ locals {
         var.governor_credential_secret.kms_key_arn == null ? [] : [{
           Effect   = "Allow"
           Action   = ["kms:Decrypt"]
-          Resource = [var.governor_credential_secret.kms_key_arn]
-        }],
-      )
-    }
-
-    governor_bootstrap = {
-      statements = concat(
-        [
-          {
-            Effect   = "Allow"
-            Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-            Resource = ["${aws_cloudwatch_log_group.governor_bootstrap.arn}:*"]
-          },
-          {
-            Effect = "Allow"
-            Action = [
-              "secretsmanager:GetSecretValue",
-              "secretsmanager:PutSecretValue",
-            ]
-            Resource = [var.governor_credential_secret.secret_arn]
-          },
-        ],
-        var.governor_credential_secret.kms_key_arn == null ? [] : [{
-          Effect = "Allow"
-          Action = [
-            "kms:Decrypt",
-            "kms:GenerateDataKey",
-          ]
           Resource = [var.governor_credential_secret.kms_key_arn]
         }],
       )
@@ -301,14 +268,22 @@ resource "aws_iam_role_policy" "execution" {
   name = each.value.policy_name
   role = aws_iam_role.execution[each.key].id
   policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.execution_role_policies[each.key].statements
+  })
+}
+
+resource "aws_iam_role_policy" "governor_runtime" {
+  count = var.governor_invoke_runtime ? 1 : 0
+
+  name = "${var.names.governor_policy}-runtime"
+  role = aws_iam_role.execution["governor"].id
+  policy = jsonencode({
     Version = "2012-10-17"
-    Statement = concat(
-      local.execution_role_policies[each.key].statements,
-      each.key == "governor" && var.governor_invoke_runtime ? [{
-        Effect   = "Allow"
-        Action   = ["bedrock-agentcore:InvokeAgentRuntime*"]
-        Resource = [aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn]
-      }] : [],
-    )
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["bedrock-agentcore:InvokeAgentRuntime*"]
+      Resource = [aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn]
+    }]
   })
 }

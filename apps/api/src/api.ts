@@ -481,7 +481,7 @@ export function createGithubCiIdentityVerifier(
       });
       return {
         repositoryId: requiredString(payload.repository_id, "repository_id claim"),
-        workflowRef: requiredString(payload.job_workflow_ref, "job_workflow_ref claim"),
+        workflowRef: requiredString(payload.workflow_ref, "workflow_ref claim"),
       };
     },
   };

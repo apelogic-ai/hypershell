@@ -1,0 +1,27 @@
+# Apply this root before deploy/agentcore and pass its backend_id output to
+# deploy/agentcore.handler_contract.backend_id.
+aws_region = "AWS_REGION"
+
+names = {
+  function  = "GOVERNOR_BOOTSTRAP_FUNCTION_NAME"
+  role      = "GOVERNOR_BOOTSTRAP_ROLE_NAME"
+  policy    = "GOVERNOR_BOOTSTRAP_POLICY_NAME"
+  log_group = "GOVERNOR_BOOTSTRAP_LOG_GROUP_NAME"
+}
+
+governor_artifact = {
+  filename         = "GOVERNOR_ZIP_PATH"
+  source_code_hash = "GOVERNOR_ZIP_BASE64_SHA256"
+  handler          = "bootstrap"
+  runtime          = "provided.al2023"
+}
+
+registration = {
+  api_url          = "HTTPS_API_URL"
+  backend_identity = "BACKEND_IDENTITY"
+}
+
+governor_credential_secret = {
+  secret_arn  = "GOVERNOR_CREDENTIAL_SECRET_ARN"
+  kms_key_arn = "GOVERNOR_CREDENTIAL_KMS_KEY_ARN"
+}

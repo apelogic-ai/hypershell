@@ -1,0 +1,237 @@
+use hypershell_agentcore::startup::{
+    CredentialSource, LeaseClient, LeaseRenewalError, RegistrationSecretWriter, StartupConfig,
+    StartupHandlerError, register_handler, renew_handler,
+};
+use hypershell_governor_core::{
+    ControlPlane, Driver, GovernorError, RegistrationSession, SecretString,
+    generated::{
+        Backend, RegistrationRequest, RegistrationRequestCapabilities, RegistrationResponse,
+    },
+};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Default)]
+struct FakeSecretStore {
+    reads: Arc<Mutex<Vec<String>>>,
+    value: Arc<Mutex<String>>,
+    writes: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl FakeSecretStore {
+    fn with_value(value: impl Into<String>) -> Self {
+        Self {
+            value: Arc::new(Mutex::new(value.into())),
+            ..Self::default()
+        }
+    }
+}
+
+impl CredentialSource for FakeSecretStore {
+    type Error = std::io::Error;
+
+    async fn read_secret(&self, secret_arn: &str) -> Result<String, Self::Error> {
+        self.reads
+            .lock()
+            .expect("reads")
+            .push(secret_arn.to_owned());
+        Ok(self.value.lock().expect("value").clone())
+    }
+}
+
+impl RegistrationSecretWriter for FakeSecretStore {
+    type Error = std::io::Error;
+
+    async fn write_secret(&self, secret_arn: &str, value: &str) -> Result<(), Self::Error> {
+        self.writes
+            .lock()
+            .expect("writes")
+            .push((secret_arn.to_owned(), value.to_owned()));
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeControlPlane {
+    registrations: Arc<Mutex<Vec<(String, String)>>>,
+    backend_reads: Arc<Mutex<usize>>,
+}
+
+impl ControlPlane for FakeControlPlane {
+    async fn register(
+        &self,
+        enrollment_token: &SecretString,
+        request: &RegistrationRequest,
+    ) -> Result<RegistrationSession, GovernorError> {
+        self.registrations.lock().expect("registrations").push((
+            enrollment_token.expose().to_owned(),
+            request.instance_id.clone().unwrap_or_default(),
+        ));
+        Ok(RegistrationSession::new(
+            RegistrationResponse {
+                backend: None,
+                backend_credential: None,
+                backend_id: Some("backend-1".to_owned()),
+                lease_duration_seconds: std::num::NonZeroU64::new(60),
+                lease_generation: Some("1".to_owned()),
+                registration_resource_version: Some("version-1".to_owned()),
+                selected_protocol_version: Some("1".to_owned()),
+                selected_resource_api_version: Some("v0".to_owned()),
+                server_time: None,
+                session_id: Some("session-1".to_owned()),
+            },
+            SecretString::new("backend-credential".to_owned()),
+        ))
+    }
+
+    async fn read_backend(&self, _session: &RegistrationSession) -> Result<Backend, GovernorError> {
+        *self.backend_reads.lock().expect("backend reads") += 1;
+        serde_json::from_value(json!({
+            "apiVersion": "v0",
+            "kind": "Backend",
+            "metadata": {
+                "id": "backend-1",
+                "generation": 1,
+                "resourceVersion": "version-1"
+            },
+            "spec": {
+                "displayName": "Example backend",
+                "capabilities": {
+                    "supportedFeatures": ["registration"],
+                    "runtimeContainment": {
+                        "description": "No runtime is attached.",
+                        "controls": []
+                    },
+                    "modelGateway": { "kind": "none", "spendLevel": "none" }
+                }
+            },
+            "status": { "observedGeneration": 1, "conditions": [] }
+        }))
+        .map_err(|_| GovernorError::protocol("The fake Backend resource is invalid."))
+    }
+}
+
+struct FakeDriver;
+
+impl Driver for FakeDriver {
+    fn capabilities(&self) -> RegistrationRequestCapabilities {
+        RegistrationRequestCapabilities::default()
+    }
+}
+
+#[derive(Clone)]
+struct FakeLeaseClient {
+    result: Result<(), LeaseRenewalError>,
+    sessions: Arc<Mutex<Vec<String>>>,
+}
+
+impl LeaseClient for FakeLeaseClient {
+    async fn renew(
+        &self,
+        registration: &hypershell_agentcore::startup::RegistrationSecret,
+    ) -> Result<(), LeaseRenewalError> {
+        self.sessions
+            .lock()
+            .expect("sessions")
+            .push(registration.session_id.clone());
+        self.result
+    }
+}
+
+fn startup_config() -> StartupConfig {
+    StartupConfig::from_vars(|name| {
+        (name == "HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN").then(|| "secret-arn".to_owned())
+    })
+    .expect("startup config")
+}
+
+fn stored_registration() -> &'static str {
+    r#"{"backendCredential":"stored-credential","sessionId":"stored-session","leaseGeneration":"7","backendId":"backend-1"}"#
+}
+
+#[tokio::test]
+async fn register_handler_stores_exact_secret_and_returns_only_backend_id() {
+    let store = FakeSecretStore::with_value("enrollment-credential");
+    let control_plane = FakeControlPlane::default();
+
+    let result = register_handler(
+        &startup_config(),
+        store.clone(),
+        "https://api.example.test".to_owned(),
+        "instance-1".to_owned(),
+        FakeDriver,
+        control_plane.clone(),
+    )
+    .await
+    .expect("registration succeeds");
+
+    assert_eq!(
+        serde_json::to_value(result).expect("result JSON"),
+        json!({ "backendId": "backend-1" })
+    );
+    assert_eq!(
+        *store.reads.lock().expect("reads"),
+        ["secret-arn".to_owned()]
+    );
+    assert_eq!(
+        *control_plane.registrations.lock().expect("registrations"),
+        [("enrollment-credential".to_owned(), "instance-1".to_owned())]
+    );
+    assert_eq!(*control_plane.backend_reads.lock().expect("reads"), 1);
+    assert_eq!(
+        *store.writes.lock().expect("writes"),
+        [(
+            "secret-arn".to_owned(),
+            r#"{"backendCredential":"backend-credential","sessionId":"session-1","leaseGeneration":"1","backendId":"backend-1"}"#.to_owned()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn renew_handler_calls_control_plane_with_stored_session() {
+    let store = FakeSecretStore::with_value(stored_registration());
+    let sessions = Arc::new(Mutex::new(Vec::new()));
+
+    renew_handler(
+        &startup_config(),
+        store.clone(),
+        FakeLeaseClient {
+            result: Ok(()),
+            sessions: sessions.clone(),
+        },
+    )
+    .await
+    .expect("renewal succeeds");
+
+    assert_eq!(
+        *store.reads.lock().expect("reads"),
+        ["secret-arn".to_owned()]
+    );
+    assert_eq!(*sessions.lock().expect("sessions"), ["stored-session"]);
+}
+
+#[tokio::test]
+async fn renew_handler_surfaces_session_fenced() {
+    assert_renewal_error(LeaseRenewalError::SessionFenced).await;
+}
+
+#[tokio::test]
+async fn renew_handler_surfaces_unavailable_error() {
+    assert_renewal_error(LeaseRenewalError::Unavailable).await;
+}
+
+async fn assert_renewal_error(expected: LeaseRenewalError) {
+    let sessions = Arc::new(Mutex::new(Vec::new()));
+    let result = renew_handler(
+        &startup_config(),
+        FakeSecretStore::with_value(stored_registration()),
+        FakeLeaseClient {
+            result: Err(expected),
+            sessions: sessions.clone(),
+        },
+    )
+    .await;
+
+    assert_eq!(result, Err(StartupHandlerError::Renewal(expected)));
+    assert_eq!(*sessions.lock().expect("sessions"), ["stored-session"]);
+}

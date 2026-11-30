@@ -18,10 +18,6 @@ names = {
   governor_role         = "GOVERNOR_ROLE_NAME"
   governor_policy       = "GOVERNOR_POLICY_NAME"
   governor_log_group    = "GOVERNOR_LOG_GROUP_NAME"
-  governor_bootstrap_function  = "GOVERNOR_BOOTSTRAP_FUNCTION_NAME"
-  governor_bootstrap_role      = "GOVERNOR_BOOTSTRAP_ROLE_NAME"
-  governor_bootstrap_policy    = "GOVERNOR_BOOTSTRAP_POLICY_NAME"
-  governor_bootstrap_log_group = "GOVERNOR_BOOTSTRAP_LOG_GROUP_NAME"
   governor_renewal_function    = "GOVERNOR_RENEWAL_FUNCTION_NAME"
   governor_renewal_role        = "GOVERNOR_RENEWAL_ROLE_NAME"
   governor_renewal_policy      = "GOVERNOR_RENEWAL_POLICY_NAME"
@@ -118,3 +114,8 @@ tools = [
 #   arn  = "POLICY_ENGINE_ARN"
 #   mode = "ENFORCE"
 # }
+
+runtime_environment = {
+  HYPERSHELL_ALLOWED_TOOL = "GATEWAY_VISIBLE_ALLOWED_TOOL_NAME"
+  HYPERSHELL_REFUSED_TOOL = "GATEWAY_VISIBLE_REFUSED_TOOL_NAME"
+}
