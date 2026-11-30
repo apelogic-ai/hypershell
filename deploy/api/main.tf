@@ -123,6 +123,8 @@ resource "aws_lambda_function" "api" {
     variables = {
       DATABASE_SECRET_ARN                      = aws_db_instance.api.master_user_secret[0].secret_arn
       DATABASE_NAME                            = var.database_name
+      DATABASE_HOST                            = aws_db_instance.api.address
+      DATABASE_PORT                            = tostring(aws_db_instance.api.port)
       AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.authority_secret_arn
       RUN_TOKEN_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.run_token_secret_arn
       GOVERNOR_LEASE_DURATION_SECONDS          = tostring(var.runtime.governor_lease_seconds)
@@ -168,7 +170,9 @@ resource "aws_lambda_function" "private_enrollment" {
       AWS_LWA_ERROR_STATUS_CODES     = "409,500-599"
       AWS_LWA_PASS_THROUGH_PATH      = "/events"
       AWS_LWA_READINESS_CHECK_PATH   = "/health"
+      DATABASE_HOST                  = aws_db_instance.api.address
       DATABASE_NAME                  = var.database_name
+      DATABASE_PORT                  = tostring(aws_db_instance.api.port)
       DATABASE_SECRET_ARN            = aws_db_instance.api.master_user_secret[0].secret_arn
       ENROLLMENT_TOKEN_TTL_SECONDS   = tostring(var.private_enrollment.token_ttl_seconds)
       GOVERNOR_CREDENTIAL_SECRET_ARN = var.private_enrollment.credential_secret_arn
