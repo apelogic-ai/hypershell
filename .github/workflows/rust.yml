@@ -59,8 +59,11 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/hypershell
+      ENROLLMENT_TENANT_ID: ci-tenant
       ENROLLMENT_TOKEN_TTL_SECONDS: 600
       GOVERNOR_LEASE_DURATION_SECONDS: 90
+      PORTAL_TOKEN_AUDIENCE: ci-portal
+      PORTAL_TOKEN_VALID_FOR_SECONDS: 300
     steps:
       - name: Check out the repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -91,6 +94,9 @@ jobs:
           openssl genpkey -algorithm ED25519 -out "${authority_key_file}"
           openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "${run_token_key_file}"
           admission_bearer="$(openssl rand -hex 32)"
+          portal_client_secret="$(openssl rand -hex 32)"
+          portal_client_digest="$(printf '%s' "${portal_client_secret}" | sha256sum | cut -d ' ' -f 1)"
+          unset portal_client_secret
           authority_public_keys_json="$(
             AUTHORITY_KEY_FILE="${authority_key_file}" node --input-type=module -e '
               import { createPrivateKey, createPublicKey } from "node:crypto";
@@ -110,6 +116,7 @@ jobs:
           export RUN_TOKEN_VALID_FOR_SECONDS=300
           export GITHUB_OIDC_ISSUER="https://oidc.example.invalid"
           export GITHUB_OIDC_AUDIENCE="ci-api"
+          export PORTAL_SERVICE_CLIENTS_JSON="[{\"tenantId\":\"ci-tenant\",\"clientId\":\"ci-portal-client\",\"secretSha256\":\"${portal_client_digest}\"}]"
 
           api_pid=
           cleanup() {

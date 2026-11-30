@@ -38,17 +38,19 @@ test("commits one private enrollment and refuses a second secret write", async (
 
   assert.deepEqual(await provisionPrivateEnrollment({
     credentialSecretArn,
+    tenantId: "tenant-one",
     ttlSeconds: 600,
   }, dependencies), { success: true });
   await assert.rejects(
-    provisionPrivateEnrollment({ credentialSecretArn, ttlSeconds: 600 }, dependencies),
+    provisionPrivateEnrollment({ credentialSecretArn, tenantId: "tenant-one", ttlSeconds: 600 }, dependencies),
     PrivateEnrollmentAlreadyProvisionedError,
   );
 
-  const rows = await sql<{ token_id: string; secret_digest: Buffer; expires_at: Date }[]>`
-    SELECT token_id, secret_digest, expires_at FROM enrollment_tokens
+  const rows = await sql<{ token_id: string; tenant_id: string; secret_digest: Buffer; expires_at: Date }[]>`
+    SELECT token_id, tenant_id, secret_digest, expires_at FROM enrollment_tokens
   `;
   assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.tenant_id, "tenant-one");
   assert.equal(rows[0]?.token_id, writes[0]?.split(".", 1)[0]);
   assert.deepEqual(
     rows[0]?.secret_digest,

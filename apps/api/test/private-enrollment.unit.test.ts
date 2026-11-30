@@ -18,6 +18,7 @@ import {
 
 const config = {
   credentialSecretArn: "arn:aws:secretsmanager:us-east-2:123456789012:secret:governor-credential",
+  tenantId: "tenant-one",
   ttlSeconds: 600,
 };
 
@@ -71,6 +72,7 @@ test("stores one digest, writes the raw token only to the credential secret, and
   assert.deepEqual(result, { success: true });
   assert.deepEqual(Object.keys(result), ["success"]);
   assert.ok(stored);
+  assert.equal(stored.tenantId, "tenant-one");
   assert.equal(stored.expiresAt.toISOString(), "2026-11-30T00:10:00.000Z");
   assert.equal(writes.length, 1);
   assert.equal(writes[0]?.secretArn, config.credentialSecretArn);
@@ -139,6 +141,7 @@ test("production wiring reads the database, migrates, and writes exactly one cre
       DATABASE_SECRET_ARN: "database-secret",
       ENROLLMENT_TOKEN_TTL_SECONDS: "600",
       GOVERNOR_CREDENTIAL_SECRET_ARN: "credential-secret",
+      ENROLLMENT_TENANT_ID: "tenant-one",
     }, {
       createSecretsManagerClient: () => ({
         async send(command: GetSecretValueCommand | PutSecretValueCommand) {

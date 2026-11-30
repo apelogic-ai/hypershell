@@ -136,6 +136,15 @@ resource "aws_lambda_function" "api" {
       RUN_TOKEN_SIGNING_KEY_ID                 = var.runtime.run_token_key_id
       RUN_TOKEN_AUDIENCE                       = var.runtime.run_token_audience
       RUN_TOKEN_VALID_FOR_SECONDS              = tostring(var.runtime.run_token_valid_seconds)
+      PORTAL_SERVICE_CLIENTS_JSON = jsonencode([
+        for client in var.portal_clients : {
+          tenantId     = client.tenant_id
+          clientId     = client.client_id
+          secretSha256 = client.secret_sha256
+        }
+      ])
+      PORTAL_TOKEN_AUDIENCE          = var.runtime.portal_token_audience
+      PORTAL_TOKEN_VALID_FOR_SECONDS = tostring(var.runtime.portal_token_valid_seconds)
     }
   }
 
@@ -175,6 +184,7 @@ resource "aws_lambda_function" "private_enrollment" {
       DATABASE_PORT                  = tostring(aws_db_instance.api.port)
       DATABASE_SECRET_ARN            = aws_db_instance.api.master_user_secret[0].secret_arn
       ENROLLMENT_TOKEN_TTL_SECONDS   = tostring(var.private_enrollment.token_ttl_seconds)
+      ENROLLMENT_TENANT_ID           = var.private_enrollment.tenant_id
       GOVERNOR_CREDENTIAL_SECRET_ARN = var.private_enrollment.credential_secret_arn
     }
   }

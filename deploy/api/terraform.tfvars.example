@@ -60,10 +60,21 @@ runtime = {
   run_token_key_id                  = "run-token-key-1"
   run_token_audience                = "example-gateway"
   run_token_valid_seconds           = 300
+  portal_token_audience             = "example-portal"
+  portal_token_valid_seconds        = 300
 }
+
+portal_clients = [
+  {
+    tenant_id     = "example-tenant"
+    client_id     = "example-portal-client"
+    secret_sha256 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+  },
+]
 
 private_enrollment = {
   credential_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:example-governor-credential"
+  tenant_id             = "example-tenant"
   token_ttl_seconds      = 600
 }
 

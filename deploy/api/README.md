@@ -31,6 +31,12 @@ returns only `{"success":true}`. Re-invocation is refused before another secret
 write. The function has no Function URL; its role can read only the RDS-managed
 database secret and can write only the configured credential secret.
 
+Set `private_enrollment.tenant_id` to bind the enrolled backend to a tenant.
+Configure one or more `portal_clients` with tenant identifiers, client
+identifiers, and SHA-256 digests of their client secrets. The API never receives
+or stores those raw client secrets. Portal tokens use the existing P-256 signing
+key and the audience and lifetime declared in `runtime`.
+
 Build the container from the repository root:
 
 ```console

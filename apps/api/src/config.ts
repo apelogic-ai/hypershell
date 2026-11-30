@@ -14,10 +14,20 @@ export interface ServerConfig {
   runTokenSigningKeyId: string;
   runTokenAudience: string;
   runTokenValidForSeconds: number;
+  portalClients: readonly PortalClientConfig[];
+  portalTokenAudience: string;
+  portalTokenValidForSeconds: number;
+}
+
+export interface PortalClientConfig {
+  tenantId: string;
+  clientId: string;
+  secretDigest: Buffer;
 }
 
 export interface EnrollmentConfig {
   databaseUrl: string;
+  tenantId: string;
   ttlSeconds: number;
 }
 
@@ -56,12 +66,53 @@ function integer(
   return value;
 }
 
+function portalClients(environment: Environment): readonly PortalClientConfig[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(requiredValue(environment, "PORTAL_SERVICE_CLIENTS_JSON"));
+  } catch (error) {
+    if (error instanceof Error && error.message === "PORTAL_SERVICE_CLIENTS_JSON is required.") {
+      throw error;
+    }
+    throw new Error("PORTAL_SERVICE_CLIENTS_JSON must be a JSON array.");
+  }
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error("PORTAL_SERVICE_CLIENTS_JSON must be a JSON array with at least one client.");
+  }
+  const clients = value.map((item) => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("Each portal client must be an object.");
+    }
+    const input = item as Record<string, unknown>;
+    const tenantId = input.tenantId;
+    const clientId = input.clientId;
+    const secretSha256 = input.secretSha256;
+    if (
+      typeof tenantId !== "string" || tenantId.length === 0 ||
+      typeof clientId !== "string" || clientId.length === 0 ||
+      typeof secretSha256 !== "string" || !/^[0-9a-f]{64}$/.test(secretSha256)
+    ) {
+      throw new Error("Each portal client must contain a tenantId, clientId, and lowercase SHA-256 digest.");
+    }
+    return { tenantId, clientId, secretDigest: Buffer.from(secretSha256, "hex") };
+  });
+  if (new Set(clients.map((client) => client.clientId)).size !== clients.length) {
+    throw new Error("Portal clientId values must be unique.");
+  }
+  return clients;
+}
+
 export function readServerConfig(environment: Environment = process.env): ServerConfig {
   const digest = requiredValue(environment, "AUTHORITY_ADMISSION_BEARER_SHA256");
   if (!/^[0-9a-fA-F]{64}$/.test(digest)) {
     throw new Error(
       "AUTHORITY_ADMISSION_BEARER_SHA256 must be a 64-character hexadecimal SHA-256 digest.",
     );
+  }
+  const runTokenAudience = requiredValue(environment, "RUN_TOKEN_AUDIENCE");
+  const portalTokenAudience = requiredValue(environment, "PORTAL_TOKEN_AUDIENCE");
+  if (portalTokenAudience === runTokenAudience) {
+    throw new Error("PORTAL_TOKEN_AUDIENCE must differ from RUN_TOKEN_AUDIENCE.");
   }
   return {
     databaseUrl: requiredValue(environment, "DATABASE_URL"),
@@ -87,14 +138,20 @@ export function readServerConfig(environment: Environment = process.env): Server
       "RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE",
     ),
     runTokenSigningKeyId: requiredValue(environment, "RUN_TOKEN_SIGNING_KEY_ID"),
-    runTokenAudience: requiredValue(environment, "RUN_TOKEN_AUDIENCE"),
+    runTokenAudience,
     runTokenValidForSeconds: integer(environment, "RUN_TOKEN_VALID_FOR_SECONDS", { minimum: 1 }),
+    portalClients: portalClients(environment),
+    portalTokenAudience,
+    portalTokenValidForSeconds: integer(environment, "PORTAL_TOKEN_VALID_FOR_SECONDS", {
+      minimum: 1,
+    }),
   };
 }
 
 export function readEnrollmentConfig(environment: Environment = process.env): EnrollmentConfig {
   return {
     databaseUrl: requiredValue(environment, "DATABASE_URL"),
+    tenantId: requiredValue(environment, "ENROLLMENT_TENANT_ID"),
     ttlSeconds: integer(environment, "ENROLLMENT_TOKEN_TTL_SECONDS", { minimum: 1 }),
   };
 }
