@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
     net::TcpListener,
+    process::Command,
     sync::{Arc, Mutex},
     thread,
 };
@@ -315,8 +316,14 @@ async fn gateway_401_has_one_safe_status_diagnostic() {
 
 #[test]
 fn startup_configuration_error_has_one_safe_diagnostic() {
-    let error = ProbeConfig::from_vars(|_| None).expect_err("configuration is incomplete");
+    let output = Command::new(env!("CARGO_BIN_EXE_agentcore-probe"))
+        .env_remove("HYPERSHELL_GATEWAY_URL")
+        .env_remove("HYPERSHELL_ALLOWED_TOOL")
+        .env_remove("HYPERSHELL_REFUSED_TOOL")
+        .output()
+        .expect("probe process runs");
+    let stderr = String::from_utf8(output.stderr).expect("probe stderr is UTF-8");
 
-    assert_eq!(error, ProbeError::Configuration);
-    assert_eq!(error.diagnostic(), "ProbeError::Configuration");
+    assert!(!output.status.success());
+    assert_eq!(stderr, "ProbeError::Configuration\n");
 }
