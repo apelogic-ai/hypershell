@@ -46,7 +46,7 @@ async function token(options: {
   expirationTime?: string | number;
   notBefore?: string | number;
 } = {}): Promise<string> {
-  const jwt = new SignJWT({ repository_id: repositoryId, job_workflow_ref: workflowRef, ...options.claims })
+  const jwt = new SignJWT({ repository_id: repositoryId, workflow_ref: workflowRef, ...options.claims })
     .setProtectedHeader({ alg: options.algorithm ?? "RS256", kid: options.keyId ?? "key-1" })
     .setIssuer(options.issuer ?? issuer)
     .setAudience(options.audience ?? audience)
@@ -58,7 +58,7 @@ async function token(options: {
   return jwt.sign(options.privateKey ?? signing.privateKey);
 }
 
-test("verifies immutable repository and workflow claims through remote JWKS", async () => {
+test("verifies immutable repository and direct workflow claims through remote JWKS", async () => {
   const verifier = createGithubCiIdentityVerifier(issuer, audience);
   assert.deepEqual(await verifier.verify(await token()), { repositoryId, workflowRef });
 });
@@ -69,6 +69,9 @@ test("refuses the wrong issuer, audience, signature, or missing identity claims"
   await assert.rejects(verifier.verify(await token({ audience: "other-api" })));
   await assert.rejects(verifier.verify(await token({ privateKey: other.privateKey })));
   await assert.rejects(verifier.verify(await token({ claims: { repository_id: undefined } })));
+  await assert.rejects(verifier.verify(await token({
+    claims: { workflow_ref: undefined, job_workflow_ref: workflowRef },
+  })));
 });
 
 test("refuses expired, not-yet-valid, and non-RS256 identity tokens", async () => {
