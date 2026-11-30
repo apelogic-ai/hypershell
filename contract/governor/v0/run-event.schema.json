@@ -4,14 +4,18 @@
   "title": "Run event",
   "type": "object",
   "additionalProperties": false,
+  "description": "Strict because unknown event fields could change the meaning of a Governor control input.",
   "required": ["apiVersion", "kind", "eventId", "sequence", "eventType", "runRef", "attemptId", "occurredAt", "payload"],
   "properties": {
     "apiVersion": { "const": "v0" },
     "kind": { "const": "RunEvent" },
     "eventId": { "type": "string" },
     "sequence": { "type": "integer", "minimum": 1 },
-    "eventType": { "enum": ["step", "toolCall", "modelUsage", "logChunk", "output"] },
-    "runRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+    "eventType": {
+      "enum": ["step", "toolCall", "modelUsage", "logChunk", "output"],
+      "description": "Strict because any other event type lacks a defined Governor payload interpretation."
+    },
+    "runRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
     "attemptId": { "type": "string" },
     "occurredAt": { "type": "string", "format": "date-time" },
     "payload": { "type": "object" }
@@ -42,17 +46,22 @@
     "step": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Strict because unknown step fields could change recorded execution state.",
       "required": ["stepId", "name", "phase"],
       "properties": {
         "stepId": { "type": "string" },
         "name": { "type": "string" },
-        "phase": { "enum": ["started", "completed", "failed"] },
+        "phase": {
+          "enum": ["started", "completed", "failed"],
+          "description": "Strict because any other step phase lacks defined execution semantics."
+        },
         "reason": { "type": "string" }
       }
     },
     "toolCall": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Strict because unknown tool-call fields could change the audited decision or outcome.",
       "required": ["callId", "toolName", "decision", "outcome"],
       "properties": {
         "callId": { "type": "string" },
@@ -60,19 +69,27 @@
         "decision": {
           "type": "object",
           "additionalProperties": false,
+          "description": "Strict because unknown decision fields could change the recorded policy result.",
           "required": ["effect", "reason", "policySnapshotRef"],
           "properties": {
-            "effect": { "enum": ["allow", "deny", "ask"] },
+            "effect": {
+              "enum": ["allow", "deny", "ask"],
+              "description": "Strict because any other effect lacks defined policy semantics."
+            },
             "reason": { "type": "string" },
-            "policySnapshotRef": { "$ref": "common.schema.json#/$defs/objectReference" }
+            "policySnapshotRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" }
           }
         },
         "outcome": {
           "type": "object",
           "additionalProperties": false,
+          "description": "Strict because unknown outcome fields could change recorded tool execution.",
           "required": ["status"],
           "properties": {
-            "status": { "enum": ["succeeded", "failed", "notExecuted"] },
+            "status": {
+              "enum": ["succeeded", "failed", "notExecuted"],
+              "description": "Strict because any other outcome status lacks defined execution semantics."
+            },
             "reason": { "type": "string" },
             "outputRef": { "type": "string" }
           }
@@ -80,6 +97,7 @@
         "tokenExchange": {
           "type": "object",
           "additionalProperties": false,
+          "description": "Strict because unknown token-exchange fields could change the credential audit record.",
           "required": ["issuer", "audience", "requestedScopes", "grantedScopes", "tokenId"],
           "properties": {
             "issuer": { "type": "string" },
@@ -94,6 +112,7 @@
     "modelUsage": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Strict because unknown usage fields could change metering semantics.",
       "required": ["model"],
       "properties": {
         "model": { "type": "string" },
@@ -103,6 +122,7 @@
         "cost": {
           "type": "object",
           "additionalProperties": false,
+          "description": "Strict because unknown cost fields could change recorded spend.",
           "required": ["amount", "currency"],
           "properties": {
             "amount": { "type": "number", "minimum": 0 },
@@ -120,17 +140,19 @@
     "logChunk": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Strict because unknown log fields could change artifact integrity semantics.",
       "required": ["stream", "ref", "digest"],
       "properties": {
         "stream": { "type": "string" },
         "ref": { "type": "string" },
-        "digest": { "$ref": "common.schema.json#/$defs/digest" },
+        "digest": { "$ref": "common.schema.json#/$defs/strictDigest" },
         "byteLength": { "type": "integer", "minimum": 0 }
       }
     },
     "output": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Strict because unknown output fields could change artifact reporting semantics.",
       "required": ["outputs"],
       "properties": {
         "outputs": {
@@ -138,12 +160,13 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
+            "description": "Strict because unknown artifact fields could change output integrity semantics.",
             "required": ["name", "ref", "mediaType", "digest"],
             "properties": {
               "name": { "type": "string" },
               "ref": { "type": "string" },
               "mediaType": { "type": "string" },
-              "digest": { "$ref": "common.schema.json#/$defs/digest" }
+              "digest": { "$ref": "common.schema.json#/$defs/strictDigest" }
             }
           }
         }

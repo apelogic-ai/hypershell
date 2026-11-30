@@ -31,3 +31,15 @@ The stability promise starts at the first `contract-v*` release tag. Before
 that tag exists, CI reports that it skipped the stable layer. Afterward, the
 stable layer compares against the latest matching release tag while the full
 layer continues to compare against the merge base.
+
+## Evolvability
+
+Response and shared read models are open objects. Clients ignore unknown fields.
+Value sets expected to grow are strings that document their known values;
+clients also handle unknown values.
+
+Schemas remain closed only when unknown fields would change signed canonical
+authority, credentials, token requests, or meaning-sensitive Governor control
+inputs. Each closed schema states that reason. When one concept is both a
+strict input and an evolvable output, split it into separate schemas instead of
+reusing one shape for both purposes.

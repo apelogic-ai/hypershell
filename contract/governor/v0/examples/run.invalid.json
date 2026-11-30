@@ -7,7 +7,6 @@
     "resourceVersion": "version-1"
   },
   "spec": {
-    "attemptId": "attempt-1",
     "desiredState": "Paused",
     "principal": {
       "roleRef": {

@@ -3,25 +3,12 @@
   "$id": "error.schema.json",
   "title": "Contract error",
   "type": "object",
-  "additionalProperties": false,
   "required": ["code", "reason"],
   "properties": {
     "code": {
-      "enum": [
-        "INVALID_REQUEST",
-        "AUTHENTICATION_FAILED",
-        "PERMISSION_DENIED",
-        "RESOURCE_NOT_FOUND",
-        "RESOURCE_CONFLICT",
-        "RESOURCE_VERSION_CONFLICT",
-        "CURSOR_EXPIRED",
-        "IDEMPOTENCY_CONFLICT",
-        "POLICY_SNAPSHOT_INVALID",
-        "CONNECTION_UNAVAILABLE",
-        "BACKEND_UNAVAILABLE",
-        "ATTEMPT_LOST",
-        "INTERNAL_ERROR"
-      ]
+      "type": "string",
+      "minLength": 1,
+      "description": "Known values are INVALID_REQUEST, AUTHENTICATION_FAILED, PERMISSION_DENIED, RESOURCE_NOT_FOUND, RESOURCE_CONFLICT, RESOURCE_VERSION_CONFLICT, CURSOR_EXPIRED, IDEMPOTENCY_CONFLICT, POLICY_SNAPSHOT_INVALID, CONNECTION_UNAVAILABLE, BACKEND_UNAVAILABLE, ATTEMPT_LOST, and INTERNAL_ERROR; consumers must handle unknown values."
     },
     "reason": {
       "type": "string",

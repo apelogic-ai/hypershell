@@ -47,7 +47,7 @@ test("run admission cannot accept backend or envelope identity", () => {
 
 test("run admission returns a Run and short-lived run token", () => {
   const schema = openApi.components.schemas.RunAdmissionResponse;
-  assert.equal(schema.additionalProperties, false);
+  assert.notEqual(schema.additionalProperties, false);
   assert.deepEqual(schema.required, ["run", "runToken"]);
   assert.equal(schema.properties.run.$ref, "#/components/schemas/Run");
   assert.equal(schema.properties.runToken.type, "string");
@@ -60,7 +60,7 @@ test("event ingestion returns the atomically accepted identities", () => {
     "#/components/schemas/RunEventBatchResponse",
   );
   const response = openApi.components.schemas.RunEventBatchResponse;
-  assert.equal(response.additionalProperties, false);
+  assert.notEqual(response.additionalProperties, false);
   assert.deepEqual(response.required, ["acceptedEventIds"]);
   assert.equal(response.properties.acceptedEventIds.items.type, "string");
 });

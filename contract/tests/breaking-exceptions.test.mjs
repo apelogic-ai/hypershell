@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const expected = `# Pre-release compatibility exceptions for authority binding, event ordering, and discovery inventory evolution.
-# Contract v0 has no release tag. These entries establish isolation and ordering, bind inventory provenance, and let inventory read models accept future fields and finding codes before stable promises begin.
+const expected = `# Pre-release compatibility exceptions for authority binding, event ordering, and contract evolvability.
+# Contract v0 has no release tag. These entries establish isolation and ordering, bind inventory provenance, and let response and shared read models accept future fields and values before stable promises begin.
 
 POST /api/v1/authority/flow-grants added the new required request property \`backendRef\`
 POST /api/v1/runs/{run_id}/approval-records added the new required request property \`backendRef\`
@@ -12,9 +12,28 @@ PUT /api/v1/governor/inventory added the new required request property \`invento
 GET /api/v1/agents/{agent_id} removed the enum constraint from the \`findings/items/code\` response property for the response status \`200\`
 PUT /api/v1/governor/inventory the \`inventory/findings/items/code\` request property's minLength was set to \`1\`
 PUT /api/v1/governor/inventory the \`inventory/findings/items/code\` request property \`type\` changed from \`any\` to \`string\`
+POST /api/v1/authority/budget-leases removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`200\`
+POST /api/v1/authority/budget-leases removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`201\`
+POST /api/v1/authority/flow-grants removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`200\`
+POST /api/v1/authority/flow-grants removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`201\`
+GET /api/v1/backends removed the enum constraint from the \`items/items/spec/capabilities/modelGateway/spendLevel\` response property for the response status \`200\`
+GET /api/v1/backends removed the enum constraint from the \`items/items/status/conditions/items/status\` response property for the response status \`200\`
+PUT /api/v1/governor/resources/{kind}/{resource_id}/status the \`status/conditions/items/status\` request property's minLength was set to \`1\`
+PUT /api/v1/governor/resources/{kind}/{resource_id}/status the \`status/conditions/items/status\` request property \`type\` changed from \`any\` to \`string\`
+GET /api/v1/governor/watch removed the enum constraint from the \`events/items/operation\` response property for the response status \`2XX\`
+POST /api/v1/runs removed the enum constraint from the \`run/spec/desiredState\` response property for the response status \`200\`
+POST /api/v1/runs removed the enum constraint from the \`run/spec/desiredState\` response property for the response status \`201\`
+POST /api/v1/runs removed the enum constraint from the \`run/status/conditions/items/status\` response property for the response status \`200\`
+POST /api/v1/runs removed the enum constraint from the \`run/status/conditions/items/status\` response property for the response status \`201\`
+POST /api/v1/runs removed the enum constraint from the \`run/status/error/code\` response property for the response status \`200\`
+POST /api/v1/runs removed the enum constraint from the \`run/status/error/code\` response property for the response status \`201\`
+POST /api/v1/runs removed the enum constraint from the \`run/status/phase\` response property for the response status \`200\`
+POST /api/v1/runs removed the enum constraint from the \`run/status/phase\` response property for the response status \`201\`
+POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`200\`
+POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`201\`
 `;
 
-test("the breaking-change exception is limited to seven pre-release changes", async () => {
+test("the breaking-change exception is limited to 26 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",

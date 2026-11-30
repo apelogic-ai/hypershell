@@ -123,6 +123,8 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         "money",
         "objectReference",
         "resourceStatus",
+        "strictDigest",
+        "strictObjectReference",
     ] {
         definitions.insert(
             name.to_owned(),

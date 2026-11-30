@@ -3,7 +3,6 @@
   "$id": "budget-lease.schema.json",
   "title": "BudgetLease",
   "type": "object",
-  "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec", "status"],
   "properties": {
     "apiVersion": { "const": "v0" },
@@ -11,7 +10,6 @@
     "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
     "spec": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["signed", "signature"],
       "properties": {
         "signed": { "$ref": "#/$defs/signed" },
@@ -24,10 +22,11 @@
     "signed": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Strict because unknown fields would change the canonical signed budget authority.",
       "required": ["leaseId", "backendRef", "amount", "cap", "notAfter"],
       "properties": {
         "leaseId": { "type": "string", "minLength": 1 },
-        "backendRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "backendRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
         "amount": {
           "allOf": [{ "$ref": "common.schema.json#/$defs/money" }],
           "description": "The leased amount. It must not exceed cap and must use the same currency."
