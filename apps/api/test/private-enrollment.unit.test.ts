@@ -130,37 +130,40 @@ test("production wiring reads the database, migrates, and writes exactly one cre
   const commands: Array<GetSecretValueCommand | PutSecretValueCommand> = [];
   const migrated: string[] = [];
   const stores: string[] = [];
-  const result = await provisionPrivateEnrollmentFromEnvironment({
-    DATABASE_NAME: "hypershell",
-    DATABASE_SECRET_ARN: "database-secret",
-    ENROLLMENT_TOKEN_TTL_SECONDS: "600",
-    GOVERNOR_CREDENTIAL_SECRET_ARN: "credential-secret",
-  }, {
-    createSecretsManagerClient: () => ({
-      async send(command: GetSecretValueCommand | PutSecretValueCommand) {
-        commands.push(command);
-        if (command instanceof GetSecretValueCommand) {
-          return {
-            SecretString: JSON.stringify({
-              host: "database.example.test",
-              port: 5432,
-              username: "api user",
-              password: "database password",
-            }),
-          };
-        }
-        return {};
+  let result: { success: true } | undefined;
+  const output = await captureAllOutput(async () => {
+    result = await provisionPrivateEnrollmentFromEnvironment({
+      DATABASE_NAME: "hypershell",
+      DATABASE_SECRET_ARN: "database-secret",
+      ENROLLMENT_TOKEN_TTL_SECONDS: "600",
+      GOVERNOR_CREDENTIAL_SECRET_ARN: "credential-secret",
+    }, {
+      createSecretsManagerClient: () => ({
+        async send(command: GetSecretValueCommand | PutSecretValueCommand) {
+          commands.push(command);
+          if (command instanceof GetSecretValueCommand) {
+            return {
+              SecretString: JSON.stringify({
+                host: "database.example.test",
+                port: 5432,
+                username: "api user",
+                password: "database password",
+              }),
+            };
+          }
+          return {};
+        },
+      }),
+      migrateDatabase: async (databaseUrl) => {
+        migrated.push(databaseUrl);
       },
-    }),
-    migrateDatabase: async (databaseUrl) => {
-      migrated.push(databaseUrl);
-    },
-    createEnrollmentStore: (databaseUrl) => {
-      stores.push(databaseUrl);
-      return async (_record, publish) => publish();
-    },
-    randomSecret: () => "wiring-test-secret",
-    now: () => new Date("2026-11-30T00:00:00.000Z"),
+      createEnrollmentStore: (databaseUrl) => {
+        stores.push(databaseUrl);
+        return async (_record, publish) => publish();
+      },
+      randomSecret: () => "wiring-test-secret",
+      now: () => new Date("2026-11-30T00:00:00.000Z"),
+    });
   });
 
   const expectedDatabaseUrl =
@@ -173,7 +176,9 @@ test("production wiring reads the database, migrates, and writes exactly one cre
   assert.deepEqual(commands[0].input, { SecretId: "database-secret" });
   assert.ok(commands[1] instanceof PutSecretValueCommand);
   assert.equal(commands[1].input.SecretId, "credential-secret");
-  assert.match(commands[1].input.SecretString ?? "", /^enr_[0-9a-f]{64}\.wiring-test-secret$/);
+  const rawToken = commands[1].input.SecretString ?? "";
+  assert.match(rawToken, /^enr_[0-9a-f]{64}\.wiring-test-secret$/);
+  assert.equal(output.includes(rawToken), false);
 });
 
 test("the invocation endpoint returns only a success marker", async () => {
