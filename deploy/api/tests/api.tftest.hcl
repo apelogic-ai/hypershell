@@ -233,6 +233,18 @@ run "creates_opt_in_managed_egress" {
     values          = { id = "nat-example" }
   }
 
+  override_resource {
+    target          = aws_eip.api[0]
+    override_during = plan
+    values          = { id = "eipalloc-example" }
+  }
+
+  override_resource {
+    target          = aws_route_table.api_private[0]
+    override_during = plan
+    values          = { id = "rtb-private" }
+  }
+
   assert {
     condition = (
       length(aws_subnet.api_private) == 2 &&
@@ -263,6 +275,7 @@ run "creates_opt_in_managed_egress" {
     condition = (
       aws_eip.api[0].domain == "vpc" &&
       aws_eip.api[0].tags["Name"] == var.managed_egress.eip_name &&
+      aws_nat_gateway.api[0].allocation_id == "eipalloc-example" &&
       aws_nat_gateway.api[0].subnet_id == var.managed_egress.public_subnet_id &&
       aws_nat_gateway.api[0].tags["Name"] == var.managed_egress.nat_gateway_name &&
       aws_route_table.api_private[0].tags["Name"] == var.managed_egress.route_table_name &&
@@ -270,6 +283,16 @@ run "creates_opt_in_managed_egress" {
       aws_route.api_nat[0].nat_gateway_id == aws_nat_gateway.api[0].id
     )
     error_message = "The private route table must send its default route through the NAT gateway in the existing public subnet."
+  }
+
+  assert {
+    condition = (
+      aws_route_table_association.api_private["example-api-private-a"].subnet_id == "subnet-private-a" &&
+      aws_route_table_association.api_private["example-api-private-a"].route_table_id == "rtb-private" &&
+      aws_route_table_association.api_private["example-api-private-b"].subnet_id == "subnet-private-b" &&
+      aws_route_table_association.api_private["example-api-private-b"].route_table_id == "rtb-private"
+    )
+    error_message = "Each created private subnet must be associated with the created private route table."
   }
 
   assert {
