@@ -30,6 +30,25 @@ test("missing and unknown stability marks are rejected", () => {
   assert.throws(() => prepareStabilitySpec(document), /GET \/example/);
 });
 
+test("an unmarked historical base is treated as internal", () => {
+  const document = {
+    openapi: "3.1.0",
+    info: { title: "Stability fixture", version: "1" },
+    paths: {
+      "/example": {
+        get: {
+          responses: { 200: { description: "The example is returned." } },
+        },
+      },
+    },
+  };
+
+  const projected = prepareStabilitySpec(document, {
+    allowUnmarkedInternal: true,
+  });
+  assert.equal(projected.paths["/example"].get["x-stability-level"], "draft");
+});
+
 test("Governor operations cannot be marked stable", () => {
   const document = {
     openapi: "3.1.0",

@@ -56,20 +56,25 @@ jobs:
           go install github.com/oasdiff/oasdiff@v1.37.0
           oasdiff_bin="$(go env GOPATH)/bin/oasdiff"
           contract="contract/governor/v0/openapi.json"
+          merge_base="$(git merge-base HEAD "${BASE_SHA}")"
 
-          if git cat-file -e "${BASE_SHA}:${contract}" 2>/dev/null; then
+          OASDIFF_BIN="${oasdiff_bin}" \
+            node --test contract/tests/stability-breaking.test.mjs
+
+          if git cat-file -e "${merge_base}:${contract}" 2>/dev/null; then
             base_root="${RUNNER_TEMP}/base"
             base_contract="${base_root}/${contract}"
             mkdir -p "$(dirname "${base_contract}")"
-            git show "${BASE_SHA}:${contract}" > "${base_contract}"
+            git show "${merge_base}:${contract}" > "${base_contract}"
 
             for schema in contract/governor/v0/*.schema.json; do
-              if git cat-file -e "${BASE_SHA}:${schema}" 2>/dev/null; then
-                git show "${BASE_SHA}:${schema}" > "${base_root}/${schema}"
+              if git cat-file -e "${merge_base}:${schema}" 2>/dev/null; then
+                git show "${merge_base}:${schema}" > "${base_root}/${schema}"
               fi
             done
 
-            "${oasdiff_bin}" breaking --fail-on ERR --err-ignore contract/governor/v0/breaking-exceptions.txt "${base_contract}" "${contract}"
+            OASDIFF_BIN="${oasdiff_bin}" \
+              contract/check-stability.sh "${base_contract}" "${contract}"
           else
-            echo "Skipping breaking-change check: ${contract} is new on the event base."
+            echo "Skipping breaking-change check: ${contract} is new on the merge base."
           fi

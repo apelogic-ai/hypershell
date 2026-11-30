@@ -20,3 +20,9 @@ resolve its local references. These two pinned development dependencies cover
 different formats. The pinned `canonicalize` package implements RFC 8785 JCS
 for signed-authority examples and is tested against the RFC sample. Together,
 the checks remain self-contained after installation.
+
+Every OpenAPI operation declares `x-hypershell-stability` as `stable` or
+`internal`. Stable operations are compatibility promises: contract CI rejects
+breaking changes to them against the pull request's merge base. Internal
+operations may change without that compatibility promise, and Governor
+operations must remain internal.

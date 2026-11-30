@@ -11,6 +11,7 @@
   "paths": {
     "/.well-known/openid-configuration": {
       "get": {
+        "x-hypershell-stability": "internal",
         "summary": "Discover the run-token issuer and public keys",
         "responses": {
           "200": {
@@ -26,6 +27,7 @@
     },
     "/jwks.json": {
       "get": {
+        "x-hypershell-stability": "internal",
         "summary": "Read the run-token public keys",
         "responses": {
           "200": {
@@ -41,6 +43,7 @@
     },
     "/api/v1/runs": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Admit a Run from an authenticated CI workflow",
         "parameters": [
           { "$ref": "#/components/parameters/IdempotencyKey" }
@@ -79,6 +82,7 @@
     },
     "/api/v1/governor/registration": {
       "put": {
+        "x-hypershell-stability": "internal",
         "summary": "Register a Governor process",
         "description": "Exchange one-use enrollment, negotiate versions, fence the prior process, and declare Backend capabilities.",
         "parameters": [
@@ -114,6 +118,7 @@
     },
     "/api/v1/governor/heartbeat": {
       "put": {
+        "x-hypershell-stability": "internal",
         "summary": "Renew Backend liveness",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" }
@@ -143,6 +148,7 @@
     },
     "/api/v1/governor/resources": {
       "get": {
+        "x-hypershell-stability": "internal",
         "summary": "List a consistent Backend-scoped resource snapshot",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
@@ -180,6 +186,7 @@
     },
     "/api/v1/governor/resources/{kind}/{resource_id}": {
       "get": {
+        "x-hypershell-stability": "internal",
         "summary": "Read one current resource",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
@@ -208,6 +215,7 @@
     },
     "/api/v1/governor/watch": {
       "get": {
+        "x-hypershell-stability": "internal",
         "summary": "Watch Backend-scoped resource changes",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
@@ -252,6 +260,7 @@
     },
     "/api/v1/governor/acknowledgements": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Acknowledge reconciled watch deliveries",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" }
@@ -279,6 +288,7 @@
     },
     "/api/v1/governor/resources/{kind}/{resource_id}/status": {
       "put": {
+        "x-hypershell-stability": "internal",
         "summary": "Replace a resource's observed status",
         "description": "Accepts the common status shape for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, and Run. Authority resources use it to report Applied acceptance or rejection.",
         "parameters": [
@@ -316,6 +326,7 @@
     },
     "/api/v1/governor/resources/{kind}/{resource_id}/finalizers/backend-cleanup": {
       "delete": {
+        "x-hypershell-stability": "internal",
         "summary": "Release the backend cleanup finalizer",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
@@ -338,6 +349,7 @@
     },
     "/api/v1/governor/runs/{run_id}/artifacts/{artifact_id}": {
       "put": {
+        "x-hypershell-stability": "internal",
         "summary": "Upload one immutable Run artifact",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
@@ -375,6 +387,7 @@
     },
     "/api/v1/governor/runs/{run_id}/events": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Append an atomic batch of ordered Run events",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
@@ -410,6 +423,7 @@
     },
     "/api/v1/governor/connections/{connection_id}/authorization-code:resolve": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Resolve authorization code material for backend exchange",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
@@ -443,6 +457,7 @@
     },
     "/api/v1/connections/{connection_id}/authorization-requests": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Begin user authorization for a Connection",
         "description": "Requires an authenticated user allowed to authorize the Connection. The initiating user is derived by the server and is never accepted from the request body.",
         "parameters": [
@@ -460,6 +475,7 @@
     },
     "/api/v1/oauth/callback": {
       "get": {
+        "x-hypershell-stability": "internal",
         "summary": "Receive a provider authorization callback",
         "description": "Requires the same authenticated user identity that started the request. Opaque callback state resolves the authorization request, and replay cannot replace the first provider code.",
         "security": [
@@ -473,6 +489,7 @@
     },
     "/api/v1/governor/runs/{run_id}": {
       "put": {
+        "x-hypershell-stability": "internal",
         "summary": "Report a deterministically identified backend-created Run",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
@@ -506,6 +523,7 @@
     },
     "/api/v1/governor/runs/{run_id}/decision-requests": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Request a human decision or record a parked approval gate",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
@@ -534,6 +552,7 @@
     },
     "/api/v1/governor/authority:renew": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Refresh held authority for the local staleness window",
         "description": "Returns freshness only for authority whose id, resourceVersion, sequence where applicable, and digest exactly match the authenticated Backend's held records.",
         "parameters": [
@@ -572,6 +591,7 @@
     },
     "/api/v1/authority/flow-grants": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Admit and sign immutable flow authority",
         "description": "Requires an authenticated principal allowed to admit a FlowGrant. An identical Idempotency-Key replay returns the same signed resource; changed content returns 409.",
         "parameters": [
@@ -612,6 +632,7 @@
     },
     "/api/v1/authority/budget-leases": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Admit and sign backend budget authority",
         "description": "Requires an authenticated principal allowed to admit a BudgetLease. Amount and cap must use the same currency, and amount must not exceed cap. An identical Idempotency-Key replay returns the same signed resource; changed content returns 409.",
         "parameters": [
@@ -652,6 +673,7 @@
     },
     "/api/v1/runs/{run_id}/approval-records": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Admit and sign a decision for one Run subject",
         "description": "Requires an authenticated principal allowed to admit an ApprovalRecord. The request runRef must match run_id. An identical Idempotency-Key replay returns the same signed resource; changed content returns 409.",
         "parameters": [
@@ -693,6 +715,7 @@
     },
     "/api/v1/runs/{run_id}/artifact-access-requests": {
       "post": {
+        "x-hypershell-stability": "internal",
         "summary": "Request a short-lived link to locally resident Run data",
         "description": "Requires an authenticated user allowed to view the Run.",
         "parameters": [
@@ -730,6 +753,7 @@
     },
     "/api/v1/governor/runs/{run_id}/artifact-access-requests/{request_id}": {
       "put": {
+        "x-hypershell-stability": "internal",
         "summary": "Return a terminal artifact access result",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
