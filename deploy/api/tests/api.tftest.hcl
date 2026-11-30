@@ -86,6 +86,8 @@ run "hosts_the_api_with_managed_credentials" {
         secret_arn    = "arn:aws:secretsmanager:us-east-2:123456789012:secret:database"
         secret_status = "active"
       }]
+      address = "database.example.test"
+      port    = 5432
     }
   }
 
