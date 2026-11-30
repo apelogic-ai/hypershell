@@ -64,17 +64,22 @@ jobs:
           if git cat-file -e "${merge_base}:${contract}" 2>/dev/null; then
             base_root="${RUNNER_TEMP}/base"
             base_contract="${base_root}/${contract}"
-            mkdir -p "$(dirname "${base_contract}")"
-            git show "${merge_base}:${contract}" > "${base_contract}"
+            contract/extract-contract.sh "${merge_base}" "${base_root}"
 
-            for schema in contract/governor/v0/*.schema.json; do
-              if git cat-file -e "${merge_base}:${schema}" 2>/dev/null; then
-                git show "${merge_base}:${schema}" > "${base_root}/${schema}"
-              fi
-            done
+            stable_contract_args=()
+            release_tag="$(git tag --list 'contract-v*' --sort=-version:refname | head -n 1)"
+            if [[ -n "${release_tag}" ]]; then
+              stable_root="${RUNNER_TEMP}/stable-base"
+              stable_contract="${stable_root}/${contract}"
+              contract/extract-contract.sh "${release_tag}" "${stable_root}"
+              stable_contract_args+=("${stable_contract}")
+            else
+              echo "No contract-v* release tag exists; the stable compatibility layer will be skipped."
+            fi
 
             OASDIFF_BIN="${oasdiff_bin}" \
-              contract/check-stability.sh "${base_contract}" "${contract}"
+              contract/check-stability.sh \
+                "${base_contract}" "${contract}" "${stable_contract_args[@]}"
           else
             echo "Skipping breaking-change check: ${contract} is new on the merge base."
           fi
