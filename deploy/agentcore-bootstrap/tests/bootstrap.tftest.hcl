@@ -137,3 +137,54 @@ run "omits_customer_key_permissions_when_no_key_is_configured" {
     error_message = "Registration must omit KMS permissions when no customer key is configured."
   }
 }
+
+run "uses_configured_function_sizing" {
+  command = plan
+
+  variables {
+    functions = {
+      governor_bootstrap = {
+        memory_mb = 640
+        timeout   = 45
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.governor_bootstrap.memory_size == var.functions.governor_bootstrap.memory_mb &&
+      aws_lambda_function.governor_bootstrap.timeout == var.functions.governor_bootstrap.timeout
+    )
+    error_message = "Registration memory and timeout must come from its function settings."
+  }
+}
+
+run "refuses_invalid_function_timeout" {
+  command = plan
+
+  variables {
+    functions = {
+      governor_bootstrap = {
+        memory_mb = 512
+        timeout   = 0
+      }
+    }
+  }
+
+  expect_failures = [var.functions]
+}
+
+run "refuses_invalid_function_memory" {
+  command = plan
+
+  variables {
+    functions = {
+      governor_bootstrap = {
+        memory_mb = 127
+        timeout   = 30
+      }
+    }
+  }
+
+  expect_failures = [var.functions]
+}
