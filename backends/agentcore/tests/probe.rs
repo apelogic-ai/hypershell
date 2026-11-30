@@ -1,10 +1,16 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::{HeaderMap, HeaderValue};
 use hypershell_agentcore::probe::{
-    GatewayClient, GatewayReply, Probe, ProbeConfig, ProbeError, ProbeInput, run_token_from_headers,
+    GatewayClient, GatewayReply, Probe, ProbeConfig, ProbeError, ProbeInput, ReqwestGateway,
+    run_token_from_headers,
 };
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{Arc, Mutex},
+    thread,
+};
 
 #[derive(Clone, Default)]
 struct FakeGateway {
@@ -262,4 +268,53 @@ async fn refuses_a_missing_handoff_token_before_any_gateway_call() {
 
     assert_eq!(result, Err(ProbeError::InvalidRunToken));
     assert!(observed.lock().expect("calls").is_empty());
+}
+
+#[tokio::test]
+async fn gateway_401_has_one_safe_status_diagnostic() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("gateway test server binds");
+    let address = listener.local_addr().expect("gateway test server address");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("gateway request arrives");
+        let mut request = [0_u8; 8192];
+        let size = stream.read(&mut request).expect("gateway request is read");
+        let request = String::from_utf8_lossy(&request[..size]);
+        assert!(request.contains("signed-run-token"));
+        let body = r#"{"error":"request refused"}"#;
+        write!(
+            stream,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("gateway response is written");
+        stream.flush().expect("gateway response is flushed");
+    });
+    let gateway_url = format!("http://{address}");
+    let probe = Probe::new(
+        ProbeConfig::new(
+            gateway_url.clone(),
+            "configured-target___allowed",
+            "configured-target___refused",
+        )
+        .expect("valid probe configuration"),
+        ReqwestGateway::new(gateway_url),
+    );
+
+    let error = probe
+        .run(&token(), input())
+        .await
+        .expect_err("gateway authorization is refused");
+
+    server.join().expect("gateway test server finishes");
+    assert_eq!(error, ProbeError::Gateway { status: Some(401) });
+    assert_eq!(error.diagnostic(), "ProbeError::Gateway (HTTP 401)");
+    assert!(!error.diagnostic().contains("signed-run-token"));
+}
+
+#[test]
+fn startup_configuration_error_has_one_safe_diagnostic() {
+    let error = ProbeConfig::from_vars(|_| None).expect_err("configuration is incomplete");
+
+    assert_eq!(error, ProbeError::Configuration);
+    assert_eq!(error.diagnostic(), "ProbeError::Configuration");
 }
