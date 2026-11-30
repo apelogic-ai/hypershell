@@ -9,14 +9,27 @@ use hypershell_agentcore::probe::{
     Probe, ProbeConfig, ProbeInput, ReqwestGateway, run_token_from_headers,
 };
 use serde_json::{Value, json};
-use std::{env, io, sync::Arc};
+use std::{env, io, process::ExitCode, sync::Arc};
+
+fn main() -> ExitCode {
+    let config = match ProbeConfig::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("{}", error.diagnostic());
+            return ExitCode::FAILURE;
+        }
+    };
+    match serve(config) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => {
+            eprintln!("Probe startup failed.");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 #[tokio::main]
-async fn main() -> Result<(), io::Error> {
-    let config = ProbeConfig::from_env().map_err(|error| {
-        eprintln!("{}", error.diagnostic());
-        io::Error::other(error)
-    })?;
+async fn serve(config: ProbeConfig) -> Result<(), io::Error> {
     let gateway = ReqwestGateway::new(config.gateway_url());
     let app = Router::new()
         .route("/ping", get(ping))
