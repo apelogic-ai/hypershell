@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent-inventory.schema.json",
+  "title": "AgentInventory",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["runtimes", "gateways", "policyEngines", "workloadIdentities", "findings"],
+  "properties": {
+    "runtimes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/runtime" }
+    },
+    "gateways": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/gateway" }
+    },
+    "policyEngines": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/policyEngine" }
+    },
+    "workloadIdentities": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/workloadIdentity" }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    }
+  },
+  "$defs": {
+    "runtimeEndpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agentRuntimeEndpointArn", "id", "name", "status"],
+      "properties": {
+        "agentRuntimeEndpointArn": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 },
+        "liveVersion": { "type": "string", "minLength": 1 },
+        "targetVersion": { "type": "string", "minLength": 1 }
+      }
+    },
+    "resourcePolicySummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["present", "callerRestricted"],
+      "properties": {
+        "present": { "type": "boolean" },
+        "callerRestricted": { "type": "boolean" }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agentRuntimeArn",
+        "agentRuntimeId",
+        "agentRuntimeName",
+        "agentRuntimeVersion",
+        "status",
+        "endpoints",
+        "resourcePolicy"
+      ],
+      "properties": {
+        "agentRuntimeArn": { "type": "string", "minLength": 1 },
+        "agentRuntimeId": { "type": "string", "minLength": 1 },
+        "agentRuntimeName": { "type": "string", "minLength": 1 },
+        "agentRuntimeVersion": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 },
+        "endpoints": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/runtimeEndpoint" }
+        },
+        "resourcePolicy": { "$ref": "#/$defs/resourcePolicySummary" },
+        "workloadIdentityArn": { "type": "string", "minLength": 1 }
+      }
+    },
+    "gatewayTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targetId", "name", "status", "targetType"],
+      "properties": {
+        "targetId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 },
+        "targetType": { "type": "string", "minLength": 1 }
+      }
+    },
+    "gatewayInterceptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interceptionPoints", "lambdaArn"],
+      "properties": {
+        "interceptionPoints": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "lambdaArn": { "type": "string", "minLength": 1 }
+      }
+    },
+    "gatewayPolicyEngine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["arn", "mode"],
+      "properties": {
+        "arn": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string", "minLength": 1 }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gatewayArn",
+        "gatewayId",
+        "name",
+        "status",
+        "authorizerType",
+        "targets",
+        "interceptors"
+      ],
+      "properties": {
+        "gatewayArn": { "type": "string", "minLength": 1 },
+        "gatewayId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 },
+        "authorizerType": { "type": "string", "minLength": 1 },
+        "targets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/gatewayTarget" }
+        },
+        "interceptors": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/gatewayInterceptor" }
+        },
+        "policyEngine": { "$ref": "#/$defs/gatewayPolicyEngine" },
+        "workloadIdentityArn": { "type": "string", "minLength": 1 }
+      }
+    },
+    "policyEngine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policyEngineArn", "policyEngineId", "name", "status"],
+      "properties": {
+        "policyEngineArn": { "type": "string", "minLength": 1 },
+        "policyEngineId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 }
+      }
+    },
+    "workloadIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workloadIdentityArn", "name"],
+      "properties": {
+        "workloadIdentityArn": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "resourceRef", "evidence"],
+      "properties": {
+        "code": {
+          "enum": [
+            "gateway.interceptor.missing",
+            "gateway.authorizer.none",
+            "runtime.resource-policy.unrestricted",
+            "gateway.policy-engine.missing"
+          ]
+        },
+        "resourceRef": { "type": "string", "minLength": 1 },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    }
+  }
+}
