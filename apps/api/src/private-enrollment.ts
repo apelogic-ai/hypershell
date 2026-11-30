@@ -36,6 +36,20 @@ interface PrivateEnrollmentDependencies {
   writeSecret: (secretArn: string, value: string) => Promise<void>;
 }
 
+type SecretsManagerCommand = GetSecretValueCommand | PutSecretValueCommand;
+
+interface SecretsManagerClientLike {
+  send(command: SecretsManagerCommand): Promise<unknown>;
+}
+
+export interface PrivateEnrollmentEnvironmentDependencies {
+  createSecretsManagerClient: () => SecretsManagerClientLike;
+  migrateDatabase: (databaseUrl: string) => Promise<void>;
+  createEnrollmentStore: (databaseUrl: string) => StoreEnrollment;
+  randomSecret: () => string;
+  now: () => Date;
+}
+
 export interface PrivateEnrollmentResult {
   success: true;
 }
@@ -99,27 +113,46 @@ export function databaseEnrollmentStore(databaseUrl: string): StoreEnrollment {
   };
 }
 
+const productionEnvironmentDependencies: PrivateEnrollmentEnvironmentDependencies = {
+  createSecretsManagerClient: () => {
+    const client = new SecretsManagerClient({});
+    return {
+      send: (command) => command instanceof GetSecretValueCommand
+        ? client.send(command)
+        : client.send(command),
+    };
+  },
+  migrateDatabase,
+  createEnrollmentStore: databaseEnrollmentStore,
+  randomSecret: () => randomBytes(32).toString("base64url"),
+  now: () => new Date(),
+};
+
 export async function provisionPrivateEnrollmentFromEnvironment(
   environment: Environment = process.env,
+  dependencies: PrivateEnrollmentEnvironmentDependencies = productionEnvironmentDependencies,
 ): Promise<PrivateEnrollmentResult> {
-  const client = new SecretsManagerClient({});
+  const client = dependencies.createSecretsManagerClient();
   const readSecret = async (secretArn: string): Promise<string | undefined> => {
-    const response = await client.send(new GetSecretValueCommand({ SecretId: secretArn }));
+    const response = await client.send(new GetSecretValueCommand({ SecretId: secretArn })) as {
+      SecretString?: string;
+      SecretBinary?: Uint8Array;
+    };
     if (response.SecretString !== undefined) return response.SecretString;
     return response.SecretBinary === undefined
       ? undefined
       : Buffer.from(response.SecretBinary).toString("utf8");
   };
   const databaseUrl = await resolveDatabaseUrl(environment, readSecret);
-  await migrateDatabase(databaseUrl);
+  await dependencies.migrateDatabase(databaseUrl);
   const config = {
     credentialSecretArn: required(environment, "GOVERNOR_CREDENTIAL_SECRET_ARN"),
     ttlSeconds: positiveInteger(environment, "ENROLLMENT_TOKEN_TTL_SECONDS"),
   };
   return provisionPrivateEnrollment(config, {
-    randomSecret: () => randomBytes(32).toString("base64url"),
-    now: () => new Date(),
-    storeEnrollment: databaseEnrollmentStore(databaseUrl),
+    randomSecret: dependencies.randomSecret,
+    now: dependencies.now,
+    storeEnrollment: dependencies.createEnrollmentStore(databaseUrl),
     writeSecret: async (secretArn, value) => {
       await client.send(new PutSecretValueCommand({ SecretId: secretArn, SecretString: value }));
     },
