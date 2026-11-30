@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 2 ]]; then
-  echo "Usage: check-stability.sh <base-openapi> <revision-openapi>" >&2
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+  echo "Usage: check-stability.sh <full-base-openapi> <revision-openapi> [stable-base-openapi]" >&2
   exit 2
 fi
 
@@ -37,8 +37,15 @@ prepare "$2" "${temporary_root}/revision"
   "${temporary_root}/base/$(basename "$1")" \
   "${temporary_root}/revision/$(basename "$2")"
 
+if [[ $# -eq 2 ]]; then
+  echo "No contract release tag was provided; skipping the stable compatibility layer."
+  exit 0
+fi
+
+prepare "$3" "${temporary_root}/stable-base"
+
 "${oasdiff_bin}" breaking \
   --stability-level stable \
   --fail-on ERR \
-  "${temporary_root}/base/openapi.stability.json" \
+  "${temporary_root}/stable-base/openapi.stability.json" \
   "${temporary_root}/revision/openapi.stability.json"
