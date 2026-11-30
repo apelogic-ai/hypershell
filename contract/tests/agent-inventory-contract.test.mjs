@@ -124,7 +124,7 @@ test("the valid inventory binds endpoint ARNs to runtime IDs and endpoint names"
   }
 });
 
-test("portal discovery request operations are stable acting-user boundaries", () => {
+test("portal discovery request operations are stable acting-user boundaries", async () => {
   for (const [method, path, status, responseSchema] of [
     ["post", "/api/v1/backends/{backend_id}/discovery-requests", "202", "DiscoveryRequestAccepted"],
     [
@@ -145,6 +145,19 @@ test("portal discovery request operations are stable acting-user boundaries", ()
       `#/components/schemas/${responseSchema}`,
     );
     assert.notEqual(openApi.components.schemas[responseSchema].additionalProperties, false);
+  }
+
+  const ajv = new Ajv2020({ strict: true, strictRequired: false, validateFormats: false });
+  const phase = (await readJson("discovery-request.schema.json")).$defs.phase;
+  for (const responseSchema of ["DiscoveryRequestAccepted", "DiscoveryRequestView"]) {
+    const schema = structuredClone(openApi.components.schemas[responseSchema]);
+    if (schema.properties.status.$ref) schema.properties.status = phase;
+    const validate = ajv.compile(schema);
+    assert.equal(validate({
+      requestId: "request-1",
+      status: "future-status",
+      futureField: true,
+    }), true, validate.errors?.map(String).join("\n"));
   }
 });
 
@@ -191,7 +204,9 @@ test("inventory reports distinguish scheduled and requested scans", async () => 
 });
 
 test("BackendList reports the latest inventory source by backend", () => {
-  const inventories = openApi.components.schemas.BackendList.properties.inventories;
+  const backendList = openApi.components.schemas.BackendList;
+  assert.notEqual(backendList.additionalProperties, false);
+  const inventories = backendList.properties.inventories;
   const latestInventory = inventories.items;
   assert.deepEqual(latestInventory.required, ["backendId", "reportedAt", "source"]);
   assert.notEqual(latestInventory.additionalProperties, false);
