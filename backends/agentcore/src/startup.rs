@@ -1,3 +1,6 @@
+use hypershell_governor_core::{
+    ControlPlane, Driver, Governor, GovernorConfig, GovernorError, SecretString,
+};
 use serde::{Deserialize, Serialize};
 use std::{env, error::Error, fmt, future::Future};
 
@@ -109,6 +112,52 @@ pub trait RegistrationSecretWriter: Clone + Send + Sync {
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
 
+pub async fn register_handler<S, D, C>(
+    config: &StartupConfig,
+    secret_store: S,
+    api_url: String,
+    backend_identity: String,
+    driver: D,
+    control_plane: C,
+) -> Result<RegistrationInvocationResult, StartupHandlerError>
+where
+    S: CredentialSource + RegistrationSecretWriter,
+    D: Driver,
+    C: ControlPlane,
+{
+    let enrollment = load_registration_credential(config, secret_store.clone()).await?;
+    let registered = Governor::new(
+        GovernorConfig::new(api_url, SecretString::new(enrollment), backend_identity),
+        driver,
+        control_plane,
+    )
+    .register()
+    .await?;
+    let registration = RegistrationSecret {
+        backend_credential: registered.credential().expose().to_owned(),
+        session_id: registered.session_id().to_owned(),
+        lease_generation: registered.lease_generation().to_owned(),
+        backend_id: registered.backend_id().to_owned(),
+    };
+    store_registration_secret(StartupMode::Register, config, &registration, secret_store).await?;
+    Ok(registration.invocation_result())
+}
+
+pub async fn renew_handler<S, C>(
+    config: &StartupConfig,
+    secret_store: S,
+    client: C,
+) -> Result<(), StartupHandlerError>
+where
+    S: CredentialSource,
+    C: LeaseClient,
+{
+    let stored = load_registration_credential(config, secret_store).await?;
+    let registration = RegistrationSecret::from_json(&stored)?;
+    renew_registration(&registration, client).await?;
+    Ok(())
+}
+
 pub async fn renew_registration<C>(
     registration: &RegistrationSecret,
     client: C,
@@ -172,6 +221,51 @@ impl fmt::Display for LeaseRenewalError {
 }
 
 impl Error for LeaseRenewalError {}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StartupHandlerError {
+    Startup(StartupError),
+    Governor(GovernorError),
+    Renewal(LeaseRenewalError),
+}
+
+impl fmt::Display for StartupHandlerError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Startup(error) => error.fmt(formatter),
+            Self::Governor(error) => error.fmt(formatter),
+            Self::Renewal(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for StartupHandlerError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Startup(error) => Some(error),
+            Self::Governor(error) => Some(error),
+            Self::Renewal(error) => Some(error),
+        }
+    }
+}
+
+impl From<StartupError> for StartupHandlerError {
+    fn from(error: StartupError) -> Self {
+        Self::Startup(error)
+    }
+}
+
+impl From<GovernorError> for StartupHandlerError {
+    fn from(error: GovernorError) -> Self {
+        Self::Governor(error)
+    }
+}
+
+impl From<LeaseRenewalError> for StartupHandlerError {
+    fn from(error: LeaseRenewalError) -> Self {
+        Self::Renewal(error)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartupError {
