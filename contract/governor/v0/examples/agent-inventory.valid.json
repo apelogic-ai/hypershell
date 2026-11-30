@@ -1,0 +1,73 @@
+{
+  "runtimes": [
+    {
+      "agentRuntimeArn": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime",
+      "agentRuntimeId": "example-runtime",
+      "agentRuntimeName": "example-runtime",
+      "agentRuntimeVersion": "1",
+      "status": "READY",
+      "endpoints": [
+        {
+          "agentRuntimeEndpointArn": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime/runtime-endpoint/DEFAULT",
+          "id": "example-endpoint",
+          "name": "DEFAULT",
+          "status": "READY",
+          "liveVersion": "1"
+        }
+      ],
+      "resourcePolicy": {
+        "present": true,
+        "callerRestricted": false
+      },
+      "workloadIdentityArn": "arn:aws:bedrock-agentcore:example-region:example-account:workload-identity/example-runtime"
+    }
+  ],
+  "gateways": [
+    {
+      "gatewayArn": "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway",
+      "gatewayId": "example-gateway",
+      "name": "example-gateway",
+      "status": "READY",
+      "authorizerType": "NONE",
+      "targets": [
+        {
+          "targetId": "example-target",
+          "name": "example-target",
+          "status": "READY",
+          "targetType": "AGENTCORE_RUNTIME"
+        }
+      ],
+      "interceptors": [],
+      "workloadIdentityArn": "arn:aws:bedrock-agentcore:example-region:example-account:workload-identity/example-gateway"
+    }
+  ],
+  "policyEngines": [],
+  "workloadIdentities": [
+    {
+      "workloadIdentityArn": "arn:aws:bedrock-agentcore:example-region:example-account:workload-identity/example-runtime",
+      "name": "example-runtime"
+    }
+  ],
+  "findings": [
+    {
+      "code": "gateway.interceptor.missing",
+      "resourceRef": "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway",
+      "evidence": { "interceptorCount": 0 }
+    },
+    {
+      "code": "gateway.authorizer.none",
+      "resourceRef": "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway",
+      "evidence": { "authorizerType": "NONE" }
+    },
+    {
+      "code": "runtime.resource-policy.unrestricted",
+      "resourceRef": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime",
+      "evidence": { "present": true, "callerRestricted": false }
+    },
+    {
+      "code": "gateway.policy-engine.missing",
+      "resourceRef": "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway",
+      "evidence": { "policyEnginePresent": false }
+    }
+  ]
+}

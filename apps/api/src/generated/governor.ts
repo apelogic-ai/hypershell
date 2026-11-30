@@ -76,6 +76,185 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a tenant-bound portal access token
+         * @description Authenticates a configured portal service client with OAuth client credentials. The tenant is derived from the client credential.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/x-www-form-urlencoded": {
+                        /** @constant */
+                        grant_type: "client_credentials";
+                    };
+                };
+            };
+            responses: {
+                /** @description A short-lived portal access token is returned. */
+                200: {
+                    headers: {
+                        "Cache-Control": components["headers"]["CacheControl"];
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AccessTokenResponse"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List discovered agents
+         * @description Returns agents visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The tenant's discovered agents are returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AgentList"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one discovered agent
+         * @description Returns inventory and findings related to one agent visible to the token's tenant. X-Acting-User identifies the user represented by this service call.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    agent_id: components["parameters"]["AgentId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The agent's related inventory and findings are returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["agent-inventory.schema"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List tenant backends
+         * @description Returns backends visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The tenant's backends are returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BackendList"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs": {
         parameters: {
             query?: never;
@@ -204,6 +383,50 @@ export interface paths {
                     content: {
                         "application/json": components["schemas"]["HeartbeatResponse"];
                     };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/governor/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Report the latest discovered agent inventory
+         * @description Replaces the authenticated Backend's latest inventory snapshot.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    "X-Request-Id": components["parameters"]["XRequestId"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["agent-inventory.schema"];
+                };
+            };
+            responses: {
+                /** @description The inventory snapshot is accepted. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 default: components["responses"]["Error"];
             };
@@ -1100,6 +1323,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         AgentDefinition: components["schemas"]["agent-definition.schema"];
+        AgentInventory: components["schemas"]["agent-inventory.schema"];
         ApprovalRecord: components["schemas"]["approval-record.schema"];
         Backend: components["schemas"]["backend.schema"];
         BudgetLease: components["schemas"]["budget-lease.schema"];
@@ -1110,6 +1334,18 @@ export interface components {
         RunEvent: components["schemas"]["run-event.schema"];
         Run: components["schemas"]["run.schema"];
         Money: components["schemas"]["money"];
+        AccessTokenResponse: {
+            access_token: string;
+            /** @constant */
+            token_type: "Bearer";
+            expires_in: number;
+        };
+        AgentList: {
+            items: components["schemas"]["runtime"][];
+        };
+        BackendList: {
+            items: components["schemas"]["backend.schema"][];
+        };
         FlowGrantAdmissionRequest: components["schemas"]["signed"];
         BudgetLeaseAdmissionRequest: components["schemas"]["$defs-signed"];
         ApprovalRecordAdmissionRequest: components["schemas"]["approval-record.schema_$defs-signed"];
@@ -1358,10 +1594,145 @@ export interface components {
             requestId?: string;
             details?: Record<string, never>;
         };
-        objectReference: {
+        runtimeEndpoint: {
+            agentRuntimeEndpointArn: string;
             id: string;
-            generation?: number;
-            resourceVersion?: string;
+            name: string;
+            status: string;
+            liveVersion?: string;
+            targetVersion?: string;
+        };
+        resourcePolicySummary: {
+            present: boolean;
+            callerRestricted: boolean;
+        };
+        runtime: {
+            agentRuntimeArn: string;
+            agentRuntimeId: string;
+            agentRuntimeName: string;
+            agentRuntimeVersion: string;
+            status: string;
+            endpoints: components["schemas"]["runtimeEndpoint"][];
+            resourcePolicy: components["schemas"]["resourcePolicySummary"];
+            workloadIdentityArn?: string;
+        };
+        gatewayTarget: {
+            targetId: string;
+            name: string;
+            status: string;
+            targetType: string;
+        };
+        gatewayInterceptor: {
+            interceptionPoints: string[];
+            lambdaArn: string;
+        };
+        gatewayPolicyEngine: {
+            arn: string;
+            mode: string;
+        };
+        gateway: {
+            gatewayArn: string;
+            gatewayId: string;
+            name: string;
+            status: string;
+            authorizerType: string;
+            targets: components["schemas"]["gatewayTarget"][];
+            interceptors: components["schemas"]["gatewayInterceptor"][];
+            policyEngine?: components["schemas"]["gatewayPolicyEngine"];
+            workloadIdentityArn?: string;
+        };
+        policyEngine: {
+            policyEngineArn: string;
+            policyEngineId: string;
+            name: string;
+            status: string;
+        };
+        workloadIdentity: {
+            workloadIdentityArn: string;
+            name: string;
+        };
+        finding: {
+            /** @enum {unknown} */
+            code: "gateway.interceptor.missing" | "gateway.authorizer.none" | "runtime.resource-policy.unrestricted" | "gateway.policy-engine.missing";
+            resourceRef: string;
+            evidence: {
+                [key: string]: unknown;
+            };
+        };
+        /** AgentInventory */
+        "agent-inventory.schema": {
+            runtimes: components["schemas"]["runtime"][];
+            gateways: components["schemas"]["gateway"][];
+            policyEngines: components["schemas"]["policyEngine"][];
+            workloadIdentities: components["schemas"]["workloadIdentity"][];
+            findings: components["schemas"]["finding"][];
+            $defs: {
+                runtimeEndpoint: {
+                    agentRuntimeEndpointArn: string;
+                    id: string;
+                    name: string;
+                    status: string;
+                    liveVersion?: string;
+                    targetVersion?: string;
+                };
+                resourcePolicySummary: {
+                    present: boolean;
+                    callerRestricted: boolean;
+                };
+                runtime: {
+                    agentRuntimeArn: string;
+                    agentRuntimeId: string;
+                    agentRuntimeName: string;
+                    agentRuntimeVersion: string;
+                    status: string;
+                    endpoints: components["schemas"]["runtimeEndpoint"][];
+                    resourcePolicy: components["schemas"]["resourcePolicySummary"];
+                    workloadIdentityArn?: string;
+                };
+                gatewayTarget: {
+                    targetId: string;
+                    name: string;
+                    status: string;
+                    targetType: string;
+                };
+                gatewayInterceptor: {
+                    interceptionPoints: string[];
+                    lambdaArn: string;
+                };
+                gatewayPolicyEngine: {
+                    arn: string;
+                    mode: string;
+                };
+                gateway: {
+                    gatewayArn: string;
+                    gatewayId: string;
+                    name: string;
+                    status: string;
+                    authorizerType: string;
+                    targets: components["schemas"]["gatewayTarget"][];
+                    interceptors: components["schemas"]["gatewayInterceptor"][];
+                    policyEngine?: components["schemas"]["gatewayPolicyEngine"];
+                    workloadIdentityArn?: string;
+                };
+                policyEngine: {
+                    policyEngineArn: string;
+                    policyEngineId: string;
+                    name: string;
+                    status: string;
+                };
+                workloadIdentity: {
+                    workloadIdentityArn: string;
+                    name: string;
+                };
+                finding: {
+                    /** @enum {unknown} */
+                    code: "gateway.interceptor.missing" | "gateway.authorizer.none" | "runtime.resource-policy.unrestricted" | "gateway.policy-engine.missing";
+                    resourceRef: string;
+                    evidence: {
+                        [key: string]: unknown;
+                    };
+                };
+            };
         };
         metadata: {
             id: string;
@@ -1385,6 +1756,45 @@ export interface components {
             details?: {
                 [key: string]: unknown;
             };
+        };
+        resourceStatus: {
+            observedGeneration: number;
+            conditions: components["schemas"]["condition"][];
+        };
+        /** Backend */
+        "backend.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "Backend";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                displayName: string;
+                capabilities: {
+                    supportedFeatures: string[];
+                    runtimeContainment: {
+                        description: string;
+                        controls: {
+                            kind: string;
+                            description: string;
+                            parameters?: {
+                                [key: string]: unknown;
+                            };
+                        }[];
+                    };
+                    modelGateway: {
+                        kind: string;
+                        /** @enum {unknown} */
+                        spendLevel: "enforced" | "observed" | "none";
+                    };
+                };
+            };
+            status: components["schemas"]["resourceStatus"];
+        };
+        objectReference: {
+            id: string;
+            generation?: number;
+            resourceVersion?: string;
         };
         /** Contract error */
         "error.schema": {
@@ -1479,10 +1889,6 @@ export interface components {
             algorithm: "Ed25519";
             keyId: string;
             value: string;
-        };
-        resourceStatus: {
-            observedGeneration: number;
-            conditions: components["schemas"]["condition"][];
         };
         /** FlowGrant */
         "flow-grant.schema": {
@@ -1613,36 +2019,6 @@ export interface components {
                 backendSelector?: {
                     matchLabels?: {
                         [key: string]: string;
-                    };
-                };
-            };
-            status: components["schemas"]["resourceStatus"];
-        };
-        /** Backend */
-        "backend.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "Backend";
-            metadata: components["schemas"]["metadata"];
-            spec: {
-                displayName: string;
-                capabilities: {
-                    supportedFeatures: string[];
-                    runtimeContainment: {
-                        description: string;
-                        controls: {
-                            kind: string;
-                            description: string;
-                            parameters?: {
-                                [key: string]: unknown;
-                            };
-                        }[];
-                    };
-                    modelGateway: {
-                        kind: string;
-                        /** @enum {unknown} */
-                        spendLevel: "enforced" | "observed" | "none";
                     };
                 };
             };
@@ -1844,6 +2220,9 @@ export interface components {
     };
     parameters: {
         XRequestId: string;
+        /** @description Tenant-local user identifier represented by the portal service for this call. */
+        ActingUser: string;
+        AgentId: string;
         Kind: string;
         ResourceId: string;
         RunId: string;

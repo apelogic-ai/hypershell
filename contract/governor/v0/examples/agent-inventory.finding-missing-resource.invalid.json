@@ -1,0 +1,12 @@
+{
+  "runtimes": [],
+  "gateways": [],
+  "policyEngines": [],
+  "workloadIdentities": [],
+  "findings": [
+    {
+      "code": "gateway.interceptor.missing",
+      "evidence": {}
+    }
+  ]
+}
