@@ -14,6 +14,8 @@ mock_provider "aws" {
         secret_arn    = "arn:aws:secretsmanager:us-east-2:123456789012:secret:database"
         secret_status = "active"
       }]
+      address = "database.example.test"
+      port    = 5432
     }
   }
   mock_resource "aws_cloudwatch_log_group" {
@@ -153,6 +155,16 @@ run "hosts_the_api_with_managed_credentials" {
 
   assert {
     condition = (
+      aws_lambda_function.api.environment[0].variables["DATABASE_HOST"] == "database.example.test" &&
+      aws_lambda_function.api.environment[0].variables["DATABASE_PORT"] == "5432" &&
+      aws_lambda_function.private_enrollment.environment[0].variables["DATABASE_HOST"] == "database.example.test" &&
+      aws_lambda_function.private_enrollment.environment[0].variables["DATABASE_PORT"] == "5432"
+    )
+    error_message = "Both Lambda functions must receive the database address and port from RDS."
+  }
+
+  assert {
+    condition = (
       aws_lambda_function.api.environment[0].variables["AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN"] == var.signing_secrets.authority_secret_arn &&
       aws_lambda_function.api.environment[0].variables["RUN_TOKEN_SIGNING_PRIVATE_KEY_SECRET_ARN"] == var.signing_secrets.run_token_secret_arn &&
       contains(keys(aws_lambda_function.api.environment[0].variables), "DATABASE_SECRET_ARN") &&
@@ -245,7 +257,9 @@ run "hosts_the_api_with_managed_credentials" {
         "AWS_LWA_ERROR_STATUS_CODES",
         "AWS_LWA_PASS_THROUGH_PATH",
         "AWS_LWA_READINESS_CHECK_PATH",
+        "DATABASE_HOST",
         "DATABASE_NAME",
+        "DATABASE_PORT",
         "DATABASE_SECRET_ARN",
         "ENROLLMENT_TOKEN_TTL_SECONDS",
         "GOVERNOR_CREDENTIAL_SECRET_ARN",

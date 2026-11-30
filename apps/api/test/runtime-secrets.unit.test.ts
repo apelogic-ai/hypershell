@@ -8,11 +8,11 @@ test("resolves the database without reading signing secrets", async () => {
   const databaseUrl = await resolveDatabaseUrl({
     DATABASE_SECRET_ARN: "database-secret",
     DATABASE_NAME: "hypershell",
+    DATABASE_HOST: "database.example.test",
+    DATABASE_PORT: "5432",
   }, async (secretArn) => {
     reads.push(secretArn);
     return JSON.stringify({
-      host: "database.example.test",
-      port: 5432,
       username: "api user",
       password: "secret/value",
     });
@@ -28,8 +28,6 @@ test("resolves the database without reading signing secrets", async () => {
 test("resolves the database and signing keys from secret coordinates", async () => {
   const values = new Map([
     ["database-secret", JSON.stringify({
-      host: "database.example.test",
-      port: 5432,
       username: "api user",
       password: "secret/value",
     })],
@@ -39,6 +37,8 @@ test("resolves the database and signing keys from secret coordinates", async () 
   const resolved = await resolveRuntimeSecrets({
     DATABASE_SECRET_ARN: "database-secret",
     DATABASE_NAME: "hypershell",
+    DATABASE_HOST: "database.example.test",
+    DATABASE_PORT: "5432",
     AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN: "authority-secret",
     RUN_TOKEN_SIGNING_PRIVATE_KEY_SECRET_ARN: "run-token-secret",
   }, async (secretArn) => values.get(secretArn));
@@ -55,6 +55,8 @@ test("refuses a missing or malformed runtime secret", async () => {
   const environment = {
     DATABASE_SECRET_ARN: "database-secret",
     DATABASE_NAME: "hypershell",
+    DATABASE_HOST: "database.example.test",
+    DATABASE_PORT: "5432",
     AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN: "authority-secret",
     RUN_TOKEN_SIGNING_PRIVATE_KEY_SECRET_ARN: "run-token-secret",
   };
@@ -68,4 +70,36 @@ test("refuses a missing or malformed runtime secret", async () => {
       : "private-key"),
     /database secret is not valid JSON/,
   );
+});
+
+test("refuses a missing database host or invalid database port", async () => {
+  const secret = async () => JSON.stringify({
+    username: "api user",
+    password: "secret/value",
+  });
+  const environment = {
+    DATABASE_SECRET_ARN: "database-secret",
+    DATABASE_NAME: "hypershell",
+    DATABASE_HOST: "database.example.test",
+    DATABASE_PORT: "5432",
+  };
+
+  await assert.rejects(
+    resolveDatabaseUrl({ ...environment, DATABASE_HOST: undefined }, secret),
+    /DATABASE_HOST is required/,
+  );
+  await assert.rejects(
+    resolveDatabaseUrl({ ...environment, DATABASE_HOST: "" }, secret),
+    /DATABASE_HOST is required/,
+  );
+  await assert.rejects(
+    resolveDatabaseUrl({ ...environment, DATABASE_PORT: undefined }, secret),
+    /DATABASE_PORT is required/,
+  );
+  for (const port of ["0", "65536", "5432.5", "not-a-port"]) {
+    await assert.rejects(
+      resolveDatabaseUrl({ ...environment, DATABASE_PORT: port }, secret),
+      /DATABASE_PORT must be an integer from 1 through 65535/,
+    );
+  }
 });
