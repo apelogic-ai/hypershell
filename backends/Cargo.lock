@@ -220,6 +220,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-bedrockagentcorecontrol"
+version = "1.107.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e951697a7e4b42cfd8e32dddc609d13afe08ea9886e3a93ecbdb26e202795780"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http 1.5.0",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-dynamodb"
 version = "1.141.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1453,6 +1478,7 @@ dependencies = [
  "aws-durable-execution-sdk",
  "aws-lc-rs",
  "aws-sdk-bedrockagentcore",
+ "aws-sdk-bedrockagentcorecontrol",
  "aws-sdk-dynamodb",
  "aws-sdk-secretsmanager",
  "aws-smithy-http-client",

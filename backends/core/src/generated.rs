@@ -1,4 +1,136 @@
 // Generated from contract/governor/v0. Do not edit by hand.
+#[doc = "`AgentInventory`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventory {
+    pub findings: ::std::vec::Vec<AgentInventoryFinding>,
+    pub gateways: ::std::vec::Vec<AgentInventoryGateway>,
+    #[serde(rename = "policyEngines")]
+    pub policy_engines: ::std::vec::Vec<AgentInventoryPolicyEngine>,
+    pub runtimes: ::std::vec::Vec<AgentInventoryRuntime>,
+    #[serde(rename = "workloadIdentities")]
+    pub workload_identities: ::std::vec::Vec<AgentInventoryWorkloadIdentity>,
+}
+#[doc = "`AgentInventoryFinding`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryFinding {
+    #[doc = "Known codes are gateway.interceptor.missing, gateway.authorizer.none, runtime.resource-policy.unrestricted, and gateway.policy-engine.missing; consumers must handle unknown codes."]
+    pub code: std::string::String,
+    pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[serde(rename = "resourceRef")]
+    pub resource_ref: std::string::String,
+}
+#[doc = "`AgentInventoryGateway`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGateway {
+    #[serde(rename = "authorizerType")]
+    pub authorizer_type: std::string::String,
+    #[serde(rename = "gatewayArn")]
+    pub gateway_arn: std::string::String,
+    #[serde(rename = "gatewayId")]
+    pub gateway_id: std::string::String,
+    pub interceptors: ::std::vec::Vec<AgentInventoryGatewayInterceptor>,
+    pub name: std::string::String,
+    #[serde(
+        rename = "policyEngine",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub policy_engine: ::std::option::Option<AgentInventoryGatewayPolicyEngine>,
+    pub status: std::string::String,
+    pub targets: ::std::vec::Vec<AgentInventoryGatewayTarget>,
+    #[serde(
+        rename = "workloadIdentityArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workload_identity_arn: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryGatewayInterceptor`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayInterceptor {
+    #[serde(rename = "interceptionPoints")]
+    pub interception_points: ::std::vec::Vec<std::string::String>,
+    #[serde(rename = "lambdaArn")]
+    pub lambda_arn: std::string::String,
+}
+#[doc = "`AgentInventoryGatewayPolicyEngine`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayPolicyEngine {
+    pub arn: std::string::String,
+    pub mode: std::string::String,
+}
+#[doc = "`AgentInventoryGatewayTarget`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayTarget {
+    pub name: std::string::String,
+    pub status: std::string::String,
+    #[serde(rename = "targetId")]
+    pub target_id: std::string::String,
+    #[serde(rename = "targetType")]
+    pub target_type: std::string::String,
+}
+#[doc = "`AgentInventoryPolicyEngine`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryPolicyEngine {
+    pub name: std::string::String,
+    #[serde(rename = "policyEngineArn")]
+    pub policy_engine_arn: std::string::String,
+    #[serde(rename = "policyEngineId")]
+    pub policy_engine_id: std::string::String,
+    pub status: std::string::String,
+}
+#[doc = "`AgentInventoryResourcePolicySummary`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryResourcePolicySummary {
+    #[serde(rename = "callerRestricted")]
+    pub caller_restricted: bool,
+    pub present: bool,
+}
+#[doc = "`AgentInventoryRuntime`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryRuntime {
+    #[serde(rename = "agentRuntimeArn")]
+    pub agent_runtime_arn: std::string::String,
+    #[serde(rename = "agentRuntimeId")]
+    pub agent_runtime_id: std::string::String,
+    #[serde(rename = "agentRuntimeName")]
+    pub agent_runtime_name: std::string::String,
+    #[serde(rename = "agentRuntimeVersion")]
+    pub agent_runtime_version: std::string::String,
+    pub endpoints: ::std::vec::Vec<AgentInventoryRuntimeEndpoint>,
+    #[serde(rename = "resourcePolicy")]
+    pub resource_policy: AgentInventoryResourcePolicySummary,
+    pub status: std::string::String,
+    #[serde(
+        rename = "workloadIdentityArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workload_identity_arn: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryRuntimeEndpoint`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryRuntimeEndpoint {
+    #[serde(rename = "agentRuntimeEndpointArn")]
+    pub agent_runtime_endpoint_arn: std::string::String,
+    pub id: std::string::String,
+    #[serde(
+        rename = "liveVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub live_version: ::std::option::Option<std::string::String>,
+    pub name: std::string::String,
+    pub status: std::string::String,
+    #[serde(
+        rename = "targetVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub target_version: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryWorkloadIdentity`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryWorkloadIdentity {
+    pub name: std::string::String,
+    #[serde(rename = "workloadIdentityArn")]
+    pub workload_identity_arn: std::string::String,
+}
 #[doc = "`ApprovalRecord`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -412,6 +544,61 @@ impl ::std::convert::TryFrom<::std::string::String> for ConditionStatus {
         value.parse()
     }
 }
+#[doc = "`DiscoveryRequest`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DiscoveryRequest {
+    #[serde(rename = "apiVersion")]
+    pub api_version: ::serde_json::Value,
+    pub kind: ::serde_json::Value,
+    pub metadata: Metadata,
+    pub spec: DiscoveryRequestSpec,
+    pub status: DiscoveryRequestStatus,
+}
+#[doc = "Known values are pending, running, done, and failed. Clients accept unknown values."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct DiscoveryRequestPhase(pub std::string::String);
+impl ::std::ops::Deref for DiscoveryRequestPhase {
+    type Target = std::string::String;
+    fn deref(&self) -> &std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DiscoveryRequestPhase> for std::string::String {
+    fn from(value: DiscoveryRequestPhase) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<std::string::String> for DiscoveryRequestPhase {
+    fn from(value: std::string::String) -> Self {
+        Self(value)
+    }
+}
+#[doc = "`DiscoveryRequestSpec`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DiscoveryRequestSpec {
+    #[serde(rename = "backendRef")]
+    pub backend_ref: ObjectReference,
+}
+#[doc = "`DiscoveryRequestStatus`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DiscoveryRequestStatus {
+    pub conditions: ::std::vec::Vec<Condition>,
+    #[doc = "A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included."]
+    #[serde(
+        rename = "failureReason",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub failure_reason: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "inventoryReportedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub inventory_reported_at: ::std::option::Option<std::string::String>,
+    #[serde(rename = "observedGeneration")]
+    pub observed_generation: u64,
+    pub phase: DiscoveryRequestPhase,
+}
 #[doc = "`EncryptedCredential`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
 pub struct EncryptedCredential {
@@ -516,6 +703,16 @@ impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json:
     fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
         Self(value)
     }
+}
+#[doc = "`InventoryReport`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct InventoryReport {
+    pub inventory: AgentInventory,
+    #[serde(
+        rename = "requestId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub request_id: ::std::option::Option<std::string::String>,
 }
 #[doc = "`Metadata`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -770,6 +967,27 @@ pub struct RegistrationResponse {
     )]
     pub session_id: ::std::option::Option<::std::string::String>,
 }
+#[doc = "`ResourceList`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct ResourceList {
+    #[serde(
+        rename = "apiVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub api_version: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "continue",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub continue_: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub items: ::std::vec::Vec<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    #[serde(
+        rename = "resourceVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resource_version: ::std::option::Option<::std::string::String>,
+}
 #[doc = "`ResourceStatus`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -917,6 +1135,46 @@ impl ::std::convert::TryFrom<::std::string::String> for RunEventEventType {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+#[doc = "`StatusUpdate`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct StatusUpdate {
+    #[serde(
+        rename = "resourceVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resource_version: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub status: ::std::option::Option<StatusUpdateStatus>,
+    #[serde(
+        rename = "updateId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub update_id: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`StatusUpdateStatus`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct StatusUpdateStatus {
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub conditions: ::std::vec::Vec<Condition>,
+    #[doc = "A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included."]
+    #[serde(
+        rename = "failureReason",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub failure_reason: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "inventoryReportedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub inventory_reported_at: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "observedGeneration",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub observed_generation: ::std::option::Option<u64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub phase: ::std::option::Option<DiscoveryRequestPhase>,
 }
 #[doc = " Error types."]
 pub mod error {

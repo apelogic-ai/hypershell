@@ -555,12 +555,19 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 3 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 5 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
-      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew"
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_DISCOVERY_INTERVAL_MINUTES"] == "60" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_function.interceptor.arn
     )
-    error_message = "The renewal function must receive only the API, secret, and renew-mode coordinates."
+    error_message = "The renewal function must receive only its renewal and discovery coordinates."
+  }
+
+  assert {
+    condition     = aws_lambda_function.governor_renewal.timeout >= 120
+    error_message = "The renewal function timeout must cover a paginated discovery scan."
   }
 
   assert {
@@ -576,6 +583,43 @@ run "schedules_lease_renewal" {
   assert {
     condition     = aws_lambda_permission.governor_renewal.principal == "events.amazonaws.com" && aws_lambda_permission.governor_renewal.source_arn == aws_cloudwatch_event_rule.governor_renewal.arn
     error_message = "Only the renewal schedule may invoke the renewal function through EventBridge."
+  }
+}
+
+run "allows_recurring_discovery_to_be_disabled" {
+  command = plan
+
+  variables {
+    discovery_interval_minutes = 0
+  }
+
+  assert {
+    condition     = aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_DISCOVERY_INTERVAL_MINUTES"] == "0"
+    error_message = "A zero discovery interval must disable only recurring scans."
+  }
+}
+
+run "grants_only_the_discovery_reads_used_by_the_scanner" {
+  command = plan
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement : statement
+      if statement.Effect == "Allow" &&
+      toset(statement.Action) == toset([
+        "bedrock-agentcore:GetAgentRuntime",
+        "bedrock-agentcore:GetGateway",
+        "bedrock-agentcore:GetResourcePolicy",
+        "bedrock-agentcore:ListAgentRuntimeEndpoints",
+        "bedrock-agentcore:ListAgentRuntimes",
+        "bedrock-agentcore:ListGatewayTargets",
+        "bedrock-agentcore:ListGateways",
+        "bedrock-agentcore:ListPolicyEngines",
+        "bedrock-agentcore:ListWorkloadIdentities",
+      ]) &&
+      statement.Resource == ["*"]
+    ]) != null
+    error_message = "The renewal function must receive exactly the discovery reads used by the scanner."
   }
 }
 

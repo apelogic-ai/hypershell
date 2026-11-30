@@ -1,0 +1,11 @@
+[
+  "bedrock-agentcore:GetAgentRuntime",
+  "bedrock-agentcore:GetGateway",
+  "bedrock-agentcore:GetResourcePolicy",
+  "bedrock-agentcore:ListAgentRuntimeEndpoints",
+  "bedrock-agentcore:ListAgentRuntimes",
+  "bedrock-agentcore:ListGatewayTargets",
+  "bedrock-agentcore:ListGateways",
+  "bedrock-agentcore:ListPolicyEngines",
+  "bedrock-agentcore:ListWorkloadIdentities"
+]

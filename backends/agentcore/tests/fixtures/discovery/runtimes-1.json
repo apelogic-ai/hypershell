@@ -1,0 +1,14 @@
+{
+  "agentRuntimes": [
+    {
+      "agentRuntimeArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example",
+      "agentRuntimeId": "example",
+      "agentRuntimeVersion": "1",
+      "agentRuntimeName": "example-runtime",
+      "description": "Example runtime",
+      "lastUpdatedAt": "2026-11-30T12:00:00Z",
+      "status": "READY"
+    }
+  ],
+  "nextToken": "runtimes-2"
+}
