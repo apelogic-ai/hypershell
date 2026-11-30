@@ -18,13 +18,24 @@ test("the breaking-change exception is limited to three pre-release bindings", a
   assert.equal(actual, expected);
 });
 
-test("the compatibility check applies the narrow exception file", async () => {
+test("the compatibility checks separate exceptions from stable operations", async () => {
+  const check = await readFile(
+    new URL("../check-stability.sh", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    check,
+    /breaking \\\n  --fail-on ERR \\\n  --err-ignore "\$\{script_dir\}\/governor\/v0\/breaking-exceptions\.txt"/,
+  );
+  assert.match(
+    check,
+    /breaking \\\n  --stability-level stable \\\n  --fail-on ERR \\\n  "\$\{temporary_root\}\/base\/openapi\.stability\.json"/,
+  );
+  assert.equal(check.match(/--err-ignore/g)?.length, 1);
+
   const workflow = await readFile(
     new URL("../../.github/workflows/contracts.yml", import.meta.url),
     "utf8",
   );
-  assert.match(
-    workflow,
-    /oasdiff_bin}" breaking --fail-on ERR --err-ignore contract\/governor\/v0\/breaking-exceptions\.txt/,
-  );
+  assert.match(workflow, /contract\/check-stability\.sh/);
 });

@@ -1,0 +1,14 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Stability fixture", "version": "1" },
+  "paths": {
+    "/example": {
+      "get": {
+        "x-hypershell-stability": "stable",
+        "responses": {
+          "200": { "description": "The example is returned." }
+        }
+      }
+    }
+  }
+}
