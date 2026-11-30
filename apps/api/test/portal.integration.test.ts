@@ -24,6 +24,7 @@ const authorityKeyFile = join(keyDirectory, "authority.pem");
 const tokenKeyFile = join(keyDirectory, "token.pem");
 const authorityKey = generateKeyPairSync("ed25519").privateKey;
 const tokenKey = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey;
+const wrongAlgorithmKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
 writeFileSync(authorityKeyFile, authorityKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
 writeFileSync(tokenKeyFile, tokenKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
 
@@ -58,7 +59,7 @@ function backendResource(backendId: string): BackendResource {
   };
 }
 
-async function insertBackend(tenantId: string): Promise<{
+async function insertBackend(tenantId: string | null): Promise<{
   backendId: string;
   credential: string;
   sessionId: string;
@@ -129,13 +130,30 @@ const inventory = {
     endpoints: [],
     resourcePolicy: { present: true, callerRestricted: false },
   }],
-  gateways: [],
+  gateways: [{
+    gatewayArn: "arn:example:gateway/gateway-one",
+    gatewayId: "gateway-one",
+    name: "Gateway One",
+    status: "READY",
+    authorizerType: "NONE",
+    targets: [{
+      targetId: "target-one",
+      name: "Target One",
+      status: "READY",
+      targetType: "runtime",
+    }],
+    interceptors: [],
+  }],
   policyEngines: [],
   workloadIdentities: [],
   findings: [{
     code: "runtime.resource-policy.unrestricted",
     resourceRef: "arn:example:runtime/agent-one",
     evidence: { present: true, callerRestricted: false },
+  }, {
+    code: "gateway.authorizer.none",
+    resourceRef: "arn:example:gateway/gateway-one",
+    evidence: { authorizerType: "NONE" },
   }],
 };
 
@@ -228,6 +246,51 @@ test("refuses a valid run token on a portal route", async () => {
   });
   assert.equal(response.status, 401);
   assert.equal((await response.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+});
+
+test("refuses portal tokens with the wrong issuer, algorithm, or configured client", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = { tenant_id: "tenant-one", client_id: "client-one" };
+  const wrongIssuer = await new SignJWT(claims)
+    .setProtectedHeader({ alg: "ES256", kid: "token-key-one", typ: "JWT" })
+    .setIssuer("https://issuer.example.test")
+    .setAudience("portal-audience")
+    .setIssuedAt(now)
+    .setExpirationTime(now + 300)
+    .sign(tokenKey);
+  const wrongAlgorithm = await new SignJWT(claims)
+    .setProtectedHeader({ alg: "RS256", kid: "token-key-one", typ: "JWT" })
+    .setIssuer(baseUrl)
+    .setAudience("portal-audience")
+    .setIssuedAt(now)
+    .setExpirationTime(now + 300)
+    .sign(wrongAlgorithmKey);
+  const removedClient = await new SignJWT({ tenant_id: "tenant-one", client_id: "removed-client" })
+    .setProtectedHeader({ alg: "ES256", kid: "token-key-one", typ: "JWT" })
+    .setIssuer(baseUrl)
+    .setAudience("portal-audience")
+    .setIssuedAt(now)
+    .setExpirationTime(now + 300)
+    .sign(tokenKey);
+
+  for (const token of [wrongIssuer, wrongAlgorithm, removedClient]) {
+    const response = await fetch(`${baseUrl}/api/v1/backends`, {
+      headers: portalHeaders(token),
+    });
+    assert.equal(response.status, 401);
+    assert.equal((await response.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+  }
+});
+
+test("refuses inventory from a backend without a tenant", async () => {
+  const backend = await insertBackend(null);
+  const response = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ inventory }),
+  });
+  assert.equal(response.status, 403);
+  assert.equal((await response.json() as { code: string }).code, "PERMISSION_DENIED");
 });
 
 test("keeps backend inventory and agent reads inside the credential tenant", async () => {
@@ -368,4 +431,67 @@ test("runs a tenant-scoped discovery request through Governor inventory and stat
     body: JSON.stringify({ requestId: randomUUID(), inventory }),
   });
   assert.equal(unknownReport.status, 404);
+
+  const currentRows = await sql<{ resource_version: string }[]>`
+    SELECT resource_version FROM discovery_requests WHERE request_id = ${acceptedBody.requestId}
+  `;
+  const reopen = await fetch(
+    `${baseUrl}/api/v1/governor/resources/DiscoveryRequest/${acceptedBody.requestId}/status`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json" },
+      body: JSON.stringify({
+        updateId: randomUUID(),
+        resourceVersion: currentRows[0]?.resource_version,
+        status: { observedGeneration: 1, phase: "running" },
+      }),
+    },
+  );
+  assert.equal(reopen.status, 409);
+});
+
+test("never reopens or changes a failed discovery request", async () => {
+  const backend = await insertBackend("tenant-one");
+  const token = await tokenFor(0);
+  const accepted = await fetch(
+    `${baseUrl}/api/v1/backends/${backend.backendId}/discovery-requests`,
+    { method: "POST", headers: portalHeaders(token) },
+  );
+  const requestId = (await accepted.json() as { requestId: string }).requestId;
+  const firstRows = await sql<{ resource_version: string }[]>`
+    SELECT resource_version FROM discovery_requests WHERE request_id = ${requestId}
+  `;
+  const failed = await fetch(
+    `${baseUrl}/api/v1/governor/resources/DiscoveryRequest/${requestId}/status`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json" },
+      body: JSON.stringify({
+        updateId: randomUUID(),
+        resourceVersion: firstRows[0]?.resource_version,
+        status: {
+          observedGeneration: 1,
+          phase: "failed",
+          failureReason: "The inventory scan could not be completed.",
+        },
+      }),
+    },
+  );
+  assert.equal(failed.status, 200);
+  const secondRows = await sql<{ resource_version: string }[]>`
+    SELECT resource_version FROM discovery_requests WHERE request_id = ${requestId}
+  `;
+  const reopen = await fetch(
+    `${baseUrl}/api/v1/governor/resources/DiscoveryRequest/${requestId}/status`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json" },
+      body: JSON.stringify({
+        updateId: randomUUID(),
+        resourceVersion: secondRows[0]?.resource_version,
+        status: { observedGeneration: 1, phase: "running" },
+      }),
+    },
+  );
+  assert.equal(reopen.status, 409);
 });

@@ -1265,10 +1265,15 @@ class PortalStore {
           ...(runtime.workloadIdentityArn === undefined ? [] : [runtime.workloadIdentityArn]),
           ...runtime.endpoints.map((endpoint) => endpoint.agentRuntimeEndpointArn),
         ]);
-        const gateways = row.inventory.gateways.filter((gateway) =>
-          gateway.targets.some((target) => target.targetId === agentId)
-        );
-        for (const gateway of gateways) references.add(gateway.gatewayArn);
+        const gateways = row.inventory.gateways;
+        for (const gateway of gateways) {
+          references.add(gateway.gatewayArn);
+          if (gateway.workloadIdentityArn !== undefined) {
+            references.add(gateway.workloadIdentityArn);
+          }
+          if (gateway.policyEngine !== undefined) references.add(gateway.policyEngine.arn);
+          for (const target of gateway.targets) references.add(target.targetId);
+        }
         await this.audit(transaction, identity, "agents.read", agentId);
         return {
           runtimes: [runtime],
@@ -1557,6 +1562,9 @@ class PortalStore {
       const row = rows[0];
       if (row === undefined || row.backend_id !== backend.backend_id) {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (row.phase === "done" || row.phase === "failed") {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The discovery request is already complete.");
       }
       if (row.resource_version !== resourceVersion) {
         throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The resource version is stale.");
