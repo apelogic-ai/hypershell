@@ -85,6 +85,14 @@ resource "aws_db_instance" "api" {
   tags                        = var.tags
 }
 
+resource "time_sleep" "iam_propagation" {
+  create_duration = "15s"
+  triggers = {
+    api_policy_id                = aws_iam_role_policy.api.id
+    private_enrollment_policy_id = aws_iam_role_policy.private_enrollment.id
+  }
+}
+
 resource "aws_lambda_function" "api" {
   function_name = var.names.function
   package_type  = "Image"
@@ -132,6 +140,7 @@ resource "aws_lambda_function" "api" {
   depends_on = [
     aws_cloudwatch_log_group.api,
     aws_iam_role_policy.api,
+    time_sleep.iam_propagation,
   ]
 }
 
@@ -180,6 +189,7 @@ resource "aws_lambda_function" "private_enrollment" {
   depends_on = [
     aws_cloudwatch_log_group.private_enrollment,
     aws_iam_role_policy.private_enrollment,
+    time_sleep.iam_propagation,
   ]
 }
 
@@ -201,6 +211,5 @@ resource "aws_lambda_permission" "function_url_invoke" {
   action                   = "lambda:InvokeFunction"
   function_name            = aws_lambda_function.api.function_name
   principal                = "*"
-  function_url_auth_type   = "NONE"
   invoked_via_function_url = true
 }
