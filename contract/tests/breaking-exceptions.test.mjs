@@ -40,6 +40,7 @@ test("the compatibility checks separate exceptions from stable operations", asyn
   );
   assert.match(workflow, /fetch-depth: 0/);
   assert.match(workflow, /git tag --list 'contract-v\*' --sort=-version:refname/);
+  assert.match(workflow, /contract\/extract-contract\.sh/);
   assert.match(workflow, /contract\/check-stability\.sh/);
 
   const readme = await readFile(

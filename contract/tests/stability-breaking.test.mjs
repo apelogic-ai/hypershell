@@ -5,7 +5,8 @@ import test from "node:test";
 
 const oasdiff = process.env.OASDIFF_BIN;
 const repository = fileURLToPath(new URL("../..", import.meta.url));
-const check = fileURLToPath(new URL("../check-stability.sh", import.meta.url));
+const check = process.env.STABILITY_CHECK ??
+  fileURLToPath(new URL("../check-stability.sh", import.meta.url));
 const fixture = (name) =>
   fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 
@@ -25,6 +26,13 @@ function runCheck(
       env: { ...process.env, OASDIFF_BIN: oasdiff },
     },
   );
+}
+
+function assertBreakingRule(result, rule) {
+  const output = result.stdout + result.stderr;
+  assert.equal(result.status, 1, output);
+  assert.match(output, new RegExp(`\\[${rule}\\]`));
+  assert.doesNotMatch(output, /Usage:/);
 }
 
 test(
@@ -79,7 +87,7 @@ test(
       "openapi-stability-exception-stable-revision.json",
       "openapi-stability-exception-stable.json",
     );
-    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assertBreakingRule(result, "new-required-request-property");
   },
 );
 
@@ -92,6 +100,6 @@ test(
       "openapi-stability-exception-internal-revision.json",
       "openapi-stability-exception-stable.json",
     );
-    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assertBreakingRule(result, "api-stability-decreased");
   },
 );
