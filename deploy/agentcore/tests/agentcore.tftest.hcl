@@ -425,9 +425,10 @@ run "enforces_sensitive_role_permissions" {
         ]
         ])) == toset([
         "Allow|bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn}",
+        "Allow|bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn}/runtime-endpoint/*",
       ])
     )
-    error_message = "The optional Governor Runtime policy must allow only this Runtime."
+    error_message = "The optional Governor Runtime policy must allow only this Runtime and its endpoints."
   }
 
   assert {
