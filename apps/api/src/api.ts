@@ -159,6 +159,27 @@ interface RunTokenRuntime {
   publicJwk: JsonWebKey & { alg: "ES256"; kid: string; use: "sig" };
 }
 
+function mintEs256Token(
+  runtime: RunTokenRuntime,
+  keyId: string,
+  issuer: string,
+  audience: string,
+  validForSeconds: number,
+  claims: Record<string, unknown>,
+  subject?: string,
+): Promise<string> {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  let token = new SignJWT(claims)
+    .setProtectedHeader({ alg: "ES256", kid: keyId, typ: "JWT" })
+    .setIssuer(issuer)
+    .setAudience(audience)
+    .setIssuedAt(issuedAt)
+    .setExpirationTime(issuedAt + validForSeconds)
+    .setJti(randomUUID());
+  if (subject !== undefined) token = token.setSubject(subject);
+  return token.sign(runtime.privateKey);
+}
+
 interface PortalIdentity {
   tenantId: string;
   clientId: string;
@@ -1121,18 +1142,15 @@ class PortalStore {
       throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
     }
     const validForSeconds = this.config.portalTokenValidForSeconds ?? 300;
-    const issuedAt = Math.floor(Date.now() / 1000);
-    const token = await new SignJWT({
-      tenant_id: client.tenantId,
-      client_id: client.clientId,
-    })
-      .setProtectedHeader({ alg: "ES256", kid: this.config.runTokenSigningKeyId, typ: "JWT" })
-      .setIssuer(issuer)
-      .setSubject(client.clientId)
-      .setAudience(this.config.portalTokenAudience ?? "portal")
-      .setIssuedAt(issuedAt)
-      .setExpirationTime(issuedAt + validForSeconds)
-      .sign(this.tokenRuntime.privateKey);
+    const token = await mintEs256Token(
+      this.tokenRuntime,
+      this.config.runTokenSigningKeyId,
+      issuer,
+      this.config.portalTokenAudience ?? "portal",
+      validForSeconds,
+      { tenant_id: client.tenantId, client_id: client.clientId },
+      client.clientId,
+    );
     return { access_token: token, token_type: "Bearer", expires_in: validForSeconds };
   }
 
@@ -2032,15 +2050,14 @@ function runToken(
   runId: string,
   roleRef: string,
 ): Promise<string> {
-  const issuedAt = Math.floor(Date.now() / 1000);
-  return new SignJWT({ run: runId, envelope: roleRef })
-    .setProtectedHeader({ alg: "ES256", kid: config.runTokenSigningKeyId, typ: "JWT" })
-    .setIssuer(issuer)
-    .setAudience(config.runTokenAudience)
-    .setIssuedAt(issuedAt)
-    .setExpirationTime(issuedAt + config.runTokenValidForSeconds)
-    .setJti(randomUUID())
-    .sign(runtime.privateKey);
+  return mintEs256Token(
+    runtime,
+    config.runTokenSigningKeyId,
+    issuer,
+    config.runTokenAudience,
+    config.runTokenValidForSeconds,
+    { run: runId, envelope: roleRef },
+  );
 }
 
 class RunStore {

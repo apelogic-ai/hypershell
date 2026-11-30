@@ -141,6 +141,18 @@ test("server configuration refuses malformed or duplicate portal clients", () =>
   );
 });
 
+test("server configuration refuses one audience for run and portal tokens", () => {
+  assert.throws(
+    () => readServerConfig({
+      DATABASE_URL: databaseUrl,
+      GOVERNOR_LEASE_DURATION_SECONDS: "90",
+      ...authorityEnvironment,
+      PORTAL_TOKEN_AUDIENCE: authorityEnvironment.RUN_TOKEN_AUDIENCE,
+    }),
+    /PORTAL_TOKEN_AUDIENCE must differ from RUN_TOKEN_AUDIENCE/,
+  );
+});
+
 test("enrollment configuration requires its database URL and TTL", () => {
   assert.throws(
     () => readEnrollmentConfig({

@@ -214,6 +214,22 @@ test("refuses expired access tokens and portal reads without an acting user", as
   assert.equal((await missingUser.json() as { code: string }).code, "INVALID_REQUEST");
 });
 
+test("refuses a valid run token on a portal route", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const runToken = await new SignJWT({ run: randomUUID(), envelope: randomUUID() })
+    .setProtectedHeader({ alg: "ES256", kid: "token-key-one", typ: "JWT" })
+    .setIssuer(baseUrl)
+    .setAudience("gateway-audience")
+    .setIssuedAt(now)
+    .setExpirationTime(now + 300)
+    .sign(tokenKey);
+  const response = await fetch(`${baseUrl}/api/v1/backends`, {
+    headers: portalHeaders(runToken),
+  });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+});
+
 test("keeps backend inventory and agent reads inside the credential tenant", async () => {
   const first = await insertBackend("tenant-one");
   const second = await insertBackend("tenant-two");

@@ -164,6 +164,7 @@ variable "runtime" {
       var.runtime.governor_lease_seconds > 0 &&
       var.runtime.run_token_valid_seconds > 0 &&
       var.runtime.portal_token_valid_seconds > 0 &&
+      var.runtime.portal_token_audience != var.runtime.run_token_audience &&
       alltrue([
         for value in [
           var.runtime.authority_key_id,
@@ -175,7 +176,7 @@ variable "runtime" {
         ] : trimspace(value) != ""
       ])
     )
-    error_message = "runtime must contain non-empty identifiers and positive durations, plus a lowercase SHA-256 admission digest."
+    error_message = "runtime must contain non-empty identifiers, distinct token audiences, positive durations, and a lowercase SHA-256 admission digest."
   }
 }
 

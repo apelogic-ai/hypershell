@@ -109,6 +109,11 @@ export function readServerConfig(environment: Environment = process.env): Server
       "AUTHORITY_ADMISSION_BEARER_SHA256 must be a 64-character hexadecimal SHA-256 digest.",
     );
   }
+  const runTokenAudience = requiredValue(environment, "RUN_TOKEN_AUDIENCE");
+  const portalTokenAudience = requiredValue(environment, "PORTAL_TOKEN_AUDIENCE");
+  if (portalTokenAudience === runTokenAudience) {
+    throw new Error("PORTAL_TOKEN_AUDIENCE must differ from RUN_TOKEN_AUDIENCE.");
+  }
   return {
     databaseUrl: requiredValue(environment, "DATABASE_URL"),
     leaseDurationSeconds: integer(environment, "GOVERNOR_LEASE_DURATION_SECONDS", {
@@ -133,10 +138,10 @@ export function readServerConfig(environment: Environment = process.env): Server
       "RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE",
     ),
     runTokenSigningKeyId: requiredValue(environment, "RUN_TOKEN_SIGNING_KEY_ID"),
-    runTokenAudience: requiredValue(environment, "RUN_TOKEN_AUDIENCE"),
+    runTokenAudience,
     runTokenValidForSeconds: integer(environment, "RUN_TOKEN_VALID_FOR_SECONDS", { minimum: 1 }),
     portalClients: portalClients(environment),
-    portalTokenAudience: requiredValue(environment, "PORTAL_TOKEN_AUDIENCE"),
+    portalTokenAudience,
     portalTokenValidForSeconds: integer(environment, "PORTAL_TOKEN_VALID_FOR_SECONDS", {
       minimum: 1,
     }),
