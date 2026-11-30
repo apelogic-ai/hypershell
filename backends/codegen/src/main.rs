@@ -17,10 +17,12 @@ const OPENAPI_TYPES: &[&str] = &[
     "AuthorityRenewResponse",
     "EncryptedCredential",
     "ProtocolError",
+    "ResourceList",
     "RegistrationRequest",
     "RegistrationResponse",
     "RunEventBatch",
     "RunEventBatchResponse",
+    "StatusUpdate",
 ];
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -96,6 +98,10 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     let backend: Value = read_json(&contract_directory.join("backend.schema.json"))?;
     let mut agent_inventory: Value =
         read_json(&contract_directory.join("agent-inventory.schema.json"))?;
+    let mut discovery_request: Value =
+        read_json(&contract_directory.join("discovery-request.schema.json"))?;
+    let mut inventory_report: Value =
+        read_json(&contract_directory.join("inventory-report.schema.json"))?;
     let mut run_event: Value = read_json(&contract_directory.join("run-event.schema.json"))?;
     let common: Value = read_json(&contract_directory.join("common.schema.json"))?;
 
@@ -171,6 +177,36 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     }
     rewrite_inventory_references(&mut agent_inventory);
     definitions.insert("AgentInventory".to_owned(), agent_inventory);
+    let discovery_definitions = discovery_request
+        .as_object_mut()
+        .ok_or("Discovery request schema root is not an object")?
+        .remove("$defs")
+        .and_then(|value| value.as_object().cloned())
+        .ok_or("Discovery request schema definitions are missing")?;
+    let mut discovery_phase = discovery_definitions
+        .get("phase")
+        .ok_or("Discovery request phase schema is missing")?
+        .clone();
+    let mut discovery_status = discovery_definitions
+        .get("status")
+        .ok_or("Discovery request status schema is missing")?
+        .clone();
+    discovery_status
+        .as_object_mut()
+        .ok_or("Discovery request status schema is not an object")?
+        .remove("allOf");
+    rewrite_discovery_references(&mut discovery_phase);
+    rewrite_discovery_references(&mut discovery_status);
+    rewrite_discovery_references(&mut discovery_request);
+    definitions.insert("DiscoveryRequestPhase".to_owned(), discovery_phase);
+    definitions.insert("DiscoveryRequestStatus".to_owned(), discovery_status);
+    definitions.insert("DiscoveryRequest".to_owned(), discovery_request);
+    rewrite_exact_reference(
+        &mut inventory_report,
+        "agent-inventory.schema.json",
+        "#/definitions/AgentInventory",
+    );
+    definitions.insert("InventoryReport".to_owned(), inventory_report);
     for (file, resource_name, signed_name) in [
         ("flow-grant.schema.json", "FlowGrant", "FlowGrantSigned"),
         (
@@ -242,6 +278,19 @@ fn rewrite_inventory_references(value: &mut Value) {
     }
 }
 
+fn rewrite_discovery_references(value: &mut Value) {
+    rewrite_exact_reference(
+        value,
+        "#/$defs/phase",
+        "#/definitions/DiscoveryRequestPhase",
+    );
+    rewrite_exact_reference(
+        value,
+        "#/$defs/status",
+        "#/definitions/DiscoveryRequestStatus",
+    );
+}
+
 fn rewrite_exact_reference(value: &mut Value, source: &str, target: &str) {
     match value {
         Value::Array(values) => values
@@ -264,12 +313,17 @@ fn rewrite_references(value: &mut Value) {
         Value::Array(values) => values.iter_mut().for_each(rewrite_references),
         Value::Object(object) => {
             if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
-                let rewritten = reference
-                    .strip_prefix("#/components/schemas/")
-                    .or_else(|| reference.strip_prefix("#/$defs/"))
-                    .or_else(|| reference.strip_prefix("common.schema.json#/$defs/"))
-                    .or_else(|| reference.strip_prefix("./common.schema.json#/$defs/"))
-                    .map(|name| format!("#/definitions/{name}"));
+                let rewritten = match reference {
+                    "./discovery-request.schema.json#/$defs/phase" => {
+                        Some("#/definitions/DiscoveryRequestPhase".to_owned())
+                    }
+                    _ => reference
+                        .strip_prefix("#/components/schemas/")
+                        .or_else(|| reference.strip_prefix("#/$defs/"))
+                        .or_else(|| reference.strip_prefix("common.schema.json#/$defs/"))
+                        .or_else(|| reference.strip_prefix("./common.schema.json#/$defs/"))
+                        .map(|name| format!("#/definitions/{name}")),
+                };
                 if let Some(rewritten) = rewritten {
                     object.insert("$ref".to_owned(), Value::String(rewritten));
                 }
@@ -334,6 +388,12 @@ mod tests {
             "AgentInventoryRuntime",
             "AgentInventoryRuntimeEndpoint",
             "AgentInventoryWorkloadIdentity",
+            "DiscoveryRequest",
+            "DiscoveryRequestPhase",
+            "DiscoveryRequestStatus",
+            "InventoryReport",
+            "ResourceList",
+            "StatusUpdate",
         ] {
             assert!(definitions.contains_key(name), "missing {name}");
         }

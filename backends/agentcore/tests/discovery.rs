@@ -6,11 +6,23 @@ use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
 use aws_smithy_types::body::SdkBody;
 use http::{Request, Response};
 use hypershell_agentcore::discovery::{AwsDiscoveryScanner, DiscoverySchedule, evaluate_findings};
+use hypershell_agentcore::{
+    discovery::{
+        DiscoveryControl, DiscoveryFailure, DiscoveryScanner, HttpDiscoveryControl, run_discovery,
+    },
+    startup::RegistrationSecret,
+};
 use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
     AgentInventoryGatewayPolicyEngine, AgentInventoryResourcePolicySummary, AgentInventoryRuntime,
 };
-use std::time::Duration;
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
 
 const EXPECTED_INTERCEPTOR: &str =
     "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor";
@@ -347,4 +359,397 @@ fn event(method: &str, path: &str, body: &str, response: &str) -> ReplayEvent {
             .body(SdkBody::from(response.as_bytes().to_vec()))
             .expect("response"),
     )
+}
+
+#[tokio::test]
+async fn discovery_control_paginates_pending_requests_and_uses_wrapped_reports() {
+    let pending = serde_json::json!({
+        "apiVersion": "v0",
+        "kind": "DiscoveryRequest",
+        "metadata": {
+            "id": "request-1",
+            "generation": 1,
+            "resourceVersion": "request-version-1"
+        },
+        "spec": { "backendRef": { "id": "backend-1" } },
+        "status": {
+            "observedGeneration": 0,
+            "conditions": [],
+            "phase": "pending"
+        }
+    });
+    let responses = vec![
+        response(
+            200,
+            &serde_json::json!({
+                "apiVersion": "v0",
+                "resourceVersion": "snapshot-1",
+                "continue": "page-2",
+                "items": [{ "apiVersion": "v0", "kind": "Backend" }]
+            })
+            .to_string(),
+        ),
+        response(
+            200,
+            &serde_json::json!({
+                "apiVersion": "v0",
+                "resourceVersion": "snapshot-1",
+                "items": [pending]
+            })
+            .to_string(),
+        ),
+        response(204, ""),
+        response(200, "{}"),
+        response(200, "{}"),
+    ];
+    let (base_url, requests, server) = serve(responses);
+    let control = HttpDiscoveryControl::new(base_url);
+    let registration = registration();
+
+    let pending = control
+        .pending_requests(&registration)
+        .await
+        .expect("pending requests");
+    assert_eq!(pending.len(), 1);
+    control
+        .report_inventory(&registration, Some("request-1"), inventory(true))
+        .await
+        .expect("report inventory");
+    control
+        .complete_request(&registration, &pending[0], "2026-11-30T12:00:00Z")
+        .await
+        .expect("complete request");
+    control
+        .fail_request(&registration, &pending[0], DiscoveryFailure::Scan)
+        .await
+        .expect("fail request safely");
+    server.join().expect("server exits");
+
+    let requests = requests.lock().expect("requests");
+    assert!(requests[0].starts_with("GET /api/v1/governor/resources?limit=100 HTTP/1.1"));
+    assert!(
+        requests[1]
+            .starts_with("GET /api/v1/governor/resources?limit=100&continue=page-2 HTTP/1.1")
+    );
+    for request in requests.iter() {
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer credential")
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("x-governor-session: session-1")
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("x-governor-lease-generation: 1")
+        );
+    }
+    let report_body = request_body(&requests[2]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(report_body).expect("report body"),
+        serde_json::json!({
+            "requestId": "request-1",
+            "inventory": serde_json::to_value(inventory(true)).expect("inventory")
+        })
+    );
+    assert!(requests[2].starts_with("PUT /api/v1/governor/inventory HTTP/1.1"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(request_body(&requests[3])).expect("done status"),
+        serde_json::json!({
+            "updateId": "request-1-done",
+            "resourceVersion": "request-version-1",
+            "status": {
+                "observedGeneration": 1,
+                "phase": "done",
+                "inventoryReportedAt": "2026-11-30T12:00:00Z"
+            }
+        })
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(request_body(&requests[4]))
+            .expect("failed status"),
+        serde_json::json!({
+            "updateId": "request-1-failed",
+            "resourceVersion": "request-version-1",
+            "status": {
+                "observedGeneration": 1,
+                "phase": "failed",
+                "failureReason": "The inventory scan could not be completed."
+            }
+        })
+    );
+    assert!(
+        requests[3].starts_with(
+            "PUT /api/v1/governor/resources/DiscoveryRequest/request-1/status HTTP/1.1"
+        )
+    );
+}
+
+fn registration() -> RegistrationSecret {
+    RegistrationSecret {
+        backend_credential: "credential".to_owned(),
+        session_id: "session-1".to_owned(),
+        lease_generation: "1".to_owned(),
+        backend_id: "backend-1".to_owned(),
+    }
+}
+
+fn serve(responses: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+    let address = listener.local_addr().expect("address");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = requests.clone();
+    let server = thread::spawn(move || {
+        for response in responses {
+            let (mut stream, _) = listener.accept().expect("request");
+            let request = read_request(&mut stream);
+            captured.lock().expect("requests").push(request);
+            stream.write_all(response.as_bytes()).expect("response");
+        }
+    });
+    (format!("http://{address}"), requests, server)
+}
+
+fn read_request(stream: &mut impl Read) -> String {
+    let mut bytes = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        let count = stream.read(&mut buffer).expect("read request");
+        bytes.extend_from_slice(&buffer[..count]);
+        let Some(headers_end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") else {
+            continue;
+        };
+        let headers = String::from_utf8_lossy(&bytes[..headers_end]);
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length: ")
+                    .and_then(|value| value.parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        if bytes.len() >= headers_end + 4 + content_length {
+            return String::from_utf8(bytes).expect("utf-8 request");
+        }
+    }
+}
+
+fn response(status: u16, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} Test\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn request_body(request: &str) -> &str {
+    request.split_once("\r\n\r\n").expect("request body").1
+}
+
+#[derive(Clone)]
+struct FakeScanner {
+    calls: Arc<Mutex<usize>>,
+    fails: bool,
+}
+
+impl DiscoveryScanner for FakeScanner {
+    type Error = std::io::Error;
+
+    async fn scan(&self, _: &str) -> Result<AgentInventory, Self::Error> {
+        *self.calls.lock().expect("scan calls") += 1;
+        if self.fails {
+            Err(std::io::Error::other("provider detail"))
+        } else {
+            Ok(inventory(true))
+        }
+    }
+}
+
+#[derive(Clone)]
+struct FakeControl {
+    pending: Vec<hypershell_governor_core::generated::DiscoveryRequest>,
+    reports: Arc<Mutex<Vec<Option<String>>>>,
+    report_fails: bool,
+    completed: Arc<Mutex<usize>>,
+    failed: Arc<Mutex<Vec<DiscoveryFailure>>>,
+}
+
+impl DiscoveryControl for FakeControl {
+    type Error = std::io::Error;
+
+    async fn pending_requests(
+        &self,
+        _: &RegistrationSecret,
+    ) -> Result<Vec<hypershell_governor_core::generated::DiscoveryRequest>, Self::Error> {
+        Ok(self.pending.clone())
+    }
+
+    async fn report_inventory(
+        &self,
+        _: &RegistrationSecret,
+        request_id: Option<&str>,
+        _: AgentInventory,
+    ) -> Result<(), Self::Error> {
+        self.reports
+            .lock()
+            .expect("reports")
+            .push(request_id.map(str::to_owned));
+        if self.report_fails {
+            Err(std::io::Error::other("control detail"))
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn complete_request(
+        &self,
+        _: &RegistrationSecret,
+        _: &hypershell_governor_core::generated::DiscoveryRequest,
+        _: &str,
+    ) -> Result<(), Self::Error> {
+        *self.completed.lock().expect("completed") += 1;
+        Ok(())
+    }
+
+    async fn fail_request(
+        &self,
+        _: &RegistrationSecret,
+        _: &hypershell_governor_core::generated::DiscoveryRequest,
+        failure: DiscoveryFailure,
+    ) -> Result<(), Self::Error> {
+        self.failed.lock().expect("failed").push(failure);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn pending_request_runs_when_not_due_and_resets_the_interval() {
+    let request = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v0",
+        "kind": "DiscoveryRequest",
+        "metadata": {
+            "id": "request-1",
+            "generation": 1,
+            "resourceVersion": "request-version-1"
+        },
+        "spec": { "backendRef": { "id": "backend-1" } },
+        "status": { "observedGeneration": 0, "conditions": [], "phase": "pending" }
+    }))
+    .expect("request");
+    let scanner = FakeScanner {
+        calls: Arc::new(Mutex::new(0)),
+        fails: false,
+    };
+    let control = FakeControl {
+        pending: vec![request],
+        reports: Arc::new(Mutex::new(Vec::new())),
+        report_fails: false,
+        completed: Arc::new(Mutex::new(0)),
+        failed: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut schedule = DiscoverySchedule::new(60);
+    schedule.record_success(Duration::from_secs(100));
+
+    run_discovery(
+        &mut schedule,
+        Duration::from_secs(101),
+        "2026-11-30T12:00:00Z",
+        &registration(),
+        EXPECTED_INTERCEPTOR,
+        &scanner,
+        &control,
+    )
+    .await
+    .expect("on-demand scan");
+
+    assert_eq!(*scanner.calls.lock().expect("scan calls"), 1);
+    assert_eq!(
+        *control.reports.lock().expect("reports"),
+        [Some("request-1".to_owned())]
+    );
+    assert_eq!(*control.completed.lock().expect("completed"), 1);
+    assert!(!schedule.should_scan(Duration::from_secs(102), false));
+}
+
+#[tokio::test]
+async fn failed_scan_does_not_advance_the_interval_clock() {
+    let scanner = FakeScanner {
+        calls: Arc::new(Mutex::new(0)),
+        fails: true,
+    };
+    let control = FakeControl {
+        pending: Vec::new(),
+        reports: Arc::new(Mutex::new(Vec::new())),
+        report_fails: false,
+        completed: Arc::new(Mutex::new(0)),
+        failed: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut schedule = DiscoverySchedule::new(60);
+
+    assert!(
+        run_discovery(
+            &mut schedule,
+            Duration::from_secs(10),
+            "2026-11-30T12:00:00Z",
+            &registration(),
+            EXPECTED_INTERCEPTOR,
+            &scanner,
+            &control,
+        )
+        .await
+        .is_err()
+    );
+    assert!(schedule.should_scan(Duration::from_secs(11), false));
+}
+
+#[tokio::test]
+async fn failed_report_marks_the_request_failed_without_advancing_the_interval_clock() {
+    let request = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v0",
+        "kind": "DiscoveryRequest",
+        "metadata": {
+            "id": "request-1",
+            "generation": 1,
+            "resourceVersion": "request-version-1"
+        },
+        "spec": { "backendRef": { "id": "backend-1" } },
+        "status": { "observedGeneration": 0, "conditions": [], "phase": "pending" }
+    }))
+    .expect("request");
+    let scanner = FakeScanner {
+        calls: Arc::new(Mutex::new(0)),
+        fails: false,
+    };
+    let control = FakeControl {
+        pending: vec![request],
+        reports: Arc::new(Mutex::new(Vec::new())),
+        report_fails: true,
+        completed: Arc::new(Mutex::new(0)),
+        failed: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut schedule = DiscoverySchedule::new(60);
+
+    assert!(
+        run_discovery(
+            &mut schedule,
+            Duration::from_secs(10),
+            "2026-11-30T12:00:00Z",
+            &registration(),
+            EXPECTED_INTERCEPTOR,
+            &scanner,
+            &control,
+        )
+        .await
+        .is_err()
+    );
+
+    assert_eq!(
+        *control.failed.lock().expect("failed"),
+        [DiscoveryFailure::Report]
+    );
+    assert_eq!(*control.completed.lock().expect("completed"), 0);
+    assert!(schedule.should_scan(Duration::from_secs(11), false));
 }

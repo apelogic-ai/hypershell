@@ -615,6 +615,61 @@ impl ::std::convert::TryFrom<::std::string::String> for ConditionStatus {
         value.parse()
     }
 }
+#[doc = "`DiscoveryRequest`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DiscoveryRequest {
+    #[serde(rename = "apiVersion")]
+    pub api_version: ::serde_json::Value,
+    pub kind: ::serde_json::Value,
+    pub metadata: Metadata,
+    pub spec: DiscoveryRequestSpec,
+    pub status: DiscoveryRequestStatus,
+}
+#[doc = "Known values are pending, running, done, and failed. Clients accept unknown values."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct DiscoveryRequestPhase(pub std::string::String);
+impl ::std::ops::Deref for DiscoveryRequestPhase {
+    type Target = std::string::String;
+    fn deref(&self) -> &std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DiscoveryRequestPhase> for std::string::String {
+    fn from(value: DiscoveryRequestPhase) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<std::string::String> for DiscoveryRequestPhase {
+    fn from(value: std::string::String) -> Self {
+        Self(value)
+    }
+}
+#[doc = "`DiscoveryRequestSpec`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DiscoveryRequestSpec {
+    #[serde(rename = "backendRef")]
+    pub backend_ref: ObjectReference,
+}
+#[doc = "`DiscoveryRequestStatus`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DiscoveryRequestStatus {
+    pub conditions: ::std::vec::Vec<Condition>,
+    #[doc = "A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included."]
+    #[serde(
+        rename = "failureReason",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub failure_reason: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "inventoryReportedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub inventory_reported_at: ::std::option::Option<std::string::String>,
+    #[serde(rename = "observedGeneration")]
+    pub observed_generation: u64,
+    pub phase: DiscoveryRequestPhase,
+}
 #[doc = "`EncryptedCredential`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
 pub struct EncryptedCredential {
@@ -719,6 +774,16 @@ impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json:
     fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
         Self(value)
     }
+}
+#[doc = "`InventoryReport`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct InventoryReport {
+    pub inventory: AgentInventory,
+    #[serde(
+        rename = "requestId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub request_id: ::std::option::Option<std::string::String>,
 }
 #[doc = "`Metadata`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -973,6 +1038,27 @@ pub struct RegistrationResponse {
     )]
     pub session_id: ::std::option::Option<::std::string::String>,
 }
+#[doc = "`ResourceList`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct ResourceList {
+    #[serde(
+        rename = "apiVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub api_version: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "continue",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub continue_: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub items: ::std::vec::Vec<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    #[serde(
+        rename = "resourceVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resource_version: ::std::option::Option<::std::string::String>,
+}
 #[doc = "`ResourceStatus`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -1120,6 +1206,46 @@ impl ::std::convert::TryFrom<::std::string::String> for RunEventEventType {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+#[doc = "`StatusUpdate`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct StatusUpdate {
+    #[serde(
+        rename = "resourceVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resource_version: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub status: ::std::option::Option<StatusUpdateStatus>,
+    #[serde(
+        rename = "updateId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub update_id: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`StatusUpdateStatus`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct StatusUpdateStatus {
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub conditions: ::std::vec::Vec<Condition>,
+    #[doc = "A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included."]
+    #[serde(
+        rename = "failureReason",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub failure_reason: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "inventoryReportedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub inventory_reported_at: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "observedGeneration",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub observed_generation: ::std::option::Option<u64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub phase: ::std::option::Option<DiscoveryRequestPhase>,
 }
 #[doc = " Error types."]
 pub mod error {

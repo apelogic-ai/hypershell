@@ -1,16 +1,316 @@
+use crate::startup::RegistrationSecret;
 use aws_sdk_bedrockagentcorecontrol::{Client as ControlClient, types::InterceptorConfiguration};
 use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryFinding, AgentInventoryFindingCode, AgentInventoryGateway,
     AgentInventoryGatewayInterceptor, AgentInventoryGatewayPolicyEngine,
     AgentInventoryGatewayTarget, AgentInventoryPolicyEngine, AgentInventoryResourcePolicySummary,
     AgentInventoryRuntime, AgentInventoryRuntimeEndpoint, AgentInventoryWorkloadIdentity,
+    DiscoveryRequest, DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate,
+    StatusUpdateStatus,
 };
+use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
-use std::{error::Error, fmt, time::Duration};
+use std::{error::Error, fmt, future::Future, time::Duration};
+
+pub const GATEWAY_INTERCEPTOR_MISSING: &str = "gateway.interceptor.missing";
+pub const GATEWAY_AUTHORIZER_NONE: &str = "gateway.authorizer.none";
+pub const RUNTIME_RESOURCE_POLICY_UNRESTRICTED: &str = "runtime.resource-policy.unrestricted";
+pub const GATEWAY_POLICY_ENGINE_MISSING: &str = "gateway.policy-engine.missing";
+
+pub trait DiscoveryScanner: Send + Sync {
+    type Error: Error + Send + Sync + 'static;
+
+    fn scan(
+        &self,
+        expected_interceptor_arn: &str,
+    ) -> impl Future<Output = Result<AgentInventory, Self::Error>> + Send;
+}
+
+pub trait DiscoveryControl: Send + Sync {
+    type Error: Error + Send + Sync + 'static;
+
+    fn pending_requests(
+        &self,
+        registration: &RegistrationSecret,
+    ) -> impl Future<Output = Result<Vec<DiscoveryRequest>, Self::Error>> + Send;
+
+    fn report_inventory(
+        &self,
+        registration: &RegistrationSecret,
+        request_id: Option<&str>,
+        inventory: AgentInventory,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    fn complete_request(
+        &self,
+        registration: &RegistrationSecret,
+        request: &DiscoveryRequest,
+        reported_at: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    fn fail_request(
+        &self,
+        registration: &RegistrationSecret,
+        request: &DiscoveryRequest,
+        failure: DiscoveryFailure,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+}
 
 #[derive(Clone)]
 pub struct AwsDiscoveryScanner {
     client: ControlClient,
+}
+
+#[derive(Clone)]
+pub struct HttpDiscoveryControl {
+    base_url: String,
+    client: HttpClient,
+}
+
+impl HttpDiscoveryControl {
+    #[must_use]
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_owned(),
+            client: HttpClient::new(),
+        }
+    }
+
+    pub async fn pending_requests(
+        &self,
+        registration: &RegistrationSecret,
+    ) -> Result<Vec<DiscoveryRequest>, DiscoveryControlError> {
+        let mut pending = Vec::new();
+        let mut continue_token: Option<String> = None;
+        loop {
+            let mut url = self.url(&["api", "v1", "governor", "resources"])?;
+            {
+                let mut query = url.query_pairs_mut();
+                query.append_pair("limit", "100");
+                if let Some(token) = &continue_token {
+                    query.append_pair("continue", token);
+                }
+            }
+            let response = self
+                .authenticated(
+                    self.client.get(url),
+                    registration,
+                    format!("{}-discovery-resources", registration.backend_id),
+                )
+                .send()
+                .await
+                .map_err(|_| DiscoveryControlError)?;
+            if !response.status().is_success() {
+                return Err(DiscoveryControlError);
+            }
+            let page = response
+                .json::<ResourceList>()
+                .await
+                .map_err(|_| DiscoveryControlError)?;
+            for item in page.items {
+                if item.get("kind").and_then(Value::as_str) != Some("DiscoveryRequest") {
+                    continue;
+                }
+                let request = serde_json::from_value::<DiscoveryRequest>(Value::Object(item))
+                    .map_err(|_| DiscoveryControlError)?;
+                if request.status.phase.0 == "pending" {
+                    pending.push(request);
+                }
+            }
+            continue_token = page.continue_;
+            if continue_token.is_none() {
+                return Ok(pending);
+            }
+        }
+    }
+
+    pub async fn report_inventory(
+        &self,
+        registration: &RegistrationSecret,
+        request_id: Option<&str>,
+        inventory: AgentInventory,
+    ) -> Result<(), DiscoveryControlError> {
+        let url = self.url(&["api", "v1", "governor", "inventory"])?;
+        let request_id_header = request_id.map_or_else(
+            || format!("{}-scheduled-inventory", registration.backend_id),
+            |request_id| format!("{request_id}-inventory"),
+        );
+        let response = self
+            .authenticated(self.client.put(url), registration, request_id_header)
+            .json(&InventoryReport {
+                request_id: request_id.map(str::to_owned),
+                inventory,
+            })
+            .send()
+            .await
+            .map_err(|_| DiscoveryControlError)?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(DiscoveryControlError)
+        }
+    }
+
+    pub async fn complete_request(
+        &self,
+        registration: &RegistrationSecret,
+        request: &DiscoveryRequest,
+        reported_at: &str,
+    ) -> Result<(), DiscoveryControlError> {
+        self.update_request(
+            registration,
+            request,
+            "done",
+            None,
+            Some(reported_at.to_owned()),
+        )
+        .await
+    }
+
+    pub async fn fail_request(
+        &self,
+        registration: &RegistrationSecret,
+        request: &DiscoveryRequest,
+        failure: DiscoveryFailure,
+    ) -> Result<(), DiscoveryControlError> {
+        self.update_request(
+            registration,
+            request,
+            "failed",
+            Some(failure.reason().to_owned()),
+            None,
+        )
+        .await
+    }
+
+    async fn update_request(
+        &self,
+        registration: &RegistrationSecret,
+        request: &DiscoveryRequest,
+        phase: &str,
+        failure_reason: Option<String>,
+        inventory_reported_at: Option<String>,
+    ) -> Result<(), DiscoveryControlError> {
+        let url = self.url(&[
+            "api",
+            "v1",
+            "governor",
+            "resources",
+            "DiscoveryRequest",
+            &request.metadata.id,
+            "status",
+        ])?;
+        let update_id = format!("{}-{phase}", request.metadata.id);
+        let response = self
+            .authenticated(self.client.put(url), registration, update_id.clone())
+            .json(&StatusUpdate {
+                update_id: Some(update_id),
+                resource_version: Some(request.metadata.resource_version.clone()),
+                status: Some(StatusUpdateStatus {
+                    observed_generation: Some(request.metadata.generation.get()),
+                    conditions: Vec::new(),
+                    phase: Some(DiscoveryRequestPhase(phase.to_owned())),
+                    failure_reason,
+                    inventory_reported_at,
+                }),
+            })
+            .send()
+            .await
+            .map_err(|_| DiscoveryControlError)?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(DiscoveryControlError)
+        }
+    }
+
+    fn authenticated(
+        &self,
+        request: RequestBuilder,
+        registration: &RegistrationSecret,
+        request_id: String,
+    ) -> RequestBuilder {
+        request
+            .bearer_auth(&registration.backend_credential)
+            .header("X-Request-Id", request_id)
+            .header("X-Governor-Session", &registration.session_id)
+            .header(
+                "X-Governor-Lease-Generation",
+                &registration.lease_generation,
+            )
+    }
+
+    fn url(&self, segments: &[&str]) -> Result<Url, DiscoveryControlError> {
+        let mut url = Url::parse(&self.base_url).map_err(|_| DiscoveryControlError)?;
+        url.path_segments_mut()
+            .map_err(|()| DiscoveryControlError)?
+            .extend(segments);
+        Ok(url)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscoveryFailure {
+    Report,
+    Scan,
+}
+
+impl DiscoveryFailure {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Report => "The inventory report could not be accepted.",
+            Self::Scan => "The inventory scan could not be completed.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscoveryControlError;
+
+impl fmt::Display for DiscoveryControlError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Inventory coordination failed.")
+    }
+}
+
+impl Error for DiscoveryControlError {}
+
+impl DiscoveryControl for HttpDiscoveryControl {
+    type Error = DiscoveryControlError;
+
+    fn pending_requests(
+        &self,
+        registration: &RegistrationSecret,
+    ) -> impl Future<Output = Result<Vec<DiscoveryRequest>, Self::Error>> + Send {
+        HttpDiscoveryControl::pending_requests(self, registration)
+    }
+
+    fn report_inventory(
+        &self,
+        registration: &RegistrationSecret,
+        request_id: Option<&str>,
+        inventory: AgentInventory,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        HttpDiscoveryControl::report_inventory(self, registration, request_id, inventory)
+    }
+
+    fn complete_request(
+        &self,
+        registration: &RegistrationSecret,
+        request: &DiscoveryRequest,
+        reported_at: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        HttpDiscoveryControl::complete_request(self, registration, request, reported_at)
+    }
+
+    fn fail_request(
+        &self,
+        registration: &RegistrationSecret,
+        request: &DiscoveryRequest,
+        failure: DiscoveryFailure,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        HttpDiscoveryControl::fail_request(self, registration, request, failure)
+    }
 }
 
 impl AwsDiscoveryScanner {
@@ -314,6 +614,17 @@ impl AwsDiscoveryScanner {
     }
 }
 
+impl DiscoveryScanner for AwsDiscoveryScanner {
+    type Error = DiscoveryError;
+
+    fn scan(
+        &self,
+        expected_interceptor_arn: &str,
+    ) -> impl Future<Output = Result<AgentInventory, Self::Error>> + Send {
+        AwsDiscoveryScanner::scan(self, expected_interceptor_arn)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiscoveryError;
 
@@ -354,12 +665,94 @@ impl DiscoverySchedule {
     }
 }
 
+pub async fn run_discovery<S, C>(
+    schedule: &mut DiscoverySchedule,
+    now: Duration,
+    reported_at: &str,
+    registration: &RegistrationSecret,
+    expected_interceptor_arn: &str,
+    scanner: &S,
+    control: &C,
+) -> Result<(), DiscoveryRunError>
+where
+    S: DiscoveryScanner,
+    C: DiscoveryControl,
+{
+    let pending = control
+        .pending_requests(registration)
+        .await
+        .map_err(|_| DiscoveryRunError)?;
+    if !schedule.should_scan(now, !pending.is_empty()) {
+        return Ok(());
+    }
+    let inventory = match scanner.scan(expected_interceptor_arn).await {
+        Ok(inventory) => inventory,
+        Err(_) => {
+            for request in &pending {
+                control
+                    .fail_request(registration, request, DiscoveryFailure::Scan)
+                    .await
+                    .map_err(|_| DiscoveryRunError)?;
+            }
+            return Err(DiscoveryRunError);
+        }
+    };
+    if pending.is_empty() {
+        control
+            .report_inventory(registration, None, inventory)
+            .await
+            .map_err(|_| DiscoveryRunError)?;
+        schedule.record_success(now);
+        return Ok(());
+    }
+
+    let mut failed = false;
+    for request in &pending {
+        if control
+            .report_inventory(registration, Some(&request.metadata.id), inventory.clone())
+            .await
+            .is_err()
+        {
+            control
+                .fail_request(registration, request, DiscoveryFailure::Report)
+                .await
+                .map_err(|_| DiscoveryRunError)?;
+            failed = true;
+            continue;
+        }
+        if control
+            .complete_request(registration, request, reported_at)
+            .await
+            .is_err()
+        {
+            failed = true;
+        }
+    }
+    if failed {
+        Err(DiscoveryRunError)
+    } else {
+        schedule.record_success(now);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscoveryRunError;
+
+impl fmt::Display for DiscoveryRunError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Inventory discovery did not complete.")
+    }
+}
+
+impl Error for DiscoveryRunError {}
+
 pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_arn: &str) {
     let mut findings = Vec::new();
     for runtime in &inventory.runtimes {
         if !runtime.resource_policy.caller_restricted {
             findings.push(finding(
-                AgentInventoryFindingCode::RuntimeResourcePolicyUnrestricted,
+                RUNTIME_RESOURCE_POLICY_UNRESTRICTED,
                 runtime.agent_runtime_arn.clone(),
                 json!({
                     "present": runtime.resource_policy.present,
@@ -379,7 +772,7 @@ pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_ar
             .any(|arn| arn == expected_interceptor_arn)
         {
             findings.push(finding(
-                AgentInventoryFindingCode::GatewayInterceptorMissing,
+                GATEWAY_INTERCEPTOR_MISSING,
                 gateway.gateway_arn.clone(),
                 json!({
                     "expectedInterceptorArn": expected_interceptor_arn,
@@ -389,14 +782,14 @@ pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_ar
         }
         if gateway.authorizer_type == "NONE" {
             findings.push(finding(
-                AgentInventoryFindingCode::GatewayAuthorizerNone,
+                GATEWAY_AUTHORIZER_NONE,
                 gateway.gateway_arn.clone(),
                 json!({ "authorizerType": gateway.authorizer_type }),
             ));
         }
         if gateway.policy_engine.is_none() {
             findings.push(finding(
-                AgentInventoryFindingCode::GatewayPolicyEngineMissing,
+                GATEWAY_POLICY_ENGINE_MISSING,
                 gateway.gateway_arn.clone(),
                 json!({ "policyEnginePresent": false }),
             ));
@@ -461,13 +854,10 @@ fn condition_restricts_caller(condition: &Value) -> bool {
     }
 }
 
-fn finding(
-    code: AgentInventoryFindingCode,
-    resource_ref: String,
-    evidence: Value,
-) -> AgentInventoryFinding {
+fn finding(code: &'static str, resource_ref: String, evidence: Value) -> AgentInventoryFinding {
     AgentInventoryFinding {
-        code,
+        code: AgentInventoryFindingCode::try_from(code)
+            .expect("scanner finding codes are part of the current contract"),
         resource_ref,
         evidence: evidence.as_object().cloned().unwrap_or_else(Map::new),
     }
