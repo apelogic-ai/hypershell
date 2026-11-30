@@ -115,8 +115,15 @@ run "hosts_the_api_with_managed_credentials" {
   }
 
   assert {
-    condition     = length(regexall("resource\\s+\"aws_(nat_gateway|eip|route)\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 0
-    error_message = "The module must consume the declared egress path without creating network egress infrastructure."
+    condition = (
+      length(aws_subnet.api_private) == 0 &&
+      length(aws_eip.api) == 0 &&
+      length(aws_nat_gateway.api) == 0 &&
+      length(aws_route_table.api_private) == 0 &&
+      length(aws_route.api_nat) == 0 &&
+      length(aws_route_table_association.api_private) == 0
+    )
+    error_message = "Managed egress must create no resources unless it is explicitly configured."
   }
 
   assert {
@@ -166,6 +173,183 @@ run "hosts_the_api_with_managed_credentials" {
     error_message = "The API role must have the exact Lambda VPC network-interface actions."
   }
 
+}
+
+run "creates_opt_in_managed_egress" {
+  command = plan
+
+  variables {
+    network = {
+      vpc_id      = "vpc-12345678"
+      egress_path = "Opt-in managed egress for HTTPS traffic."
+    }
+    managed_egress = {
+      public_subnet_id = "subnet-public"
+      eip_name         = "example-api-egress-ip"
+      nat_gateway_name = "example-api-egress"
+      route_table_name = "example-api-private"
+      private_subnets = [
+        {
+          name              = "example-api-private-a"
+          availability_zone = "us-east-2a"
+          cidr_block        = "10.0.16.0/24"
+        },
+        {
+          name              = "example-api-private-b"
+          availability_zone = "us-east-2b"
+          cidr_block        = "10.0.17.0/24"
+        },
+      ]
+    }
+  }
+
+  override_resource {
+    target          = aws_db_instance.api
+    override_during = plan
+    values = {
+      master_user_secret = [{
+        kms_key_id    = ""
+        secret_arn    = "arn:aws:secretsmanager:us-east-2:123456789012:secret:database"
+        secret_status = "active"
+      }]
+    }
+  }
+
+  override_resource {
+    target          = aws_subnet.api_private["example-api-private-a"]
+    override_during = plan
+    values          = { id = "subnet-private-a" }
+  }
+
+  override_resource {
+    target          = aws_subnet.api_private["example-api-private-b"]
+    override_during = plan
+    values          = { id = "subnet-private-b" }
+  }
+
+  override_resource {
+    target          = aws_nat_gateway.api[0]
+    override_during = plan
+    values          = { id = "nat-example" }
+  }
+
+  override_resource {
+    target          = aws_eip.api[0]
+    override_during = plan
+    values          = { id = "eipalloc-example" }
+  }
+
+  override_resource {
+    target          = aws_route_table.api_private[0]
+    override_during = plan
+    values          = { id = "rtb-private" }
+  }
+
+  assert {
+    condition = (
+      length(aws_subnet.api_private) == 2 &&
+      length(aws_eip.api) == 1 &&
+      length(aws_nat_gateway.api) == 1 &&
+      length(aws_route_table.api_private) == 1 &&
+      length(aws_route.api_nat) == 1 &&
+      length(aws_route_table_association.api_private) == 2
+    )
+    error_message = "Opt-in managed egress must create exactly two private subnets, one EIP, one NAT gateway, one route table, one default route, and two associations."
+  }
+
+  assert {
+    condition = (
+      aws_subnet.api_private["example-api-private-a"].availability_zone == "us-east-2a" &&
+      aws_subnet.api_private["example-api-private-a"].cidr_block == "10.0.16.0/24" &&
+      !aws_subnet.api_private["example-api-private-a"].map_public_ip_on_launch &&
+      aws_subnet.api_private["example-api-private-a"].tags["Name"] == "example-api-private-a" &&
+      aws_subnet.api_private["example-api-private-b"].availability_zone == "us-east-2b" &&
+      aws_subnet.api_private["example-api-private-b"].cidr_block == "10.0.17.0/24" &&
+      !aws_subnet.api_private["example-api-private-b"].map_public_ip_on_launch &&
+      aws_subnet.api_private["example-api-private-b"].tags["Name"] == "example-api-private-b"
+    )
+    error_message = "Managed subnets must use the configured CIDRs and AZs without public IP assignment."
+  }
+
+  assert {
+    condition = (
+      aws_eip.api[0].domain == "vpc" &&
+      aws_eip.api[0].tags["Name"] == var.managed_egress.eip_name &&
+      aws_nat_gateway.api[0].allocation_id == "eipalloc-example" &&
+      aws_nat_gateway.api[0].subnet_id == var.managed_egress.public_subnet_id &&
+      aws_nat_gateway.api[0].tags["Name"] == var.managed_egress.nat_gateway_name &&
+      aws_route_table.api_private[0].tags["Name"] == var.managed_egress.route_table_name &&
+      aws_route.api_nat[0].destination_cidr_block == "0.0.0.0/0" &&
+      aws_route.api_nat[0].nat_gateway_id == aws_nat_gateway.api[0].id
+    )
+    error_message = "The private route table must send its default route through the NAT gateway in the existing public subnet."
+  }
+
+  assert {
+    condition = (
+      aws_route_table_association.api_private["example-api-private-a"].subnet_id == "subnet-private-a" &&
+      aws_route_table_association.api_private["example-api-private-a"].route_table_id == "rtb-private" &&
+      aws_route_table_association.api_private["example-api-private-b"].subnet_id == "subnet-private-b" &&
+      aws_route_table_association.api_private["example-api-private-b"].route_table_id == "rtb-private"
+    )
+    error_message = "Each created private subnet must be associated with the created private route table."
+  }
+
+  assert {
+    condition = (
+      toset(aws_lambda_function.api.vpc_config[0].subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
+      toset(aws_db_subnet_group.api.subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
+      !contains(aws_lambda_function.api.vpc_config[0].subnet_ids, var.managed_egress.public_subnet_id) &&
+      !contains(aws_db_subnet_group.api.subnet_ids, var.managed_egress.public_subnet_id) &&
+      !aws_db_instance.api.publicly_accessible
+    )
+    error_message = "Lambda and RDS must use only the created private subnets, and RDS must remain private."
+  }
+}
+
+run "refuses_a_public_runtime_subnet" {
+  command = plan
+
+  variables {
+    network = {
+      vpc_id      = "vpc-12345678"
+      egress_path = "Opt-in managed egress for HTTPS traffic."
+    }
+    managed_egress = {
+      public_subnet_id = "subnet-public"
+      eip_name         = "example-api-egress-ip"
+      nat_gateway_name = "example-api-egress"
+      route_table_name = "example-api-private"
+      private_subnets = [
+        {
+          name              = "example-api-private-a"
+          availability_zone = "us-east-2a"
+          cidr_block        = "10.0.16.0/24"
+        },
+        {
+          name              = "example-api-private-b"
+          availability_zone = "us-east-2b"
+          cidr_block        = "10.0.17.0/24"
+        },
+      ]
+    }
+  }
+
+  override_resource {
+    target          = aws_subnet.api_private["example-api-private-a"]
+    override_during = plan
+    values          = { id = "subnet-public" }
+  }
+
+  override_resource {
+    target          = aws_subnet.api_private["example-api-private-b"]
+    override_during = plan
+    values          = { id = "subnet-private-b" }
+  }
+
+  expect_failures = [
+    aws_db_subnet_group.api,
+  ]
 }
 
 run "refuses_an_implicit_egress_path" {

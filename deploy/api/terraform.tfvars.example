@@ -20,6 +20,27 @@ network = {
   egress_path        = "Existing outbound HTTPS path for the private subnets."
 }
 
+# Opt in to managed egress when the existing VPC has only a public subnet.
+# The created private subnets replace network.private_subnet_ids for Lambda and RDS.
+# managed_egress = {
+#   public_subnet_id = "subnet-public-replace-me"
+#   eip_name         = "example-api-egress-ip"
+#   nat_gateway_name = "example-api-egress"
+#   route_table_name = "example-api-private"
+#   private_subnets = [
+#     {
+#       name              = "example-api-private-a"
+#       availability_zone = "us-east-2a"
+#       cidr_block        = "10.0.16.0/24"
+#     },
+#     {
+#       name              = "example-api-private-b"
+#       availability_zone = "us-east-2b"
+#       cidr_block        = "10.0.17.0/24"
+#     },
+#   ]
+# }
+
 signing_secrets = {
   authority_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:example-authority"
   run_token_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:example-run-token"

@@ -42,8 +42,19 @@ resource "aws_vpc_security_group_ingress_rule" "database_lambda" {
 
 resource "aws_db_subnet_group" "api" {
   name       = var.names.database_subnet_group
-  subnet_ids = var.network.private_subnet_ids
+  subnet_ids = local.api_private_subnet_ids
   tags       = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = length(local.api_private_subnet_ids) >= 2
+      error_message = "The database subnet group requires at least two private subnets."
+    }
+    precondition {
+      condition     = !contains(local.api_private_subnet_ids, try(var.managed_egress.public_subnet_id, ""))
+      error_message = "The database subnet group cannot use the managed egress public subnet."
+    }
+  }
 }
 
 resource "aws_db_instance" "api" {
@@ -80,8 +91,19 @@ resource "aws_lambda_function" "api" {
   tags          = var.tags
 
   vpc_config {
-    subnet_ids         = var.network.private_subnet_ids
+    subnet_ids         = local.api_private_subnet_ids
     security_group_ids = [aws_security_group.lambda.id]
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(local.api_private_subnet_ids) >= 2
+      error_message = "The API function requires at least two private subnets."
+    }
+    precondition {
+      condition     = !contains(local.api_private_subnet_ids, try(var.managed_egress.public_subnet_id, ""))
+      error_message = "The API function cannot use the managed egress public subnet."
+    }
   }
 
   environment {

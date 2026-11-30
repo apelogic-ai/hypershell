@@ -5,10 +5,17 @@ creates a small private RDS PostgreSQL instance. Application routes enforce
 their own authentication; the public URL is also the origin for OIDC discovery
 and JWKS documents consumed by run-token verifiers.
 
-The module does not create a VPC, subnets, NAT gateway, routes, signing keys, or
-container image. Supply existing private subnets whose declared egress path can
-reach GitHub OIDC/JWKS and AWS Secrets Manager over HTTPS. The database is
-reachable only from the Lambda security group.
+By default, the module creates no VPC, subnets, NAT gateway, routes, signing
+keys, or container image. Supply existing private subnets whose declared egress
+path can reach GitHub OIDC/JWKS and AWS Secrets Manager over HTTPS. The database
+is reachable only from the Lambda security group.
+
+Set `managed_egress` to opt in when an existing VPC has only a public subnet.
+The module then creates exactly two private subnets in the supplied availability
+zones, one Elastic IP and NAT gateway in the supplied public subnet, and one
+private route table with a default route through that NAT gateway. Lambda and
+the RDS subnet group use the two created private subnets. The VPC, public subnet,
+and its internet-gateway route remain externally managed.
 
 RDS manages the database password in Secrets Manager. The two supplied signing
 secrets must each contain a PEM PKCS#8 private key as their complete string
