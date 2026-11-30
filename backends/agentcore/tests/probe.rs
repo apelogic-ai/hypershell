@@ -15,6 +15,7 @@ use std::{
 #[derive(Clone, Default)]
 struct FakeGateway {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
+    allowed_is_error: bool,
     refused_reaches_target: bool,
     refused_message: Option<&'static str>,
 }
@@ -49,10 +50,11 @@ impl GatewayClient for FakeGateway {
                     "jsonrpc": "2.0",
                     "id": 2,
                     "result": {
-                        "called": true,
-                        "tool": "configured-target___allowed",
-                        "runId": "run-1",
-                        "evidenceRef": "run-1/configured-target___allowed"
+                        "isError": self.allowed_is_error,
+                        "content": [{
+                            "type": "text",
+                            "text": r#"{"called":true,"evidenceRef":"run-1/configured-target___allowed","runId":"run-1","tool":"configured-target___allowed"}"#
+                        }]
                     }
                 }),
                 (Some("tools/call"), Some("configured-target___refused")) => json!({
@@ -228,6 +230,18 @@ fn assert_events_match_contract(batch: &Value) {
 async fn fails_if_the_refused_target_is_reached_after_the_allowed_target() {
     let gateway = FakeGateway {
         refused_reaches_target: true,
+        ..FakeGateway::default()
+    };
+
+    let result = probe(gateway).run(&token(), input()).await;
+
+    assert_eq!(result, Err(ProbeError::UnexpectedOutcome));
+}
+
+#[tokio::test]
+async fn rejects_a_wrapped_target_error() {
+    let gateway = FakeGateway {
+        allowed_is_error: true,
         ..FakeGateway::default()
     };
 
