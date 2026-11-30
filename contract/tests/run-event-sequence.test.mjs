@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+import Ajv2020 from "ajv/dist/2020.js";
+
 const contract = new URL("../governor/v0/", import.meta.url);
 
 async function readJson(relativePath) {
@@ -14,11 +16,60 @@ test("RunEvent requires a positive sequence", async () => {
   assert.deepEqual(schema.properties.sequence, { type: "integer", minimum: 1 });
 });
 
-test("RunEventBatch requires each event sequence", async () => {
+async function actualRequestValidator() {
   const openApi = await readJson("openapi.json");
-  const event = openApi.components.schemas.RunEventBatch.properties.events.items;
-  assert.ok(event.required.includes("sequence"));
-  assert.deepEqual(event.properties.sequence, { type: "integer", minimum: 1 });
+  const request =
+    openApi.paths["/api/v1/governor/runs/{run_id}/events"].post.requestBody.content[
+      "application/json"
+    ].schema;
+  assert.deepEqual(request, { $ref: "#/components/schemas/RunEventBatch" });
+
+  const ajv = new Ajv2020({
+    allErrors: true,
+    strict: true,
+    strictRequired: false,
+    validateFormats: false,
+  });
+  ajv.addSchema(await readJson("common.schema.json"));
+  ajv.addSchema(await readJson("run-event.schema.json"));
+  return {
+    schema: openApi.components.schemas.RunEventBatch,
+    validate: ajv.compile(openApi.components.schemas.RunEventBatch),
+  };
+}
+
+async function validBatch() {
+  const event = await readJson("examples/run-event.valid.json");
+  return { attemptId: event.attemptId, events: [event] };
+}
+
+test("the actual RunEventBatch request reuses the strict RunEvent schema", async () => {
+  const { schema } = await actualRequestValidator();
+  assert.equal(schema.additionalProperties, false);
+  assert.match(schema.description, /^Strict because /);
+  assert.deepEqual(schema.required, ["attemptId", "events"]);
+  assert.deepEqual(schema.properties.events.items, { $ref: "./run-event.schema.json" });
+});
+
+test("the actual RunEventBatch request refuses an unknown batch field", async () => {
+  const { validate } = await actualRequestValidator();
+  const batch = await validBatch();
+  batch.futureField = true;
+  assert.equal(validate(batch), false);
+});
+
+test("the actual RunEventBatch request refuses an unknown event field", async () => {
+  const { validate } = await actualRequestValidator();
+  const batch = await validBatch();
+  batch.events[0].futureField = true;
+  assert.equal(validate(batch), false);
+});
+
+test("the actual RunEventBatch request refuses an unknown event type", async () => {
+  const { validate } = await actualRequestValidator();
+  const batch = await validBatch();
+  batch.events[0].eventType = "futureEvent";
+  assert.equal(validate(batch), false);
 });
 
 test("the valid RunEvent example declares its first sequence", async () => {
