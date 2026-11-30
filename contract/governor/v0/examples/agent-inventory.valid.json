@@ -8,7 +8,7 @@
       "status": "READY",
       "endpoints": [
         {
-          "agentRuntimeEndpointArn": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime/endpoint/example-endpoint",
+          "agentRuntimeEndpointArn": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime/runtime-endpoint/example-endpoint",
           "id": "example-endpoint",
           "name": "DEFAULT",
           "status": "READY",
