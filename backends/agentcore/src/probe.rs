@@ -232,7 +232,7 @@ where
                     &input.attempt_id,
                     &self.config.allowed_tool,
                     &input.policy_snapshot_ref,
-                    allowed_evidence,
+                    &allowed_evidence,
                 ),
                 refused_tool_event(
                     &claims.run_id,
@@ -263,22 +263,35 @@ fn discovery_succeeded(reply: &GatewayReply) -> bool {
             .is_some_and(Value::is_array)
 }
 
-fn target_evidence<'a>(reply: &'a GatewayReply, tool_name: &str, run_id: &str) -> Option<&'a str> {
-    (reply.status < 400
-        && reply.body.get("error").is_none()
-        && reply
+fn target_evidence(reply: &GatewayReply, tool_name: &str, run_id: &str) -> Option<String> {
+    if reply.status >= 400
+        || reply.body.get("error").is_some()
+        || reply
             .body
-            .pointer("/result/called")
+            .pointer("/result/isError")
             .and_then(Value::as_bool)
-            == Some(true)
-        && reply.body.pointer("/result/tool").and_then(Value::as_str) == Some(tool_name)
-        && reply.body.pointer("/result/runId").and_then(Value::as_str) == Some(run_id))
+            != Some(false)
+    {
+        return None;
+    }
+    let text = reply
+        .body
+        .pointer("/result/content")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|item| item.get("type").and_then(Value::as_str) == Some("text"))?
+        .get("text")
+        .and_then(Value::as_str)?;
+    let target: Value = serde_json::from_str(text).ok()?;
+    (target.get("called").and_then(Value::as_bool) == Some(true)
+        && target.get("tool").and_then(Value::as_str) == Some(tool_name)
+        && target.get("runId").and_then(Value::as_str) == Some(run_id))
     .then(|| {
-        reply
-            .body
-            .pointer("/result/evidenceRef")
+        target
+            .get("evidenceRef")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
+            .map(str::to_owned)
     })
     .flatten()
 }
