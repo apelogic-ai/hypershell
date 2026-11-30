@@ -1,4 +1,5 @@
 pub mod aws;
+pub mod discovery;
 pub mod governor;
 pub mod interceptor;
 pub mod probe;

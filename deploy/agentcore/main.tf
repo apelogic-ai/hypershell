@@ -118,8 +118,10 @@ resource "aws_lambda_function" "governor_renewal" {
   environment {
     variables = {
       HYPERSHELL_API_URL                        = var.handler_contract.api_url
+      HYPERSHELL_DISCOVERY_INTERVAL_MINUTES     = tostring(var.discovery_interval_minutes)
       HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
       HYPERSHELL_GOVERNOR_MODE                  = "renew"
+      HYPERSHELL_INTERCEPTOR_ARN                = aws_lambda_function.interceptor.arn
     }
   }
 

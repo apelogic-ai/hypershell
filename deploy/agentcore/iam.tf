@@ -1,4 +1,6 @@
 locals {
+  discovery_read_actions = jsondecode(file("${path.module}/discovery-read-actions.json"))
+
   lambda_assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -174,6 +176,11 @@ locals {
             Effect   = "Allow"
             Action   = ["secretsmanager:GetSecretValue"]
             Resource = [var.governor_credential_secret.secret_arn]
+          },
+          {
+            Effect   = "Allow"
+            Action   = local.discovery_read_actions
+            Resource = ["*"]
           },
         ],
         var.governor_credential_secret.kms_key_arn == null ? [] : [{

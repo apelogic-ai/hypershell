@@ -1,26 +1,40 @@
 use aws_config::BehaviorVersion;
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
+use aws_sdk_bedrockagentcorecontrol::Client as ControlClient;
 use aws_sdk_dynamodb::Client as DynamoClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
     AgentCoreDriver,
     aws::{AwsGovernorConfig, AwsGovernorEffects, HttpLeaseClient, SecretsManagerCredentialSource},
+    discovery::{AwsDiscoveryScanner, DiscoverySchedule, HttpDiscoveryControl, run_discovery},
     governor::{RunInput, execute_durably},
     startup::{
         RegistrationInvocationResult, RegistrationSecret, StartupConfig, StartupMode,
-        load_registration_credential, register_handler, renew_handler,
+        load_registration_credential, register_handler, renew_registration,
     },
 };
 use hypershell_governor_core::HttpControlPlane;
 use lambda_runtime::{LambdaEvent, service_fn};
 use serde_json::Value;
-use std::{env, io};
+use std::{env, io, sync::Arc, time::Instant};
+use tokio::sync::Mutex;
 
 const RUNTIME_ARN_ENV: &str = "HYPERSHELL_RUNTIME_ARN";
 const API_URL_ENV: &str = "HYPERSHELL_API_URL";
 const AUTHORITY_TABLE_ENV: &str = "HYPERSHELL_AUTHORITY_TABLE";
 const BACKEND_IDENTITY_ENV: &str = "HYPERSHELL_BACKEND_IDENTITY";
 const MODE_ENV: &str = "HYPERSHELL_GOVERNOR_MODE";
+const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
+const INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_INTERCEPTOR_ARN";
+
+#[derive(Clone)]
+struct RenewalDiscovery {
+    scanner: AwsDiscoveryScanner,
+    control: HttpDiscoveryControl,
+    schedule: Arc<Mutex<DiscoverySchedule>>,
+    process_started: Instant,
+    expected_interceptor_arn: String,
+}
 
 #[tokio::main]
 async fn main() -> Result<(), lambda_runtime::Error> {
@@ -45,8 +59,25 @@ async fn main() -> Result<(), lambda_runtime::Error> {
     }
     if mode == StartupMode::Renew {
         let api_url = required_env(API_URL_ENV)?;
+        let interval_minutes = env::var(DISCOVERY_INTERVAL_ENV)
+            .unwrap_or_else(|_| "60".to_owned())
+            .parse::<u64>()
+            .map_err(|_| io::Error::other("Discovery configuration is invalid."))?;
+        let expected_interceptor_arn = required_env(INTERCEPTOR_ARN_ENV)?;
+        let discovery = RenewalDiscovery {
+            scanner: AwsDiscoveryScanner::new(ControlClient::new(&sdk_config)),
+            control: HttpDiscoveryControl::new(api_url.clone()),
+            schedule: Arc::new(Mutex::new(DiscoverySchedule::new(interval_minutes))),
+            process_started: Instant::now(),
+            expected_interceptor_arn,
+        };
         return lambda_runtime::run(service_fn(move |_: LambdaEvent<Value>| {
-            invoke_renew(startup.clone(), secret_store.clone(), api_url.clone())
+            invoke_renew(
+                startup.clone(),
+                secret_store.clone(),
+                api_url.clone(),
+                discovery.clone(),
+            )
         }))
         .await;
     }
@@ -93,11 +124,25 @@ async fn invoke_renew(
     startup: StartupConfig,
     secret_store: SecretsManagerCredentialSource,
     api_url: String,
+    discovery: RenewalDiscovery,
 ) -> Result<(), lambda_runtime::Error> {
-    if let Err(error) = renew_handler(&startup, secret_store, HttpLeaseClient::new(api_url)).await {
+    let stored = load_registration_credential(&startup, secret_store).await?;
+    let registration = RegistrationSecret::from_json(&stored)?;
+    if let Err(error) = renew_registration(&registration, HttpLeaseClient::new(api_url)).await {
         eprintln!("{error}");
         return Err(error.into());
     }
+    let mut schedule = discovery.schedule.lock().await;
+    run_discovery(
+        &mut schedule,
+        discovery.process_started.elapsed(),
+        &jiff::Timestamp::now().to_string(),
+        &registration,
+        &discovery.expected_interceptor_arn,
+        &discovery.scanner,
+        &discovery.control,
+    )
+    .await?;
     Ok(())
 }
 

@@ -107,7 +107,7 @@ variable "functions" {
     }
     governor_renewal = {
       memory_mb = 512
-      timeout   = 30
+      timeout   = 120
     }
     tool_target = {
       memory_mb = 256
@@ -160,6 +160,17 @@ variable "governor_renewal_interval_minutes" {
   validation {
     condition     = var.governor_renewal_interval_minutes >= 1 && floor(var.governor_renewal_interval_minutes) == var.governor_renewal_interval_minutes
     error_message = "governor_renewal_interval_minutes must be a whole number of at least one."
+  }
+}
+
+variable "discovery_interval_minutes" {
+  description = "Interval between recurring inventory scans; zero disables recurring scans."
+  type        = number
+  default     = 60
+
+  validation {
+    condition     = var.discovery_interval_minutes >= 0 && floor(var.discovery_interval_minutes) == var.discovery_interval_minutes
+    error_message = "discovery_interval_minutes must be a non-negative whole number."
   }
 }
 

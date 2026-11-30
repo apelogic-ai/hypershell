@@ -17,10 +17,12 @@ const OPENAPI_TYPES: &[&str] = &[
     "AuthorityRenewResponse",
     "EncryptedCredential",
     "ProtocolError",
+    "ResourceList",
     "RegistrationRequest",
     "RegistrationResponse",
     "RunEventBatch",
     "RunEventBatchResponse",
+    "StatusUpdate",
 ];
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -94,6 +96,12 @@ fn string_conversion_schemas(contract_directory: &Path) -> Result<Vec<Value>, Bo
 fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>> {
     let openapi: Value = read_json(&contract_directory.join("openapi.json"))?;
     let backend: Value = read_json(&contract_directory.join("backend.schema.json"))?;
+    let mut agent_inventory: Value =
+        read_json(&contract_directory.join("agent-inventory.schema.json"))?;
+    let mut discovery_request: Value =
+        read_json(&contract_directory.join("discovery-request.schema.json"))?;
+    let mut inventory_report: Value =
+        read_json(&contract_directory.join("inventory-report.schema.json"))?;
     let mut run_event: Value = read_json(&contract_directory.join("run-event.schema.json"))?;
     let common: Value = read_json(&contract_directory.join("common.schema.json"))?;
 
@@ -141,6 +149,66 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     run_event_object.remove("allOf");
     definitions.insert("Backend".to_owned(), backend);
     definitions.insert("RunEvent".to_owned(), run_event);
+    let inventory_definitions = agent_inventory
+        .as_object_mut()
+        .ok_or("Agent inventory schema root is not an object")?
+        .remove("$defs")
+        .and_then(|value| value.as_object().cloned())
+        .ok_or("Agent inventory schema definitions are missing")?;
+    for (source, target) in [
+        ("finding", "AgentInventoryFinding"),
+        ("gateway", "AgentInventoryGateway"),
+        ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
+        ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
+        ("gatewayTarget", "AgentInventoryGatewayTarget"),
+        ("policyEngine", "AgentInventoryPolicyEngine"),
+        (
+            "resourcePolicySummary",
+            "AgentInventoryResourcePolicySummary",
+        ),
+        ("runtime", "AgentInventoryRuntime"),
+        ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
+        ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
+    ] {
+        let mut schema = inventory_definitions
+            .get(source)
+            .ok_or_else(|| format!("Agent inventory schema {source} is missing"))?
+            .clone();
+        rewrite_inventory_references(&mut schema);
+        definitions.insert(target.to_owned(), schema);
+    }
+    rewrite_inventory_references(&mut agent_inventory);
+    definitions.insert("AgentInventory".to_owned(), agent_inventory);
+    let discovery_definitions = discovery_request
+        .as_object_mut()
+        .ok_or("Discovery request schema root is not an object")?
+        .remove("$defs")
+        .and_then(|value| value.as_object().cloned())
+        .ok_or("Discovery request schema definitions are missing")?;
+    let mut discovery_phase = discovery_definitions
+        .get("phase")
+        .ok_or("Discovery request phase schema is missing")?
+        .clone();
+    let mut discovery_status = discovery_definitions
+        .get("status")
+        .ok_or("Discovery request status schema is missing")?
+        .clone();
+    discovery_status
+        .as_object_mut()
+        .ok_or("Discovery request status schema is not an object")?
+        .remove("allOf");
+    rewrite_discovery_references(&mut discovery_phase);
+    rewrite_discovery_references(&mut discovery_status);
+    rewrite_discovery_references(&mut discovery_request);
+    definitions.insert("DiscoveryRequestPhase".to_owned(), discovery_phase);
+    definitions.insert("DiscoveryRequestStatus".to_owned(), discovery_status);
+    definitions.insert("DiscoveryRequest".to_owned(), discovery_request);
+    rewrite_exact_reference(
+        &mut inventory_report,
+        "agent-inventory.schema.json",
+        "#/definitions/AgentInventory",
+    );
+    definitions.insert("InventoryReport".to_owned(), inventory_report);
     for (file, resource_name, signed_name) in [
         ("flow-grant.schema.json", "FlowGrant", "FlowGrantSigned"),
         (
@@ -188,6 +256,43 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     Ok(root)
 }
 
+fn rewrite_inventory_references(value: &mut Value) {
+    for (source, target) in [
+        ("finding", "AgentInventoryFinding"),
+        ("gateway", "AgentInventoryGateway"),
+        ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
+        ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
+        ("gatewayTarget", "AgentInventoryGatewayTarget"),
+        ("policyEngine", "AgentInventoryPolicyEngine"),
+        (
+            "resourcePolicySummary",
+            "AgentInventoryResourcePolicySummary",
+        ),
+        ("runtime", "AgentInventoryRuntime"),
+        ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
+        ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
+    ] {
+        rewrite_exact_reference(
+            value,
+            &format!("#/$defs/{source}"),
+            &format!("#/definitions/{target}"),
+        );
+    }
+}
+
+fn rewrite_discovery_references(value: &mut Value) {
+    rewrite_exact_reference(
+        value,
+        "#/$defs/phase",
+        "#/definitions/DiscoveryRequestPhase",
+    );
+    rewrite_exact_reference(
+        value,
+        "#/$defs/status",
+        "#/definitions/DiscoveryRequestStatus",
+    );
+}
+
 fn rewrite_exact_reference(value: &mut Value, source: &str, target: &str) {
     match value {
         Value::Array(values) => values
@@ -210,13 +315,18 @@ fn rewrite_references(value: &mut Value) {
         Value::Array(values) => values.iter_mut().for_each(rewrite_references),
         Value::Object(object) => {
             if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
-                let rewritten = reference
-                    .strip_prefix("#/components/schemas/")
-                    .or_else(|| reference.strip_prefix("#/$defs/"))
-                    .or_else(|| reference.strip_prefix("common.schema.json#/$defs/"))
-                    .or_else(|| reference.strip_prefix("./common.schema.json#/$defs/"))
-                    .or_else(|| (reference == "./run-event.schema.json").then_some("RunEvent"))
-                    .map(|name| format!("#/definitions/{name}"));
+                let rewritten = match reference {
+                    "./discovery-request.schema.json#/$defs/phase" => {
+                        Some("#/definitions/DiscoveryRequestPhase".to_owned())
+                    }
+                    "./run-event.schema.json" => Some("#/definitions/RunEvent".to_owned()),
+                    _ => reference
+                        .strip_prefix("#/components/schemas/")
+                        .or_else(|| reference.strip_prefix("#/$defs/"))
+                        .or_else(|| reference.strip_prefix("common.schema.json#/$defs/"))
+                        .or_else(|| reference.strip_prefix("./common.schema.json#/$defs/"))
+                        .map(|name| format!("#/definitions/{name}")),
+                };
                 if let Some(rewritten) = rewritten {
                     object.insert("$ref".to_owned(), Value::String(rewritten));
                 }
@@ -253,4 +363,50 @@ fn format_rust(source: String) -> Result<String, Box<dyn Error>> {
         .into());
     }
     Ok(String::from_utf8(output.stdout)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_schema_contains_the_canonical_agent_inventory_shapes() {
+        let contract_directory =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contract/governor/v0");
+        let root = build_root_schema(&contract_directory).expect("build contract schema");
+        let definitions = root
+            .pointer("/definitions")
+            .and_then(Value::as_object)
+            .expect("root definitions");
+
+        for name in [
+            "AgentInventory",
+            "AgentInventoryFinding",
+            "AgentInventoryGateway",
+            "AgentInventoryGatewayInterceptor",
+            "AgentInventoryGatewayPolicyEngine",
+            "AgentInventoryGatewayTarget",
+            "AgentInventoryPolicyEngine",
+            "AgentInventoryResourcePolicySummary",
+            "AgentInventoryRuntime",
+            "AgentInventoryRuntimeEndpoint",
+            "AgentInventoryWorkloadIdentity",
+            "DiscoveryRequest",
+            "DiscoveryRequestPhase",
+            "DiscoveryRequestStatus",
+            "InventoryReport",
+            "ResourceList",
+            "StatusUpdate",
+        ] {
+            assert!(definitions.contains_key(name), "missing {name}");
+        }
+
+        assert_eq!(
+            definitions
+                .get("AgentInventory")
+                .and_then(|schema| schema.pointer("/properties/runtimes/items/$ref"))
+                .and_then(Value::as_str),
+            Some("#/definitions/AgentInventoryRuntime")
+        );
+    }
 }

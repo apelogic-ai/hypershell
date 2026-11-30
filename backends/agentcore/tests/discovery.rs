@@ -1,0 +1,803 @@
+use aws_sdk_bedrockagentcorecontrol::{
+    Client as ControlClient,
+    config::{Credentials, Region},
+};
+use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
+use aws_smithy_types::body::SdkBody;
+use http::{Request, Response};
+use hypershell_agentcore::discovery::{AwsDiscoveryScanner, DiscoverySchedule, evaluate_findings};
+use hypershell_agentcore::{
+    discovery::{
+        DiscoveryControl, DiscoveryFailure, DiscoveryScanner, HttpDiscoveryControl, run_discovery,
+    },
+    startup::RegistrationSecret,
+};
+use hypershell_governor_core::generated::{
+    AgentInventory, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
+    AgentInventoryGatewayPolicyEngine, AgentInventoryResourcePolicySummary, AgentInventoryRuntime,
+};
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+const EXPECTED_INTERCEPTOR: &str =
+    "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor";
+
+#[test]
+fn interval_is_due_only_after_the_configured_time() {
+    let mut schedule = DiscoverySchedule::new(60);
+
+    assert!(schedule.should_scan(Duration::from_secs(0), false));
+    schedule.record_success(Duration::from_secs(10));
+    assert!(!schedule.should_scan(Duration::from_secs(3_609), false));
+    assert!(schedule.should_scan(Duration::from_secs(3_610), false));
+}
+
+#[test]
+fn zero_interval_disables_recurring_but_not_pending_discovery() {
+    let schedule = DiscoverySchedule::new(0);
+
+    assert!(!schedule.should_scan(Duration::from_secs(0), false));
+    assert!(schedule.should_scan(Duration::from_secs(0), true));
+}
+
+#[test]
+fn pending_discovery_overrides_a_not_due_interval() {
+    let mut schedule = DiscoverySchedule::new(60);
+    schedule.record_success(Duration::from_secs(100));
+
+    assert!(schedule.should_scan(Duration::from_secs(101), true));
+}
+
+#[test]
+fn a_failed_scan_does_not_advance_the_interval_clock() {
+    let schedule = DiscoverySchedule::new(60);
+
+    assert!(schedule.should_scan(Duration::from_secs(0), false));
+    assert!(schedule.should_scan(Duration::from_secs(1), false));
+}
+
+#[test]
+fn findings_include_each_first_discovery_control_with_direct_evidence() {
+    let mut inventory = inventory(false);
+
+    evaluate_findings(&mut inventory, EXPECTED_INTERCEPTOR);
+
+    let findings = serde_json::to_value(&inventory.findings).expect("serialize findings");
+    assert_eq!(
+        findings,
+        serde_json::json!([
+            {
+                "code": "runtime.resource-policy.unrestricted",
+                "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example",
+                "evidence": {
+                    "present": false,
+                    "callerRestricted": false,
+                    "reason": "The resource policy is missing."
+                }
+            },
+            {
+                "code": "gateway.interceptor.missing",
+                "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
+                "evidence": { "expectedInterceptorArn": EXPECTED_INTERCEPTOR, "configuredInterceptors": [] }
+            },
+            {
+                "code": "gateway.authorizer.none",
+                "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
+                "evidence": { "authorizerType": "NONE" }
+            },
+            {
+                "code": "gateway.policy-engine.missing",
+                "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
+                "evidence": { "policyEnginePresent": false }
+            }
+        ])
+    );
+}
+
+#[test]
+fn response_only_interceptor_does_not_satisfy_request_enforcement() {
+    let mut inventory = inventory(true);
+    inventory.gateways[0].interceptors[0].interception_points = vec!["RESPONSE".to_owned()];
+
+    evaluate_findings(&mut inventory, EXPECTED_INTERCEPTOR);
+
+    assert_eq!(
+        serde_json::to_value(&inventory.findings).expect("serialize findings"),
+        serde_json::json!([{
+            "code": "gateway.interceptor.missing",
+            "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
+            "evidence": {
+                "expectedInterceptorArn": EXPECTED_INTERCEPTOR,
+                "configuredInterceptors": [{
+                    "lambdaArn": EXPECTED_INTERCEPTOR,
+                    "interceptionPoints": ["RESPONSE"]
+                }]
+            }
+        }])
+    );
+}
+
+#[test]
+fn healthy_resources_do_not_produce_findings() {
+    let mut inventory = inventory(true);
+
+    evaluate_findings(&mut inventory, EXPECTED_INTERCEPTOR);
+
+    assert!(inventory.findings.is_empty());
+}
+
+#[test]
+fn unrestricted_policy_finding_explains_the_missing_deny_boundary() {
+    let mut inventory = inventory(true);
+    inventory.runtimes[0].resource_policy.caller_restricted = false;
+
+    evaluate_findings(&mut inventory, EXPECTED_INTERCEPTOR);
+
+    assert_eq!(
+        serde_json::to_value(&inventory.findings).expect("serialize findings"),
+        serde_json::json!([{
+            "code": "runtime.resource-policy.unrestricted",
+            "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example",
+            "evidence": {
+                "present": true,
+                "callerRestricted": false,
+                "reason": "The resource policy does not establish an explicit deny for every unlisted caller."
+            }
+        }])
+    );
+}
+
+fn inventory(healthy: bool) -> AgentInventory {
+    AgentInventory {
+        runtimes: vec![AgentInventoryRuntime {
+            agent_runtime_arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example"
+                .to_owned(),
+            agent_runtime_id: "example".to_owned(),
+            agent_runtime_name: "example-runtime".to_owned(),
+            agent_runtime_version: "1".to_owned(),
+            status: "READY".to_owned(),
+            endpoints: vec![],
+            resource_policy: AgentInventoryResourcePolicySummary {
+                present: healthy,
+                caller_restricted: healthy,
+            },
+            workload_identity_arn: None,
+        }],
+        gateways: vec![AgentInventoryGateway {
+            gateway_arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example"
+                .to_owned(),
+            gateway_id: "example".to_owned(),
+            name: "example-gateway".to_owned(),
+            status: "READY".to_owned(),
+            authorizer_type: if healthy { "CUSTOM_JWT" } else { "NONE" }.to_owned(),
+            targets: vec![],
+            interceptors: if healthy {
+                vec![AgentInventoryGatewayInterceptor {
+                    interception_points: vec!["REQUEST".to_owned()],
+                    lambda_arn: EXPECTED_INTERCEPTOR.to_owned(),
+                }]
+            } else {
+                vec![]
+            },
+            policy_engine: healthy.then(|| AgentInventoryGatewayPolicyEngine {
+                arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example"
+                    .to_owned(),
+                mode: "ENFORCE".to_owned(),
+            }),
+            workload_identity_arn: None,
+        }],
+        policy_engines: vec![],
+        workload_identities: vec![],
+        findings: vec![],
+    }
+}
+
+#[tokio::test]
+async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
+    let events = vec![
+        event("POST", "/runtimes", "", fixture("runtimes-1.json")),
+        event(
+            "POST",
+            "/runtimes?nextToken=runtimes-2",
+            "",
+            fixture("runtimes-2.json"),
+        ),
+        event(
+            "GET",
+            "/runtimes/example?version=1",
+            "",
+            fixture("runtime.json"),
+        ),
+        event(
+            "POST",
+            "/runtimes/example/runtime-endpoints",
+            "",
+            fixture("endpoints-1.json"),
+        ),
+        event(
+            "POST",
+            "/runtimes/example/runtime-endpoints?nextToken=endpoints-2",
+            "",
+            fixture("endpoints-2.json"),
+        ),
+        event(
+            "GET",
+            "/resourcepolicy/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3A123456789012%3Aruntime%2Fexample",
+            "",
+            fixture("resource-policy.json"),
+        ),
+        event("GET", "/gateways", "", fixture("gateways-1.json")),
+        event(
+            "GET",
+            "/gateways?nextToken=gateways-2",
+            "",
+            fixture("gateways-2.json"),
+        ),
+        event("GET", "/gateways/example", "", fixture("gateway.json")),
+        event(
+            "GET",
+            "/gateways/example/targets",
+            "",
+            fixture("targets-1.json"),
+        ),
+        event(
+            "GET",
+            "/gateways/example/targets?nextToken=targets-2",
+            "",
+            fixture("targets-2.json"),
+        ),
+        event(
+            "GET",
+            "/policy-engines",
+            "",
+            fixture("policy-engines-1.json"),
+        ),
+        event(
+            "GET",
+            "/policy-engines?nextToken=policies-2",
+            "",
+            fixture("policy-engines-2.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListWorkloadIdentities",
+            "{}",
+            fixture("workload-identities-1.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListWorkloadIdentities",
+            r#"{"nextToken":"workloads-2"}"#,
+            fixture("workload-identities-2.json"),
+        ),
+    ];
+    let http = StaticReplayClient::new(events);
+    let client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+
+    let inventory = AwsDiscoveryScanner::new(client)
+        .scan(EXPECTED_INTERCEPTOR)
+        .await
+        .expect("scan succeeds");
+
+    assert!(inventory.findings.is_empty());
+    assert_eq!(inventory.runtimes.len(), 1);
+    assert_eq!(inventory.runtimes[0].endpoints.len(), 1);
+    assert!(inventory.runtimes[0].resource_policy.present);
+    assert!(inventory.runtimes[0].resource_policy.caller_restricted);
+    assert_eq!(inventory.gateways.len(), 1);
+    assert_eq!(inventory.gateways[0].targets.len(), 1);
+    assert_eq!(inventory.gateways[0].interceptors.len(), 1);
+    assert_eq!(inventory.policy_engines.len(), 1);
+    assert_eq!(inventory.workload_identities.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&inventory).expect("serialize inventory"),
+        serde_json::json!({
+            "runtimes": [{
+                "agentRuntimeArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example",
+                "agentRuntimeId": "example",
+                "agentRuntimeName": "example-runtime",
+                "agentRuntimeVersion": "1",
+                "status": "READY",
+                "endpoints": [{
+                    "agentRuntimeEndpointArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example/runtime-endpoint/DEFAULT",
+                    "id": "example-endpoint",
+                    "name": "DEFAULT",
+                    "status": "READY",
+                    "liveVersion": "1",
+                    "targetVersion": "1"
+                }],
+                "resourcePolicy": { "present": true, "callerRestricted": true },
+                "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/runtime"
+            }],
+            "gateways": [{
+                "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
+                "gatewayId": "example",
+                "name": "example-gateway",
+                "status": "READY",
+                "authorizerType": "CUSTOM_JWT",
+                "targets": [{
+                    "targetId": "example-target",
+                    "name": "example-target",
+                    "status": "READY",
+                    "targetType": "LAMBDA"
+                }],
+                "interceptors": [{
+                    "interceptionPoints": ["REQUEST"],
+                    "lambdaArn": EXPECTED_INTERCEPTOR
+                }],
+                "policyEngine": {
+                    "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
+                    "mode": "ENFORCE"
+                },
+                "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/gateway"
+            }],
+            "policyEngines": [{
+                "policyEngineArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
+                "policyEngineId": "example",
+                "name": "example-policy-engine",
+                "status": "ACTIVE"
+            }],
+            "workloadIdentities": [{
+                "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/example",
+                "name": "example-identity"
+            }],
+            "findings": []
+        })
+    );
+    http.relaxed_requests_match();
+}
+
+#[test]
+fn scanner_and_deployment_policy_share_the_exact_read_action_set() {
+    let manifest: Vec<String> = serde_json::from_str(include_str!(
+        "../../../deploy/agentcore/discovery-read-actions.json"
+    ))
+    .expect("discovery action manifest");
+
+    assert_eq!(manifest, AwsDiscoveryScanner::required_iam_actions());
+}
+
+fn fixture(name: &str) -> &'static str {
+    match name {
+        "runtimes-1.json" => include_str!("fixtures/discovery/runtimes-1.json"),
+        "runtimes-2.json" => include_str!("fixtures/discovery/runtimes-2.json"),
+        "runtime.json" => include_str!("fixtures/discovery/runtime.json"),
+        "endpoints-1.json" => include_str!("fixtures/discovery/endpoints-1.json"),
+        "endpoints-2.json" => include_str!("fixtures/discovery/endpoints-2.json"),
+        "resource-policy.json" => include_str!("fixtures/discovery/resource-policy.json"),
+        "gateways-1.json" => include_str!("fixtures/discovery/gateways-1.json"),
+        "gateways-2.json" => include_str!("fixtures/discovery/gateways-2.json"),
+        "gateway.json" => include_str!("fixtures/discovery/gateway.json"),
+        "targets-1.json" => include_str!("fixtures/discovery/targets-1.json"),
+        "targets-2.json" => include_str!("fixtures/discovery/targets-2.json"),
+        "policy-engines-1.json" => include_str!("fixtures/discovery/policy-engines-1.json"),
+        "policy-engines-2.json" => include_str!("fixtures/discovery/policy-engines-2.json"),
+        "workload-identities-1.json" => {
+            include_str!("fixtures/discovery/workload-identities-1.json")
+        }
+        "workload-identities-2.json" => {
+            include_str!("fixtures/discovery/workload-identities-2.json")
+        }
+        _ => panic!("unknown fixture"),
+    }
+}
+
+fn event(method: &str, path: &str, body: &str, response: &str) -> ReplayEvent {
+    ReplayEvent::new(
+        Request::builder()
+            .method(method)
+            .uri(format!("https://control.invalid{path}"))
+            .body(SdkBody::from(body.as_bytes().to_vec()))
+            .expect("request"),
+        Response::builder()
+            .status(200)
+            .header("content-type", "application/json")
+            .body(SdkBody::from(response.as_bytes().to_vec()))
+            .expect("response"),
+    )
+}
+
+#[tokio::test]
+async fn discovery_control_paginates_pending_requests_and_uses_wrapped_reports() {
+    let pending = serde_json::json!({
+        "apiVersion": "v0",
+        "kind": "DiscoveryRequest",
+        "metadata": {
+            "id": "request-1",
+            "generation": 1,
+            "resourceVersion": "request-version-1"
+        },
+        "spec": { "backendRef": { "id": "backend-1" } },
+        "status": {
+            "observedGeneration": 0,
+            "conditions": [],
+            "phase": "pending"
+        }
+    });
+    let responses = vec![
+        response(
+            200,
+            &serde_json::json!({
+                "apiVersion": "v0",
+                "resourceVersion": "snapshot-1",
+                "continue": "page-2",
+                "items": [{ "apiVersion": "v0", "kind": "Backend" }]
+            })
+            .to_string(),
+        ),
+        response(
+            200,
+            &serde_json::json!({
+                "apiVersion": "v0",
+                "resourceVersion": "snapshot-1",
+                "items": [pending]
+            })
+            .to_string(),
+        ),
+        response(204, ""),
+        response(200, "{}"),
+        response(200, "{}"),
+    ];
+    let (base_url, requests, server) = serve(responses);
+    let control = HttpDiscoveryControl::new(base_url);
+    let registration = registration();
+
+    let pending = control
+        .pending_requests(&registration)
+        .await
+        .expect("pending requests");
+    assert_eq!(pending.len(), 1);
+    control
+        .report_inventory(&registration, Some("request-1"), inventory(true))
+        .await
+        .expect("report inventory");
+    control
+        .complete_request(&registration, &pending[0], "2026-11-30T12:00:00Z")
+        .await
+        .expect("complete request");
+    control
+        .fail_request(&registration, &pending[0], DiscoveryFailure::Scan)
+        .await
+        .expect("fail request safely");
+    server.join().expect("server exits");
+
+    let requests = requests.lock().expect("requests");
+    assert!(requests[0].starts_with("GET /api/v1/governor/resources?limit=100 HTTP/1.1"));
+    assert!(
+        requests[1]
+            .starts_with("GET /api/v1/governor/resources?limit=100&continue=page-2 HTTP/1.1")
+    );
+    for request in requests.iter() {
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer credential")
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("x-governor-session: session-1")
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("x-governor-lease-generation: 1")
+        );
+    }
+    let report_body = request_body(&requests[2]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(report_body).expect("report body"),
+        serde_json::json!({
+            "requestId": "request-1",
+            "inventory": serde_json::to_value(inventory(true)).expect("inventory")
+        })
+    );
+    assert!(requests[2].starts_with("PUT /api/v1/governor/inventory HTTP/1.1"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(request_body(&requests[3])).expect("done status"),
+        serde_json::json!({
+            "updateId": "request-1-done",
+            "resourceVersion": "request-version-1",
+            "status": {
+                "observedGeneration": 1,
+                "phase": "done",
+                "inventoryReportedAt": "2026-11-30T12:00:00Z"
+            }
+        })
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(request_body(&requests[4]))
+            .expect("failed status"),
+        serde_json::json!({
+            "updateId": "request-1-failed",
+            "resourceVersion": "request-version-1",
+            "status": {
+                "observedGeneration": 1,
+                "phase": "failed",
+                "failureReason": "The inventory scan could not be completed."
+            }
+        })
+    );
+    assert!(
+        requests[3].starts_with(
+            "PUT /api/v1/governor/resources/DiscoveryRequest/request-1/status HTTP/1.1"
+        )
+    );
+}
+
+fn registration() -> RegistrationSecret {
+    RegistrationSecret {
+        backend_credential: "credential".to_owned(),
+        session_id: "session-1".to_owned(),
+        lease_generation: "1".to_owned(),
+        backend_id: "backend-1".to_owned(),
+    }
+}
+
+fn serve(responses: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+    let address = listener.local_addr().expect("address");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = requests.clone();
+    let server = thread::spawn(move || {
+        for response in responses {
+            let (mut stream, _) = listener.accept().expect("request");
+            let request = read_request(&mut stream);
+            captured.lock().expect("requests").push(request);
+            stream.write_all(response.as_bytes()).expect("response");
+        }
+    });
+    (format!("http://{address}"), requests, server)
+}
+
+fn read_request(stream: &mut impl Read) -> String {
+    let mut bytes = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        let count = stream.read(&mut buffer).expect("read request");
+        bytes.extend_from_slice(&buffer[..count]);
+        let Some(headers_end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") else {
+            continue;
+        };
+        let headers = String::from_utf8_lossy(&bytes[..headers_end]);
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length: ")
+                    .and_then(|value| value.parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        if bytes.len() >= headers_end + 4 + content_length {
+            return String::from_utf8(bytes).expect("utf-8 request");
+        }
+    }
+}
+
+fn response(status: u16, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} Test\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn request_body(request: &str) -> &str {
+    request.split_once("\r\n\r\n").expect("request body").1
+}
+
+#[derive(Clone)]
+struct FakeScanner {
+    calls: Arc<Mutex<usize>>,
+    fails: bool,
+}
+
+impl DiscoveryScanner for FakeScanner {
+    type Error = std::io::Error;
+
+    async fn scan(&self, _: &str) -> Result<AgentInventory, Self::Error> {
+        *self.calls.lock().expect("scan calls") += 1;
+        if self.fails {
+            Err(std::io::Error::other("provider detail"))
+        } else {
+            Ok(inventory(true))
+        }
+    }
+}
+
+#[derive(Clone)]
+struct FakeControl {
+    pending: Vec<hypershell_governor_core::generated::DiscoveryRequest>,
+    reports: Arc<Mutex<Vec<Option<String>>>>,
+    report_fails: bool,
+    completed: Arc<Mutex<usize>>,
+    failed: Arc<Mutex<Vec<DiscoveryFailure>>>,
+}
+
+impl DiscoveryControl for FakeControl {
+    type Error = std::io::Error;
+
+    async fn pending_requests(
+        &self,
+        _: &RegistrationSecret,
+    ) -> Result<Vec<hypershell_governor_core::generated::DiscoveryRequest>, Self::Error> {
+        Ok(self.pending.clone())
+    }
+
+    async fn report_inventory(
+        &self,
+        _: &RegistrationSecret,
+        request_id: Option<&str>,
+        _: AgentInventory,
+    ) -> Result<(), Self::Error> {
+        self.reports
+            .lock()
+            .expect("reports")
+            .push(request_id.map(str::to_owned));
+        if self.report_fails {
+            Err(std::io::Error::other("control detail"))
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn complete_request(
+        &self,
+        _: &RegistrationSecret,
+        _: &hypershell_governor_core::generated::DiscoveryRequest,
+        _: &str,
+    ) -> Result<(), Self::Error> {
+        *self.completed.lock().expect("completed") += 1;
+        Ok(())
+    }
+
+    async fn fail_request(
+        &self,
+        _: &RegistrationSecret,
+        _: &hypershell_governor_core::generated::DiscoveryRequest,
+        failure: DiscoveryFailure,
+    ) -> Result<(), Self::Error> {
+        self.failed.lock().expect("failed").push(failure);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn pending_request_runs_when_not_due_and_resets_the_interval() {
+    let request = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v0",
+        "kind": "DiscoveryRequest",
+        "metadata": {
+            "id": "request-1",
+            "generation": 1,
+            "resourceVersion": "request-version-1"
+        },
+        "spec": { "backendRef": { "id": "backend-1" } },
+        "status": { "observedGeneration": 0, "conditions": [], "phase": "pending" }
+    }))
+    .expect("request");
+    let scanner = FakeScanner {
+        calls: Arc::new(Mutex::new(0)),
+        fails: false,
+    };
+    let control = FakeControl {
+        pending: vec![request],
+        reports: Arc::new(Mutex::new(Vec::new())),
+        report_fails: false,
+        completed: Arc::new(Mutex::new(0)),
+        failed: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut schedule = DiscoverySchedule::new(60);
+    schedule.record_success(Duration::from_secs(100));
+
+    run_discovery(
+        &mut schedule,
+        Duration::from_secs(101),
+        "2026-11-30T12:00:00Z",
+        &registration(),
+        EXPECTED_INTERCEPTOR,
+        &scanner,
+        &control,
+    )
+    .await
+    .expect("on-demand scan");
+
+    assert_eq!(*scanner.calls.lock().expect("scan calls"), 1);
+    assert_eq!(
+        *control.reports.lock().expect("reports"),
+        [Some("request-1".to_owned())]
+    );
+    assert_eq!(*control.completed.lock().expect("completed"), 1);
+    assert!(!schedule.should_scan(Duration::from_secs(102), false));
+}
+
+#[tokio::test]
+async fn failed_scan_does_not_advance_the_interval_clock() {
+    let scanner = FakeScanner {
+        calls: Arc::new(Mutex::new(0)),
+        fails: true,
+    };
+    let control = FakeControl {
+        pending: Vec::new(),
+        reports: Arc::new(Mutex::new(Vec::new())),
+        report_fails: false,
+        completed: Arc::new(Mutex::new(0)),
+        failed: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut schedule = DiscoverySchedule::new(60);
+
+    assert!(
+        run_discovery(
+            &mut schedule,
+            Duration::from_secs(10),
+            "2026-11-30T12:00:00Z",
+            &registration(),
+            EXPECTED_INTERCEPTOR,
+            &scanner,
+            &control,
+        )
+        .await
+        .is_err()
+    );
+    assert!(schedule.should_scan(Duration::from_secs(11), false));
+}
+
+#[tokio::test]
+async fn failed_report_marks_the_request_failed_without_advancing_the_interval_clock() {
+    let request = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v0",
+        "kind": "DiscoveryRequest",
+        "metadata": {
+            "id": "request-1",
+            "generation": 1,
+            "resourceVersion": "request-version-1"
+        },
+        "spec": { "backendRef": { "id": "backend-1" } },
+        "status": { "observedGeneration": 0, "conditions": [], "phase": "pending" }
+    }))
+    .expect("request");
+    let scanner = FakeScanner {
+        calls: Arc::new(Mutex::new(0)),
+        fails: false,
+    };
+    let control = FakeControl {
+        pending: vec![request],
+        reports: Arc::new(Mutex::new(Vec::new())),
+        report_fails: true,
+        completed: Arc::new(Mutex::new(0)),
+        failed: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut schedule = DiscoverySchedule::new(60);
+
+    assert!(
+        run_discovery(
+            &mut schedule,
+            Duration::from_secs(10),
+            "2026-11-30T12:00:00Z",
+            &registration(),
+            EXPECTED_INTERCEPTOR,
+            &scanner,
+            &control,
+        )
+        .await
+        .is_err()
+    );
+
+    assert_eq!(
+        *control.failed.lock().expect("failed"),
+        [DiscoveryFailure::Report]
+    );
+    assert_eq!(*control.completed.lock().expect("completed"), 0);
+    assert!(schedule.should_scan(Duration::from_secs(11), false));
+}
