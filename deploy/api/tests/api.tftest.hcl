@@ -102,6 +102,17 @@ run "hosts_the_api_with_managed_credentials" {
   }
 
   assert {
+    condition = (
+      aws_lambda_permission.function_url.action == "lambda:InvokeFunctionUrl" &&
+      aws_lambda_permission.function_url.function_url_auth_type == "NONE" &&
+      aws_lambda_permission.function_url_invoke.action == "lambda:InvokeFunction" &&
+      aws_lambda_permission.function_url_invoke.function_url_auth_type == null &&
+      aws_lambda_permission.function_url_invoke.invoked_via_function_url
+    )
+    error_message = "The URL permission must carry the auth type, while the URL-only InvokeFunction permission must omit it."
+  }
+
+  assert {
     condition     = toset(aws_lambda_function.api.vpc_config[0].subnet_ids) == toset(var.network.private_subnet_ids)
     error_message = "The API must run only in the supplied private subnets."
   }
