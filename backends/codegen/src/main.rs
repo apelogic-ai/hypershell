@@ -20,6 +20,7 @@ const OPENAPI_TYPES: &[&str] = &[
     "RegistrationRequest",
     "RegistrationResponse",
     "RunEventBatch",
+    "RunEventBatchResponse",
 ];
 
 fn main() -> Result<(), Box<dyn Error>> {

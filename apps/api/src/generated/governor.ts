@@ -4,6 +4,130 @@
  */
 
 export interface paths {
+    "/.well-known/openid-configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Discover the run-token issuer and public keys */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The run-token issuer metadata is returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": Record<string, never>;
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jwks.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the run-token public keys */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The current run-token public keys are returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": Record<string, never>;
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Admit a Run from an authenticated CI workflow */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["RunAdmissionRequest"];
+                };
+            };
+            responses: {
+                /** @description The existing Run is replayed with a fresh short-lived token. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RunAdmissionResponse"];
+                    };
+                };
+                /** @description The Run is created with a short-lived token. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RunAdmissionResponse"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/governor/registration": {
         parameters: {
             query?: never;
@@ -429,7 +553,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RunEventBatchResponse"];
+                    };
                 };
                 default: components["responses"]["Error"];
             };
@@ -1103,6 +1229,26 @@ export interface components {
             byteLength?: number;
             mediaType?: string;
         };
+        RunAdmissionRequest: {
+            attemptId: string;
+            flowGrantRef: {
+                id: string;
+                resourceVersion: string;
+                digest: string;
+            };
+            policySnapshotRef: {
+                id: string;
+                sequence: number;
+            };
+            agentDefinitionRef: components["schemas"]["objectReference"];
+            inputs: {
+                [key: string]: unknown;
+            };
+        };
+        RunAdmissionResponse: {
+            run: components["schemas"]["run.schema"];
+            runToken: string;
+        };
         RunEventBatch: {
             attemptId?: string;
             events?: {
@@ -1117,6 +1263,9 @@ export interface components {
                 occurredAt?: string;
                 payload?: Record<string, never>;
             }[];
+        };
+        RunEventBatchResponse: {
+            acceptedEventIds: string[];
         };
         AuthorizationCodeResolveRequest: {
             authorizationRequestId?: string;
@@ -1209,6 +1358,23 @@ export interface components {
             requestId?: string;
             details?: Record<string, never>;
         };
+        objectReference: {
+            id: string;
+            generation?: number;
+            resourceVersion?: string;
+        };
+        metadata: {
+            id: string;
+            generation: number;
+            resourceVersion: string;
+            labels?: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+        };
         condition: {
             type: string;
             /** @enum {unknown} */
@@ -1220,14 +1386,65 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** Contract error */
+        "error.schema": {
+            /** @enum {unknown} */
+            code: "INVALID_REQUEST" | "AUTHENTICATION_FAILED" | "PERMISSION_DENIED" | "RESOURCE_NOT_FOUND" | "RESOURCE_CONFLICT" | "RESOURCE_VERSION_CONFLICT" | "CURSOR_EXPIRED" | "IDEMPOTENCY_CONFLICT" | "POLICY_SNAPSHOT_INVALID" | "CONNECTION_UNAVAILABLE" | "BACKEND_UNAVAILABLE" | "ATTEMPT_LOST" | "INTERNAL_ERROR";
+            /** @description Plain-English explanation suitable for people; never an internal code. */
+            reason: string;
+            retryable?: boolean;
+            details?: {
+                [key: string]: unknown;
+            };
+        };
+        /** Run */
+        "run.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "Run";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                attemptId: string;
+                /** @enum {unknown} */
+                desiredState: "Active" | "Cancelled";
+                principal: {
+                    userRef?: components["schemas"]["objectReference"];
+                    roleRef?: components["schemas"]["objectReference"];
+                } & (unknown | unknown);
+                policySnapshotRef: {
+                    id: string;
+                    sequence: number;
+                };
+                connectionRefs: components["schemas"]["objectReference"][];
+                retryOfRunRef?: components["schemas"]["objectReference"];
+                agentDefinitionRef: components["schemas"]["objectReference"];
+                backendRef: components["schemas"]["objectReference"];
+                /** @description Task inputs only; never authority, policy, connection, or limit data. */
+                inputs: {
+                    [key: string]: unknown;
+                };
+                /** @description Open limits selected by the user or flow for this Run; not platform caps. */
+                limits?: {
+                    [key: string]: unknown;
+                };
+            };
+            status: {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @enum {unknown} */
+                phase: "Pending" | "Claimed" | "Running" | "Succeeded" | "Failed" | "Lost" | "Cancelled";
+                backendJobRef?: string;
+                /** Format: date-time */
+                startedAt?: string;
+                /** Format: date-time */
+                finishedAt?: string;
+                error?: components["schemas"]["error.schema"];
+            };
+        };
         digest: {
             algorithm: string;
             value: string;
-        };
-        objectReference: {
-            id: string;
-            generation?: number;
-            resourceVersion?: string;
         };
         money: {
             /** @description A non-negative decimal amount represented as a string without exponent notation. */
@@ -1255,18 +1472,6 @@ export interface components {
             policySequence: number;
             /** Format: date-time */
             notAfter: string;
-        };
-        metadata: {
-            id: string;
-            generation: number;
-            resourceVersion: string;
-            labels?: {
-                [key: string]: string;
-            };
-            /** Format: date-time */
-            createdAt?: string;
-            /** Format: date-time */
-            updatedAt?: string;
         };
         /** @description Ed25519 over the RFC 8785 JSON Canonicalization Scheme UTF-8 bytes of the sibling signed object. The signature object is excluded. The value is unpadded base64url. */
         authoritySignature: {
@@ -1464,17 +1669,6 @@ export interface components {
             };
             status: components["schemas"]["resourceStatus"];
         };
-        /** Contract error */
-        "error.schema": {
-            /** @enum {unknown} */
-            code: "INVALID_REQUEST" | "AUTHENTICATION_FAILED" | "PERMISSION_DENIED" | "RESOURCE_NOT_FOUND" | "RESOURCE_CONFLICT" | "RESOURCE_VERSION_CONFLICT" | "CURSOR_EXPIRED" | "IDEMPOTENCY_CONFLICT" | "POLICY_SNAPSHOT_INVALID" | "CONNECTION_UNAVAILABLE" | "BACKEND_UNAVAILABLE" | "ATTEMPT_LOST" | "INTERNAL_ERROR";
-            /** @description Plain-English explanation suitable for people; never an internal code. */
-            reason: string;
-            retryable?: boolean;
-            details?: {
-                [key: string]: unknown;
-            };
-        };
         /** PolicySnapshot */
         "policy-snapshot.schema": {
             /** @constant */
@@ -1634,51 +1828,6 @@ export interface components {
                 };
             };
         } & (unknown & unknown & unknown & unknown & unknown);
-        /** Run */
-        "run.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "Run";
-            metadata: components["schemas"]["metadata"];
-            spec: {
-                attemptId: string;
-                /** @enum {unknown} */
-                desiredState: "Active" | "Cancelled";
-                principal: {
-                    userRef?: components["schemas"]["objectReference"];
-                    roleRef?: components["schemas"]["objectReference"];
-                } & (unknown | unknown);
-                policySnapshotRef: {
-                    id: string;
-                    sequence: number;
-                };
-                connectionRefs: components["schemas"]["objectReference"][];
-                retryOfRunRef?: components["schemas"]["objectReference"];
-                agentDefinitionRef: components["schemas"]["objectReference"];
-                backendRef: components["schemas"]["objectReference"];
-                /** @description Task inputs only; never authority, policy, connection, or limit data. */
-                inputs: {
-                    [key: string]: unknown;
-                };
-                /** @description Open limits selected by the user or flow for this Run; not platform caps. */
-                limits?: {
-                    [key: string]: unknown;
-                };
-            };
-            status: {
-                observedGeneration: number;
-                conditions: components["schemas"]["condition"][];
-                /** @enum {unknown} */
-                phase: "Pending" | "Claimed" | "Running" | "Succeeded" | "Failed" | "Lost" | "Cancelled";
-                backendJobRef?: string;
-                /** Format: date-time */
-                startedAt?: string;
-                /** Format: date-time */
-                finishedAt?: string;
-                error?: components["schemas"]["error.schema"];
-            };
-        };
     };
     responses: {
         /** @description The request was not accepted. */

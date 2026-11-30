@@ -1,0 +1,131 @@
+resource "aws_cloudwatch_log_group" "api" {
+  name = var.names.log_group
+  tags = var.tags
+}
+
+resource "aws_security_group" "lambda" {
+  name   = var.names.lambda_security_group
+  vpc_id = var.network.vpc_id
+  tags   = var.tags
+}
+
+resource "aws_security_group" "database" {
+  name   = var.names.database_security_group
+  vpc_id = var.network.vpc_id
+  tags   = var.tags
+}
+
+resource "aws_vpc_security_group_egress_rule" "lambda_https" {
+  security_group_id = aws_security_group.lambda.id
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  description       = var.network.egress_path
+}
+
+resource "aws_vpc_security_group_egress_rule" "lambda_database" {
+  security_group_id            = aws_security_group.lambda.id
+  referenced_security_group_id = aws_security_group.database.id
+  ip_protocol                  = "tcp"
+  from_port                    = 5432
+  to_port                      = 5432
+}
+
+resource "aws_vpc_security_group_ingress_rule" "database_lambda" {
+  security_group_id            = aws_security_group.database.id
+  referenced_security_group_id = aws_security_group.lambda.id
+  ip_protocol                  = "tcp"
+  from_port                    = 5432
+  to_port                      = 5432
+}
+
+resource "aws_db_subnet_group" "api" {
+  name       = var.names.database_subnet_group
+  subnet_ids = var.network.private_subnet_ids
+  tags       = var.tags
+}
+
+resource "aws_db_instance" "api" {
+  identifier                  = var.names.database
+  engine                      = "postgres"
+  engine_version              = var.database.engine_version
+  instance_class              = var.database.instance_class
+  allocated_storage           = var.database.allocated_storage
+  max_allocated_storage       = var.database.max_allocated_storage
+  storage_encrypted           = true
+  db_name                     = var.database_name
+  username                    = var.database_username
+  manage_master_user_password = true
+  port                        = 5432
+  publicly_accessible         = false
+  multi_az                    = false
+  backup_retention_period     = var.database.backup_retention_days
+  deletion_protection         = var.database.deletion_protection
+  skip_final_snapshot         = var.database.skip_final_snapshot
+  final_snapshot_identifier   = var.database.skip_final_snapshot ? null : "${var.names.database}-final"
+  db_subnet_group_name        = aws_db_subnet_group.api.name
+  vpc_security_group_ids      = [aws_security_group.database.id]
+  tags                        = var.tags
+}
+
+resource "aws_lambda_function" "api" {
+  function_name = var.names.function
+  package_type  = "Image"
+  image_uri     = var.container_image_uri
+  role          = aws_iam_role.api.arn
+  architectures = [var.function.architecture]
+  memory_size   = var.function.memory_mb
+  timeout       = var.function.timeout
+  tags          = var.tags
+
+  vpc_config {
+    subnet_ids         = var.network.private_subnet_ids
+    security_group_ids = [aws_security_group.lambda.id]
+  }
+
+  environment {
+    variables = {
+      DATABASE_SECRET_ARN                      = aws_db_instance.api.master_user_secret[0].secret_arn
+      DATABASE_NAME                            = var.database_name
+      AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.authority_secret_arn
+      RUN_TOKEN_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.run_token_secret_arn
+      GOVERNOR_LEASE_DURATION_SECONDS          = tostring(var.runtime.governor_lease_seconds)
+      AUTHORITY_SIGNING_KEY_ID                 = var.runtime.authority_key_id
+      AUTHORITY_FRESHNESS_VALID_FOR_SECONDS    = tostring(var.runtime.authority_freshness_seconds)
+      AUTHORITY_ADMISSION_BEARER_SHA256        = var.runtime.authority_admission_bearer_sha256
+      GITHUB_OIDC_ISSUER                       = var.runtime.github_oidc_issuer
+      GITHUB_OIDC_AUDIENCE                     = var.runtime.github_oidc_audience
+      RUN_TOKEN_SIGNING_KEY_ID                 = var.runtime.run_token_key_id
+      RUN_TOKEN_AUDIENCE                       = var.runtime.run_token_audience
+      RUN_TOKEN_VALID_FOR_SECONDS              = tostring(var.runtime.run_token_valid_seconds)
+    }
+  }
+
+  depends_on = [
+    aws_cloudwatch_log_group.api,
+    aws_iam_role_policy.api,
+  ]
+}
+
+resource "aws_lambda_function_url" "api" {
+  function_name      = aws_lambda_function.api.function_name
+  authorization_type = "NONE"
+}
+
+resource "aws_lambda_permission" "function_url" {
+  statement_id           = "AllowPublicFunctionUrl"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.api.function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
+resource "aws_lambda_permission" "function_url_invoke" {
+  statement_id             = "AllowPublicFunctionUrlInvoke"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.api.function_name
+  principal                = "*"
+  function_url_auth_type   = "NONE"
+  invoked_via_function_url = true
+}

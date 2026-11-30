@@ -15,6 +15,12 @@ const authorityEnvironment = {
   AUTHORITY_FRESHNESS_VALID_FOR_SECONDS: "60",
   AUTHORITY_ADMISSION_BEARER_SHA256:
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  GITHUB_OIDC_ISSUER: "https://token.example.test",
+  GITHUB_OIDC_AUDIENCE: "hypershell-api",
+  RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE: "/run/secrets/run-token-signing-key.pem",
+  RUN_TOKEN_SIGNING_KEY_ID: "run-token-key-1",
+  RUN_TOKEN_AUDIENCE: "hypershell-gateway",
+  RUN_TOKEN_VALID_FOR_SECONDS: "300",
 };
 
 test("server configuration requires the database URL and lease duration", () => {
@@ -46,6 +52,12 @@ test("server configuration reads required values and defaults only the port", ()
         authorityEnvironment.AUTHORITY_ADMISSION_BEARER_SHA256,
         "hex",
       ),
+      githubOidcIssuer: authorityEnvironment.GITHUB_OIDC_ISSUER,
+      githubOidcAudience: authorityEnvironment.GITHUB_OIDC_AUDIENCE,
+      runTokenSigningPrivateKeyFile: authorityEnvironment.RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE,
+      runTokenSigningKeyId: authorityEnvironment.RUN_TOKEN_SIGNING_KEY_ID,
+      runTokenAudience: authorityEnvironment.RUN_TOKEN_AUDIENCE,
+      runTokenValidForSeconds: 300,
     },
   );
 });
@@ -55,6 +67,12 @@ for (const name of [
   "AUTHORITY_SIGNING_KEY_ID",
   "AUTHORITY_FRESHNESS_VALID_FOR_SECONDS",
   "AUTHORITY_ADMISSION_BEARER_SHA256",
+  "GITHUB_OIDC_ISSUER",
+  "GITHUB_OIDC_AUDIENCE",
+  "RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE",
+  "RUN_TOKEN_SIGNING_KEY_ID",
+  "RUN_TOKEN_AUDIENCE",
+  "RUN_TOKEN_VALID_FOR_SECONDS",
 ]) {
   test(`server configuration requires ${name}`, () => {
     const environment: Record<string, string> = {

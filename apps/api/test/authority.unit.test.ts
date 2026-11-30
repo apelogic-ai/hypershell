@@ -194,6 +194,11 @@ test("API startup refuses a missing authority signing key file", () => {
       authoritySigningKeyId: "authority-key-1",
       authorityFreshnessValidForSeconds: 60,
       authorityAdmissionBearerDigest: Buffer.alloc(32),
+      ciIdentityVerifier: { async verify() { throw new Error("not used"); } },
+      runTokenSigningPrivateKeyFile: "/path/that/does/not/exist.pem",
+      runTokenSigningKeyId: "run-token-key-1",
+      runTokenAudience: "test-gateway",
+      runTokenValidForSeconds: 300,
     }),
     /AUTHORITY_SIGNING_PRIVATE_KEY_FILE must contain a readable private key/,
   );

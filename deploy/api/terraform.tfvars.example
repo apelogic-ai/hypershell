@@ -1,0 +1,42 @@
+aws_region          = "us-east-2"
+container_image_uri = "123456789012.dkr.ecr.us-east-2.amazonaws.com/example-api@sha256:replace-me"
+database_name       = "example_api"
+database_username   = "example_admin"
+
+names = {
+  function                = "example-api"
+  role                    = "example-api-role"
+  policy                  = "example-api-policy"
+  log_group               = "/aws/lambda/example-api"
+  database                = "example-api-database"
+  database_subnet_group   = "example-api-database-subnets"
+  lambda_security_group   = "example-api-lambda"
+  database_security_group = "example-api-database"
+}
+
+network = {
+  vpc_id             = "vpc-replace-me"
+  private_subnet_ids = ["subnet-replace-a", "subnet-replace-b"]
+  egress_path        = "Existing outbound HTTPS path for the private subnets."
+}
+
+signing_secrets = {
+  authority_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:example-authority"
+  run_token_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:example-run-token"
+}
+
+runtime = {
+  authority_admission_bearer_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  authority_key_id                  = "authority-key-1"
+  authority_freshness_seconds       = 60
+  governor_lease_seconds            = 90
+  github_oidc_issuer                = "https://token.actions.githubusercontent.com"
+  github_oidc_audience              = "example-api"
+  run_token_key_id                  = "run-token-key-1"
+  run_token_audience                = "example-gateway"
+  run_token_valid_seconds           = 300
+}
+
+tags = {
+  Service = "example-api"
+}
