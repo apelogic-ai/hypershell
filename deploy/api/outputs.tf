@@ -12,3 +12,8 @@ output "database_secret_arn" {
   description = "RDS-managed database credential secret used by the API."
   value       = aws_db_instance.api.master_user_secret[0].secret_arn
 }
+
+output "private_enrollment_function_name" {
+  description = "One-shot function to invoke for private enrollment."
+  value       = aws_lambda_function.private_enrollment.function_name
+}

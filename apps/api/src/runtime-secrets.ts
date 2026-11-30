@@ -11,24 +11,10 @@ export interface RuntimeSecrets {
   runTokenSigningPrivateKey: string;
 }
 
-function required(environment: Environment, name: string): string {
-  const value = environment[name];
-  if (value === undefined || value.length === 0) throw new Error(`${name} is required.`);
-  return value;
-}
-
-async function secret(reader: SecretReader, arn: string): Promise<string> {
-  const value = await reader(arn);
-  if (value === undefined || value.length === 0) {
-    throw new Error(`The secret ${arn} did not contain a string value.`);
-  }
-  return value;
-}
-
-export async function resolveRuntimeSecrets(
+export async function resolveDatabaseUrl(
   environment: Environment,
   reader: SecretReader,
-): Promise<RuntimeSecrets> {
+): Promise<string> {
   const databaseSecret = await secret(reader, required(environment, "DATABASE_SECRET_ARN"));
   let database: Record<string, unknown>;
   try {
@@ -51,8 +37,29 @@ export async function resolveRuntimeSecrets(
   const username = encodeURIComponent(stringField("username"));
   const password = encodeURIComponent(stringField("password"));
   const host = stringField("host");
+  return `postgres://${username}:${password}@${host}:${port}/${encodeURIComponent(databaseName)}?sslmode=require`;
+}
+
+function required(environment: Environment, name: string): string {
+  const value = environment[name];
+  if (value === undefined || value.length === 0) throw new Error(`${name} is required.`);
+  return value;
+}
+
+async function secret(reader: SecretReader, arn: string): Promise<string> {
+  const value = await reader(arn);
+  if (value === undefined || value.length === 0) {
+    throw new Error(`The secret ${arn} did not contain a string value.`);
+  }
+  return value;
+}
+
+export async function resolveRuntimeSecrets(
+  environment: Environment,
+  reader: SecretReader,
+): Promise<RuntimeSecrets> {
   return {
-    databaseUrl: `postgres://${username}:${password}@${host}:${port}/${encodeURIComponent(databaseName)}?sslmode=require`,
+    databaseUrl: await resolveDatabaseUrl(environment, reader),
     authoritySigningPrivateKey: await secret(
       reader,
       required(environment, "AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN"),

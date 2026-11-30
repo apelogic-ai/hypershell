@@ -3,6 +3,11 @@ resource "aws_cloudwatch_log_group" "api" {
   tags = var.tags
 }
 
+resource "aws_cloudwatch_log_group" "private_enrollment" {
+  name = var.names.enrollment_log_group
+  tags = var.tags
+}
+
 resource "aws_security_group" "lambda" {
   name   = var.names.lambda_security_group
   vpc_id = var.network.vpc_id
@@ -127,6 +132,54 @@ resource "aws_lambda_function" "api" {
   depends_on = [
     aws_cloudwatch_log_group.api,
     aws_iam_role_policy.api,
+  ]
+}
+
+resource "aws_lambda_function" "private_enrollment" {
+  function_name = var.names.enrollment_function
+  package_type  = "Image"
+  image_uri     = var.container_image_uri
+  role          = aws_iam_role.private_enrollment.arn
+  architectures = [var.function.architecture]
+  memory_size   = var.function.memory_mb
+  timeout       = var.function.timeout
+  tags          = var.tags
+
+  image_config {
+    command = ["node", "apps/api/src/private-enrollment-server.ts"]
+  }
+
+  vpc_config {
+    subnet_ids         = local.api_private_subnet_ids
+    security_group_ids = [aws_security_group.lambda.id]
+  }
+
+  environment {
+    variables = {
+      AWS_LWA_ERROR_STATUS_CODES     = "409,500-599"
+      AWS_LWA_PASS_THROUGH_PATH      = "/events"
+      AWS_LWA_READINESS_CHECK_PATH   = "/health"
+      DATABASE_NAME                  = var.database_name
+      DATABASE_SECRET_ARN            = aws_db_instance.api.master_user_secret[0].secret_arn
+      ENROLLMENT_TOKEN_TTL_SECONDS   = tostring(var.private_enrollment.token_ttl_seconds)
+      GOVERNOR_CREDENTIAL_SECRET_ARN = var.private_enrollment.credential_secret_arn
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(local.api_private_subnet_ids) >= 2
+      error_message = "The private enrollment function requires at least two private subnets."
+    }
+    precondition {
+      condition     = !contains(local.api_private_subnet_ids, try(var.managed_egress.public_subnet_id, ""))
+      error_message = "The private enrollment function cannot use the managed egress public subnet."
+    }
+  }
+
+  depends_on = [
+    aws_cloudwatch_log_group.private_enrollment,
+    aws_iam_role_policy.private_enrollment,
   ]
 }
 

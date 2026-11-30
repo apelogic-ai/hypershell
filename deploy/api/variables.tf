@@ -24,6 +24,10 @@ variable "names" {
     database_subnet_group   = string
     lambda_security_group   = string
     database_security_group = string
+    enrollment_function     = string
+    enrollment_role         = string
+    enrollment_policy       = string
+    enrollment_log_group    = string
   })
 }
 
@@ -168,6 +172,23 @@ variable "runtime" {
       ])
     )
     error_message = "runtime must contain non-empty identifiers and positive durations, plus a lowercase SHA-256 admission digest."
+  }
+}
+
+variable "private_enrollment" {
+  description = "One-shot private enrollment settings and the existing Governor credential secret coordinate."
+  type = object({
+    credential_secret_arn = string
+    token_ttl_seconds     = number
+  })
+
+  validation {
+    condition = (
+      trimspace(var.private_enrollment.credential_secret_arn) != "" &&
+      var.private_enrollment.token_ttl_seconds > 0 &&
+      floor(var.private_enrollment.token_ttl_seconds) == var.private_enrollment.token_ttl_seconds
+    )
+    error_message = "private_enrollment must contain a credential secret ARN and a positive integer token lifetime."
   }
 }
 
