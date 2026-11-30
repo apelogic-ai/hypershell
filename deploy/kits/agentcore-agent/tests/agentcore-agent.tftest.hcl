@@ -117,14 +117,105 @@ run "defaults_to_an_authorized_gateway" {
   }
 
   assert {
-    condition = one([
-      for statement in jsondecode(aws_iam_role.runtime.assume_role_policy).Statement : statement
-      if statement.Effect == "Allow" &&
-      contains(statement.Action, "sts:AssumeRole") &&
-      contains(statement.Principal.Service, "bedrock-agentcore.amazonaws.com") &&
-      statement.Condition.StringEquals["aws:SourceAccount"] == "aws"
-    ]) != null
+    condition = jsonencode(jsondecode(aws_iam_role.runtime.assume_role_policy)) == jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect = "Allow"
+        Action = ["sts:AssumeRole"]
+        Principal = {
+          Service = ["bedrock-agentcore.amazonaws.com"]
+        }
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = "aws"
+          }
+          ArnLike = {
+            "aws:SourceArn" = "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/*"
+          }
+        }
+      }]
+    })
     error_message = "The runtime role trust must be limited to AgentCore in this account."
+  }
+
+  assert {
+    condition = jsonencode(jsondecode(aws_iam_role.gateway[0].assume_role_policy)) == jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect = "Allow"
+        Action = ["sts:AssumeRole"]
+        Principal = {
+          Service = ["bedrock-agentcore.amazonaws.com"]
+        }
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = "aws"
+          }
+          ArnLike = {
+            "aws:SourceArn" = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/*"
+          }
+        }
+      }]
+    })
+    error_message = "The gateway role trust must be limited to AgentCore gateways in this account."
+  }
+
+  assert {
+    condition = jsonencode(jsondecode(aws_iam_role_policy.runtime.policy)) == jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect   = "Allow"
+          Action   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+          Resource = ["arn:aws:ecr:us-east-2:${format("%012d", 0)}:repository/example-agent"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["ecr:GetAuthorizationToken"]
+          Resource = ["*"]
+        },
+        {
+          Effect = "Allow"
+          Action = [
+            "logs:CreateLogGroup",
+            "logs:DescribeLogStreams",
+            "logs:PutResourcePolicy",
+          ]
+          Resource = ["arn:aws:logs:us-east-2:aws:log-group:/aws/bedrock-agentcore/runtimes/example_runtime-*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["logs:DescribeLogGroups"]
+          Resource = ["arn:aws:logs:us-east-2:aws:log-group:*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = ["arn:aws:logs:us-east-2:aws:log-group:/aws/bedrock-agentcore/runtimes/example_runtime-*:log-stream:*"]
+        },
+        {
+          Effect = "Allow"
+          Action = [
+            "xray:GetSamplingRules",
+            "xray:GetSamplingTargets",
+            "xray:PutTelemetryRecords",
+            "xray:PutTraceSegments",
+          ]
+          Resource = ["*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["cloudwatch:PutMetricData"]
+          Resource = ["*"]
+          Condition = {
+            StringEquals = {
+              "cloudwatch:namespace" = "bedrock-agentcore"
+            }
+          }
+        },
+      ]
+    })
+    error_message = "The runtime role policy must contain only the exact image, log, metric, and trace permissions."
   }
 }
 
@@ -218,12 +309,14 @@ run "supports_custom_jwt_and_optional_governance_attachments" {
   }
 
   assert {
-    condition = one([
-      for statement in jsondecode(aws_iam_role_policy.gateway_interceptor[0].policy).Statement : statement
-      if statement.Effect == "Allow" &&
-      contains(statement.Action, "lambda:InvokeFunction") &&
-      contains(statement.Resource, "arn:aws:lambda:us-east-2:aws:function:example-interceptor")
-    ]) != null
+    condition = jsonencode(jsondecode(aws_iam_role_policy.gateway_interceptor[0].policy)) == jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = ["arn:aws:lambda:us-east-2:aws:function:example-interceptor"]
+      }]
+    })
     error_message = "The optional interceptor permission must name only its Lambda function."
   }
 }
@@ -279,15 +372,73 @@ run "refuses_custom_jwt_without_configuration" {
   expect_failures = [var.gateway]
 }
 
-run "refuses_incomplete_vpc_networking" {
+run "refuses_unknown_authorizer_type" {
   command = plan
 
   variables {
-    network = {
-      mode       = "VPC"
-      subnet_ids = ["subnet-example"]
+    gateway = {
+      authorizer_type = "UNKNOWN"
     }
   }
 
-  expect_failures = [var.network]
+  expect_failures = [var.gateway]
+}
+
+run "refuses_jwt_configuration_for_a_non_jwt_authorizer" {
+  command = plan
+
+  variables {
+    gateway = {
+      authorizer_type = "AWS_IAM"
+      custom_jwt_authorizer = {
+        discovery_url = "https://issuer.example.invalid/.well-known/openid-configuration"
+      }
+    }
+  }
+
+  expect_failures = [var.gateway]
+}
+
+run "refuses_an_empty_interceptor_arn" {
+  command = plan
+
+  variables {
+    gateway = {
+      interceptor = {
+        lambda_arn = ""
+      }
+    }
+  }
+
+  expect_failures = [var.gateway]
+}
+
+run "refuses_an_invalid_interception_point" {
+  command = plan
+
+  variables {
+    gateway = {
+      interceptor = {
+        lambda_arn          = "arn:aws:lambda:us-east-2:aws:function:example-interceptor"
+        interception_points = ["BEFORE"]
+      }
+    }
+  }
+
+  expect_failures = [var.gateway]
+}
+
+run "refuses_an_invalid_policy_engine_mode" {
+  command = plan
+
+  variables {
+    gateway = {
+      policy_engine = {
+        arn  = "arn:aws:bedrock-agentcore:us-east-2:aws:policy-engine/example"
+        mode = "INVALID"
+      }
+    }
+  }
+
+  expect_failures = [var.gateway]
 }
