@@ -666,3 +666,122 @@ run "refuses_duplicate_tool_names" {
 
   expect_failures = [var.tools]
 }
+
+run "uses_default_function_sizing" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_lambda_function.interceptor.memory_size != null &&
+      aws_lambda_function.interceptor.timeout != null &&
+      aws_lambda_function.interceptor.memory_size == var.functions.interceptor.memory_mb &&
+      aws_lambda_function.interceptor.timeout == var.functions.interceptor.timeout &&
+      aws_lambda_function.governor.memory_size != null &&
+      aws_lambda_function.governor.timeout != null &&
+      aws_lambda_function.governor.memory_size == var.functions.governor.memory_mb &&
+      aws_lambda_function.governor.timeout == var.functions.governor.timeout &&
+      aws_lambda_function.governor_renewal.memory_size != null &&
+      aws_lambda_function.governor_renewal.timeout != null &&
+      aws_lambda_function.governor_renewal.memory_size == var.functions.governor_renewal.memory_mb &&
+      aws_lambda_function.governor_renewal.timeout == var.functions.governor_renewal.timeout &&
+      aws_lambda_function.tool_target.memory_size != null &&
+      aws_lambda_function.tool_target.timeout != null &&
+      aws_lambda_function.tool_target.memory_size == var.functions.tool_target.memory_mb &&
+      aws_lambda_function.tool_target.timeout == var.functions.tool_target.timeout
+    )
+    error_message = "Every Lambda must apply its default memory and timeout settings."
+  }
+}
+
+run "uses_configured_function_sizing" {
+  command = plan
+
+  variables {
+    functions = {
+      interceptor = {
+        memory_mb = 640
+        timeout   = 12
+      }
+      governor = {
+        memory_mb = 1152
+        timeout   = 840
+      }
+      governor_renewal = {
+        memory_mb = 704
+        timeout   = 36
+      }
+      tool_target = {
+        memory_mb = 320
+        timeout   = 15
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.interceptor.memory_size == var.functions.interceptor.memory_mb &&
+      aws_lambda_function.interceptor.timeout == var.functions.interceptor.timeout &&
+      aws_lambda_function.governor.memory_size == var.functions.governor.memory_mb &&
+      aws_lambda_function.governor.timeout == var.functions.governor.timeout &&
+      aws_lambda_function.governor_renewal.memory_size == var.functions.governor_renewal.memory_mb &&
+      aws_lambda_function.governor_renewal.timeout == var.functions.governor_renewal.timeout &&
+      aws_lambda_function.tool_target.memory_size == var.functions.tool_target.memory_mb &&
+      aws_lambda_function.tool_target.timeout == var.functions.tool_target.timeout
+    )
+    error_message = "Every Lambda memory and timeout must come from its function settings."
+  }
+}
+
+run "refuses_invalid_function_timeout" {
+  command = plan
+
+  variables {
+    functions = {
+      interceptor = {
+        memory_mb = 512
+        timeout   = 10
+      }
+      governor = {
+        memory_mb = 1024
+        timeout   = 901
+      }
+      governor_renewal = {
+        memory_mb = 512
+        timeout   = 30
+      }
+      tool_target = {
+        memory_mb = 256
+        timeout   = 10
+      }
+    }
+  }
+
+  expect_failures = [var.functions]
+}
+
+run "refuses_invalid_function_memory" {
+  command = plan
+
+  variables {
+    functions = {
+      interceptor = {
+        memory_mb = 512
+        timeout   = 10
+      }
+      governor = {
+        memory_mb = 1024
+        timeout   = 900
+      }
+      governor_renewal = {
+        memory_mb = 512
+        timeout   = 30
+      }
+      tool_target = {
+        memory_mb = 127
+        timeout   = 10
+      }
+    }
+  }
+
+  expect_failures = [var.functions]
+}

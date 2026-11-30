@@ -8,10 +8,12 @@ resource "aws_lambda_function" "governor_bootstrap" {
   filename         = var.governor_artifact.filename
   function_name    = var.names.function
   handler          = var.governor_artifact.handler
+  memory_size      = var.functions.governor_bootstrap.memory_mb
   role             = aws_iam_role.execution["governor_bootstrap"].arn
   runtime          = var.governor_artifact.runtime
   source_code_hash = var.governor_artifact.source_code_hash
   tags             = var.tags
+  timeout          = var.functions.governor_bootstrap.timeout
 
   environment {
     variables = {

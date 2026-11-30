@@ -48,10 +48,12 @@ resource "aws_lambda_function" "interceptor" {
   filename                = var.interceptor_artifact.filename
   function_name           = var.names.interceptor_function
   handler                 = var.interceptor_artifact.handler
+  memory_size             = var.functions.interceptor.memory_mb
   role                    = aws_iam_role.execution["interceptor"].arn
   runtime                 = var.interceptor_artifact.runtime
   source_code_hash        = var.interceptor_artifact.source_code_hash
   tags                    = var.tags
+  timeout                 = var.functions.interceptor.timeout
 
   environment {
     variables = {
@@ -72,10 +74,12 @@ resource "aws_lambda_function" "governor" {
   filename         = var.governor_artifact.filename
   function_name    = var.names.governor_function
   handler          = var.governor_artifact.handler
+  memory_size      = var.functions.governor.memory_mb
   role             = aws_iam_role.execution["governor"].arn
   runtime          = var.governor_artifact.runtime
   source_code_hash = var.governor_artifact.source_code_hash
   tags             = var.tags
+  timeout          = var.functions.governor.timeout
 
   durable_config {
     execution_timeout = var.durable_execution.execution_timeout
@@ -104,10 +108,12 @@ resource "aws_lambda_function" "governor_renewal" {
   filename         = var.governor_artifact.filename
   function_name    = var.names.governor_renewal_function
   handler          = var.governor_artifact.handler
+  memory_size      = var.functions.governor_renewal.memory_mb
   role             = aws_iam_role.execution["governor_renewal"].arn
   runtime          = var.governor_artifact.runtime
   source_code_hash = var.governor_artifact.source_code_hash
   tags             = var.tags
+  timeout          = var.functions.governor_renewal.timeout
 
   environment {
     variables = {
@@ -150,10 +156,12 @@ resource "aws_lambda_function" "tool_target" {
   filename         = var.tool_artifact.filename
   function_name    = var.names.tool_function
   handler          = var.tool_artifact.handler
+  memory_size      = var.functions.tool_target.memory_mb
   role             = aws_iam_role.execution["tool_target"].arn
   runtime          = var.tool_artifact.runtime
   source_code_hash = var.tool_artifact.source_code_hash
   tags             = var.tags
+  timeout          = var.functions.tool_target.timeout
 
   environment {
     variables = var.tool_environment

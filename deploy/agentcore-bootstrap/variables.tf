@@ -23,6 +23,31 @@ variable "governor_artifact" {
   })
 }
 
+variable "functions" {
+  description = "Lambda memory and timeout settings for Governor registration."
+  type = object({
+    governor_bootstrap = object({
+      memory_mb = number
+      timeout   = number
+    })
+  })
+  default = {
+    governor_bootstrap = {
+      memory_mb = 512
+      timeout   = 30
+    }
+  }
+
+  validation {
+    condition = alltrue([
+      for function in [var.functions.governor_bootstrap] :
+      function.memory_mb >= 128 && function.memory_mb <= 10240 && floor(function.memory_mb) == function.memory_mb &&
+      function.timeout >= 1 && function.timeout <= 900 && floor(function.timeout) == function.timeout
+    ])
+    error_message = "Function memory must be a whole number from 128 through 10240 MB, and timeout must be a whole number from 1 through 900 seconds."
+  }
+}
+
 variable "registration" {
   description = "Non-secret registration coordinates."
   type = object({

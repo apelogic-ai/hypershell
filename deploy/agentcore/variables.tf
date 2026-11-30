@@ -76,6 +76,60 @@ variable "tool_artifact" {
   })
 }
 
+variable "functions" {
+  description = "Lambda memory and timeout settings for each AgentCore function."
+  type = object({
+    interceptor = object({
+      memory_mb = number
+      timeout   = number
+    })
+    governor = object({
+      memory_mb = number
+      timeout   = number
+    })
+    governor_renewal = object({
+      memory_mb = number
+      timeout   = number
+    })
+    tool_target = object({
+      memory_mb = number
+      timeout   = number
+    })
+  })
+  default = {
+    interceptor = {
+      memory_mb = 512
+      timeout   = 10
+    }
+    governor = {
+      memory_mb = 1024
+      timeout   = 900
+    }
+    governor_renewal = {
+      memory_mb = 512
+      timeout   = 30
+    }
+    tool_target = {
+      memory_mb = 256
+      timeout   = 10
+    }
+  }
+
+  validation {
+    condition = alltrue([
+      for function in [
+        var.functions.interceptor,
+        var.functions.governor,
+        var.functions.governor_renewal,
+        var.functions.tool_target,
+      ] :
+      function.memory_mb >= 128 && function.memory_mb <= 10240 && floor(function.memory_mb) == function.memory_mb &&
+      function.timeout >= 1 && function.timeout <= 900 && floor(function.timeout) == function.timeout
+    ])
+    error_message = "Function memory must be a whole number from 128 through 10240 MB, and timeout must be a whole number from 1 through 900 seconds."
+  }
+}
+
 variable "durable_execution" {
   description = "Durable execution settings passed directly to Lambda."
   type = object({
