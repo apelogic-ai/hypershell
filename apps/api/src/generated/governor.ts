@@ -255,6 +255,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/backends/{backend_id}/discovery-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request agent discovery
+         * @description Creates an on-demand discovery request for a backend visible to the token's tenant. X-Acting-User identifies the user represented by the portal service.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    backend_id: components["parameters"]["BackendId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The discovery request is pending. */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DiscoveryRequestAccepted"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backends/{backend_id}/discovery-requests/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a discovery request
+         * @description Returns one discovery request for a backend visible to the token's tenant. X-Acting-User identifies the user represented by the portal service.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    backend_id: components["parameters"]["BackendId"];
+                    request_id: components["parameters"]["RequestId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The discovery request is returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DiscoveryRequestView"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs": {
         parameters: {
             query?: never;
@@ -417,7 +508,7 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": components["schemas"]["agent-inventory.schema"];
+                    "application/json": components["schemas"]["inventory-report.schema"];
                 };
             };
             responses: {
@@ -616,7 +707,7 @@ export interface paths {
         get?: never;
         /**
          * Replace a resource's observed status
-         * @description Accepts the common status shape for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, and Run. Authority resources use it to report Applied acceptance or rejection.
+         * @description Accepts the common status shape for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection.
          */
         put: {
             parameters: {
@@ -1328,8 +1419,10 @@ export interface components {
         Backend: components["schemas"]["backend.schema"];
         BudgetLease: components["schemas"]["budget-lease.schema"];
         Connection: components["schemas"]["connection.schema"];
+        DiscoveryRequest: components["schemas"]["discovery-request.schema"];
         BackendContractError: components["schemas"]["error.schema"];
         FlowGrant: components["schemas"]["flow-grant.schema"];
+        InventoryReport: components["schemas"]["inventory-report.schema"];
         PolicySnapshot: components["schemas"]["policy-snapshot.schema"];
         RunEvent: components["schemas"]["run-event.schema"];
         Run: components["schemas"]["run.schema"];
@@ -1345,7 +1438,29 @@ export interface components {
         };
         BackendList: {
             items: components["schemas"]["backend.schema"][];
+            /** @description Latest inventory report metadata keyed by backend. Omitted until an inventory has been reported. */
+            inventories?: ({
+                backendId: string;
+                /** Format: date-time */
+                reportedAt: string;
+                /** @description Known values are scheduled and requested. Clients accept unknown values. */
+                source: string;
+                requestId?: string;
+            } & (unknown & unknown))[];
         };
+        DiscoveryRequestAccepted: {
+            requestId: string;
+            /** @description The known value returned when a request is accepted is pending. Clients accept unknown values. */
+            status: string;
+        };
+        DiscoveryRequestView: {
+            requestId: string;
+            status: components["schemas"]["phase"];
+            /** @description A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included. */
+            failureReason?: string;
+            /** Format: date-time */
+            inventoryReportedAt?: string;
+        } & (unknown & unknown);
         FlowGrantAdmissionRequest: components["schemas"]["signed"];
         BudgetLeaseAdmissionRequest: components["schemas"]["$defs-signed"];
         ApprovalRecordAdmissionRequest: components["schemas"]["approval-record.schema_$defs-signed"];
@@ -1457,6 +1572,11 @@ export interface components {
             status?: {
                 observedGeneration?: number;
                 conditions?: components["schemas"]["condition"][];
+                phase?: components["schemas"]["phase"];
+                /** @description A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included. */
+                failureReason?: string;
+                /** Format: date-time */
+                inventoryReportedAt?: string;
             };
         };
         ArtifactResponse: {
@@ -1791,6 +1911,8 @@ export interface components {
             };
             status: components["schemas"]["resourceStatus"];
         };
+        /** @description Known values are pending, running, done, and failed. Clients accept unknown values. */
+        phase: string;
         objectReference: {
             id: string;
             generation?: number;
@@ -1851,6 +1973,11 @@ export interface components {
                 finishedAt?: string;
                 error?: components["schemas"]["error.schema"];
             };
+        };
+        /** InventoryReport */
+        "inventory-report.schema": {
+            requestId?: string;
+            inventory: components["schemas"]["agent-inventory.schema"];
         };
         digest: {
             algorithm: string;
@@ -2045,6 +2172,40 @@ export interface components {
             };
             status: components["schemas"]["resourceStatus"];
         };
+        status: {
+            observedGeneration: number;
+            conditions: components["schemas"]["condition"][];
+            phase: components["schemas"]["phase"];
+            /** @description A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included. */
+            failureReason?: string;
+            /** Format: date-time */
+            inventoryReportedAt?: string;
+        } & (unknown & unknown);
+        /** DiscoveryRequest */
+        "discovery-request.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "DiscoveryRequest";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                backendRef: components["schemas"]["objectReference"];
+            };
+            status: components["schemas"]["status"];
+            $defs: {
+                /** @description Known values are pending, running, done, and failed. Clients accept unknown values. */
+                phase: string;
+                status: {
+                    observedGeneration: number;
+                    conditions: components["schemas"]["condition"][];
+                    phase: components["schemas"]["phase"];
+                    /** @description A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included. */
+                    failureReason?: string;
+                    /** Format: date-time */
+                    inventoryReportedAt?: string;
+                } & (unknown & unknown);
+            };
+        };
         /** PolicySnapshot */
         "policy-snapshot.schema": {
             /** @constant */
@@ -2223,6 +2384,7 @@ export interface components {
         /** @description Tenant-local user identifier represented by the portal service for this call. */
         ActingUser: string;
         AgentId: string;
+        BackendId: string;
         Kind: string;
         ResourceId: string;
         RunId: string;

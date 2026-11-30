@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "discovery-request.schema.json",
+  "title": "DiscoveryRequest",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "DiscoveryRequest" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "required": ["backendRef"],
+      "properties": {
+        "backendRef": { "$ref": "common.schema.json#/$defs/objectReference" }
+      }
+    },
+    "status": { "$ref": "#/$defs/status" }
+  },
+  "$defs": {
+    "phase": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Known values are pending, running, done, and failed. Clients accept unknown values."
+    },
+    "status": {
+      "type": "object",
+      "required": ["observedGeneration", "conditions", "phase"],
+      "properties": {
+        "observedGeneration": { "type": "integer", "minimum": 0 },
+        "conditions": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/condition" }
+        },
+        "phase": { "$ref": "#/$defs/phase" },
+        "failureReason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included."
+        },
+        "inventoryReportedAt": { "type": "string", "format": "date-time" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "phase": { "const": "failed" } } },
+          "then": { "required": ["failureReason"] }
+        },
+        {
+          "if": { "properties": { "phase": { "const": "done" } } },
+          "then": { "required": ["inventoryReportedAt"] }
+        }
+      ]
+    }
+  }
+}

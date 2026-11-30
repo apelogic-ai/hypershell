@@ -2,15 +2,16 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const expected = `# Pre-release compatibility exceptions for backend authority binding and Run event ordering.
-# Contract v0 is not released or deployed. These fields establish backend isolation and unambiguous event order before release.
+const expected = `# Pre-release compatibility exceptions for backend authority binding, Run event ordering, and discovery inventory binding.
+# Contract v0 is not released or deployed. These fields establish backend isolation, unambiguous event order, and explicit inventory provenance before release.
 
 POST /api/v1/authority/flow-grants added the new required request property \`backendRef\`
 POST /api/v1/runs/{run_id}/approval-records added the new required request property \`backendRef\`
 POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/sequence\` became required
+PUT /api/v1/governor/inventory added the new required request property \`inventory\`
 `;
 
-test("the breaking-change exception is limited to three pre-release bindings", async () => {
+test("the breaking-change exception is limited to four pre-release bindings", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",

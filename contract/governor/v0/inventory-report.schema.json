@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "inventory-report.schema.json",
+  "title": "InventoryReport",
+  "type": "object",
+  "required": ["inventory"],
+  "properties": {
+    "requestId": { "type": "string", "minLength": 1 },
+    "inventory": { "$ref": "agent-inventory.schema.json" }
+  }
+}

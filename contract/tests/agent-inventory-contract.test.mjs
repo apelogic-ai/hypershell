@@ -1,11 +1,26 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
+
+import Ajv2020 from "ajv/dist/2020.js";
 
 const contract = new URL("../governor/v0/", import.meta.url);
 
 async function readJson(path) {
   return JSON.parse(await readFile(new URL(path, contract), "utf8"));
+}
+
+async function validator(schemaName) {
+  const ajv = new Ajv2020({
+    allErrors: true,
+    strict: true,
+    strictRequired: false,
+    validateFormats: false,
+  });
+  for (const entry of (await readdir(contract)).filter((name) => name.endsWith(".schema.json"))) {
+    ajv.addSchema(await readJson(entry));
+  }
+  return ajv.getSchema(schemaName);
 }
 
 const openApi = await readJson("openapi.json");
@@ -29,7 +44,7 @@ test("the Governor reports an internal inventory snapshot", () => {
   ));
   assert.equal(
     operation.requestBody.content["application/json"].schema.$ref,
-    "#/components/schemas/AgentInventory",
+    "#/components/schemas/InventoryReport",
   );
 });
 
@@ -107,4 +122,109 @@ test("the valid inventory binds endpoint ARNs to runtime IDs and endpoint names"
       );
     }
   }
+});
+
+test("portal discovery request operations are stable acting-user boundaries", async () => {
+  for (const [method, path, status, responseSchema] of [
+    ["post", "/api/v1/backends/{backend_id}/discovery-requests", "202", "DiscoveryRequestAccepted"],
+    [
+      "get",
+      "/api/v1/backends/{backend_id}/discovery-requests/{request_id}",
+      "200",
+      "DiscoveryRequestView",
+    ],
+  ]) {
+    const operation = openApi.paths[path][method];
+    assert.equal(operation["x-hypershell-stability"], "stable");
+    assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
+    assert.ok(operation.parameters.some(
+      (parameter) => parameter.$ref === "#/components/parameters/ActingUser",
+    ));
+    assert.equal(
+      operation.responses[status].content["application/json"].schema.$ref,
+      `#/components/schemas/${responseSchema}`,
+    );
+    assert.notEqual(openApi.components.schemas[responseSchema].additionalProperties, false);
+  }
+
+  const ajv = new Ajv2020({ strict: true, strictRequired: false, validateFormats: false });
+  const phase = (await readJson("discovery-request.schema.json")).$defs.phase;
+  for (const responseSchema of ["DiscoveryRequestAccepted", "DiscoveryRequestView"]) {
+    const schema = structuredClone(openApi.components.schemas[responseSchema]);
+    if (schema.properties.status.$ref) schema.properties.status = phase;
+    const validate = ajv.compile(schema);
+    assert.equal(validate({
+      requestId: "request-1",
+      status: "future-status",
+      futureField: true,
+    }), true, validate.errors?.map(String).join("\n"));
+  }
+});
+
+test("DiscoveryRequest reuses the Governor resource and status operations", async () => {
+  assert.equal(
+    openApi.components.schemas.DiscoveryRequest.$ref,
+    "./discovery-request.schema.json",
+  );
+  for (const [path, method] of [
+    ["/api/v1/governor/resources", "get"],
+    ["/api/v1/governor/resources/{kind}/{resource_id}", "get"],
+    ["/api/v1/governor/resources/{kind}/{resource_id}/status", "put"],
+  ]) {
+    assert.equal(openApi.paths[path][method]["x-hypershell-stability"], "internal");
+  }
+
+  const schema = await readJson("discovery-request.schema.json");
+  assert.equal(schema.$defs.phase.type, "string");
+  assert.match(schema.$defs.phase.description, /pending, running, done, and failed/);
+  assert.equal(
+    openApi.components.schemas.StatusUpdate.properties.status.properties.phase.$ref,
+    "./discovery-request.schema.json#/$defs/phase",
+  );
+  const validate = await validator("discovery-request.schema.json");
+  const request = await readJson("examples/discovery-request.valid.json");
+  request.status.phase = "future-status";
+  request.futureField = true;
+  assert.equal(validate(request), true, validate.errors?.map(String).join("\n"));
+});
+
+test("inventory reports distinguish scheduled and requested scans", async () => {
+  assert.equal(
+    openApi.paths["/api/v1/governor/inventory"].put
+      .requestBody.content["application/json"].schema.$ref,
+    "#/components/schemas/InventoryReport",
+  );
+  const validate = await validator("inventory-report.schema.json");
+  assert.ok(validate);
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  assert.equal(validate({ inventory }), true, validate.errors?.map(String).join("\n"));
+  assert.equal(validate({ requestId: "", inventory }), false);
+  assert.equal(validate({ requestId: "request-1", inventory }), true);
+  assert.equal(validate({ inventory, futureField: true }), true);
+});
+
+test("BackendList reports the latest inventory source by backend", () => {
+  const backendList = openApi.components.schemas.BackendList;
+  assert.notEqual(backendList.additionalProperties, false);
+  const inventories = backendList.properties.inventories;
+  const latestInventory = inventories.items;
+  assert.deepEqual(latestInventory.required, ["backendId", "reportedAt", "source"]);
+  assert.notEqual(latestInventory.additionalProperties, false);
+  assert.equal(latestInventory.properties.source.type, "string");
+  assert.match(latestInventory.properties.source.description, /scheduled and requested/);
+  assert.equal(latestInventory.properties.requestId.minLength, 1);
+  assert.equal(latestInventory.allOf[0].if.properties.source.const, "scheduled");
+  assert.deepEqual(latestInventory.allOf[0].then.not.required, ["requestId"]);
+  assert.equal(latestInventory.allOf[1].if.properties.source.const, "requested");
+  assert.deepEqual(latestInventory.allOf[1].then.required, ["requestId"]);
+
+  const validate = new Ajv2020({
+    strict: true,
+    strictRequired: false,
+    validateFormats: false,
+  }).compile(latestInventory);
+  const base = { backendId: "backend-1", reportedAt: "2026-11-30T00:00:00Z" };
+  assert.equal(validate({ ...base, source: "future-source", futureField: true }), true);
+  assert.equal(validate({ ...base, source: "requested" }), false);
+  assert.equal(validate({ ...base, source: "scheduled", requestId: "request-1" }), false);
 });
