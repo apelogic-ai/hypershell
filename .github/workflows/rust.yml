@@ -59,8 +59,12 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/hypershell
+      ENROLLMENT_TENANT_ID: ci-tenant
       ENROLLMENT_TOKEN_TTL_SECONDS: 600
       GOVERNOR_LEASE_DURATION_SECONDS: 90
+      PORTAL_SERVICE_CLIENTS_JSON: '[{"tenantId":"ci-tenant","clientId":"ci-portal-client","secretSha256":"545b1dffdbb147e9041533b9e6f57220d5568ba8e50c4e498b083ceae288a4c1"}]'
+      PORTAL_TOKEN_AUDIENCE: ci-portal
+      PORTAL_TOKEN_VALID_FOR_SECONDS: 300
     steps:
       - name: Check out the repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
