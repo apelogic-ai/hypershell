@@ -30,7 +30,7 @@ test("the compatibility checks separate exceptions from stable operations", asyn
   );
   assert.match(
     check,
-    /breaking \\\n  --stability-level stable \\\n  --fail-on ERR \\\n  "\$\{temporary_root\}\/base\/openapi\.stability\.json"/,
+    /breaking \\\n  --stability-level stable \\\n  --fail-on ERR \\\n  "\$\{temporary_root\}\/stable-base\/openapi\.stability\.json"/,
   );
   assert.equal(check.match(/--err-ignore/g)?.length, 1);
 
@@ -38,5 +38,14 @@ test("the compatibility checks separate exceptions from stable operations", asyn
     new URL("../../.github/workflows/contracts.yml", import.meta.url),
     "utf8",
   );
+  assert.match(workflow, /fetch-depth: 0/);
+  assert.match(workflow, /git tag --list 'contract-v\*' --sort=-version:refname/);
+  assert.match(workflow, /contract\/extract-contract\.sh/);
   assert.match(workflow, /contract\/check-stability\.sh/);
+
+  const readme = await readFile(
+    new URL("../README.md", import.meta.url),
+    "utf8",
+  );
+  assert.match(readme, /stability promise starts at the first `contract-v\*` release tag/i);
 });
