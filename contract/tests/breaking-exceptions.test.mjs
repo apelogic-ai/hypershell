@@ -9,7 +9,7 @@ POST /api/v1/authority/flow-grants added the new required request property \`bac
 POST /api/v1/runs/{run_id}/approval-records added the new required request property \`backendRef\`
 POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/sequence\` became required
 PUT /api/v1/governor/inventory added the new required request property \`inventory\`
-GET /api/v1/agents/{agent_id} removed the enum constraint from the \`findings/items/code\` response property
+GET /api/v1/agents/{agent_id} removed the enum constraint from the \`findings/items/code\` response property for the response status \`200\`
 PUT /api/v1/governor/inventory the \`inventory/findings/items/code\` request property's minLength was set to \`1\`
 PUT /api/v1/governor/inventory the \`inventory/findings/items/code\` request property \`type\` changed from \`any\` to \`string\`
 `;
