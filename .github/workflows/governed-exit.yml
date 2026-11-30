@@ -1,0 +1,43 @@
+name: Governed exit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  exit:
+    name: governed exit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      API_URL: ${{ vars.HYPERSHELL_API_URL }}
+      API_OIDC_AUDIENCE: ${{ vars.HYPERSHELL_GITHUB_OIDC_AUDIENCE }}
+      AWS_REGION: ${{ vars.HYPERSHELL_AWS_REGION }}
+      AWS_PAGER: ""
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Assume the exit role
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          aws-region: ${{ vars.HYPERSHELL_AWS_REGION }}
+          mask-aws-account-id: true
+          role-duration-seconds: 900
+          role-session-name: governed-exit-${{ github.run_id }}-${{ github.run_attempt }}
+          role-to-assume: ${{ secrets.HYPERSHELL_AWS_ROLE_ARN }}
+
+      - name: Run the governed-loop exit
+        env:
+          RUN_ADMISSION_REQUEST: ${{ secrets.HYPERSHELL_RUN_ADMISSION_REQUEST }}
+          FLOW_GRANT: ${{ secrets.HYPERSHELL_FLOW_GRANT }}
+          GOVERNOR_FUNCTION: ${{ secrets.HYPERSHELL_GOVERNOR_FUNCTION }}
+          CURRENT_STEP: ${{ secrets.HYPERSHELL_CURRENT_STEP }}
+          STEP_NAME: ${{ secrets.HYPERSHELL_STEP_NAME }}
+          POLICY_SNAPSHOT_ID: ${{ secrets.HYPERSHELL_POLICY_SNAPSHOT_ID }}
+          ALLOWED_TOOL: ${{ secrets.HYPERSHELL_ALLOWED_TOOL }}
+          REFUSED_TOOL: ${{ secrets.HYPERSHELL_REFUSED_TOOL }}
+        run: bash backends/agentcore/exit-admit.sh
