@@ -4,3 +4,33 @@ pub mod interceptor;
 pub mod probe;
 pub mod startup;
 pub mod tool_target;
+
+use hypershell_governor_core::{
+    Driver,
+    generated::{
+        RegistrationRequestCapabilities, RegistrationRequestCapabilitiesModelGateway,
+        RegistrationRequestCapabilitiesRuntimeContainment,
+    },
+};
+
+pub struct AgentCoreDriver;
+
+impl Driver for AgentCoreDriver {
+    fn capabilities(&self) -> RegistrationRequestCapabilities {
+        RegistrationRequestCapabilities {
+            model_gateway: Some(RegistrationRequestCapabilitiesModelGateway {
+                kind: Some("runtime-gateway".to_owned()),
+                spend_level: Some("none".to_owned()),
+            }),
+            runtime_containment: Some(RegistrationRequestCapabilitiesRuntimeContainment {
+                controls: vec![serde_json::json!({
+                    "kind": "managed-runtime",
+                    "description": "Separates governed runs in the managed runtime."
+                })],
+                description: Some("Runs in a managed runtime.".to_owned()),
+            }),
+            supported_features: vec!["registration".to_owned()],
+            ..RegistrationRequestCapabilities::default()
+        }
+    }
+}

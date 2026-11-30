@@ -5,8 +5,8 @@ use hypershell_governor_core::{Governor, GovernorConfig, HttpControlPlane};
 #[ignore = "requires a local API and PostgreSQL"]
 async fn agentcore_registration_request_is_accepted_by_api() {
     let config = GovernorConfig::from_env().expect("registration environment is configured");
-    let control_plane = HttpControlPlane::new(config.api_base_url())
-        .expect("HTTP control plane is created");
+    let control_plane =
+        HttpControlPlane::new(config.api_base_url()).expect("HTTP control plane is created");
 
     let registered = Governor::new(config, AgentCoreDriver, control_plane)
         .register()
