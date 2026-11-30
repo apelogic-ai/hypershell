@@ -676,55 +676,13 @@ pub struct RunEvent {
     pub run_ref: StrictObjectReference,
     pub sequence: ::std::num::NonZeroU64,
 }
-#[doc = "`RunEventBatch`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
-pub struct RunEventBatch {
-    #[serde(
-        rename = "attemptId",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub attempt_id: ::std::option::Option<::std::string::String>,
-    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
-    pub events: ::std::vec::Vec<RunEventBatchEventsItem>,
-}
-#[doc = "`RunEventBatchEventsItem`"]
+#[doc = "Strict because unknown batch fields could change ordered event ingestion."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-pub struct RunEventBatchEventsItem {
-    #[serde(
-        rename = "apiVersion",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub api_version: ::std::option::Option<::std::string::String>,
-    #[serde(
-        rename = "attemptId",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub attempt_id: ::std::option::Option<::std::string::String>,
-    #[serde(
-        rename = "eventId",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub event_id: ::std::option::Option<::std::string::String>,
-    #[serde(
-        rename = "eventType",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub event_type: ::std::option::Option<::std::string::String>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub kind: ::std::option::Option<::std::string::String>,
-    #[serde(
-        rename = "occurredAt",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub occurred_at: ::std::option::Option<std::string::String>,
-    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
-    pub payload: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
-    #[serde(
-        rename = "runRef",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub run_ref: ::std::option::Option<ObjectReference>,
-    pub sequence: ::std::num::NonZeroU64,
+#[serde(deny_unknown_fields)]
+pub struct RunEventBatch {
+    #[serde(rename = "attemptId")]
+    pub attempt_id: ::std::string::String,
+    pub events: ::std::vec::Vec<RunEvent>,
 }
 #[doc = "`RunEventBatchResponse`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

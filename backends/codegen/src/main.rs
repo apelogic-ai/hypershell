@@ -215,6 +215,7 @@ fn rewrite_references(value: &mut Value) {
                     .or_else(|| reference.strip_prefix("#/$defs/"))
                     .or_else(|| reference.strip_prefix("common.schema.json#/$defs/"))
                     .or_else(|| reference.strip_prefix("./common.schema.json#/$defs/"))
+                    .or_else(|| (reference == "./run-event.schema.json").then_some("RunEvent"))
                     .map(|name| format!("#/definitions/{name}"));
                 if let Some(rewritten) = rewritten {
                     object.insert("$ref".to_owned(), Value::String(rewritten));

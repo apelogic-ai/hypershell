@@ -1608,20 +1608,10 @@ export interface components {
             run: components["schemas"]["run.schema"];
             runToken: string;
         };
+        /** @description Strict because unknown batch fields could change ordered event ingestion. */
         RunEventBatch: {
-            attemptId?: string;
-            events?: {
-                apiVersion?: string;
-                kind?: string;
-                eventId?: string;
-                sequence: number;
-                eventType?: string;
-                runRef?: components["schemas"]["objectReference"];
-                attemptId?: string;
-                /** Format: date-time */
-                occurredAt?: string;
-                payload?: Record<string, never>;
-            }[];
+            attemptId: string;
+            events: components["schemas"]["run-event.schema"][];
         };
         RunEventBatchResponse: {
             acceptedEventIds: string[];
@@ -1997,285 +1987,10 @@ export interface components {
             algorithm: string;
             value: string;
         };
-        /** @description Strict because unknown monetary fields would change canonical signed spending authority. */
-        money: {
-            /** @description A non-negative decimal amount represented as a string without exponent notation. */
-            amount: string;
-            currency: string;
-        };
-        /** @description Strict because unknown fields would change the canonical signed flow authority. */
-        signed: {
-            grantId: string;
-            backendRef: components["schemas"]["strictObjectReference"];
-            workflowDigest: string;
-            /** @description The admitted principal. Its exact identity shape remains open. */
-            principal: {
-                [key: string]: unknown;
-            };
-            /** @description The signed tool ceiling keyed by workflow step. */
-            toolsByStep: {
-                [key: string]: unknown;
-            };
-            loopBounds: {
-                [key: string]: {
-                    maxTraversals: number;
-                };
-            };
-            spendCap: components["schemas"]["money"];
-            policySequence: number;
-            /** Format: date-time */
-            notAfter: string;
-        };
-        /** @description Strict because unknown signature fields could change authority verification. Ed25519 covers the RFC 8785 JSON Canonicalization Scheme UTF-8 bytes of the sibling signed object, excluding this signature object; value is unpadded base64url. */
-        authoritySignature: {
-            /** @constant */
-            algorithm: "Ed25519";
-            keyId: string;
-            value: string;
-        };
-        /** FlowGrant */
-        "flow-grant.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "FlowGrant";
-            metadata: components["schemas"]["metadata"];
-            spec: {
-                signed: components["schemas"]["signed"];
-                signature: components["schemas"]["authoritySignature"];
-            };
-            status: components["schemas"]["resourceStatus"];
-            $defs: {
-                /** @description Strict because unknown fields would change the canonical signed flow authority. */
-                signed: {
-                    grantId: string;
-                    backendRef: components["schemas"]["strictObjectReference"];
-                    workflowDigest: string;
-                    /** @description The admitted principal. Its exact identity shape remains open. */
-                    principal: {
-                        [key: string]: unknown;
-                    };
-                    /** @description The signed tool ceiling keyed by workflow step. */
-                    toolsByStep: {
-                        [key: string]: unknown;
-                    };
-                    loopBounds: {
-                        [key: string]: {
-                            maxTraversals: number;
-                        };
-                    };
-                    spendCap: components["schemas"]["money"];
-                    policySequence: number;
-                    /** Format: date-time */
-                    notAfter: string;
-                };
-            };
-        };
-        /** @description Strict because unknown fields would change the canonical signed budget authority. */
-        "$defs-signed": {
-            leaseId: string;
-            backendRef: components["schemas"]["strictObjectReference"];
-            /** @description The leased amount. It must not exceed cap and must use the same currency. */
-            amount: components["schemas"]["money"];
-            cap: components["schemas"]["money"];
-            /** Format: date-time */
-            notAfter: string;
-        };
-        /** BudgetLease */
-        "budget-lease.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "BudgetLease";
-            metadata: components["schemas"]["metadata"];
-            spec: {
-                signed: components["schemas"]["$defs-signed"];
-                signature: components["schemas"]["authoritySignature"];
-            };
-            status: components["schemas"]["resourceStatus"];
-            $defs: {
-                /** @description Strict because unknown fields would change the canonical signed budget authority. */
-                signed: {
-                    leaseId: string;
-                    backendRef: components["schemas"]["strictObjectReference"];
-                    /** @description The leased amount. It must not exceed cap and must use the same currency. */
-                    amount: components["schemas"]["money"];
-                    cap: components["schemas"]["money"];
-                    /** Format: date-time */
-                    notAfter: string;
-                };
-            };
-        };
-        /** @description Strict because unknown fields would change the canonical signed approval authority. */
-        "approval-record.schema_$defs-signed": {
-            approvalId: string;
-            backendRef: components["schemas"]["strictObjectReference"];
-            runRef: components["schemas"]["strictObjectReference"];
-            decisionRequestId: string;
-            subjectRef: string;
-            /**
-             * @description Strict because any other decision value would change signed approval authority.
-             * @enum {unknown}
-             */
-            decision: "approved" | "denied";
-            /** Format: date-time */
-            notAfter: string;
-        };
-        /** ApprovalRecord */
-        "approval-record.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "ApprovalRecord";
-            metadata: components["schemas"]["metadata"];
-            spec: {
-                signed: components["schemas"]["approval-record.schema_$defs-signed"];
-                signature: components["schemas"]["authoritySignature"];
-            };
-            status: components["schemas"]["resourceStatus"];
-            $defs: {
-                /** @description Strict because unknown fields would change the canonical signed approval authority. */
-                signed: {
-                    approvalId: string;
-                    backendRef: components["schemas"]["strictObjectReference"];
-                    runRef: components["schemas"]["strictObjectReference"];
-                    decisionRequestId: string;
-                    subjectRef: string;
-                    /**
-                     * @description Strict because any other decision value would change signed approval authority.
-                     * @enum {unknown}
-                     */
-                    decision: "approved" | "denied";
-                    /** Format: date-time */
-                    notAfter: string;
-                };
-            };
-        };
         /** @description Strict because unknown digest fields would change the meaning of a Governor control input. */
         strictDigest: {
             algorithm: string;
             value: string;
-        };
-        /** AgentDefinition */
-        "agent-definition.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "AgentDefinition";
-            metadata: components["schemas"]["metadata"];
-            /** @description Strict because unknown specification fields could change the agent configuration executed by a Governor. */
-            spec: {
-                displayName: string;
-                /** @description Strict because unknown source fields could change the executable artifact selected by a Governor. */
-                source: {
-                    uri: string;
-                    digest: components["schemas"]["strictDigest"];
-                };
-                /** @description Harness-neutral, non-secret configuration interpreted by the selected backend. */
-                configuration: {
-                    [key: string]: unknown;
-                };
-                connectionRefs: components["schemas"]["strictObjectReference"][];
-                policySnapshotRef: components["schemas"]["strictObjectReference"];
-                /** @description Strict because unknown selector fields could change backend placement. */
-                backendSelector?: {
-                    matchLabels?: {
-                        [key: string]: string;
-                    };
-                };
-            };
-            status: components["schemas"]["resourceStatus"];
-        };
-        /** Connection */
-        "connection.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "Connection";
-            metadata: components["schemas"]["metadata"];
-            /** @description Strict because unknown connection fields could change credential use by a Governor. */
-            spec: {
-                displayName: string;
-                connectionKind: string;
-                backendRef: components["schemas"]["strictObjectReference"];
-                /** @description Opaque reference into the backend secret store; never a credential value. */
-                credentialRef?: string;
-                /** @description Strict because unknown authorization fields could change delegated access. */
-                authorization: {
-                    mode: string;
-                    subjectRef?: string;
-                    requestedScopes?: string[];
-                };
-            };
-            status: components["schemas"]["resourceStatus"];
-        };
-        status: {
-            observedGeneration: number;
-            conditions: components["schemas"]["condition"][];
-            phase: components["schemas"]["phase"];
-            /** @description A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included. */
-            failureReason?: string;
-            /** Format: date-time */
-            inventoryReportedAt?: string;
-        } & (unknown & unknown);
-        /** DiscoveryRequest */
-        "discovery-request.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "DiscoveryRequest";
-            metadata: components["schemas"]["metadata"];
-            spec: {
-                backendRef: components["schemas"]["objectReference"];
-            };
-            status: components["schemas"]["status"];
-            $defs: {
-                /** @description Known values are pending, running, done, and failed. Clients accept unknown values. */
-                phase: string;
-                status: {
-                    observedGeneration: number;
-                    conditions: components["schemas"]["condition"][];
-                    phase: components["schemas"]["phase"];
-                    /** @description A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included. */
-                    failureReason?: string;
-                    /** Format: date-time */
-                    inventoryReportedAt?: string;
-                } & (unknown & unknown);
-            };
-        };
-        /** PolicySnapshot */
-        "policy-snapshot.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "PolicySnapshot";
-            metadata: components["schemas"]["metadata"];
-            spec: {
-                /** @description Strict because unknown fields would change the canonical signed policy snapshot. */
-                signed: {
-                    policyVersion: string;
-                    sequence: number;
-                    /** Format: date-time */
-                    issuedAt: string;
-                    /** Format: date-time */
-                    expiresAt?: string;
-                    policy: {
-                        [key: string]: unknown;
-                    };
-                    effectiveGrants: {
-                        grantId: string;
-                        ownerRef: string;
-                        subjectRef: string;
-                        permission: {
-                            [key: string]: unknown;
-                        };
-                        /** Format: date-time */
-                        expiresAt: string;
-                    }[];
-                };
-                signature: components["schemas"]["authoritySignature"];
-            };
-            status: components["schemas"]["resourceStatus"];
         };
         /** @description Strict because unknown step fields could change recorded execution state. */
         step: {
@@ -2445,6 +2160,281 @@ export interface components {
                 };
             };
         } & (unknown & unknown & unknown & unknown & unknown);
+        /** @description Strict because unknown monetary fields would change canonical signed spending authority. */
+        money: {
+            /** @description A non-negative decimal amount represented as a string without exponent notation. */
+            amount: string;
+            currency: string;
+        };
+        /** @description Strict because unknown fields would change the canonical signed flow authority. */
+        signed: {
+            grantId: string;
+            backendRef: components["schemas"]["strictObjectReference"];
+            workflowDigest: string;
+            /** @description The admitted principal. Its exact identity shape remains open. */
+            principal: {
+                [key: string]: unknown;
+            };
+            /** @description The signed tool ceiling keyed by workflow step. */
+            toolsByStep: {
+                [key: string]: unknown;
+            };
+            loopBounds: {
+                [key: string]: {
+                    maxTraversals: number;
+                };
+            };
+            spendCap: components["schemas"]["money"];
+            policySequence: number;
+            /** Format: date-time */
+            notAfter: string;
+        };
+        /** @description Strict because unknown signature fields could change authority verification. Ed25519 covers the RFC 8785 JSON Canonicalization Scheme UTF-8 bytes of the sibling signed object, excluding this signature object; value is unpadded base64url. */
+        authoritySignature: {
+            /** @constant */
+            algorithm: "Ed25519";
+            keyId: string;
+            value: string;
+        };
+        /** FlowGrant */
+        "flow-grant.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "FlowGrant";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                signed: components["schemas"]["signed"];
+                signature: components["schemas"]["authoritySignature"];
+            };
+            status: components["schemas"]["resourceStatus"];
+            $defs: {
+                /** @description Strict because unknown fields would change the canonical signed flow authority. */
+                signed: {
+                    grantId: string;
+                    backendRef: components["schemas"]["strictObjectReference"];
+                    workflowDigest: string;
+                    /** @description The admitted principal. Its exact identity shape remains open. */
+                    principal: {
+                        [key: string]: unknown;
+                    };
+                    /** @description The signed tool ceiling keyed by workflow step. */
+                    toolsByStep: {
+                        [key: string]: unknown;
+                    };
+                    loopBounds: {
+                        [key: string]: {
+                            maxTraversals: number;
+                        };
+                    };
+                    spendCap: components["schemas"]["money"];
+                    policySequence: number;
+                    /** Format: date-time */
+                    notAfter: string;
+                };
+            };
+        };
+        /** @description Strict because unknown fields would change the canonical signed budget authority. */
+        "$defs-signed": {
+            leaseId: string;
+            backendRef: components["schemas"]["strictObjectReference"];
+            /** @description The leased amount. It must not exceed cap and must use the same currency. */
+            amount: components["schemas"]["money"];
+            cap: components["schemas"]["money"];
+            /** Format: date-time */
+            notAfter: string;
+        };
+        /** BudgetLease */
+        "budget-lease.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "BudgetLease";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                signed: components["schemas"]["$defs-signed"];
+                signature: components["schemas"]["authoritySignature"];
+            };
+            status: components["schemas"]["resourceStatus"];
+            $defs: {
+                /** @description Strict because unknown fields would change the canonical signed budget authority. */
+                signed: {
+                    leaseId: string;
+                    backendRef: components["schemas"]["strictObjectReference"];
+                    /** @description The leased amount. It must not exceed cap and must use the same currency. */
+                    amount: components["schemas"]["money"];
+                    cap: components["schemas"]["money"];
+                    /** Format: date-time */
+                    notAfter: string;
+                };
+            };
+        };
+        /** @description Strict because unknown fields would change the canonical signed approval authority. */
+        "approval-record.schema_$defs-signed": {
+            approvalId: string;
+            backendRef: components["schemas"]["strictObjectReference"];
+            runRef: components["schemas"]["strictObjectReference"];
+            decisionRequestId: string;
+            subjectRef: string;
+            /**
+             * @description Strict because any other decision value would change signed approval authority.
+             * @enum {unknown}
+             */
+            decision: "approved" | "denied";
+            /** Format: date-time */
+            notAfter: string;
+        };
+        /** ApprovalRecord */
+        "approval-record.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "ApprovalRecord";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                signed: components["schemas"]["approval-record.schema_$defs-signed"];
+                signature: components["schemas"]["authoritySignature"];
+            };
+            status: components["schemas"]["resourceStatus"];
+            $defs: {
+                /** @description Strict because unknown fields would change the canonical signed approval authority. */
+                signed: {
+                    approvalId: string;
+                    backendRef: components["schemas"]["strictObjectReference"];
+                    runRef: components["schemas"]["strictObjectReference"];
+                    decisionRequestId: string;
+                    subjectRef: string;
+                    /**
+                     * @description Strict because any other decision value would change signed approval authority.
+                     * @enum {unknown}
+                     */
+                    decision: "approved" | "denied";
+                    /** Format: date-time */
+                    notAfter: string;
+                };
+            };
+        };
+        /** AgentDefinition */
+        "agent-definition.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "AgentDefinition";
+            metadata: components["schemas"]["metadata"];
+            /** @description Strict because unknown specification fields could change the agent configuration executed by a Governor. */
+            spec: {
+                displayName: string;
+                /** @description Strict because unknown source fields could change the executable artifact selected by a Governor. */
+                source: {
+                    uri: string;
+                    digest: components["schemas"]["strictDigest"];
+                };
+                /** @description Harness-neutral, non-secret configuration interpreted by the selected backend. */
+                configuration: {
+                    [key: string]: unknown;
+                };
+                connectionRefs: components["schemas"]["strictObjectReference"][];
+                policySnapshotRef: components["schemas"]["strictObjectReference"];
+                /** @description Strict because unknown selector fields could change backend placement. */
+                backendSelector?: {
+                    matchLabels?: {
+                        [key: string]: string;
+                    };
+                };
+            };
+            status: components["schemas"]["resourceStatus"];
+        };
+        /** Connection */
+        "connection.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "Connection";
+            metadata: components["schemas"]["metadata"];
+            /** @description Strict because unknown connection fields could change credential use by a Governor. */
+            spec: {
+                displayName: string;
+                connectionKind: string;
+                backendRef: components["schemas"]["strictObjectReference"];
+                /** @description Opaque reference into the backend secret store; never a credential value. */
+                credentialRef?: string;
+                /** @description Strict because unknown authorization fields could change delegated access. */
+                authorization: {
+                    mode: string;
+                    subjectRef?: string;
+                    requestedScopes?: string[];
+                };
+            };
+            status: components["schemas"]["resourceStatus"];
+        };
+        status: {
+            observedGeneration: number;
+            conditions: components["schemas"]["condition"][];
+            phase: components["schemas"]["phase"];
+            /** @description A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included. */
+            failureReason?: string;
+            /** Format: date-time */
+            inventoryReportedAt?: string;
+        } & (unknown & unknown);
+        /** DiscoveryRequest */
+        "discovery-request.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "DiscoveryRequest";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                backendRef: components["schemas"]["objectReference"];
+            };
+            status: components["schemas"]["status"];
+            $defs: {
+                /** @description Known values are pending, running, done, and failed. Clients accept unknown values. */
+                phase: string;
+                status: {
+                    observedGeneration: number;
+                    conditions: components["schemas"]["condition"][];
+                    phase: components["schemas"]["phase"];
+                    /** @description A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included. */
+                    failureReason?: string;
+                    /** Format: date-time */
+                    inventoryReportedAt?: string;
+                } & (unknown & unknown);
+            };
+        };
+        /** PolicySnapshot */
+        "policy-snapshot.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "PolicySnapshot";
+            metadata: components["schemas"]["metadata"];
+            spec: {
+                /** @description Strict because unknown fields would change the canonical signed policy snapshot. */
+                signed: {
+                    policyVersion: string;
+                    sequence: number;
+                    /** Format: date-time */
+                    issuedAt: string;
+                    /** Format: date-time */
+                    expiresAt?: string;
+                    policy: {
+                        [key: string]: unknown;
+                    };
+                    effectiveGrants: {
+                        grantId: string;
+                        ownerRef: string;
+                        subjectRef: string;
+                        permission: {
+                            [key: string]: unknown;
+                        };
+                        /** Format: date-time */
+                        expiresAt: string;
+                    }[];
+                };
+                signature: components["schemas"]["authoritySignature"];
+            };
+            status: components["schemas"]["resourceStatus"];
+        };
     };
     responses: {
         /** @description The request was not accepted. */

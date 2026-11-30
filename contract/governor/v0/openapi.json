@@ -1516,25 +1516,14 @@
       },
       "RunEventBatch": {
         "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because unknown batch fields could change ordered event ingestion.",
+        "required": ["attemptId", "events"],
         "properties": {
           "attemptId": { "type": "string" },
           "events": {
             "type": "array",
-            "items": {
-              "type": "object",
-              "required": ["sequence"],
-              "properties": {
-                "apiVersion": { "type": "string" },
-                "kind": { "type": "string" },
-                "eventId": { "type": "string" },
-                "sequence": { "type": "integer", "minimum": 1 },
-                "eventType": { "type": "string" },
-                "runRef": { "$ref": "./common.schema.json#/$defs/objectReference" },
-                "attemptId": { "type": "string" },
-                "occurredAt": { "type": "string", "format": "date-time" },
-                "payload": { "type": "object" }
-              }
-            }
+            "items": { "$ref": "./run-event.schema.json" }
           }
         }
       },
