@@ -10,12 +10,26 @@ use hypershell_governor_core::generated::{
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
-use std::{error::Error, fmt, future::Future, time::Duration};
+use std::{collections::HashMap, error::Error, fmt, future::Future, time::Duration};
 
 pub const GATEWAY_INTERCEPTOR_MISSING: &str = "gateway.interceptor.missing";
 pub const GATEWAY_AUTHORIZER_NONE: &str = "gateway.authorizer.none";
 pub const RUNTIME_RESOURCE_POLICY_UNRESTRICTED: &str = "runtime.resource-policy.unrestricted";
 pub const GATEWAY_POLICY_ENGINE_MISSING: &str = "gateway.policy-engine.missing";
+
+const POLICY_MISSING: &str = "The resource policy is missing.";
+const POLICY_UNPARSEABLE: &str = "The resource policy could not be evaluated unambiguously.";
+const POLICY_NO_DENY: &str =
+    "The resource policy does not establish an explicit deny for every unlisted caller.";
+const POLICY_OPEN_ALLOW: &str =
+    "The resource policy allows an unconditioned wildcard caller to invoke the runtime.";
+const POLICY_WRONG_RESOURCE: &str = "The caller deny does not cover this runtime resource.";
+const POLICY_UNBOUNDED_EXCEPTION: &str = "The caller deny uses an unbounded principal exception.";
+
+struct ResourcePolicyAssessment {
+    summary: AgentInventoryResourcePolicySummary,
+    failure_reason: Option<&'static str>,
+}
 
 pub trait DiscoveryScanner: Send + Sync {
     type Error: Error + Send + Sync + 'static;
@@ -339,6 +353,7 @@ impl AwsDiscoveryScanner {
         expected_interceptor_arn: &str,
     ) -> Result<AgentInventory, DiscoveryError> {
         let mut runtimes = Vec::new();
+        let mut policy_failure_reasons = HashMap::new();
         for runtime in self.list_runtimes().await? {
             let details = self
                 .client
@@ -352,6 +367,9 @@ impl AwsDiscoveryScanner {
                 .list_runtime_endpoints(runtime.agent_runtime_id())
                 .await?;
             let resource_policy = self.resource_policy(runtime.agent_runtime_arn()).await?;
+            if let Some(reason) = resource_policy.failure_reason {
+                policy_failure_reasons.insert(runtime.agent_runtime_arn().to_owned(), reason);
+            }
             runtimes.push(AgentInventoryRuntime {
                 agent_runtime_arn: runtime.agent_runtime_arn().to_owned(),
                 agent_runtime_id: runtime.agent_runtime_id().to_owned(),
@@ -359,7 +377,7 @@ impl AwsDiscoveryScanner {
                 agent_runtime_version: runtime.agent_runtime_version().to_owned(),
                 status: runtime.status().as_str().to_owned(),
                 endpoints,
-                resource_policy,
+                resource_policy: resource_policy.summary,
                 workload_identity_arn: details
                     .workload_identity_details()
                     .map(|identity| identity.workload_identity_arn().to_owned()),
@@ -421,7 +439,11 @@ impl AwsDiscoveryScanner {
             workload_identities: self.list_workload_identities().await?,
             findings: Vec::new(),
         };
-        evaluate_findings(&mut inventory, expected_interceptor_arn);
+        evaluate_findings_with_policy_reasons(
+            &mut inventory,
+            expected_interceptor_arn,
+            &policy_failure_reasons,
+        );
         Ok(inventory)
     }
 
@@ -481,7 +503,7 @@ impl AwsDiscoveryScanner {
     async fn resource_policy(
         &self,
         runtime_arn: &str,
-    ) -> Result<AgentInventoryResourcePolicySummary, DiscoveryError> {
+    ) -> Result<ResourcePolicyAssessment, DiscoveryError> {
         match self
             .client
             .get_resource_policy()
@@ -489,16 +511,13 @@ impl AwsDiscoveryScanner {
             .send()
             .await
         {
-            Ok(output) => Ok(summarize_resource_policy(output.policy())),
+            Ok(output) => Ok(assess_resource_policy(output.policy(), runtime_arn)),
             Err(error)
                 if error
                     .as_service_error()
                     .is_some_and(|error| error.is_resource_not_found_exception()) =>
             {
-                Ok(AgentInventoryResourcePolicySummary {
-                    present: false,
-                    caller_restricted: false,
-                })
+                Ok(assess_resource_policy(None, runtime_arn))
             }
             Err(_) => Err(DiscoveryError),
         }
@@ -748,20 +767,32 @@ impl fmt::Display for DiscoveryRunError {
 impl Error for DiscoveryRunError {}
 
 pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_arn: &str) {
+    evaluate_findings_with_policy_reasons(inventory, expected_interceptor_arn, &HashMap::new());
+}
+
+fn evaluate_findings_with_policy_reasons(
+    inventory: &mut AgentInventory,
+    expected_interceptor_arn: &str,
+    policy_failure_reasons: &HashMap<String, &'static str>,
+) {
     let mut findings = Vec::new();
     for runtime in &inventory.runtimes {
         if !runtime.resource_policy.caller_restricted {
+            let reason = policy_failure_reasons
+                .get(&runtime.agent_runtime_arn)
+                .copied()
+                .unwrap_or(if runtime.resource_policy.present {
+                    POLICY_NO_DENY
+                } else {
+                    POLICY_MISSING
+                });
             findings.push(finding(
                 RUNTIME_RESOURCE_POLICY_UNRESTRICTED,
                 runtime.agent_runtime_arn.clone(),
                 json!({
                     "present": runtime.resource_policy.present,
                     "callerRestricted": runtime.resource_policy.caller_restricted,
-                    "reason": if runtime.resource_policy.present {
-                        "The resource policy does not establish an explicit deny for every unlisted caller."
-                    } else {
-                        "The resource policy is missing."
-                    },
+                    "reason": reason,
                 }),
             ));
         }
@@ -811,32 +842,81 @@ pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_ar
     inventory.findings = findings;
 }
 
-fn summarize_resource_policy(policy: Option<&str>) -> AgentInventoryResourcePolicySummary {
+fn assess_resource_policy(policy: Option<&str>, runtime_arn: &str) -> ResourcePolicyAssessment {
     let Some(policy) = policy.filter(|policy| !policy.is_empty()) else {
-        return AgentInventoryResourcePolicySummary {
-            present: false,
-            caller_restricted: false,
+        return ResourcePolicyAssessment {
+            summary: AgentInventoryResourcePolicySummary {
+                present: false,
+                caller_restricted: false,
+            },
+            failure_reason: Some(POLICY_MISSING),
         };
     };
-    let caller_restricted = serde_json::from_str::<Value>(policy)
-        .ok()
-        .and_then(|policy| policy.get("Statement").cloned())
-        .is_some_and(|statements| {
-            let statements = statements
-                .as_array()
-                .cloned()
-                .unwrap_or_else(|| vec![statements]);
-            statements.iter().all(statement_is_unambiguous)
-                && statements
-                    .iter()
-                    .any(statement_denies_unlisted_runtime_invocation)
-                && !statements
-                    .iter()
-                    .any(statement_allows_unrestricted_runtime_invocation)
-        });
-    AgentInventoryResourcePolicySummary {
-        present: true,
-        caller_restricted,
+    let Ok(policy) = serde_json::from_str::<Value>(policy) else {
+        return failed_policy_assessment(POLICY_UNPARSEABLE);
+    };
+    let Some(statements) = policy.get("Statement").cloned() else {
+        return failed_policy_assessment(POLICY_UNPARSEABLE);
+    };
+    let statements = statements
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| vec![statements]);
+    if statements.is_empty() || !statements.iter().all(statement_is_unambiguous) {
+        return failed_policy_assessment(POLICY_UNPARSEABLE);
+    }
+    if statements
+        .iter()
+        .any(statement_allows_unrestricted_runtime_invocation)
+    {
+        return failed_policy_assessment(POLICY_OPEN_ALLOW);
+    }
+
+    let deny_candidates = statements
+        .iter()
+        .filter(|statement| statement_is_unlisted_caller_deny(statement))
+        .collect::<Vec<_>>();
+    if deny_candidates.is_empty() {
+        return failed_policy_assessment(POLICY_NO_DENY);
+    }
+    let mut wrong_resource = false;
+    let mut unbounded_exception = false;
+    for statement in deny_candidates {
+        if !statement_resource_covers_runtime(statement, runtime_arn) {
+            wrong_resource = true;
+            continue;
+        }
+        if !statement
+            .get("Condition")
+            .is_none_or(condition_is_bounded_principal_exception_list)
+        {
+            unbounded_exception = true;
+            continue;
+        }
+        return ResourcePolicyAssessment {
+            summary: AgentInventoryResourcePolicySummary {
+                present: true,
+                caller_restricted: true,
+            },
+            failure_reason: None,
+        };
+    }
+    if unbounded_exception {
+        failed_policy_assessment(POLICY_UNBOUNDED_EXCEPTION)
+    } else if wrong_resource {
+        failed_policy_assessment(POLICY_WRONG_RESOURCE)
+    } else {
+        failed_policy_assessment(POLICY_NO_DENY)
+    }
+}
+
+fn failed_policy_assessment(reason: &'static str) -> ResourcePolicyAssessment {
+    ResourcePolicyAssessment {
+        summary: AgentInventoryResourcePolicySummary {
+            present: true,
+            caller_restricted: false,
+        },
+        failure_reason: Some(reason),
     }
 }
 
@@ -852,16 +932,13 @@ fn statement_allows_unrestricted_runtime_invocation(statement: &Value) -> bool {
             .is_some_and(condition_restricts_caller)
 }
 
-fn statement_denies_unlisted_runtime_invocation(statement: &Value) -> bool {
+fn statement_is_unlisted_caller_deny(statement: &Value) -> bool {
     statement
         .get("Effect")
         .and_then(Value::as_str)
         .is_some_and(|effect| effect.eq_ignore_ascii_case("Deny"))
         && statement_action_allows_runtime_invocation(statement)
         && statement.get("Principal").is_some_and(principal_allows_all)
-        && statement
-            .get("Condition")
-            .is_none_or(condition_is_principal_exception_list)
 }
 
 fn statement_action_allows_runtime_invocation(statement: &Value) -> bool {
@@ -893,10 +970,10 @@ fn statement_is_unambiguous(statement: &Value) -> bool {
         }
         _ => false,
     };
-    let condition_is_understood = statement.get("Condition").is_none_or(|condition| {
-        condition_restricts_caller(condition) || condition_is_principal_exception_list(condition)
-    });
-    effect_is_known && action_is_explicit && principal_is_explicit && condition_is_understood
+    let condition_is_well_formed = statement
+        .get("Condition")
+        .is_none_or(condition_is_well_formed);
+    effect_is_known && action_is_explicit && principal_is_explicit && condition_is_well_formed
 }
 
 fn action_values_are_explicit(actions: &Value) -> bool {
@@ -969,7 +1046,28 @@ fn condition_operator_is_allowlist(operator: &str) -> bool {
     )
 }
 
-fn condition_is_principal_exception_list(condition: &Value) -> bool {
+fn condition_is_well_formed(condition: &Value) -> bool {
+    condition.as_object().is_some_and(|operators| {
+        !operators.is_empty()
+            && operators.values().all(|clauses| {
+                clauses.as_object().is_some_and(|clauses| {
+                    !clauses.is_empty() && clauses.values().all(condition_values_are_well_formed)
+                })
+            })
+    })
+}
+
+fn condition_values_are_well_formed(values: &Value) -> bool {
+    match values {
+        Value::String(value) => !value.is_empty(),
+        Value::Array(values) => {
+            !values.is_empty() && values.iter().all(condition_values_are_well_formed)
+        }
+        _ => false,
+    }
+}
+
+fn condition_is_bounded_principal_exception_list(condition: &Value) -> bool {
     condition.as_object().is_some_and(|operators| {
         !operators.is_empty()
             && operators.iter().all(|(operator, clauses)| {
@@ -978,7 +1076,7 @@ fn condition_is_principal_exception_list(condition: &Value) -> bool {
                         !clauses.is_empty()
                             && clauses.iter().all(|(key, values)| {
                                 is_principal_condition_key(key)
-                                    && condition_values_are_explicit(values)
+                                    && condition_values_are_bounded(key, values)
                             })
                     })
             })
@@ -1007,14 +1105,84 @@ fn is_principal_condition_key(key: &str) -> bool {
     )
 }
 
-fn condition_values_are_explicit(values: &Value) -> bool {
+fn condition_values_are_bounded(key: &str, values: &Value) -> bool {
     match values {
-        Value::String(value) => !value.is_empty() && value != "*",
+        Value::String(value) => principal_exception_is_bounded(key, value),
         Value::Array(values) => {
-            !values.is_empty() && values.iter().all(condition_values_are_explicit)
+            !values.is_empty()
+                && values
+                    .iter()
+                    .all(|value| condition_values_are_bounded(key, value))
         }
         _ => false,
     }
+}
+
+fn principal_exception_is_bounded(key: &str, value: &str) -> bool {
+    if value.contains(['*', '?']) || value.contains("${") {
+        return false;
+    }
+    match key.to_ascii_lowercase().as_str() {
+        "aws:principalarn" => value.starts_with("arn:") && value.len() > 4,
+        "aws:principalaccount" => {
+            value.len() == 12 && value.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        "aws:principalorgid" => value.strip_prefix("o-").is_some_and(|id| {
+            (10..=32).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        }),
+        _ => false,
+    }
+}
+
+fn statement_resource_covers_runtime(statement: &Value, runtime_arn: &str) -> bool {
+    if statement.get("NotResource").is_some() {
+        return false;
+    }
+    statement
+        .get("Resource")
+        .is_some_and(|resources| resource_value_covers_runtime(resources, runtime_arn))
+}
+
+fn resource_value_covers_runtime(resources: &Value, runtime_arn: &str) -> bool {
+    match resources {
+        Value::String(pattern) => wildcard_matches(pattern, runtime_arn),
+        Value::Array(patterns) => patterns
+            .iter()
+            .any(|pattern| resource_value_covers_runtime(pattern, runtime_arn)),
+        _ => false,
+    }
+}
+
+fn wildcard_matches(pattern: &str, value: &str) -> bool {
+    let pattern = pattern.as_bytes();
+    let value = value.as_bytes();
+    let (mut pattern_index, mut value_index) = (0, 0);
+    let (mut star_index, mut star_value_index) = (None, 0);
+    while value_index < value.len() {
+        if pattern_index < pattern.len()
+            && (pattern[pattern_index] == b'?' || pattern[pattern_index] == value[value_index])
+        {
+            pattern_index += 1;
+            value_index += 1;
+        } else if pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
+            star_index = Some(pattern_index);
+            pattern_index += 1;
+            star_value_index = value_index;
+        } else if let Some(star) = star_index {
+            pattern_index = star + 1;
+            star_value_index += 1;
+            value_index = star_value_index;
+        } else {
+            return false;
+        }
+    }
+    while pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
+        pattern_index += 1;
+    }
+    pattern_index == pattern.len()
 }
 
 fn finding(code: &'static str, resource_ref: String, evidence: Value) -> AgentInventoryFinding {
@@ -1028,7 +1196,18 @@ fn finding(code: &'static str, resource_ref: String, evidence: Value) -> AgentIn
 
 #[cfg(test)]
 mod tests {
-    use super::summarize_resource_policy;
+    use super::{
+        POLICY_UNBOUNDED_EXCEPTION, POLICY_UNPARSEABLE, POLICY_WRONG_RESOURCE,
+        assess_resource_policy,
+    };
+
+    const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example";
+
+    fn summarize_resource_policy(
+        policy: Option<&str>,
+    ) -> super::AgentInventoryResourcePolicySummary {
+        assess_resource_policy(policy, RUNTIME_ARN).summary
+    }
 
     #[test]
     fn unrestricted_invocation_allow_wins_over_a_restricted_looking_statement() {
@@ -1101,6 +1280,7 @@ mod tests {
                 "Effect": "Deny",
                 "Action": "bedrock-agentcore:InvokeAgentRuntime*",
                 "Principal": "*",
+                "Resource": "*",
                 "Condition": {
                     "ArnNotEquals": {
                         "aws:PrincipalArn": "arn:aws:iam::123456789012:role/example"
@@ -1136,9 +1316,58 @@ mod tests {
             }]
         });
 
-        let summary = summarize_resource_policy(Some(&policy.to_string()));
+        let assessment = assess_resource_policy(Some(&policy.to_string()), RUNTIME_ARN);
 
-        assert!(summary.present);
-        assert!(!summary.caller_restricted);
+        assert!(assessment.summary.present);
+        assert!(!assessment.summary.caller_restricted);
+        assert_eq!(assessment.failure_reason, Some(POLICY_UNPARSEABLE));
+    }
+
+    #[test]
+    fn deny_for_a_different_runtime_does_not_prove_the_caller_boundary() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                "Principal": "*",
+                "Resource": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/different",
+                "Condition": {
+                    "ArnNotEquals": {
+                        "aws:PrincipalArn": "arn:aws:iam::123456789012:role/example"
+                    }
+                }
+            }]
+        });
+
+        let assessment = assess_resource_policy(Some(&policy.to_string()), RUNTIME_ARN);
+
+        assert!(assessment.summary.present);
+        assert!(!assessment.summary.caller_restricted);
+        assert_eq!(assessment.failure_reason, Some(POLICY_WRONG_RESOURCE));
+    }
+
+    #[test]
+    fn wildcard_principal_exception_does_not_prove_the_caller_boundary() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                "Principal": "*",
+                "Resource": "*",
+                "Condition": {
+                    "ArnNotLike": {
+                        "aws:PrincipalArn": "arn:aws:iam::*:role/*"
+                    }
+                }
+            }]
+        });
+
+        let assessment = assess_resource_policy(Some(&policy.to_string()), RUNTIME_ARN);
+
+        assert!(assessment.summary.present);
+        assert!(!assessment.summary.caller_restricted);
+        assert_eq!(assessment.failure_reason, Some(POLICY_UNBOUNDED_EXCEPTION));
     }
 }
