@@ -24,6 +24,8 @@ const POLICY_OPEN_ALLOW: &str =
     "The resource policy allows an unconditioned wildcard caller to invoke the runtime.";
 const POLICY_WRONG_RESOURCE: &str = "The caller deny does not cover this runtime resource.";
 const POLICY_UNBOUNDED_EXCEPTION: &str = "The caller deny uses an unbounded principal exception.";
+const POLICY_DENY_NOT_ACTION: &str =
+    "The caller deny uses NotAction, which does not prove an invocation boundary.";
 
 struct ResourcePolicyAssessment {
     summary: AgentInventoryResourcePolicySummary,
@@ -871,12 +873,17 @@ fn assess_resource_policy(policy: Option<&str>, runtime_arn: &str) -> ResourcePo
         return failed_policy_assessment(POLICY_OPEN_ALLOW);
     }
 
+    let deny_uses_not_action = statements.iter().any(statement_is_deny_with_not_action);
     let deny_candidates = statements
         .iter()
         .filter(|statement| statement_is_unlisted_caller_deny(statement))
         .collect::<Vec<_>>();
     if deny_candidates.is_empty() {
-        return failed_policy_assessment(POLICY_NO_DENY);
+        return failed_policy_assessment(if deny_uses_not_action {
+            POLICY_DENY_NOT_ACTION
+        } else {
+            POLICY_NO_DENY
+        });
     }
     let mut wrong_resource = false;
     let mut unbounded_exception = false;
@@ -936,8 +943,19 @@ fn statement_is_unlisted_caller_deny(statement: &Value) -> bool {
         .get("Effect")
         .and_then(Value::as_str)
         .is_some_and(|effect| effect.eq_ignore_ascii_case("Deny"))
-        && statement_action_allows_runtime_invocation(statement)
+        && statement
+            .get("Action")
+            .is_some_and(value_allows_runtime_invocation)
+        && statement.get("NotAction").is_none()
         && statement.get("Principal").is_some_and(principal_allows_all)
+}
+
+fn statement_is_deny_with_not_action(statement: &Value) -> bool {
+    statement
+        .get("Effect")
+        .and_then(Value::as_str)
+        .is_some_and(|effect| effect.eq_ignore_ascii_case("Deny"))
+        && statement.get("NotAction").is_some()
 }
 
 fn statement_action_allows_runtime_invocation(statement: &Value) -> bool {
@@ -1000,18 +1018,14 @@ fn principal_values_are_explicit(principals: &Value) -> bool {
 
 fn value_allows_runtime_invocation(value: &Value) -> bool {
     match value {
-        Value::String(action) => {
-            let action = action.to_ascii_lowercase();
-            let invocation = "bedrock-agentcore:invokeagentruntime";
-            action == invocation
-                || action == "*"
-                || action
-                    .strip_suffix('*')
-                    .is_some_and(|prefix| invocation.starts_with(prefix))
-        }
+        Value::String(action) => iam_action_matches(action, "bedrock-agentcore:InvokeAgentRuntime"),
         Value::Array(actions) => actions.iter().any(value_allows_runtime_invocation),
         _ => false,
     }
+}
+
+fn iam_action_matches(pattern: &str, action: &str) -> bool {
+    wildcard_matches(&pattern.to_ascii_lowercase(), &action.to_ascii_lowercase())
 }
 
 fn principal_allows_all(principal: &Value) -> bool {
@@ -1290,6 +1304,53 @@ mod tests {
     }
 
     #[test]
+    fn deny_with_not_action_does_not_prove_the_caller_boundary() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "NotAction": "bedrock-agentcore:Invoke*Runtime",
+                "Principal": "*",
+                "Resource": "*",
+                "Condition": {
+                    "ArnNotEquals": {
+                        "aws:PrincipalArn": "arn:aws:iam::123456789012:role/example"
+                    }
+                }
+            }]
+        });
+
+        let assessment = assess_resource_policy(Some(&policy.to_string()), RUNTIME_ARN);
+
+        assert!(assessment.summary.present);
+        assert!(!assessment.summary.caller_restricted);
+        assert_eq!(assessment.failure_reason, Some(POLICY_DENY_NOT_ACTION));
+    }
+
+    #[test]
+    fn interior_action_wildcard_can_prove_the_caller_boundary() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": "bedrock-agentcore:Invoke?gentRuntime",
+                "Principal": "*",
+                "Resource": RUNTIME_ARN,
+                "Condition": {
+                    "ArnNotEquals": {
+                        "aws:PrincipalArn": "arn:aws:iam::123456789012:role/example"
+                    }
+                }
+            }]
+        });
+
+        let assessment = assess_resource_policy(Some(&policy.to_string()), RUNTIME_ARN);
+
+        assert!(assessment.summary.present);
+        assert!(assessment.summary.caller_restricted);
+    }
+
+    #[test]
     fn missing_or_unparseable_policy_is_not_proven_restricted() {
         let missing = summarize_resource_policy(None);
         let malformed = summarize_resource_policy(Some("not-json"));
@@ -1403,7 +1464,11 @@ mod tests {
 
     #[test]
     fn policy_assessment_reason_is_emitted_in_the_runtime_finding() {
-        for reason in [POLICY_WRONG_RESOURCE, POLICY_UNBOUNDED_EXCEPTION] {
+        for reason in [
+            POLICY_WRONG_RESOURCE,
+            POLICY_UNBOUNDED_EXCEPTION,
+            POLICY_DENY_NOT_ACTION,
+        ] {
             let mut inventory: AgentInventory = serde_json::from_value(serde_json::json!({
                 "runtimes": [{
                     "agentRuntimeArn": RUNTIME_ARN,
