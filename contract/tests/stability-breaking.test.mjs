@@ -9,10 +9,10 @@ const check = fileURLToPath(new URL("../check-stability.sh", import.meta.url));
 const fixture = (name) =>
   fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 
-function runCheck(base) {
+function runCheck(base, revision = "openapi-stability-removed.json") {
   return spawnSync(
     "bash",
-    [check, fixture(base), fixture("openapi-stability-removed.json")],
+    [check, fixture(base), fixture(revision)],
     {
       cwd: repository,
       encoding: "utf8",
@@ -31,10 +31,34 @@ test(
 );
 
 test(
-  "removing the same internal operation passes the compatibility check",
+  "removing an internal operation fails the full compatibility check",
   { skip: !oasdiff },
   () => {
     const result = runCheck("openapi-stability-internal.json");
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  },
+);
+
+test(
+  "an internal operation may use a listed pre-release exception",
+  { skip: !oasdiff },
+  () => {
+    const result = runCheck(
+      "openapi-stability-exception-internal.json",
+      "openapi-stability-exception-internal-revision.json",
+    );
     assert.equal(result.status, 0, result.stdout + result.stderr);
+  },
+);
+
+test(
+  "a stable operation cannot use a listed pre-release exception",
+  { skip: !oasdiff },
+  () => {
+    const result = runCheck(
+      "openapi-stability-exception-stable.json",
+      "openapi-stability-exception-stable-revision.json",
+    );
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
   },
 );

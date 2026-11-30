@@ -1,0 +1,26 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Stability fixture", "version": "1" },
+  "paths": {
+    "/api/v1/authority/flow-grants": {
+      "post": {
+        "x-hypershell-stability": "stable",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "subject": { "type": "string" } },
+                "required": ["subject"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "The example is returned." }
+        }
+      }
+    }
+  }
+}

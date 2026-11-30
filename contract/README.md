@@ -22,7 +22,7 @@ for signed-authority examples and is tested against the RFC sample. Together,
 the checks remain self-contained after installation.
 
 Every OpenAPI operation declares `x-hypershell-stability` as `stable` or
-`internal`. Stable operations are compatibility promises: contract CI rejects
-breaking changes to them against the pull request's merge base. Internal
-operations may change without that compatibility promise, and Governor
-operations must remain internal.
+`internal`. Contract CI checks all operations for breaking changes against the
+pull request's merge base. Internal operations may use the narrow pre-release
+exception list. Stable operations are compatibility promises with no
+exceptions, and Governor operations must remain internal.

@@ -32,8 +32,13 @@ prepare "$1" "${temporary_root}/base" "--allow-unmarked-internal"
 prepare "$2" "${temporary_root}/revision"
 
 "${oasdiff_bin}" breaking \
-  --stability-level stable \
   --fail-on ERR \
   --err-ignore "${script_dir}/governor/v0/breaking-exceptions.txt" \
+  "${temporary_root}/base/$(basename "$1")" \
+  "${temporary_root}/revision/$(basename "$2")"
+
+"${oasdiff_bin}" breaking \
+  --stability-level stable \
+  --fail-on ERR \
   "${temporary_root}/base/openapi.stability.json" \
   "${temporary_root}/revision/openapi.stability.json"
