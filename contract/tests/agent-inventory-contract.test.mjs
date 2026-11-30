@@ -93,3 +93,18 @@ test("AgentInventory exposes only the agreed discovery fields and finding codes"
     "interceptors",
   ]);
 });
+
+test("the valid inventory binds endpoint ARNs to runtime IDs and endpoint names", async () => {
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+
+  for (const runtime of inventory.runtimes) {
+    assert.ok(runtime.agentRuntimeArn.endsWith(`runtime/${runtime.agentRuntimeId}`));
+
+    for (const endpoint of runtime.endpoints) {
+      assert.equal(
+        endpoint.agentRuntimeEndpointArn,
+        `${runtime.agentRuntimeArn}/runtime-endpoint/${endpoint.name}`,
+      );
+    }
+  }
+});
