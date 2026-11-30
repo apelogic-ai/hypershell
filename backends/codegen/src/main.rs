@@ -94,6 +94,8 @@ fn string_conversion_schemas(contract_directory: &Path) -> Result<Vec<Value>, Bo
 fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>> {
     let openapi: Value = read_json(&contract_directory.join("openapi.json"))?;
     let backend: Value = read_json(&contract_directory.join("backend.schema.json"))?;
+    let mut agent_inventory: Value =
+        read_json(&contract_directory.join("agent-inventory.schema.json"))?;
     let mut run_event: Value = read_json(&contract_directory.join("run-event.schema.json"))?;
     let common: Value = read_json(&contract_directory.join("common.schema.json"))?;
 
@@ -139,6 +141,36 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     run_event_object.remove("allOf");
     definitions.insert("Backend".to_owned(), backend);
     definitions.insert("RunEvent".to_owned(), run_event);
+    let inventory_definitions = agent_inventory
+        .as_object_mut()
+        .ok_or("Agent inventory schema root is not an object")?
+        .remove("$defs")
+        .and_then(|value| value.as_object().cloned())
+        .ok_or("Agent inventory schema definitions are missing")?;
+    for (source, target) in [
+        ("finding", "AgentInventoryFinding"),
+        ("gateway", "AgentInventoryGateway"),
+        ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
+        ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
+        ("gatewayTarget", "AgentInventoryGatewayTarget"),
+        ("policyEngine", "AgentInventoryPolicyEngine"),
+        (
+            "resourcePolicySummary",
+            "AgentInventoryResourcePolicySummary",
+        ),
+        ("runtime", "AgentInventoryRuntime"),
+        ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
+        ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
+    ] {
+        let mut schema = inventory_definitions
+            .get(source)
+            .ok_or_else(|| format!("Agent inventory schema {source} is missing"))?
+            .clone();
+        rewrite_inventory_references(&mut schema);
+        definitions.insert(target.to_owned(), schema);
+    }
+    rewrite_inventory_references(&mut agent_inventory);
+    definitions.insert("AgentInventory".to_owned(), agent_inventory);
     for (file, resource_name, signed_name) in [
         ("flow-grant.schema.json", "FlowGrant", "FlowGrantSigned"),
         (
@@ -184,6 +216,30 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     });
     rewrite_references(&mut root);
     Ok(root)
+}
+
+fn rewrite_inventory_references(value: &mut Value) {
+    for (source, target) in [
+        ("finding", "AgentInventoryFinding"),
+        ("gateway", "AgentInventoryGateway"),
+        ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
+        ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
+        ("gatewayTarget", "AgentInventoryGatewayTarget"),
+        ("policyEngine", "AgentInventoryPolicyEngine"),
+        (
+            "resourcePolicySummary",
+            "AgentInventoryResourcePolicySummary",
+        ),
+        ("runtime", "AgentInventoryRuntime"),
+        ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
+        ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
+    ] {
+        rewrite_exact_reference(
+            value,
+            &format!("#/$defs/{source}"),
+            &format!("#/definitions/{target}"),
+        );
+    }
 }
 
 fn rewrite_exact_reference(value: &mut Value, source: &str, target: &str) {
@@ -250,4 +306,44 @@ fn format_rust(source: String) -> Result<String, Box<dyn Error>> {
         .into());
     }
     Ok(String::from_utf8(output.stdout)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_schema_contains_the_canonical_agent_inventory_shapes() {
+        let contract_directory =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contract/governor/v0");
+        let root = build_root_schema(&contract_directory).expect("build contract schema");
+        let definitions = root
+            .pointer("/definitions")
+            .and_then(Value::as_object)
+            .expect("root definitions");
+
+        for name in [
+            "AgentInventory",
+            "AgentInventoryFinding",
+            "AgentInventoryGateway",
+            "AgentInventoryGatewayInterceptor",
+            "AgentInventoryGatewayPolicyEngine",
+            "AgentInventoryGatewayTarget",
+            "AgentInventoryPolicyEngine",
+            "AgentInventoryResourcePolicySummary",
+            "AgentInventoryRuntime",
+            "AgentInventoryRuntimeEndpoint",
+            "AgentInventoryWorkloadIdentity",
+        ] {
+            assert!(definitions.contains_key(name), "missing {name}");
+        }
+
+        assert_eq!(
+            definitions
+                .get("AgentInventory")
+                .and_then(|schema| schema.pointer("/properties/runtimes/items/$ref"))
+                .and_then(Value::as_str),
+            Some("#/definitions/AgentInventoryRuntime")
+        );
+    }
 }

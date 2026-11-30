@@ -1,4 +1,207 @@
 // Generated from contract/governor/v0. Do not edit by hand.
+#[doc = "`AgentInventory`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventory {
+    pub findings: ::std::vec::Vec<AgentInventoryFinding>,
+    pub gateways: ::std::vec::Vec<AgentInventoryGateway>,
+    #[serde(rename = "policyEngines")]
+    pub policy_engines: ::std::vec::Vec<AgentInventoryPolicyEngine>,
+    pub runtimes: ::std::vec::Vec<AgentInventoryRuntime>,
+    #[serde(rename = "workloadIdentities")]
+    pub workload_identities: ::std::vec::Vec<AgentInventoryWorkloadIdentity>,
+}
+#[doc = "`AgentInventoryFinding`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventoryFinding {
+    pub code: AgentInventoryFindingCode,
+    pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[serde(rename = "resourceRef")]
+    pub resource_ref: std::string::String,
+}
+#[doc = "`AgentInventoryFindingCode`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum AgentInventoryFindingCode {
+    #[serde(rename = "gateway.interceptor.missing")]
+    GatewayInterceptorMissing,
+    #[serde(rename = "gateway.authorizer.none")]
+    GatewayAuthorizerNone,
+    #[serde(rename = "runtime.resource-policy.unrestricted")]
+    RuntimeResourcePolicyUnrestricted,
+    #[serde(rename = "gateway.policy-engine.missing")]
+    GatewayPolicyEngineMissing,
+}
+impl ::std::fmt::Display for AgentInventoryFindingCode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::GatewayInterceptorMissing => f.write_str("gateway.interceptor.missing"),
+            Self::GatewayAuthorizerNone => f.write_str("gateway.authorizer.none"),
+            Self::RuntimeResourcePolicyUnrestricted => {
+                f.write_str("runtime.resource-policy.unrestricted")
+            }
+            Self::GatewayPolicyEngineMissing => f.write_str("gateway.policy-engine.missing"),
+        }
+    }
+}
+impl ::std::str::FromStr for AgentInventoryFindingCode {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "gateway.interceptor.missing" => Ok(Self::GatewayInterceptorMissing),
+            "gateway.authorizer.none" => Ok(Self::GatewayAuthorizerNone),
+            "runtime.resource-policy.unrestricted" => Ok(Self::RuntimeResourcePolicyUnrestricted),
+            "gateway.policy-engine.missing" => Ok(Self::GatewayPolicyEngineMissing),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AgentInventoryFindingCode {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AgentInventoryFindingCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`AgentInventoryGateway`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventoryGateway {
+    #[serde(rename = "authorizerType")]
+    pub authorizer_type: std::string::String,
+    #[serde(rename = "gatewayArn")]
+    pub gateway_arn: std::string::String,
+    #[serde(rename = "gatewayId")]
+    pub gateway_id: std::string::String,
+    pub interceptors: ::std::vec::Vec<AgentInventoryGatewayInterceptor>,
+    pub name: std::string::String,
+    #[serde(
+        rename = "policyEngine",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub policy_engine: ::std::option::Option<AgentInventoryGatewayPolicyEngine>,
+    pub status: std::string::String,
+    pub targets: ::std::vec::Vec<AgentInventoryGatewayTarget>,
+    #[serde(
+        rename = "workloadIdentityArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workload_identity_arn: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryGatewayInterceptor`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventoryGatewayInterceptor {
+    #[serde(rename = "interceptionPoints")]
+    pub interception_points: ::std::vec::Vec<std::string::String>,
+    #[serde(rename = "lambdaArn")]
+    pub lambda_arn: std::string::String,
+}
+#[doc = "`AgentInventoryGatewayPolicyEngine`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventoryGatewayPolicyEngine {
+    pub arn: std::string::String,
+    pub mode: std::string::String,
+}
+#[doc = "`AgentInventoryGatewayTarget`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventoryGatewayTarget {
+    pub name: std::string::String,
+    pub status: std::string::String,
+    #[serde(rename = "targetId")]
+    pub target_id: std::string::String,
+    #[serde(rename = "targetType")]
+    pub target_type: std::string::String,
+}
+#[doc = "`AgentInventoryPolicyEngine`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventoryPolicyEngine {
+    pub name: std::string::String,
+    #[serde(rename = "policyEngineArn")]
+    pub policy_engine_arn: std::string::String,
+    #[serde(rename = "policyEngineId")]
+    pub policy_engine_id: std::string::String,
+    pub status: std::string::String,
+}
+#[doc = "`AgentInventoryResourcePolicySummary`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventoryResourcePolicySummary {
+    #[serde(rename = "callerRestricted")]
+    pub caller_restricted: bool,
+    pub present: bool,
+}
+#[doc = "`AgentInventoryRuntime`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventoryRuntime {
+    #[serde(rename = "agentRuntimeArn")]
+    pub agent_runtime_arn: std::string::String,
+    #[serde(rename = "agentRuntimeId")]
+    pub agent_runtime_id: std::string::String,
+    #[serde(rename = "agentRuntimeName")]
+    pub agent_runtime_name: std::string::String,
+    #[serde(rename = "agentRuntimeVersion")]
+    pub agent_runtime_version: std::string::String,
+    pub endpoints: ::std::vec::Vec<AgentInventoryRuntimeEndpoint>,
+    #[serde(rename = "resourcePolicy")]
+    pub resource_policy: AgentInventoryResourcePolicySummary,
+    pub status: std::string::String,
+    #[serde(
+        rename = "workloadIdentityArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workload_identity_arn: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryRuntimeEndpoint`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventoryRuntimeEndpoint {
+    #[serde(rename = "agentRuntimeEndpointArn")]
+    pub agent_runtime_endpoint_arn: std::string::String,
+    pub id: std::string::String,
+    #[serde(
+        rename = "liveVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub live_version: ::std::option::Option<std::string::String>,
+    pub name: std::string::String,
+    pub status: std::string::String,
+    #[serde(
+        rename = "targetVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub target_version: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryWorkloadIdentity`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInventoryWorkloadIdentity {
+    pub name: std::string::String,
+    #[serde(rename = "workloadIdentityArn")]
+    pub workload_identity_arn: std::string::String,
+}
 #[doc = "`ApprovalRecord`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]

@@ -1,0 +1,474 @@
+use aws_sdk_bedrockagentcorecontrol::{Client as ControlClient, types::InterceptorConfiguration};
+use hypershell_governor_core::generated::{
+    AgentInventory, AgentInventoryFinding, AgentInventoryFindingCode, AgentInventoryGateway,
+    AgentInventoryGatewayInterceptor, AgentInventoryGatewayPolicyEngine,
+    AgentInventoryGatewayTarget, AgentInventoryPolicyEngine, AgentInventoryResourcePolicySummary,
+    AgentInventoryRuntime, AgentInventoryRuntimeEndpoint, AgentInventoryWorkloadIdentity,
+};
+use serde_json::{Map, Value, json};
+use std::{error::Error, fmt, time::Duration};
+
+#[derive(Clone)]
+pub struct AwsDiscoveryScanner {
+    client: ControlClient,
+}
+
+impl AwsDiscoveryScanner {
+    #[must_use]
+    pub fn new(client: ControlClient) -> Self {
+        Self { client }
+    }
+
+    #[must_use]
+    pub const fn required_iam_actions() -> &'static [&'static str] {
+        &[
+            "bedrock-agentcore:GetAgentRuntime",
+            "bedrock-agentcore:GetGateway",
+            "bedrock-agentcore:GetResourcePolicy",
+            "bedrock-agentcore:ListAgentRuntimeEndpoints",
+            "bedrock-agentcore:ListAgentRuntimes",
+            "bedrock-agentcore:ListGatewayTargets",
+            "bedrock-agentcore:ListGateways",
+            "bedrock-agentcore:ListPolicyEngines",
+            "bedrock-agentcore:ListWorkloadIdentities",
+        ]
+    }
+
+    pub async fn scan(
+        &self,
+        expected_interceptor_arn: &str,
+    ) -> Result<AgentInventory, DiscoveryError> {
+        let mut runtimes = Vec::new();
+        for runtime in self.list_runtimes().await? {
+            let details = self
+                .client
+                .get_agent_runtime()
+                .agent_runtime_id(runtime.agent_runtime_id())
+                .agent_runtime_version(runtime.agent_runtime_version())
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            let endpoints = self
+                .list_runtime_endpoints(runtime.agent_runtime_id())
+                .await?;
+            let resource_policy = self.resource_policy(runtime.agent_runtime_arn()).await?;
+            runtimes.push(AgentInventoryRuntime {
+                agent_runtime_arn: runtime.agent_runtime_arn().to_owned(),
+                agent_runtime_id: runtime.agent_runtime_id().to_owned(),
+                agent_runtime_name: runtime.agent_runtime_name().to_owned(),
+                agent_runtime_version: runtime.agent_runtime_version().to_owned(),
+                status: runtime.status().as_str().to_owned(),
+                endpoints,
+                resource_policy,
+                workload_identity_arn: details
+                    .workload_identity_details()
+                    .map(|identity| identity.workload_identity_arn().to_owned()),
+            });
+        }
+
+        let mut gateways = Vec::new();
+        for gateway in self.list_gateways().await? {
+            let details = self
+                .client
+                .get_gateway()
+                .gateway_identifier(gateway.gateway_id())
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            let targets = self.list_gateway_targets(gateway.gateway_id()).await?;
+            let interceptors = details
+                .interceptor_configurations()
+                .iter()
+                .filter_map(|configuration| {
+                    let InterceptorConfiguration::Lambda(lambda) = configuration.interceptor()?
+                    else {
+                        return None;
+                    };
+                    Some(AgentInventoryGatewayInterceptor {
+                        interception_points: configuration
+                            .interception_points()
+                            .iter()
+                            .map(|point| point.as_str().to_owned())
+                            .collect(),
+                        lambda_arn: lambda.arn().to_owned(),
+                    })
+                })
+                .collect();
+            gateways.push(AgentInventoryGateway {
+                gateway_arn: details.gateway_arn().to_owned(),
+                gateway_id: details.gateway_id().to_owned(),
+                name: details.name().to_owned(),
+                status: details.status().as_str().to_owned(),
+                authorizer_type: details.authorizer_type().as_str().to_owned(),
+                targets,
+                interceptors,
+                policy_engine: details.policy_engine_configuration().map(|policy| {
+                    AgentInventoryGatewayPolicyEngine {
+                        arn: policy.arn().to_owned(),
+                        mode: policy.mode().as_str().to_owned(),
+                    }
+                }),
+                workload_identity_arn: details
+                    .workload_identity_details()
+                    .map(|identity| identity.workload_identity_arn().to_owned()),
+            });
+        }
+
+        let mut inventory = AgentInventory {
+            runtimes,
+            gateways,
+            policy_engines: self.list_policy_engines().await?,
+            workload_identities: self.list_workload_identities().await?,
+            findings: Vec::new(),
+        };
+        evaluate_findings(&mut inventory, expected_interceptor_arn);
+        Ok(inventory)
+    }
+
+    async fn list_runtimes(
+        &self,
+    ) -> Result<Vec<aws_sdk_bedrockagentcorecontrol::types::AgentRuntime>, DiscoveryError> {
+        let mut items = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_agent_runtimes()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            items.extend_from_slice(output.agent_runtimes());
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(items);
+            }
+        }
+    }
+
+    async fn list_runtime_endpoints(
+        &self,
+        runtime_id: &str,
+    ) -> Result<Vec<AgentInventoryRuntimeEndpoint>, DiscoveryError> {
+        let mut items = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_agent_runtime_endpoints()
+                .agent_runtime_id(runtime_id)
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            items.extend(output.runtime_endpoints().iter().map(|endpoint| {
+                AgentInventoryRuntimeEndpoint {
+                    agent_runtime_endpoint_arn: endpoint.agent_runtime_endpoint_arn().to_owned(),
+                    id: endpoint.id().to_owned(),
+                    name: endpoint.name().to_owned(),
+                    status: endpoint.status().as_str().to_owned(),
+                    live_version: endpoint.live_version().map(str::to_owned),
+                    target_version: endpoint.target_version().map(str::to_owned),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(items);
+            }
+        }
+    }
+
+    async fn resource_policy(
+        &self,
+        runtime_arn: &str,
+    ) -> Result<AgentInventoryResourcePolicySummary, DiscoveryError> {
+        match self
+            .client
+            .get_resource_policy()
+            .resource_arn(runtime_arn)
+            .send()
+            .await
+        {
+            Ok(output) => Ok(summarize_resource_policy(output.policy())),
+            Err(error)
+                if error
+                    .as_service_error()
+                    .is_some_and(|error| error.is_resource_not_found_exception()) =>
+            {
+                Ok(AgentInventoryResourcePolicySummary {
+                    present: false,
+                    caller_restricted: false,
+                })
+            }
+            Err(_) => Err(DiscoveryError),
+        }
+    }
+
+    async fn list_gateways(
+        &self,
+    ) -> Result<Vec<aws_sdk_bedrockagentcorecontrol::types::GatewaySummary>, DiscoveryError> {
+        let mut items = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_gateways()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            items.extend_from_slice(output.items());
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(items);
+            }
+        }
+    }
+
+    async fn list_gateway_targets(
+        &self,
+        gateway_id: &str,
+    ) -> Result<Vec<AgentInventoryGatewayTarget>, DiscoveryError> {
+        let mut items = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_gateway_targets()
+                .gateway_identifier(gateway_id)
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            items.extend(output.items().iter().map(|target| {
+                AgentInventoryGatewayTarget {
+                    target_id: target.target_id().to_owned(),
+                    name: target.name().to_owned(),
+                    status: target.status().as_str().to_owned(),
+                    target_type: target
+                        .target_type()
+                        .map_or("UNSPECIFIED", |kind| kind.as_str())
+                        .to_owned(),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(items);
+            }
+        }
+    }
+
+    async fn list_policy_engines(&self) -> Result<Vec<AgentInventoryPolicyEngine>, DiscoveryError> {
+        let mut items = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_policy_engines()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            items.extend(
+                output
+                    .policy_engines()
+                    .iter()
+                    .map(|policy| AgentInventoryPolicyEngine {
+                        policy_engine_arn: policy.policy_engine_arn().to_owned(),
+                        policy_engine_id: policy.policy_engine_id().to_owned(),
+                        name: policy.name().to_owned(),
+                        status: policy.status().as_str().to_owned(),
+                    }),
+            );
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(items);
+            }
+        }
+    }
+
+    async fn list_workload_identities(
+        &self,
+    ) -> Result<Vec<AgentInventoryWorkloadIdentity>, DiscoveryError> {
+        let mut items = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_workload_identities()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            items.extend(output.workload_identities().iter().map(|identity| {
+                AgentInventoryWorkloadIdentity {
+                    workload_identity_arn: identity.workload_identity_arn().to_owned(),
+                    name: identity.name().to_owned(),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(items);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscoveryError;
+
+impl fmt::Display for DiscoveryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Agent inventory discovery failed.")
+    }
+}
+
+impl Error for DiscoveryError {}
+
+#[derive(Clone, Debug)]
+pub struct DiscoverySchedule {
+    interval: Duration,
+    last_success: Option<Duration>,
+}
+
+impl DiscoverySchedule {
+    #[must_use]
+    pub fn new(interval_minutes: u64) -> Self {
+        Self {
+            interval: Duration::from_secs(interval_minutes.saturating_mul(60)),
+            last_success: None,
+        }
+    }
+
+    #[must_use]
+    pub fn should_scan(&self, now: Duration, request_pending: bool) -> bool {
+        request_pending
+            || (!self.interval.is_zero()
+                && self
+                    .last_success
+                    .is_none_or(|last| now.saturating_sub(last) >= self.interval))
+    }
+
+    pub fn record_success(&mut self, now: Duration) {
+        self.last_success = Some(now);
+    }
+}
+
+pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_arn: &str) {
+    let mut findings = Vec::new();
+    for runtime in &inventory.runtimes {
+        if !runtime.resource_policy.caller_restricted {
+            findings.push(finding(
+                AgentInventoryFindingCode::RuntimeResourcePolicyUnrestricted,
+                runtime.agent_runtime_arn.clone(),
+                json!({
+                    "present": runtime.resource_policy.present,
+                    "callerRestricted": runtime.resource_policy.caller_restricted,
+                }),
+            ));
+        }
+    }
+    for gateway in &inventory.gateways {
+        let configured_interceptor_arns = gateway
+            .interceptors
+            .iter()
+            .map(|interceptor| interceptor.lambda_arn.clone())
+            .collect::<Vec<_>>();
+        if !configured_interceptor_arns
+            .iter()
+            .any(|arn| arn == expected_interceptor_arn)
+        {
+            findings.push(finding(
+                AgentInventoryFindingCode::GatewayInterceptorMissing,
+                gateway.gateway_arn.clone(),
+                json!({
+                    "expectedInterceptorArn": expected_interceptor_arn,
+                    "configuredInterceptorArns": configured_interceptor_arns,
+                }),
+            ));
+        }
+        if gateway.authorizer_type == "NONE" {
+            findings.push(finding(
+                AgentInventoryFindingCode::GatewayAuthorizerNone,
+                gateway.gateway_arn.clone(),
+                json!({ "authorizerType": gateway.authorizer_type }),
+            ));
+        }
+        if gateway.policy_engine.is_none() {
+            findings.push(finding(
+                AgentInventoryFindingCode::GatewayPolicyEngineMissing,
+                gateway.gateway_arn.clone(),
+                json!({ "policyEnginePresent": false }),
+            ));
+        }
+    }
+    inventory.findings = findings;
+}
+
+fn summarize_resource_policy(policy: Option<&str>) -> AgentInventoryResourcePolicySummary {
+    let Some(policy) = policy.filter(|policy| !policy.is_empty()) else {
+        return AgentInventoryResourcePolicySummary {
+            present: false,
+            caller_restricted: false,
+        };
+    };
+    let caller_restricted = serde_json::from_str::<Value>(policy)
+        .ok()
+        .and_then(|policy| policy.get("Statement").cloned())
+        .is_some_and(|statements| {
+            let statements = statements
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![statements]);
+            statements.iter().any(statement_restricts_caller)
+        });
+    AgentInventoryResourcePolicySummary {
+        present: true,
+        caller_restricted,
+    }
+}
+
+fn statement_restricts_caller(statement: &Value) -> bool {
+    let principal_is_restricted =
+        statement
+            .get("Principal")
+            .is_some_and(|principal| match principal {
+                Value::String(value) => value != "*",
+                Value::Array(values) => values.iter().all(|value| value.as_str() != Some("*")),
+                Value::Object(principals) => principals.values().any(|values| match values {
+                    Value::String(value) => value != "*",
+                    Value::Array(values) => values.iter().all(|value| value.as_str() != Some("*")),
+                    _ => false,
+                }),
+                _ => false,
+            });
+    principal_is_restricted
+        || statement
+            .get("Condition")
+            .is_some_and(condition_restricts_caller)
+}
+
+fn condition_restricts_caller(condition: &Value) -> bool {
+    match condition {
+        Value::Object(values) => values.iter().any(|(key, value)| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "aws:principalarn" | "aws:principalaccount" | "aws:principalorgid"
+            ) || condition_restricts_caller(value)
+        }),
+        Value::Array(values) => values.iter().any(condition_restricts_caller),
+        _ => false,
+    }
+}
+
+fn finding(
+    code: AgentInventoryFindingCode,
+    resource_ref: String,
+    evidence: Value,
+) -> AgentInventoryFinding {
+    AgentInventoryFinding {
+        code,
+        resource_ref,
+        evidence: evidence.as_object().cloned().unwrap_or_else(Map::new),
+    }
+}
