@@ -129,10 +129,19 @@ impl GatewayClient for ReqwestGateway {
                 .json(&request)
                 .send()
                 .await
-                .map_err(|_| ProbeError::Gateway)?;
+                .map_err(|_| ProbeError::Gateway { status: None })?;
             let status = response.status().as_u16();
-            let body = response.text().await.map_err(|_| ProbeError::Gateway)?;
-            let body = parse_gateway_body(&body).ok_or(ProbeError::Gateway)?;
+            if status >= 400 {
+                return Err(ProbeError::Gateway {
+                    status: Some(status),
+                });
+            }
+            let body = response.text().await.map_err(|_| ProbeError::Gateway {
+                status: Some(status),
+            })?;
+            let body = parse_gateway_body(&body).ok_or(ProbeError::Gateway {
+                status: Some(status),
+            })?;
             Ok(GatewayReply { status, body })
         }
     }
@@ -413,17 +422,41 @@ impl RunClaims {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum ProbeError {
     Configuration,
-    Gateway,
+    Gateway { status: Option<u16> },
     Input,
     InvalidRunToken,
     UnexpectedOutcome,
+}
+
+impl ProbeError {
+    #[must_use]
+    pub fn diagnostic(&self) -> String {
+        match self {
+            Self::Gateway {
+                status: Some(status),
+            } => format!("ProbeError::Gateway (HTTP {status})"),
+            Self::Gateway { status: None } => "ProbeError::Gateway".to_owned(),
+            Self::Configuration => "ProbeError::Configuration".to_owned(),
+            Self::Input => "ProbeError::Input".to_owned(),
+            Self::InvalidRunToken => "ProbeError::InvalidRunToken".to_owned(),
+            Self::UnexpectedOutcome => "ProbeError::UnexpectedOutcome".to_owned(),
+        }
+    }
 }
 
 impl fmt::Display for ProbeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Configuration => formatter.write_str("The probe configuration is invalid."),
-            Self::Gateway => formatter.write_str("The tool gateway call did not complete."),
+            Self::Gateway {
+                status: Some(status),
+            } => write!(
+                formatter,
+                "The tool gateway call failed with HTTP {status}."
+            ),
+            Self::Gateway { status: None } => {
+                formatter.write_str("The tool gateway call did not complete.")
+            }
             Self::Input => formatter.write_str("The probe invocation is invalid."),
             Self::InvalidRunToken => formatter.write_str("The handed-over run token is invalid."),
             Self::UnexpectedOutcome => {
