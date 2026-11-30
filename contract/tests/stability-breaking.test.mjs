@@ -62,3 +62,15 @@ test(
     assert.notEqual(result.status, 0, result.stdout + result.stderr);
   },
 );
+
+test(
+  "a stable operation cannot be downgraded to bypass compatibility",
+  { skip: !oasdiff },
+  () => {
+    const result = runCheck(
+      "openapi-stability-exception-stable.json",
+      "openapi-stability-exception-internal-revision.json",
+    );
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  },
+);
