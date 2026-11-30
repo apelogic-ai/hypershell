@@ -1,0 +1,17 @@
+{
+  "apiVersion": "v0",
+  "kind": "DiscoveryRequest",
+  "metadata": {
+    "id": "request-1",
+    "generation": 1,
+    "resourceVersion": "request-version-1"
+  },
+  "spec": {
+    "backendRef": { "id": "backend-1" }
+  },
+  "status": {
+    "observedGeneration": 0,
+    "conditions": [],
+    "phase": "pending"
+  }
+}

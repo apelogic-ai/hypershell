@@ -44,7 +44,7 @@ test("the Governor reports an internal inventory snapshot", () => {
   ));
   assert.equal(
     operation.requestBody.content["application/json"].schema.$ref,
-    "#/components/schemas/AgentInventory",
+    "#/components/schemas/InventoryReport",
   );
 });
 
@@ -182,10 +182,14 @@ test("inventory reports distinguish scheduled and requested scans", async () => 
   assert.equal(validate({ requestId: "request-1", inventory }), true);
 });
 
-test("Backend status reports the latest inventory source", async () => {
-  const schema = await readJson("backend.schema.json");
-  const latestInventory = schema.properties.status.properties.latestInventory;
-  assert.deepEqual(latestInventory.required, ["reportedAt", "source"]);
+test("BackendList reports the latest inventory source by backend", () => {
+  const inventories = openApi.components.schemas.BackendList.properties.inventories;
+  const latestInventory = inventories.items;
+  assert.deepEqual(latestInventory.required, ["backendId", "reportedAt", "source"]);
   assert.deepEqual(latestInventory.properties.source.enum, ["scheduled", "requested"]);
   assert.equal(latestInventory.properties.requestId.minLength, 1);
+  assert.equal(latestInventory.oneOf[0].properties.source.const, "scheduled");
+  assert.deepEqual(latestInventory.oneOf[0].not.required, ["requestId"]);
+  assert.equal(latestInventory.oneOf[1].properties.source.const, "requested");
+  assert.deepEqual(latestInventory.oneOf[1].required, ["requestId"]);
 });

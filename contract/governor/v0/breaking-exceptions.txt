@@ -1,6 +1,7 @@
-# Pre-release compatibility exceptions for backend authority binding and Run event ordering.
-# Contract v0 is not released or deployed. These fields establish backend isolation and unambiguous event order before release.
+# Pre-release compatibility exceptions for backend authority binding, Run event ordering, and discovery inventory binding.
+# Contract v0 is not released or deployed. These fields establish backend isolation, unambiguous event order, and explicit inventory provenance before release.
 
 POST /api/v1/authority/flow-grants added the new required request property `backendRef`
 POST /api/v1/runs/{run_id}/approval-records added the new required request property `backendRef`
 POST /api/v1/governor/runs/{run_id}/events the request property `events/items/sequence` became required
+PUT /api/v1/governor/inventory added the new required request property `inventory`

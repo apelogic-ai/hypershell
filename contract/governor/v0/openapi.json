@@ -153,6 +153,57 @@
         }
       }
     },
+    "/api/v1/backends/{backend_id}/discovery-requests": {
+      "post": {
+        "x-hypershell-stability": "stable",
+        "summary": "Request agent discovery",
+        "description": "Creates an on-demand discovery request for a backend visible to the token's tenant. X-Acting-User identifies the user represented by the portal service.",
+        "parameters": [
+          { "$ref": "#/components/parameters/BackendId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "202": {
+            "description": "The discovery request is pending.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DiscoveryRequestAccepted" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/backends/{backend_id}/discovery-requests/{request_id}": {
+      "get": {
+        "x-hypershell-stability": "stable",
+        "summary": "Read a discovery request",
+        "description": "Returns one discovery request for a backend visible to the token's tenant. X-Acting-User identifies the user represented by the portal service.",
+        "parameters": [
+          { "$ref": "#/components/parameters/BackendId" },
+          { "$ref": "#/components/parameters/RequestId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The discovery request is returned.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DiscoveryRequestView" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/runs": {
       "post": {
         "x-hypershell-stability": "internal",
@@ -277,7 +328,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/AgentInventory" }
+              "schema": { "$ref": "#/components/schemas/InventoryReport" }
             }
           }
         },
@@ -431,7 +482,7 @@
       "put": {
         "x-hypershell-stability": "internal",
         "summary": "Replace a resource's observed status",
-        "description": "Accepts the common status shape for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, and Run. Authority resources use it to report Applied acceptance or rejection.",
+        "description": "Accepts the common status shape for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection.",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
           { "$ref": "#/components/parameters/Kind" },
@@ -999,6 +1050,12 @@
         "required": true,
         "schema": { "type": "string", "minLength": 1 }
       },
+      "BackendId": {
+        "name": "backend_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "minLength": 1 }
+      },
       "Kind": {
         "name": "kind",
         "in": "path",
@@ -1084,8 +1141,10 @@
       "Backend": { "$ref": "./backend.schema.json" },
       "BudgetLease": { "$ref": "./budget-lease.schema.json" },
       "Connection": { "$ref": "./connection.schema.json" },
+      "DiscoveryRequest": { "$ref": "./discovery-request.schema.json" },
       "BackendContractError": { "$ref": "./error.schema.json" },
       "FlowGrant": { "$ref": "./flow-grant.schema.json" },
+      "InventoryReport": { "$ref": "./inventory-report.schema.json" },
       "PolicySnapshot": { "$ref": "./policy-snapshot.schema.json" },
       "RunEvent": { "$ref": "./run-event.schema.json" },
       "Run": { "$ref": "./run.schema.json" },
@@ -1119,8 +1178,67 @@
           "items": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/Backend" }
+          },
+          "inventories": {
+            "type": "array",
+            "description": "Latest inventory report metadata keyed by backend. Omitted until an inventory has been reported.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["backendId", "reportedAt", "source"],
+              "properties": {
+                "backendId": { "type": "string", "minLength": 1 },
+                "reportedAt": { "type": "string", "format": "date-time" },
+                "source": { "enum": ["scheduled", "requested"] },
+                "requestId": { "type": "string", "minLength": 1 }
+              },
+              "oneOf": [
+                {
+                  "properties": { "source": { "const": "scheduled" } },
+                  "not": { "required": ["requestId"] }
+                },
+                {
+                  "properties": { "source": { "const": "requested" } },
+                  "required": ["requestId"]
+                }
+              ]
+            }
           }
         }
+      },
+      "DiscoveryRequestAccepted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "status"],
+        "properties": {
+          "requestId": { "type": "string", "minLength": 1 },
+          "status": { "const": "pending" }
+        }
+      },
+      "DiscoveryRequestView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "status"],
+        "properties": {
+          "requestId": { "type": "string", "minLength": 1 },
+          "status": { "$ref": "./discovery-request.schema.json#/$defs/phase" },
+          "failureReason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included."
+          },
+          "inventoryReportedAt": { "type": "string", "format": "date-time" }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "status": { "const": "failed" } } },
+            "then": { "required": ["failureReason"] }
+          },
+          {
+            "if": { "properties": { "status": { "const": "done" } } },
+            "then": { "required": ["inventoryReportedAt"] }
+          }
+        ]
       },
       "FlowGrantAdmissionRequest": { "$ref": "./flow-grant.schema.json#/$defs/signed" },
       "BudgetLeaseAdmissionRequest": { "$ref": "./budget-lease.schema.json#/$defs/signed" },
@@ -1316,7 +1434,14 @@
               "conditions": {
                 "type": "array",
                 "items": { "$ref": "./common.schema.json#/$defs/condition" }
-              }
+              },
+              "phase": { "$ref": "./discovery-request.schema.json#/$defs/phase" },
+              "failureReason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included."
+              },
+              "inventoryReportedAt": { "type": "string", "format": "date-time" }
             }
           }
         }
