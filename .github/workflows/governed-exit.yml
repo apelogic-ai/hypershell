@@ -21,52 +21,6 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Prepare private inputs
-        env:
-          RUN_ADMISSION_REQUEST: ${{ secrets.HYPERSHELL_RUN_ADMISSION_REQUEST }}
-          FLOW_GRANT: ${{ secrets.HYPERSHELL_FLOW_GRANT }}
-        run: |
-          set -euo pipefail
-          set +x
-          umask 077
-          : "${RUN_ADMISSION_REQUEST:?The Run admission request is required.}"
-          : "${FLOW_GRANT:?The FlowGrant is required.}"
-          exit_dir="$(mktemp -d "${RUNNER_TEMP}/hypershell-exit.XXXXXX")"
-          printf 'HYPERSHELL_EXIT_DIR=%s\n' "${exit_dir}" >> "${GITHUB_ENV}"
-          printf '%s' "${RUN_ADMISSION_REQUEST}" > "${exit_dir}/run-request.json"
-          printf '%s' "${FLOW_GRANT}" > "${exit_dir}/flow-grant.json"
-
-      - name: Admit the Run
-        run: |
-          set -euo pipefail
-          set +x
-          umask 077
-          : "${API_URL:?The API URL repository variable is required.}"
-          : "${API_OIDC_AUDIENCE:?The API audience repository variable is required.}"
-          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?GitHub OIDC is unavailable.}"
-          echo "::add-mask::${ACTIONS_ID_TOKEN_REQUEST_TOKEN}"
-          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?GitHub OIDC is unavailable.}"
-          encoded_audience="$(jq -rn --arg value "${API_OIDC_AUDIENCE}" '$value | @uri')"
-          curl --fail-with-body --silent --show-error \
-            --header "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            --output "${HYPERSHELL_EXIT_DIR}/api-oidc-response.json" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${encoded_audience}"
-          api_oidc_token="$(jq -er '.value | select(type == "string" and length > 0)' "${HYPERSHELL_EXIT_DIR}/api-oidc-response.json")"
-          echo "::add-mask::${api_oidc_token}"
-          printf '%s' "${api_oidc_token}" > "${HYPERSHELL_EXIT_DIR}/api-oidc-token"
-          curl --fail-with-body --silent --show-error \
-            --request POST \
-            --header "Authorization: Bearer ${api_oidc_token}" \
-            --header "Content-Type: application/json" \
-            --header "Idempotency-Key: exit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-            --data-binary "@${HYPERSHELL_EXIT_DIR}/run-request.json" \
-            --output "${HYPERSHELL_EXIT_DIR}/run-response.json" \
-            "${API_URL%/}/api/v1/runs"
-          run_token="$(jq -er '.runToken | select(type == "string" and length > 0)' "${HYPERSHELL_EXIT_DIR}/run-response.json")"
-          echo "::add-mask::${run_token}"
-          printf '%s' "${run_token}" > "${HYPERSHELL_EXIT_DIR}/run-token"
-          unset api_oidc_token run_token
-
       - name: Assume the exit role
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
@@ -78,51 +32,12 @@ jobs:
 
       - name: Run the governed-loop exit
         env:
+          RUN_ADMISSION_REQUEST: ${{ secrets.HYPERSHELL_RUN_ADMISSION_REQUEST }}
+          FLOW_GRANT: ${{ secrets.HYPERSHELL_FLOW_GRANT }}
           GOVERNOR_FUNCTION: ${{ secrets.HYPERSHELL_GOVERNOR_FUNCTION }}
           CURRENT_STEP: ${{ secrets.HYPERSHELL_CURRENT_STEP }}
           STEP_NAME: ${{ secrets.HYPERSHELL_STEP_NAME }}
           POLICY_SNAPSHOT_ID: ${{ secrets.HYPERSHELL_POLICY_SNAPSHOT_ID }}
           ALLOWED_TOOL: ${{ secrets.HYPERSHELL_ALLOWED_TOOL }}
           REFUSED_TOOL: ${{ secrets.HYPERSHELL_REFUSED_TOOL }}
-        run: |
-          set -euo pipefail
-          set +x
-          umask 077
-          : "${GOVERNOR_FUNCTION:?The Governor function secret is required.}"
-          : "${CURRENT_STEP:?The current step secret is required.}"
-          : "${STEP_NAME:?The step name secret is required.}"
-          : "${POLICY_SNAPSHOT_ID:?The policy snapshot secret is required.}"
-          : "${ALLOWED_TOOL:?The allowed tool secret is required.}"
-          : "${REFUSED_TOOL:?The refused tool secret is required.}"
-          run_id="$(jq -er '.run.metadata.id' "${HYPERSHELL_EXIT_DIR}/run-response.json")"
-          attempt_id="$(jq -er '.run.spec.attemptId' "${HYPERSHELL_EXIT_DIR}/run-response.json")"
-          bash backends/agentcore/exit-run.sh \
-            --region "${AWS_REGION}" \
-            --api-url "${API_URL}" \
-            --governor-function "${GOVERNOR_FUNCTION}" \
-            --run-id "${run_id}" \
-            --attempt-id "${attempt_id}" \
-            --current-step "${CURRENT_STEP}" \
-            --step-name "${STEP_NAME}" \
-            --policy-snapshot-id "${POLICY_SNAPSHOT_ID}" \
-            --run-token-file "${HYPERSHELL_EXIT_DIR}/run-token" \
-            --flow-grant-file "${HYPERSHELL_EXIT_DIR}/flow-grant.json" \
-            --allowed-tool "${ALLOWED_TOOL}" \
-            --refused-tool "${REFUSED_TOOL}"
-
-      - name: Remove private files
-        if: ${{ always() }}
-        run: |
-          set -euo pipefail
-          set +x
-          umask 077
-          if [[ -n "${HYPERSHELL_EXIT_DIR:-}" && "${HYPERSHELL_EXIT_DIR}" == "${RUNNER_TEMP}/"* ]]; then
-            rm -f \
-              "${HYPERSHELL_EXIT_DIR}/run-request.json" \
-              "${HYPERSHELL_EXIT_DIR}/flow-grant.json" \
-              "${HYPERSHELL_EXIT_DIR}/api-oidc-response.json" \
-              "${HYPERSHELL_EXIT_DIR}/api-oidc-token" \
-              "${HYPERSHELL_EXIT_DIR}/run-response.json" \
-              "${HYPERSHELL_EXIT_DIR}/run-token"
-            rmdir "${HYPERSHELL_EXIT_DIR}"
-          fi
+        run: bash backends/agentcore/exit-admit.sh
