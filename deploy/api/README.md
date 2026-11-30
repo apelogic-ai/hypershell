@@ -22,6 +22,15 @@ secrets must each contain a PEM PKCS#8 private key as their complete string
 value: Ed25519 for signed authority and P-256 for run tokens. Lambda receives
 only secret ARNs and reads the values during startup.
 
+The module also creates a private, one-shot enrollment function from the same
+container image. Supply `private_enrollment.credential_secret_arn` for an
+existing empty Governor credential secret. A direct invocation inserts one
+enrollment-token digest in PostgreSQL, applying the idempotent schema migrations
+first, and writes the raw token straight to that secret. A successful invocation
+returns only `{"success":true}`. Re-invocation is refused before another secret
+write. The function has no Function URL; its role can read only the RDS-managed
+database secret and can write only the configured credential secret.
+
 Build the container from the repository root:
 
 ```console

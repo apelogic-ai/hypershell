@@ -37,6 +37,10 @@ variables {
     database_subnet_group   = "example-api-db-subnets"
     lambda_security_group   = "example-api-lambda"
     database_security_group = "example-api-database"
+    enrollment_function     = "example-api-enrollment"
+    enrollment_role         = "example-api-enrollment-role"
+    enrollment_policy       = "example-api-enrollment-policy"
+    enrollment_log_group    = "/aws/lambda/example-api-enrollment"
   }
   network = {
     vpc_id             = "vpc-12345678"
@@ -59,6 +63,10 @@ variables {
     run_token_audience                = "hypershell-gateway"
     run_token_valid_seconds           = 300
   }
+  private_enrollment = {
+    credential_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:governor-credential"
+    token_ttl_seconds     = 600
+  }
   tags = { Service = "api" }
 }
 
@@ -75,6 +83,12 @@ run "hosts_the_api_with_managed_credentials" {
         secret_status = "active"
       }]
     }
+  }
+
+  override_resource {
+    target          = aws_security_group.lambda
+    override_during = plan
+    values          = { id = "sg-lambda" }
   }
 
   assert {
@@ -171,6 +185,91 @@ run "hosts_the_api_with_managed_credentials" {
       "ec2:UnassignPrivateIpAddresses",
     ])
     error_message = "The API role must have the exact Lambda VPC network-interface actions."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.private_enrollment.package_type == "Image" &&
+      aws_lambda_function.private_enrollment.image_uri == var.container_image_uri &&
+      length(aws_lambda_function.private_enrollment.image_config[0].command) == 2 &&
+      aws_lambda_function.private_enrollment.image_config[0].command[0] == "node" &&
+      aws_lambda_function.private_enrollment.image_config[0].command[1] == "apps/api/src/private-enrollment-server.ts" &&
+      toset(aws_lambda_function.private_enrollment.vpc_config[0].subnet_ids) == toset(var.network.private_subnet_ids) &&
+      length(aws_lambda_function.private_enrollment.vpc_config[0].security_group_ids) == 1 &&
+      contains(aws_lambda_function.private_enrollment.vpc_config[0].security_group_ids, "sg-lambda")
+    )
+    error_message = "Private enrollment must use the same image through its one-shot command in the API VPC."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.private_enrollment.environment[0].variables["DATABASE_SECRET_ARN"] == "arn:aws:secretsmanager:us-east-2:123456789012:secret:database" &&
+      aws_lambda_function.private_enrollment.environment[0].variables["GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.private_enrollment.credential_secret_arn &&
+      aws_lambda_function.private_enrollment.environment[0].variables["ENROLLMENT_TOKEN_TTL_SECONDS"] == tostring(var.private_enrollment.token_ttl_seconds) &&
+      toset(keys(aws_lambda_function.private_enrollment.environment[0].variables)) == toset([
+        "AWS_LWA_ERROR_STATUS_CODES",
+        "AWS_LWA_PASS_THROUGH_PATH",
+        "AWS_LWA_READINESS_CHECK_PATH",
+        "DATABASE_NAME",
+        "DATABASE_SECRET_ARN",
+        "ENROLLMENT_TOKEN_TTL_SECONDS",
+        "GOVERNOR_CREDENTIAL_SECRET_ARN",
+      ]) &&
+      !contains(keys(aws_lambda_function.private_enrollment.environment[0].variables), "DATABASE_URL") &&
+      length([
+        for key in keys(aws_lambda_function.private_enrollment.environment[0].variables) : key
+        if strcontains(key, "CREDENTIAL") && key != "GOVERNOR_CREDENTIAL_SECRET_ARN"
+      ]) == 0
+    )
+    error_message = "Private enrollment must receive only database and credential secret coordinates, never credential values."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement.Action
+      ])) == toset([
+      "logs:CreateLogStream",
+      "logs:PutLogEvents",
+      "ec2:AssignPrivateIpAddresses",
+      "ec2:CreateNetworkInterface",
+      "ec2:DeleteNetworkInterface",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeSubnets",
+      "ec2:UnassignPrivateIpAddresses",
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue",
+    ])
+    error_message = "Private enrollment must have only logging, VPC attachment, and its two exact secret actions."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement.Resource
+      if toset(statement.Action) == toset(["secretsmanager:GetSecretValue"])
+    ]) == ["arn:aws:secretsmanager:us-east-2:123456789012:secret:database"]
+    error_message = "Private enrollment must read only the RDS-managed database secret."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement.Resource
+      if toset(statement.Action) == toset(["secretsmanager:PutSecretValue"])
+    ]) == [var.private_enrollment.credential_secret_arn]
+    error_message = "Private enrollment must write only the configured Governor credential secret."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement :
+      alltrue([
+        for action in statement.Action :
+        !startswith(lower(action), "secretsmanager:") || contains([
+          "secretsmanager:getsecretvalue",
+          "secretsmanager:putsecretvalue",
+        ], lower(action))
+      ])
+    ])
+    error_message = "Private enrollment must have no other Secrets Manager access, including wildcards."
   }
 
 }
@@ -298,12 +397,14 @@ run "creates_opt_in_managed_egress" {
   assert {
     condition = (
       toset(aws_lambda_function.api.vpc_config[0].subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
+      toset(aws_lambda_function.private_enrollment.vpc_config[0].subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
       toset(aws_db_subnet_group.api.subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
       !contains(aws_lambda_function.api.vpc_config[0].subnet_ids, var.managed_egress.public_subnet_id) &&
+      !contains(aws_lambda_function.private_enrollment.vpc_config[0].subnet_ids, var.managed_egress.public_subnet_id) &&
       !contains(aws_db_subnet_group.api.subnet_ids, var.managed_egress.public_subnet_id) &&
       !aws_db_instance.api.publicly_accessible
     )
-    error_message = "Lambda and RDS must use only the created private subnets, and RDS must remain private."
+    error_message = "Both Lambda functions and RDS must use only the created private subnets, and RDS must remain private."
   }
 }
 

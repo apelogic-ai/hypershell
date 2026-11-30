@@ -1,7 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { resolveRuntimeSecrets } from "../src/runtime-secrets.ts";
+import { resolveDatabaseUrl, resolveRuntimeSecrets } from "../src/runtime-secrets.ts";
+
+test("resolves the database without reading signing secrets", async () => {
+  const reads: string[] = [];
+  const databaseUrl = await resolveDatabaseUrl({
+    DATABASE_SECRET_ARN: "database-secret",
+    DATABASE_NAME: "hypershell",
+  }, async (secretArn) => {
+    reads.push(secretArn);
+    return JSON.stringify({
+      host: "database.example.test",
+      port: 5432,
+      username: "api user",
+      password: "secret/value",
+    });
+  });
+
+  assert.equal(
+    databaseUrl,
+    "postgres://api%20user:secret%2Fvalue@database.example.test:5432/hypershell?sslmode=require",
+  );
+  assert.deepEqual(reads, ["database-secret"]);
+});
 
 test("resolves the database and signing keys from secret coordinates", async () => {
   const values = new Map([
