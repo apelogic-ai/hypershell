@@ -758,7 +758,7 @@ pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_ar
                     "present": runtime.resource_policy.present,
                     "callerRestricted": runtime.resource_policy.caller_restricted,
                     "reason": if runtime.resource_policy.present {
-                        "The resource policy does not prove that every unlisted caller is blocked."
+                        "The resource policy does not establish an explicit deny for every unlisted caller."
                     } else {
                         "The resource policy is missing."
                     },

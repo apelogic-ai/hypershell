@@ -131,6 +131,27 @@ fn healthy_resources_do_not_produce_findings() {
     assert!(inventory.findings.is_empty());
 }
 
+#[test]
+fn unrestricted_policy_finding_explains_the_missing_deny_boundary() {
+    let mut inventory = inventory(true);
+    inventory.runtimes[0].resource_policy.caller_restricted = false;
+
+    evaluate_findings(&mut inventory, EXPECTED_INTERCEPTOR);
+
+    assert_eq!(
+        serde_json::to_value(&inventory.findings).expect("serialize findings"),
+        serde_json::json!([{
+            "code": "runtime.resource-policy.unrestricted",
+            "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example",
+            "evidence": {
+                "present": true,
+                "callerRestricted": false,
+                "reason": "The resource policy does not establish an explicit deny for every unlisted caller."
+            }
+        }])
+    );
+}
+
 fn inventory(healthy: bool) -> AgentInventory {
     AgentInventory {
         runtimes: vec![AgentInventoryRuntime {
