@@ -29,14 +29,14 @@ export async function resolveDatabaseUrl(
     }
     return value;
   };
-  const port = database.port;
-  if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) {
-    throw new Error("The database secret must contain a valid port.");
+  const host = required(environment, "DATABASE_HOST");
+  const port = Number(required(environment, "DATABASE_PORT"));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("DATABASE_PORT must be an integer from 1 through 65535.");
   }
   const databaseName = required(environment, "DATABASE_NAME");
   const username = encodeURIComponent(stringField("username"));
   const password = encodeURIComponent(stringField("password"));
-  const host = stringField("host");
   return `postgres://${username}:${password}@${host}:${port}/${encodeURIComponent(databaseName)}?sslmode=require`;
 }
 
