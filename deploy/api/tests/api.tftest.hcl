@@ -23,6 +23,8 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "time" {}
+
 variables {
   aws_region          = "us-east-2"
   container_image_uri = "registry.example.invalid/api@sha256:fixture"
@@ -91,6 +93,18 @@ run "hosts_the_api_with_managed_credentials" {
     values          = { id = "sg-lambda" }
   }
 
+  override_resource {
+    target          = aws_iam_role_policy.api
+    override_during = plan
+    values          = { id = "api-policy" }
+  }
+
+  override_resource {
+    target          = aws_iam_role_policy.private_enrollment
+    override_during = plan
+    values          = { id = "private-enrollment-policy" }
+  }
+
   assert {
     condition     = aws_lambda_function.api.package_type == "Image" && aws_lambda_function.api.image_uri == var.container_image_uri
     error_message = "The API must use the supplied immutable container image."
@@ -110,6 +124,17 @@ run "hosts_the_api_with_managed_credentials" {
       aws_lambda_permission.function_url_invoke.invoked_via_function_url
     )
     error_message = "The URL permission must carry the auth type, while the URL-only InvokeFunction permission must omit it."
+  }
+
+  assert {
+    condition = (
+      time_sleep.iam_propagation.create_duration == "15s" &&
+      time_sleep.iam_propagation.triggers == {
+        api_policy_id                = "api-policy"
+        private_enrollment_policy_id = "private-enrollment-policy"
+      }
+    )
+    error_message = "Lambda creation must wait after both role policies are attached."
   }
 
   assert {
