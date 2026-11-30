@@ -215,6 +215,52 @@ mod tests {
     use super::*;
     use crate::generated::{EncryptedCredential, EncryptedCredentialMaterial};
     use aws_lc_rs::rsa::{OaepPublicEncryptingKey, PublicEncryptingKey};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    #[tokio::test]
+    async fn client_error_keeps_safe_code_and_message() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("test server binds");
+        let address = listener.local_addr().expect("test server address");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("test request arrives");
+            let mut request = [0_u8; 8192];
+            let size = stream.read(&mut request).expect("test request is read");
+            let request = String::from_utf8_lossy(&request[..size]);
+            assert!(request.contains("Authorization: Bearer enrollment-secret"));
+
+            let body = r#"{"code":"INVALID_REQUEST","reason":"The capabilities field is incomplete.","retryable":false}"#;
+            write!(
+                stream,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("test response is written");
+            stream.flush().expect("test response is flushed");
+        });
+        let control_plane = HttpControlPlane::new(format!("http://{address}"))
+            .expect("HTTP control plane is created");
+
+        let result = control_plane
+            .register(
+                &SecretString::new("enrollment-secret".to_owned()),
+                &RegistrationRequest::default(),
+            )
+            .await;
+        let error = match result {
+            Ok(_) => panic!("registration should be refused"),
+            Err(error) => error,
+        };
+
+        server.join().expect("test server finishes");
+        assert!(error.is_protocol());
+        assert_eq!(error.code(), Some("INVALID_REQUEST"));
+        assert_eq!(error.to_string(), "The capabilities field is incomplete.");
+        assert!(!format!("{error:?}").contains("enrollment-secret"));
+    }
 
     #[test]
     fn generated_jwk_round_trips_an_encrypted_credential() {
