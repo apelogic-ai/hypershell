@@ -79,7 +79,7 @@ fn findings_include_each_first_discovery_control_with_direct_evidence() {
             {
                 "code": "gateway.interceptor.missing",
                 "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
-                "evidence": { "expectedInterceptorArn": EXPECTED_INTERCEPTOR, "configuredInterceptorArns": [] }
+                "evidence": { "expectedInterceptorArn": EXPECTED_INTERCEPTOR, "configuredInterceptors": [] }
             },
             {
                 "code": "gateway.authorizer.none",
@@ -92,6 +92,29 @@ fn findings_include_each_first_discovery_control_with_direct_evidence() {
                 "evidence": { "policyEnginePresent": false }
             }
         ])
+    );
+}
+
+#[test]
+fn response_only_interceptor_does_not_satisfy_request_enforcement() {
+    let mut inventory = inventory(true);
+    inventory.gateways[0].interceptors[0].interception_points = vec!["RESPONSE".to_owned()];
+
+    evaluate_findings(&mut inventory, EXPECTED_INTERCEPTOR);
+
+    assert_eq!(
+        serde_json::to_value(&inventory.findings).expect("serialize findings"),
+        serde_json::json!([{
+            "code": "gateway.interceptor.missing",
+            "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
+            "evidence": {
+                "expectedInterceptorArn": EXPECTED_INTERCEPTOR,
+                "configuredInterceptors": [{
+                    "lambdaArn": EXPECTED_INTERCEPTOR,
+                    "interceptionPoints": ["RESPONSE"]
+                }]
+            }
+        }])
     );
 }
 

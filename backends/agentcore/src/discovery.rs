@@ -762,21 +762,29 @@ pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_ar
         }
     }
     for gateway in &inventory.gateways {
-        let configured_interceptor_arns = gateway
+        let configured_interceptors = gateway
             .interceptors
             .iter()
-            .map(|interceptor| interceptor.lambda_arn.clone())
+            .map(|interceptor| {
+                json!({
+                    "lambdaArn": interceptor.lambda_arn,
+                    "interceptionPoints": interceptor.interception_points,
+                })
+            })
             .collect::<Vec<_>>();
-        if !configured_interceptor_arns
-            .iter()
-            .any(|arn| arn == expected_interceptor_arn)
-        {
+        if !gateway.interceptors.iter().any(|interceptor| {
+            interceptor.lambda_arn == expected_interceptor_arn
+                && interceptor
+                    .interception_points
+                    .iter()
+                    .any(|point| point == "REQUEST")
+        }) {
             findings.push(finding(
                 GATEWAY_INTERCEPTOR_MISSING,
                 gateway.gateway_arn.clone(),
                 json!({
                     "expectedInterceptorArn": expected_interceptor_arn,
-                    "configuredInterceptorArns": configured_interceptor_arns,
+                    "configuredInterceptors": configured_interceptors,
                 }),
             ));
         }
@@ -813,7 +821,9 @@ fn summarize_resource_policy(policy: Option<&str>) -> AgentInventoryResourcePoli
                 .as_array()
                 .cloned()
                 .unwrap_or_else(|| vec![statements]);
-            statements.iter().any(statement_restricts_caller)
+            !statements
+                .iter()
+                .any(statement_allows_unrestricted_runtime_invocation)
         });
     AgentInventoryResourcePolicySummary {
         present: true,
@@ -821,37 +831,77 @@ fn summarize_resource_policy(policy: Option<&str>) -> AgentInventoryResourcePoli
     }
 }
 
-fn statement_restricts_caller(statement: &Value) -> bool {
-    let principal_is_restricted =
-        statement
-            .get("Principal")
-            .is_some_and(|principal| match principal {
-                Value::String(value) => value != "*",
-                Value::Array(values) => values.iter().all(|value| value.as_str() != Some("*")),
-                Value::Object(principals) => principals.values().any(|values| match values {
-                    Value::String(value) => value != "*",
-                    Value::Array(values) => values.iter().all(|value| value.as_str() != Some("*")),
-                    _ => false,
-                }),
-                _ => false,
-            });
-    principal_is_restricted
-        || statement
+fn statement_allows_unrestricted_runtime_invocation(statement: &Value) -> bool {
+    statement
+        .get("Effect")
+        .and_then(Value::as_str)
+        .is_some_and(|effect| effect.eq_ignore_ascii_case("Allow"))
+        && statement_action_allows_runtime_invocation(statement)
+        && statement.get("Principal").is_none_or(principal_allows_all)
+        && !statement
             .get("Condition")
             .is_some_and(condition_restricts_caller)
 }
 
-fn condition_restricts_caller(condition: &Value) -> bool {
-    match condition {
-        Value::Object(values) => values.iter().any(|(key, value)| {
-            matches!(
-                key.to_ascii_lowercase().as_str(),
-                "aws:principalarn" | "aws:principalaccount" | "aws:principalorgid"
-            ) || condition_restricts_caller(value)
-        }),
-        Value::Array(values) => values.iter().any(condition_restricts_caller),
+fn statement_action_allows_runtime_invocation(statement: &Value) -> bool {
+    if let Some(action) = statement.get("Action") {
+        return value_allows_runtime_invocation(action);
+    }
+    !statement
+        .get("NotAction")
+        .is_some_and(value_allows_runtime_invocation)
+}
+
+fn value_allows_runtime_invocation(value: &Value) -> bool {
+    match value {
+        Value::String(action) => {
+            let action = action.to_ascii_lowercase();
+            let invocation = "bedrock-agentcore:invokeagentruntime";
+            action == invocation
+                || action == "*"
+                || action
+                    .strip_suffix('*')
+                    .is_some_and(|prefix| invocation.starts_with(prefix))
+        }
+        Value::Array(actions) => actions.iter().any(value_allows_runtime_invocation),
         _ => false,
     }
+}
+
+fn principal_allows_all(principal: &Value) -> bool {
+    match principal {
+        Value::String(value) => value == "*",
+        Value::Array(values) => values.iter().any(principal_allows_all),
+        Value::Object(principals) => principals.values().any(principal_allows_all),
+        _ => false,
+    }
+}
+
+fn condition_restricts_caller(condition: &Value) -> bool {
+    condition.as_object().is_some_and(|operators| {
+        operators.iter().any(|(operator, clauses)| {
+            condition_operator_is_allowlist(operator)
+                && clauses.as_object().is_some_and(|clauses| {
+                    clauses.keys().any(|key| {
+                        matches!(
+                            key.to_ascii_lowercase().as_str(),
+                            "aws:principalarn" | "aws:principalaccount" | "aws:principalorgid"
+                        )
+                    })
+                })
+        })
+    })
+}
+
+fn condition_operator_is_allowlist(operator: &str) -> bool {
+    matches!(
+        operator
+            .to_ascii_lowercase()
+            .rsplit(':')
+            .next()
+            .unwrap_or_default(),
+        "arnequals" | "arnlike" | "stringequals" | "stringequalsignorecase" | "stringlike"
+    )
 }
 
 fn finding(code: &'static str, resource_ref: String, evidence: Value) -> AgentInventoryFinding {
@@ -860,5 +910,56 @@ fn finding(code: &'static str, resource_ref: String, evidence: Value) -> AgentIn
             .expect("scanner finding codes are part of the current contract"),
         resource_ref,
         evidence: evidence.as_object().cloned().unwrap_or_else(Map::new),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summarize_resource_policy;
+
+    #[test]
+    fn unrestricted_invocation_allow_wins_over_a_restricted_looking_statement() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Action": "bedrock-agentcore:InvokeAgentRuntime",
+                    "Principal": { "AWS": "arn:aws:iam::123456789012:role/example" }
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": "bedrock-agentcore:InvokeAgentRuntime",
+                    "Principal": "*"
+                }
+            ]
+        });
+
+        let summary = summarize_resource_policy(Some(&policy.to_string()));
+
+        assert!(summary.present);
+        assert!(!summary.caller_restricted);
+    }
+
+    #[test]
+    fn inverse_principal_condition_is_not_treated_as_a_caller_allowlist() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime",
+                "Principal": "*",
+                "Condition": {
+                    "ArnNotEquals": {
+                        "aws:PrincipalArn": "arn:aws:iam::123456789012:role/example"
+                    }
+                }
+            }]
+        });
+
+        let summary = summarize_resource_policy(Some(&policy.to_string()));
+
+        assert!(summary.present);
+        assert!(!summary.caller_restricted);
     }
 }
