@@ -66,9 +66,17 @@ variables {
     run_token_key_id                  = "run-token-key-1"
     run_token_audience                = "hypershell-gateway"
     run_token_valid_seconds           = 300
+    portal_token_audience             = "hypershell-portal"
+    portal_token_valid_seconds        = 300
   }
+  portal_clients = [{
+    tenant_id     = "tenant-one"
+    client_id     = "portal-client-one"
+    secret_sha256 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+  }]
   private_enrollment = {
     credential_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:governor-credential"
+    tenant_id             = "tenant-one"
     token_ttl_seconds     = 600
   }
   tags = { Service = "api" }
@@ -179,6 +187,15 @@ run "hosts_the_api_with_managed_credentials" {
 
   assert {
     condition = (
+      aws_lambda_function.api.environment[0].variables["PORTAL_TOKEN_AUDIENCE"] == var.runtime.portal_token_audience &&
+      aws_lambda_function.api.environment[0].variables["PORTAL_TOKEN_VALID_FOR_SECONDS"] == tostring(var.runtime.portal_token_valid_seconds) &&
+      jsondecode(aws_lambda_function.api.environment[0].variables["PORTAL_SERVICE_CLIENTS_JSON"]) == var.portal_clients
+    )
+    error_message = "The API must receive only tenant-bound portal client digests and token settings."
+  }
+
+  assert {
+    condition = (
       length(aws_subnet.api_private) == 0 &&
       length(aws_eip.api) == 0 &&
       length(aws_nat_gateway.api) == 0 &&
@@ -254,6 +271,7 @@ run "hosts_the_api_with_managed_credentials" {
     condition = (
       aws_lambda_function.private_enrollment.environment[0].variables["DATABASE_SECRET_ARN"] == "arn:aws:secretsmanager:us-east-2:123456789012:secret:database" &&
       aws_lambda_function.private_enrollment.environment[0].variables["GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.private_enrollment.credential_secret_arn &&
+      aws_lambda_function.private_enrollment.environment[0].variables["ENROLLMENT_TENANT_ID"] == var.private_enrollment.tenant_id &&
       aws_lambda_function.private_enrollment.environment[0].variables["ENROLLMENT_TOKEN_TTL_SECONDS"] == tostring(var.private_enrollment.token_ttl_seconds) &&
       toset(keys(aws_lambda_function.private_enrollment.environment[0].variables)) == toset([
         "AWS_LWA_ERROR_STATUS_CODES",
@@ -263,6 +281,7 @@ run "hosts_the_api_with_managed_credentials" {
         "DATABASE_NAME",
         "DATABASE_PORT",
         "DATABASE_SECRET_ARN",
+        "ENROLLMENT_TENANT_ID",
         "ENROLLMENT_TOKEN_TTL_SECONDS",
         "GOVERNOR_CREDENTIAL_SECRET_ARN",
       ]) &&

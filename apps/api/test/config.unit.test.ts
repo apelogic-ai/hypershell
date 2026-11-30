@@ -21,6 +21,15 @@ const authorityEnvironment = {
   RUN_TOKEN_SIGNING_KEY_ID: "run-token-key-1",
   RUN_TOKEN_AUDIENCE: "hypershell-gateway",
   RUN_TOKEN_VALID_FOR_SECONDS: "300",
+  PORTAL_SERVICE_CLIENTS_JSON: JSON.stringify([
+    {
+      tenantId: "tenant-one",
+      clientId: "portal-client-one",
+      secretSha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+    },
+  ]),
+  PORTAL_TOKEN_AUDIENCE: "hypershell-portal",
+  PORTAL_TOKEN_VALID_FOR_SECONDS: "300",
 };
 
 test("server configuration requires the database URL and lease duration", () => {
@@ -58,6 +67,16 @@ test("server configuration reads required values and defaults only the port", ()
       runTokenSigningKeyId: authorityEnvironment.RUN_TOKEN_SIGNING_KEY_ID,
       runTokenAudience: authorityEnvironment.RUN_TOKEN_AUDIENCE,
       runTokenValidForSeconds: 300,
+      portalClients: [{
+        tenantId: "tenant-one",
+        clientId: "portal-client-one",
+        secretDigest: Buffer.from(
+          "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+          "hex",
+        ),
+      }],
+      portalTokenAudience: "hypershell-portal",
+      portalTokenValidForSeconds: 300,
     },
   );
 });
@@ -73,6 +92,9 @@ for (const name of [
   "RUN_TOKEN_SIGNING_KEY_ID",
   "RUN_TOKEN_AUDIENCE",
   "RUN_TOKEN_VALID_FOR_SECONDS",
+  "PORTAL_SERVICE_CLIENTS_JSON",
+  "PORTAL_TOKEN_AUDIENCE",
+  "PORTAL_TOKEN_VALID_FOR_SECONDS",
 ]) {
   test(`server configuration requires ${name}`, () => {
     const environment: Record<string, string> = {
@@ -94,6 +116,28 @@ test("server configuration refuses a malformed admission bearer digest", () => {
       AUTHORITY_ADMISSION_BEARER_SHA256: "not-a-digest",
     }),
     /AUTHORITY_ADMISSION_BEARER_SHA256 must be a 64-character hexadecimal SHA-256 digest/,
+  );
+});
+
+test("server configuration refuses malformed or duplicate portal clients", () => {
+  const environment = {
+    DATABASE_URL: databaseUrl,
+    GOVERNOR_LEASE_DURATION_SECONDS: "90",
+    ...authorityEnvironment,
+  };
+  assert.throws(
+    () => readServerConfig({ ...environment, PORTAL_SERVICE_CLIENTS_JSON: "not-json" }),
+    /PORTAL_SERVICE_CLIENTS_JSON must be a JSON array/,
+  );
+  assert.throws(
+    () => readServerConfig({
+      ...environment,
+      PORTAL_SERVICE_CLIENTS_JSON: JSON.stringify([
+        { tenantId: "tenant-one", clientId: "same", secretSha256: "0".repeat(64) },
+        { tenantId: "tenant-two", clientId: "same", secretSha256: "1".repeat(64) },
+      ]),
+    }),
+    /clientId values must be unique/,
   );
 });
 
