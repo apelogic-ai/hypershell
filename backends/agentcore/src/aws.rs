@@ -7,9 +7,12 @@ use crate::{
     },
 };
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
+use aws_sdk_bedrockagentcore::operation::invoke_agent_runtime::InvokeAgentRuntimeError;
 use aws_sdk_dynamodb::{Client as DynamoClient, types::AttributeValue};
 use aws_sdk_secretsmanager::Client as SecretsClient;
+use aws_smithy_runtime_api::client::{orchestrator::HttpResponse, result::SdkError};
 use aws_smithy_types::Blob;
+use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use http::{HeaderName, HeaderValue};
 use reqwest::Client as HttpClient;
 use serde_json::Value;
@@ -275,14 +278,17 @@ impl GovernorEffects for AwsGovernorEffects {
                 })
                 .send()
                 .await
-                .map_err(|_| GovernorError::runtime())?;
+                .map_err(runtime_sdk_error)?;
+            let status = output.status_code;
             let body = output
                 .response
                 .collect()
                 .await
                 .map_err(|_| GovernorError::runtime())?
                 .into_bytes();
-            serde_json::from_slice(&body).map_err(|_| GovernorError::runtime())
+            let body =
+                serde_json::from_slice(&body).map_err(|_| GovernorError::runtime_body(status))?;
+            Ok(body)
         }
     }
 
@@ -322,4 +328,36 @@ impl GovernorEffects for AwsGovernorEffects {
             }
         }
     }
+}
+
+fn runtime_sdk_error(error: SdkError<InvokeAgentRuntimeError, HttpResponse>) -> GovernorError {
+    let status = error
+        .raw_response()
+        .map(|response| response.status().as_u16());
+    if let Some(response) = error.raw_response()
+        && let Some(body) = response.body().bytes()
+        && let Ok(body) = serde_json::from_slice::<Value>(body)
+        && let Some(error) = probe_error(&body)
+    {
+        return GovernorError::runtime_response(response.status().as_u16(), error);
+    }
+    let detail = match &error {
+        SdkError::ConstructionFailure(_) => "SDK construction failure".to_owned(),
+        SdkError::TimeoutError(_) => "SDK timeout".to_owned(),
+        SdkError::DispatchFailure(_) => "SDK dispatch failure".to_owned(),
+        SdkError::ResponseError(_) => "SDK response error".to_owned(),
+        SdkError::ServiceError(service) => service
+            .err()
+            .code()
+            .map(|code| format!("service error {code}"))
+            .unwrap_or_else(|| "SDK service error".to_owned()),
+        _ => "SDK error".to_owned(),
+    };
+    GovernorError::runtime_sdk(detail, status)
+}
+
+fn probe_error(body: &Value) -> Option<&str> {
+    body.get("error")
+        .and_then(Value::as_str)
+        .filter(|error| !error.is_empty())
 }

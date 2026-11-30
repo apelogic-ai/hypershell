@@ -65,7 +65,7 @@ impl GatewayClient for FakeGateway {
                             .unwrap_or("This tool call is not authorized.")
                     }
                 }),
-                _ => return Err(ProbeError::Gateway),
+                _ => return Err(ProbeError::Gateway { status: None }),
             }
         };
         Ok(GatewayReply { status: 200, body })
@@ -274,12 +274,14 @@ async fn refuses_a_missing_handoff_token_before_any_gateway_call() {
 async fn gateway_401_has_one_safe_status_diagnostic() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("gateway test server binds");
     let address = listener.local_addr().expect("gateway test server address");
+    let run_token = token();
+    let expected_token = run_token.clone();
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("gateway request arrives");
         let mut request = [0_u8; 8192];
         let size = stream.read(&mut request).expect("gateway request is read");
         let request = String::from_utf8_lossy(&request[..size]);
-        assert!(request.contains("signed-run-token"));
+        assert!(request.contains(&expected_token));
         let body = r#"{"error":"request refused"}"#;
         write!(
             stream,
@@ -301,14 +303,14 @@ async fn gateway_401_has_one_safe_status_diagnostic() {
     );
 
     let error = probe
-        .run(&token(), input())
+        .run(&run_token, input())
         .await
         .expect_err("gateway authorization is refused");
 
     server.join().expect("gateway test server finishes");
     assert_eq!(error, ProbeError::Gateway { status: Some(401) });
     assert_eq!(error.diagnostic(), "ProbeError::Gateway (HTTP 401)");
-    assert!(!error.diagnostic().contains("signed-run-token"));
+    assert!(!error.diagnostic().contains(&run_token));
 }
 
 #[test]

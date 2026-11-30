@@ -31,35 +31,63 @@ pub struct RuntimeInvocation {
 
 #[derive(Clone, Debug)]
 pub struct GovernorError {
-    message: &'static str,
+    message: String,
 }
 
 impl GovernorError {
     #[must_use]
     pub fn authority() -> Self {
         Self {
-            message: "The run authority is invalid.",
+            message: "The run authority is invalid.".to_owned(),
         }
     }
 
     #[must_use]
     pub fn runtime() -> Self {
         Self {
-            message: "The runtime request failed.",
+            message: "The runtime request failed.".to_owned(),
         }
+    }
+
+    #[must_use]
+    pub(crate) fn runtime_sdk(detail: impl AsRef<str>, status: Option<u16>) -> Self {
+        let status = status
+            .map(|status| format!(" (HTTP {status})"))
+            .unwrap_or_default();
+        Self {
+            message: format!("The runtime request failed: {}{status}.", detail.as_ref()),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn runtime_response(status: u16, error: &str) -> Self {
+        Self {
+            message: format!(
+                "The runtime returned HTTP {status}: {}",
+                error.replace(['\r', '\n'], " ")
+            ),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn runtime_body(status: Option<i32>) -> Self {
+        Self::runtime_sdk(
+            "the response body was not valid JSON",
+            status.and_then(|value| u16::try_from(value).ok()),
+        )
     }
 
     #[must_use]
     pub fn reporting() -> Self {
         Self {
-            message: "The run result could not be reported.",
+            message: "The run result could not be reported.".to_owned(),
         }
     }
 }
 
 impl fmt::Display for GovernorError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.message)
+        formatter.write_str(&self.message)
     }
 }
 

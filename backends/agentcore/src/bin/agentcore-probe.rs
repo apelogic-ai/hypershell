@@ -13,7 +13,10 @@ use std::{env, io, sync::Arc};
 
 #[tokio::main]
 async fn main() -> Result<(), io::Error> {
-    let config = ProbeConfig::from_env().map_err(io::Error::other)?;
+    let config = ProbeConfig::from_env().map_err(|error| {
+        eprintln!("{}", error.diagnostic());
+        io::Error::other(error)
+    })?;
     let gateway = ReqwestGateway::new(config.gateway_url());
     let app = Router::new()
         .route("/ping", get(ping))
@@ -38,9 +41,12 @@ async fn invoke(
     let token = run_token_from_headers(&headers);
     match probe.run(token, input).await {
         Ok(batch) => (StatusCode::OK, Json(batch)),
-        Err(error) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": error.to_string() })),
-        ),
+        Err(error) => {
+            eprintln!("{}", error.diagnostic());
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": error.to_string() })),
+            )
+        }
     }
 }
