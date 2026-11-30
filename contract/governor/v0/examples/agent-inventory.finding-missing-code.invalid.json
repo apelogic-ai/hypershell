@@ -1,0 +1,12 @@
+{
+  "runtimes": [],
+  "gateways": [],
+  "policyEngines": [],
+  "workloadIdentities": [],
+  "findings": [
+    {
+      "resourceRef": "runtime/example-runtime",
+      "evidence": {}
+    }
+  ]
+}
