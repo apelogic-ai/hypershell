@@ -12,11 +12,6 @@ resource "aws_cloudwatch_log_group" "governor" {
   tags = var.tags
 }
 
-resource "aws_cloudwatch_log_group" "governor_bootstrap" {
-  name = var.names.governor_bootstrap_log_group
-  tags = var.tags
-}
-
 resource "aws_cloudwatch_log_group" "governor_renewal" {
   name = var.names.governor_renewal_log_group
   tags = var.tags
@@ -100,38 +95,8 @@ resource "aws_lambda_function" "governor" {
   depends_on = [
     aws_cloudwatch_log_group.governor,
     aws_iam_role_policy.execution["governor"],
+    aws_iam_role_policy.governor_runtime,
   ]
-}
-
-resource "aws_lambda_function" "governor_bootstrap" {
-  architectures    = ["arm64"]
-  filename         = var.governor_artifact.filename
-  function_name    = var.names.governor_bootstrap_function
-  handler          = var.governor_artifact.handler
-  role             = aws_iam_role.execution["governor_bootstrap"].arn
-  runtime          = var.governor_artifact.runtime
-  source_code_hash = var.governor_artifact.source_code_hash
-  tags             = var.tags
-
-  environment {
-    variables = {
-      HYPERSHELL_API_URL                        = var.handler_contract.api_url
-      HYPERSHELL_BACKEND_IDENTITY               = var.handler_contract.backend_identity
-      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
-      HYPERSHELL_GOVERNOR_MODE                  = "register"
-    }
-  }
-
-  depends_on = [
-    aws_cloudwatch_log_group.governor_bootstrap,
-    aws_iam_role_policy.execution["governor_bootstrap"],
-  ]
-}
-
-resource "aws_lambda_invocation" "governor_bootstrap" {
-  function_name   = aws_lambda_function.governor_bootstrap.function_name
-  input           = jsonencode({})
-  lifecycle_scope = "CREATE_ONLY"
 }
 
 resource "aws_lambda_function" "governor_renewal" {
@@ -201,10 +166,12 @@ resource "aws_lambda_function" "tool_target" {
 }
 
 resource "aws_bedrockagentcore_agent_runtime" "agent" {
-  agent_runtime_name    = var.names.runtime
-  role_arn              = aws_iam_role.execution["runtime"].arn
-  environment_variables = var.runtime_environment
-  tags                  = var.tags
+  agent_runtime_name = var.names.runtime
+  role_arn           = aws_iam_role.execution["runtime"].arn
+  environment_variables = merge(var.runtime_environment, {
+    HYPERSHELL_GATEWAY_URL = aws_bedrockagentcore_gateway.tools.gateway_url
+  })
+  tags = var.tags
 
   agent_runtime_artifact {
     container_configuration {

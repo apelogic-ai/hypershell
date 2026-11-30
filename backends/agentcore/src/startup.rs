@@ -3,6 +3,7 @@ use std::{env, error::Error, fmt, future::Future};
 
 const CREDENTIAL_SECRET_ARN_ENV: &str = "HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN";
 
+#[derive(Clone)]
 pub struct StartupConfig {
     credential_secret_arn: String,
 }
@@ -34,6 +35,12 @@ pub struct RegistrationSecret {
     pub backend_id: String,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistrationInvocationResult {
+    backend_id: String,
+}
+
 impl RegistrationSecret {
     pub fn from_json(source: &str) -> Result<Self, StartupError> {
         let value: Self =
@@ -46,6 +53,13 @@ impl RegistrationSecret {
             return Err(StartupError::CredentialUnavailable);
         }
         Ok(value)
+    }
+
+    #[must_use]
+    pub fn invocation_result(&self) -> RegistrationInvocationResult {
+        RegistrationInvocationResult {
+            backend_id: self.backend_id.clone(),
+        }
     }
 }
 

@@ -6,14 +6,16 @@ use hypershell_agentcore::{
     aws::{AwsGovernorConfig, AwsGovernorEffects, HttpLeaseClient, SecretsManagerCredentialSource},
     governor::{RunInput, execute_durably},
     startup::{
-        RegistrationSecret, StartupConfig, StartupMode, load_registration_credential,
-        renew_registration, store_registration_secret,
+        RegistrationInvocationResult, RegistrationSecret, StartupConfig, StartupMode,
+        load_registration_credential, renew_registration, store_registration_secret,
     },
 };
 use hypershell_governor_core::{
     Driver, Governor, GovernorConfig, HttpControlPlane, SecretString,
     generated::RegistrationRequestCapabilities,
 };
+use lambda_runtime::{LambdaEvent, service_fn};
+use serde_json::Value;
 use std::{env, io};
 
 const RUNTIME_ARN_ENV: &str = "HYPERSHELL_RUNTIME_ARN";
@@ -38,42 +40,28 @@ async fn main() -> Result<(), lambda_runtime::Error> {
     let mode = StartupMode::from_value(env::var(MODE_ENV).ok().as_deref())?;
     let secrets = SecretsClient::new(&sdk_config);
     let secret_store = SecretsManagerCredentialSource(secrets);
-    let stored = load_registration_credential(&startup, secret_store.clone()).await?;
     if mode == StartupMode::Register {
         let api_url = required_env(API_URL_ENV)?;
-        let registered = Governor::new(
-            GovernorConfig::new(
+        let backend_identity = required_env(BACKEND_IDENTITY_ENV)?;
+        return lambda_runtime::run(service_fn(move |_: LambdaEvent<Value>| {
+            register(
+                startup.clone(),
+                secret_store.clone(),
                 api_url.clone(),
-                SecretString::new(stored),
-                required_env(BACKEND_IDENTITY_ENV)?,
-            ),
-            AgentCoreDriver,
-            HttpControlPlane::new(api_url)?,
-        )
-        .register()
-        .await?;
-        let result = RegistrationSecret {
-            backend_credential: registered.credential().expose().to_owned(),
-            session_id: registered.session_id().to_owned(),
-            lease_generation: registered.lease_generation().to_owned(),
-            backend_id: registered.backend_id().to_owned(),
-        };
-        store_registration_secret(mode, &startup, &result, secret_store).await?;
-        return Ok(());
+                backend_identity.clone(),
+            )
+        }))
+        .await;
     }
-    let registration = RegistrationSecret::from_json(&stored)?;
     if mode == StartupMode::Renew {
-        if let Err(error) = renew_registration(
-            &registration,
-            HttpLeaseClient::new(required_env(API_URL_ENV)?),
-        )
-        .await
-        {
-            eprintln!("{error}");
-            return Err(error.into());
-        }
-        return Ok(());
+        let api_url = required_env(API_URL_ENV)?;
+        return lambda_runtime::run(service_fn(move |_: LambdaEvent<Value>| {
+            renew(startup.clone(), secret_store.clone(), api_url.clone())
+        }))
+        .await;
     }
+    let stored = load_registration_credential(&startup, secret_store).await?;
+    let registration = RegistrationSecret::from_json(&stored)?;
     let effects = AwsGovernorEffects::new(
         AwsGovernorConfig {
             authority_table: required_env(AUTHORITY_TABLE_ENV)?,
@@ -91,6 +79,48 @@ async fn main() -> Result<(), lambda_runtime::Error> {
         async move { execute_durably(event, context, effects).await }
     })
     .await
+}
+
+async fn register(
+    startup: StartupConfig,
+    secret_store: SecretsManagerCredentialSource,
+    api_url: String,
+    backend_identity: String,
+) -> Result<RegistrationInvocationResult, lambda_runtime::Error> {
+    let enrollment = load_registration_credential(&startup, secret_store.clone()).await?;
+    let registered = Governor::new(
+        GovernorConfig::new(
+            api_url.clone(),
+            SecretString::new(enrollment),
+            backend_identity,
+        ),
+        AgentCoreDriver,
+        HttpControlPlane::new(api_url)?,
+    )
+    .register()
+    .await?;
+    let registration = RegistrationSecret {
+        backend_credential: registered.credential().expose().to_owned(),
+        session_id: registered.session_id().to_owned(),
+        lease_generation: registered.lease_generation().to_owned(),
+        backend_id: registered.backend_id().to_owned(),
+    };
+    store_registration_secret(StartupMode::Register, &startup, &registration, secret_store).await?;
+    Ok(registration.invocation_result())
+}
+
+async fn renew(
+    startup: StartupConfig,
+    secret_store: SecretsManagerCredentialSource,
+    api_url: String,
+) -> Result<(), lambda_runtime::Error> {
+    let stored = load_registration_credential(&startup, secret_store).await?;
+    let registration = RegistrationSecret::from_json(&stored)?;
+    if let Err(error) = renew_registration(&registration, HttpLeaseClient::new(api_url)).await {
+        eprintln!("{error}");
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 fn required_env(name: &str) -> Result<String, io::Error> {
