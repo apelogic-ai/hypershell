@@ -73,6 +73,39 @@ impl Fixture {
         not_after: &str,
         tools_by_step: Value,
     ) -> Value {
+        self.grant_with_backend_and_tools(
+            id,
+            policy_sequence,
+            BACKEND_ID,
+            runtime_arn,
+            caller_principals,
+            not_after,
+            tools_by_step,
+        )
+    }
+
+    fn grant_for_backend(&self, id: &str, policy_sequence: u64, backend_id: &str) -> Value {
+        self.grant_with_backend_and_tools(
+            id,
+            policy_sequence,
+            backend_id,
+            RUNTIME_ARN,
+            Some(json!([ROLE_ARN])),
+            "2099-01-01T00:00:00Z",
+            json!({ "step-example": ["tool-one", "tool-two"] }),
+        )
+    }
+
+    fn grant_with_backend_and_tools(
+        &self,
+        id: &str,
+        policy_sequence: u64,
+        backend_id: &str,
+        runtime_arn: &str,
+        caller_principals: Option<Value>,
+        not_after: &str,
+        tools_by_step: Value,
+    ) -> Value {
         let mut principal = json!({ "agentRef": { "id": runtime_arn } });
         if let Some(callers) = caller_principals {
             principal
@@ -82,7 +115,7 @@ impl Fixture {
         }
         let signed = json!({
             "grantId": id,
-            "backendRef": { "id": BACKEND_ID },
+            "backendRef": { "id": backend_id },
             "workflowDigest": "sha256:workflow",
             "principal": principal,
             "toolsByStep": tools_by_step,
@@ -236,6 +269,46 @@ fn refuses_a_grant_without_allowed_callers() {
         .expect_err("missing caller list is refused");
 
     assert!(error.is_binding());
+}
+
+#[test]
+fn refuses_empty_wildcard_and_prefix_caller_entries() {
+    let fixture = Fixture::new();
+    for (id, callers) in [
+        ("grant-empty-callers", json!([])),
+        ("grant-wildcard-caller", json!(["*"])),
+        (
+            "grant-prefix-caller",
+            json!(["arn:aws:iam::123456789012:role/runtime-*"]),
+        ),
+    ] {
+        let grant = fixture.grant(id, 1, RUNTIME_ARN, Some(callers), "2099-01-01T00:00:00Z");
+
+        let error = fixture
+            .verifier
+            .admit_runtime_run(&[grant], RUNTIME_ARN, ROLE_ARN)
+            .expect_err("caller entries match exact role ARNs only");
+
+        assert!(error.is_binding());
+    }
+}
+
+#[test]
+fn ignores_untrusted_higher_sequence_grants() {
+    let fixture = Fixture::new();
+    let valid = fixture.valid_grant("grant-valid", 1);
+    let mut unsigned = fixture.valid_grant("grant-unsigned", 999);
+    *unsigned
+        .pointer_mut("/spec/signature/value")
+        .expect("signature value") = json!("");
+    let wrong_backend = fixture.grant_for_backend("grant-wrong-backend", 1_000, "other-backend");
+
+    let admitted = fixture
+        .verifier
+        .admit_runtime_run(&[valid, unsigned, wrong_backend], RUNTIME_ARN, ROLE_ARN)
+        .expect("valid lower-sequence authority wins");
+
+    assert_eq!(admitted.grant_id(), "grant-valid");
 }
 
 #[test]

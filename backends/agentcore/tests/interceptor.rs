@@ -12,6 +12,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const KEY_ID: &str = "run-token-key";
 const GRANT_DIGEST: &str = "sha256:grant-example";
+const RUNTIME_ARN: &str =
+    "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
+const OTHER_RUNTIME_ARN: &str =
+    "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/other-runtime";
 
 #[derive(Clone)]
 struct MemoryStore(Option<HeldRunAuthority>);
@@ -41,6 +45,7 @@ fn token_fixture() -> (Vec<u8>, String) {
     let payload = URL_SAFE_NO_PAD.encode(
         json!({
             "run": "run-1",
+            "runtime": RUNTIME_ARN,
             "authority": GRANT_DIGEST,
             "iat": now,
             "exp": now + 300
@@ -55,6 +60,11 @@ fn token_fixture() -> (Vec<u8>, String) {
         public_key.as_ref().to_vec(),
         format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(der.as_ref())),
     )
+}
+
+fn interceptor(public_key: Vec<u8>, store: MemoryStore) -> Interceptor<MemoryStore> {
+    Interceptor::new(KEY_ID, public_key, RUNTIME_ARN, store)
+        .expect("valid interceptor configuration")
 }
 
 fn call_event(token: &str, tool: &str) -> Value {
@@ -94,8 +104,7 @@ fn event_with_method(token: &str, method: &str) -> Value {
 #[tokio::test]
 async fn admits_an_allowed_tool_and_overwrites_trusted_arguments() {
     let (public_key, token) = token_fixture();
-    let interceptor = Interceptor::new(KEY_ID, public_key, MemoryStore(Some(stored(GRANT_DIGEST))))
-        .expect("valid interceptor configuration");
+    let interceptor = interceptor(public_key, MemoryStore(Some(stored(GRANT_DIGEST))));
 
     let output = interceptor
         .handle(call_event(&token, "allowed-tool"))
@@ -118,8 +127,7 @@ async fn admits_an_allowed_tool_and_overwrites_trusted_arguments() {
 #[tokio::test]
 async fn refuses_a_tool_not_in_the_held_list() {
     let (public_key, token) = token_fixture();
-    let interceptor = Interceptor::new(KEY_ID, public_key, MemoryStore(Some(stored(GRANT_DIGEST))))
-        .expect("valid interceptor configuration");
+    let interceptor = interceptor(public_key, MemoryStore(Some(stored(GRANT_DIGEST))));
 
     let output = interceptor
         .handle(call_event(&token, "other-tool"))
@@ -135,8 +143,7 @@ async fn refuses_a_tool_not_in_the_held_list() {
 #[tokio::test]
 async fn allows_tools_list_for_a_held_run() {
     let (public_key, token) = token_fixture();
-    let interceptor = Interceptor::new(KEY_ID, public_key, MemoryStore(Some(stored(GRANT_DIGEST))))
-        .expect("valid interceptor configuration");
+    let interceptor = interceptor(public_key, MemoryStore(Some(stored(GRANT_DIGEST))));
 
     let output = interceptor
         .handle(event_with_method(&token, "tools/list"))
@@ -152,8 +159,7 @@ async fn allows_tools_list_for_a_held_run() {
 #[tokio::test]
 async fn refuses_an_unknown_run() {
     let (public_key, token) = token_fixture();
-    let interceptor = Interceptor::new(KEY_ID, public_key, MemoryStore(None))
-        .expect("valid interceptor configuration");
+    let interceptor = interceptor(public_key, MemoryStore(None));
 
     let output = interceptor
         .handle(call_event(&token, "allowed-tool"))
@@ -166,8 +172,7 @@ async fn refuses_an_unknown_run() {
 #[tokio::test]
 async fn refuses_other_protocol_methods() {
     let (public_key, token) = token_fixture();
-    let interceptor = Interceptor::new(KEY_ID, public_key, MemoryStore(Some(stored(GRANT_DIGEST))))
-        .expect("valid interceptor configuration");
+    let interceptor = interceptor(public_key, MemoryStore(Some(stored(GRANT_DIGEST))));
 
     let output = interceptor
         .handle(event_with_method(&token, "resources/list"))
@@ -180,8 +185,7 @@ async fn refuses_other_protocol_methods() {
 #[tokio::test]
 async fn refuses_a_missing_authorization_header() {
     let (public_key, token) = token_fixture();
-    let interceptor = Interceptor::new(KEY_ID, public_key, MemoryStore(Some(stored(GRANT_DIGEST))))
-        .expect("valid interceptor configuration");
+    let interceptor = interceptor(public_key, MemoryStore(Some(stored(GRANT_DIGEST))));
     let mut event = call_event(&token, "allowed-tool");
     event
         .pointer_mut("/mcp/gatewayRequest/headers")
@@ -196,8 +200,7 @@ async fn refuses_a_missing_authorization_header() {
 #[tokio::test]
 async fn refuses_a_malformed_bearer_token() {
     let (public_key, token) = token_fixture();
-    let interceptor = Interceptor::new(KEY_ID, public_key, MemoryStore(Some(stored(GRANT_DIGEST))))
-        .expect("valid interceptor configuration");
+    let interceptor = interceptor(public_key, MemoryStore(Some(stored(GRANT_DIGEST))));
     let mut event = call_event(&token, "allowed-tool");
     *event
         .pointer_mut("/mcp/gatewayRequest/headers/Authorization")
@@ -210,12 +213,26 @@ async fn refuses_a_malformed_bearer_token() {
 #[tokio::test]
 async fn refuses_a_token_not_bound_to_the_held_digest() {
     let (public_key, token) = token_fixture();
+    let interceptor = interceptor(public_key, MemoryStore(Some(stored("sha256:other-grant"))));
+
+    let output = interceptor
+        .handle(call_event(&token, "allowed-tool"))
+        .await
+        .expect("fails closed");
+
+    assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+}
+
+#[tokio::test]
+async fn refuses_a_token_for_another_runtime() {
+    let (public_key, token) = token_fixture();
     let interceptor = Interceptor::new(
         KEY_ID,
         public_key,
-        MemoryStore(Some(stored("sha256:other-grant"))),
+        OTHER_RUNTIME_ARN,
+        MemoryStore(Some(stored(GRANT_DIGEST))),
     )
-    .expect("valid interceptor configuration");
+    .expect("other runtime interceptor");
 
     let output = interceptor
         .handle(call_event(&token, "allowed-tool"))

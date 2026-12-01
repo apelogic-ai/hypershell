@@ -25,6 +25,8 @@ const AUTHORITY_KEY_ID: &str = "authority-key";
 const RUN_TOKEN_KEY_ID: &str = "run-token-key";
 const RUNTIME_ARN: &str =
     "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
+const OTHER_RUNTIME_ARN: &str =
+    "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/other-runtime";
 const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/runtime-caller";
 
 #[derive(Clone, Copy)]
@@ -237,19 +239,41 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
             .len(),
         64
     );
-    let claims = RunTokenVerifier::new(RUN_TOKEN_KEY_ID, signer.public_key_der(), FixedClock)
-        .expect("run token verifier")
-        .verify(admitted.token())
-        .expect("in-account key verifies token");
+    let claims = RunTokenVerifier::new(
+        RUN_TOKEN_KEY_ID,
+        signer.public_key_der(),
+        RUNTIME_ARN,
+        FixedClock,
+    )
+    .expect("run token verifier")
+    .verify(admitted.token())
+    .expect("in-account key verifies token");
     assert_eq!(claims.run_id(), "run-example");
     assert_eq!(claims.grant_digest(), admitted.grant_digest());
+    assert_eq!(claims.runtime_arn(), RUNTIME_ARN);
 
     let other_key = LocalKmsSigner::new();
     assert!(
-        RunTokenVerifier::new(RUN_TOKEN_KEY_ID, other_key.public_key_der(), FixedClock)
-            .expect("other verifier")
-            .verify(admitted.token())
-            .is_err()
+        RunTokenVerifier::new(
+            RUN_TOKEN_KEY_ID,
+            other_key.public_key_der(),
+            RUNTIME_ARN,
+            FixedClock,
+        )
+        .expect("other verifier")
+        .verify(admitted.token())
+        .is_err()
+    );
+    assert!(
+        RunTokenVerifier::new(
+            RUN_TOKEN_KEY_ID,
+            signer.public_key_der(),
+            OTHER_RUNTIME_ARN,
+            FixedClock,
+        )
+        .expect("other runtime verifier")
+        .verify(admitted.token())
+        .is_err()
     );
 
     let held = store
@@ -317,8 +341,13 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
     .admit("run-example", &[grant], RUNTIME_ARN, ROLE_ARN)
     .await
     .expect("run is admitted");
-    let interceptor = Interceptor::new(RUN_TOKEN_KEY_ID, signer.public_key_der(), store.clone())
-        .expect("interceptor");
+    let interceptor = Interceptor::new(
+        RUN_TOKEN_KEY_ID,
+        signer.public_key_der(),
+        RUNTIME_ARN,
+        store.clone(),
+    )
+    .expect("interceptor");
     let allowed = interceptor
         .handle(call_event(admitted.token()))
         .await

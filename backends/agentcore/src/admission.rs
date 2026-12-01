@@ -205,6 +205,71 @@ fn take_der_value(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
     (input.len() >= length).then(|| input.split_at(length))
 }
 
+#[cfg(test)]
+mod signature_tests {
+    use super::{P256_HALF_ORDER, der_ecdsa_signature_to_jose};
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+
+    fn hex(source: &str) -> Vec<u8> {
+        source
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| {
+                let high = (pair[0] as char).to_digit(16).expect("hex digit");
+                let low = (pair[1] as char).to_digit(16).expect("hex digit");
+                u8::try_from((high << 4) | low).expect("hex byte")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn left_pads_short_der_coordinates() {
+        let signature =
+            der_ecdsa_signature_to_jose(&hex("3006020101020102")).expect("short DER signature");
+
+        assert_eq!(&signature[..31], &[0; 31]);
+        assert_eq!(signature[31], 1);
+        assert_eq!(&signature[32..63], &[0; 31]);
+        assert_eq!(signature[63], 2);
+    }
+
+    #[test]
+    fn removes_required_der_sign_padding() {
+        let mut der = vec![0x30, 0x26, 0x02, 0x21, 0x00, 0x80];
+        der.extend([0; 31]);
+        der.extend([0x02, 0x01, 0x01]);
+
+        let signature = der_ecdsa_signature_to_jose(&der).expect("sign-padded DER signature");
+
+        assert_eq!(signature[0], 0x80);
+        assert_eq!(&signature[1..32], &[0; 31]);
+        assert_eq!(&signature[32..63], &[0; 31]);
+        assert_eq!(signature[63], 1);
+    }
+
+    #[test]
+    fn normalizes_high_s_and_preserves_verification() {
+        let public_key = hex(
+            "3059301306072a8648ce3d020106082a8648ce3d03010703420004fb3fdb1bb8b3d468d66fd5424dc221487a459b9df69c8f94a678427e5134cb18726567d5f89d2cea507bcef9ddbd00e8063b2ec233f20303a3a1cb395a5d187f",
+        );
+        let message = hex("63616e6f6e6963616c204553323536207465737420766563746f72");
+        let high_s_der = hex(
+            "304502204352cb46a5a7c8539aa454a7e2cafe74a0892d79c234bcf86fc5eedd6235df850221008dc7593284d746497f926f7f936c467265af3e8203778556d7d5df27be088a6a",
+        );
+        let expected = hex(
+            "4352cb46a5a7c8539aa454a7e2cafe74a0892d79c234bcf86fc5eedd6235df857238a6cc7b28b9b7806d90806c93b98d5737bc2ba3a0192e1be3eb9b3e5a9ae7",
+        );
+
+        let signature = der_ecdsa_signature_to_jose(&high_s_der).expect("high-S DER signature");
+
+        assert_eq!(signature.as_slice(), expected);
+        assert!(signature[32..] <= P256_HALF_ORDER);
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, public_key)
+            .verify(&message, &signature)
+            .expect("normalized signature verifies");
+    }
+}
+
 pub struct RunTokenVerifier<C> {
     key_id: String,
     public_key_der: Vec<u8>,
