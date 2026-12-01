@@ -1204,12 +1204,9 @@ run "plans_entry_admission_and_runtime_closure" {
         qualifier = "DEFAULT"
       } &&
       length(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role) == 1 &&
-      toset(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration[0].allowed_request_headers) == toset([
-        "Authorization",
-        "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id",
-      ])
+      length(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration) == 0
     )
-    error_message = "The entry target must pass through to this Runtime while admission owns its token and session headers."
+    error_message = "The entry target must pass through to this Runtime without allowing callers to supply admission-owned headers."
   }
 
   assert {
