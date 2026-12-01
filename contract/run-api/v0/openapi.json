@@ -3,63 +3,18 @@
   "info": {
     "title": "HyperShell in-account run API",
     "version": "0",
+    "description": "A run starts when an authorized caller invokes an agent through the AgentCore entry gateway. On success, the gateway returns the session id in X-Amzn-Bedrock-AgentCore-Runtime-Session-Id; that session id is the run id used by this governance API. Entry admission can refuse the invocation before the target is invoked.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     }
   },
   "paths": {
-    "/api/v1/runs": {
-      "post": {
-        "x-hypershell-stability": "stable",
-        "summary": "Start a run",
-        "description": "Accepts a run for asynchronous execution. An identical retry with the same Idempotency-Key returns the same run; reusing the key for a different request is refused. Admission creates a short-lived run token and delivers it directly to the agent runtime. The run token is never returned to the caller.",
-        "parameters": [
-          { "$ref": "#/components/parameters/IdempotencyKey" }
-        ],
-        "security": [
-          { "AwsSigV4": [] }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": { "$ref": "#/components/schemas/StartRunRequest" }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The identical start request is replayed.",
-            "headers": {
-              "Location": { "$ref": "#/components/headers/Location" }
-            },
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/RunStatus" }
-              }
-            }
-          },
-          "202": {
-            "description": "The run is accepted for asynchronous execution.",
-            "headers": {
-              "Location": { "$ref": "#/components/headers/Location" }
-            },
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/RunStatus" }
-              }
-            }
-          },
-          "default": { "$ref": "#/components/responses/Error" }
-        }
-      }
-    },
     "/api/v1/runs/{run_id}": {
       "get": {
         "x-hypershell-stability": "stable",
-        "summary": "Read run status",
-        "description": "Returns the current status of a long-running run.",
+        "summary": "Read run governance status",
+        "description": "Returns the current governance status for a run.",
         "parameters": [
           { "$ref": "#/components/parameters/RunId" }
         ],
@@ -68,7 +23,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The current run status is returned.",
+            "description": "The current run governance status is returned.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/RunStatus" }
@@ -79,11 +34,11 @@
         }
       }
     },
-    "/api/v1/runs/{run_id}/results": {
-      "get": {
+    "/api/v1/runs/{run_id}/cancel": {
+      "post": {
         "x-hypershell-stability": "stable",
-        "summary": "Read run result references",
-        "description": "Returns references to available run results. Result bytes and tool content are not returned by this API.",
+        "summary": "Cancel a run",
+        "description": "Requests cancellation and returns the resulting governance status.",
         "parameters": [
           { "$ref": "#/components/parameters/RunId" }
         ],
@@ -92,10 +47,10 @@
         ],
         "responses": {
           "200": {
-            "description": "The available result references are returned.",
+            "description": "The resulting run governance status is returned.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/RunResults" }
+                "schema": { "$ref": "#/components/schemas/RunStatus" }
               }
             }
           },
@@ -114,22 +69,11 @@
       }
     },
     "parameters": {
-      "IdempotencyKey": {
-        "name": "Idempotency-Key",
-        "in": "header",
-        "required": true,
-        "schema": { "type": "string", "minLength": 1 }
-      },
       "RunId": {
         "name": "run_id",
         "in": "path",
         "required": true,
-        "schema": { "type": "string", "minLength": 1 }
-      }
-    },
-    "headers": {
-      "Location": {
-        "description": "Relative reference for reading the accepted run status.",
+        "description": "The session id returned by the entry gateway.",
         "schema": { "type": "string", "minLength": 1 }
       }
     },
@@ -163,14 +107,8 @@
           }
         ]
       },
-      "StrictObjectReference": {
-        "$ref": "../../governor/v0/common.schema.json#/$defs/strictObjectReference"
-      },
       "ObjectReference": {
         "$ref": "../../governor/v0/common.schema.json#/$defs/objectReference"
-      },
-      "Digest": {
-        "$ref": "../../governor/v0/common.schema.json#/$defs/digest"
       },
       "ProtocolError": {
         "allOf": [
@@ -178,75 +116,76 @@
           { "$ref": "#/components/schemas/SafeValue" }
         ]
       },
-      "StartRunRequest": {
+      "EntryGatewayRefusal": {
         "type": "object",
-        "additionalProperties": false,
-        "description": "Strict because unknown fields could change which agent or task is admitted.",
-        "required": ["agentRef", "inputs"],
+        "description": "The entry gateway returns this refusal when admission does not allow an invocation. The target is not invoked. Unknown fields are allowed.",
+        "allOf": [
+          { "$ref": "#/components/schemas/SafeValue" }
+        ],
+        "required": ["code", "reason"],
         "properties": {
-          "agentRef": { "$ref": "#/components/schemas/StrictObjectReference" },
-          "inputs": {
-            "type": "object",
-            "description": "Task inputs for the selected agent. Authority, connection credentials, and platform limits are not caller inputs.",
-            "additionalProperties": true
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "description": "An open refusal reason code; consumers must handle unknown values."
+          },
+          "reason": {
+            "type": "string",
+            "description": "A plain-English explanation suitable for people."
           }
         }
       },
-      "RunLinks": {
+      "RunTokenClaims": {
         "type": "object",
-        "required": ["status", "results"],
+        "additionalProperties": false,
+        "description": "Strict ES256 run-token claims issued by the in-account key after entry admission and delivered only to the agent runtime. The run token is never returned to the caller.",
+        "required": ["run", "runtime", "authority", "iat", "exp"],
         "properties": {
-          "status": { "type": "string", "minLength": 1 },
-          "results": { "type": "string", "minLength": 1 }
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The run id, equal to the entry gateway session id."
+          },
+          "runtime": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The admitted runtime ARN bound to the run token."
+          },
+          "authority": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "The admitted FlowGrant digest in sha256: followed by 64 lowercase hexadecimal characters."
+          },
+          "iat": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The token issue time as a NumericDate."
+          },
+          "exp": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The token expiration time as a NumericDate."
+          }
         }
       },
       "RunStatus": {
         "type": "object",
-        "description": "An evolvable caller response. Unknown fields are allowed, but credential-bearing fields and embedded model or tool content are refused.",
+        "description": "An evolvable run governance status. Consumers ignore unknown fields.",
         "allOf": [
           { "$ref": "#/components/schemas/SafeValue" }
         ],
-        "required": ["runId", "agentRef", "phase", "createdAt", "updatedAt"],
+        "required": ["runId", "agentRef", "state", "createdAt", "updatedAt"],
         "properties": {
           "runId": { "type": "string", "minLength": 1 },
           "agentRef": { "$ref": "#/components/schemas/ObjectReference" },
-          "phase": {
+          "state": {
             "type": "string",
             "minLength": 1,
-            "description": "Known values are Pending, Claimed, Running, Succeeded, Failed, Lost, and Cancelled; consumers must handle unknown values."
+            "description": "Known values are admitted, running, completed, failed, refused, and cancelled. The value parked is reserved. Consumers must handle unknown values."
           },
           "createdAt": { "type": "string", "format": "date-time" },
           "updatedAt": { "type": "string", "format": "date-time" },
-          "startedAt": { "type": "string", "format": "date-time" },
-          "finishedAt": { "type": "string", "format": "date-time" },
-          "error": { "$ref": "#/components/schemas/ProtocolError" },
-          "links": { "$ref": "#/components/schemas/RunLinks" }
-        }
-      },
-      "RunResultReference": {
-        "type": "object",
-        "description": "An evolvable opaque reference to one run result. It never embeds model output, tool content, or tool-call data. Unknown fields are allowed, but credential-bearing fields and embedded model or tool content are refused.",
-        "required": ["resultRef"],
-        "properties": {
-          "resultRef": { "type": "string", "minLength": 1 },
-          "mediaType": { "type": "string", "minLength": 1 },
-          "digest": { "$ref": "#/components/schemas/Digest" },
-          "byteLength": { "type": "integer", "minimum": 0 }
-        }
-      },
-      "RunResults": {
-        "type": "object",
-        "description": "An evolvable result-reference response. Unknown fields are allowed, but credential-bearing fields and embedded model or tool content are refused.",
-        "allOf": [
-          { "$ref": "#/components/schemas/SafeValue" }
-        ],
-        "required": ["runRef", "items"],
-        "properties": {
-          "runRef": { "$ref": "#/components/schemas/ObjectReference" },
-          "items": {
-            "type": "array",
-            "items": { "$ref": "#/components/schemas/RunResultReference" }
-          }
+          "error": { "$ref": "#/components/schemas/ProtocolError" }
         }
       }
     }

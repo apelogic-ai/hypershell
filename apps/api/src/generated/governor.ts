@@ -2161,8 +2161,13 @@ export interface components {
             grantId: string;
             backendRef: components["schemas"]["strictObjectReference"];
             workflowDigest: string;
-            /** @description The admitted principal. Its exact identity shape remains open. */
+            /** @description The admitted principal. The documented entry fields do not close its identity shape. */
             principal: {
+                /** @description The agent object reference whose id is the AgentCore runtime ARN. */
+                agentRef?: components["schemas"]["strictObjectReference"];
+                /** @description IAM principal ARN strings permitted to start the agent through the entry gateway. */
+                callerPrincipals?: string[];
+            } & {
                 [key: string]: unknown;
             };
             /** @description The signed tool ceiling keyed by workflow step. */
@@ -2204,8 +2209,13 @@ export interface components {
                     grantId: string;
                     backendRef: components["schemas"]["strictObjectReference"];
                     workflowDigest: string;
-                    /** @description The admitted principal. Its exact identity shape remains open. */
+                    /** @description The admitted principal. The documented entry fields do not close its identity shape. */
                     principal: {
+                        /** @description The agent object reference whose id is the AgentCore runtime ARN. */
+                        agentRef?: components["schemas"]["strictObjectReference"];
+                        /** @description IAM principal ARN strings permitted to start the agent through the entry gateway. */
+                        callerPrincipals?: string[];
+                    } & {
                         [key: string]: unknown;
                     };
                     /** @description The signed tool ceiling keyed by workflow step. */

@@ -12,9 +12,8 @@ const contract = new URL("../run-api/v0/", import.meta.url);
 const openApi = JSON.parse(await readFile(new URL("openapi.json", contract), "utf8"));
 
 const operations = [
-  ["post", "/api/v1/runs"],
   ["get", "/api/v1/runs/{run_id}"],
-  ["get", "/api/v1/runs/{run_id}/results"],
+  ["post", "/api/v1/runs/{run_id}/cancel"],
 ];
 const credentialFields = [
   "runToken",
@@ -72,7 +71,23 @@ test("the in-account run API OpenAPI document is valid and fully stability-marke
   assert.doesNotThrow(() => prepareStabilitySpec(openApi));
 });
 
-test("the in-account run API uses IAM SigV4 on every stable caller operation", () => {
+test("a run starts through the entry gateway and uses its returned session id", () => {
+  assert.match(openApi.info.description, /entry gateway/i);
+  assert.match(
+    openApi.info.description,
+    /X-Amzn-Bedrock-AgentCore-Runtime-Session-Id/,
+  );
+  assert.match(openApi.info.description, /session id.*run id/i);
+  assert.equal(openApi.paths["/api/v1/runs"], undefined);
+  assert.equal(openApi.paths["/api/v1/runs/{run_id}/results"], undefined);
+});
+
+test("status and cancellation are the only stable caller operations and use IAM SigV4", () => {
+  assert.deepEqual(Object.keys(openApi.paths).sort(), [
+    "/api/v1/runs/{run_id}",
+    "/api/v1/runs/{run_id}/cancel",
+  ]);
+
   const scheme = openApi.components.securitySchemes.AwsSigV4;
   assert.equal(scheme.type, "apiKey");
   assert.equal(scheme.in, "header");
@@ -84,89 +99,90 @@ test("the in-account run API uses IAM SigV4 on every stable caller operation", (
     const operation = openApi.paths[path][method];
     assert.equal(operation["x-hypershell-stability"], "stable");
     assert.deepEqual(operation.security, [{ AwsSigV4: [] }]);
+    assert.ok(
+      operation.parameters.some(
+        (parameter) => parameter.$ref === "#/components/parameters/RunId",
+      ),
+    );
   }
 });
 
-test("starting a run is asynchronous and idempotent", () => {
-  const operation = openApi.paths["/api/v1/runs"].post;
-  assert.ok(
-    operation.parameters.some(
-      (parameter) => parameter.$ref === "#/components/parameters/IdempotencyKey",
-    ),
-  );
-  assert.equal(
-    operation.requestBody.content["application/json"].schema.$ref,
-    "#/components/schemas/StartRunRequest",
-  );
-  assert.equal(
-    operation.responses["202"].content["application/json"].schema.$ref,
-    "#/components/schemas/RunStatus",
-  );
+test("run status reports an open governance state without execution phases", () => {
+  const operation = openApi.paths["/api/v1/runs/{run_id}"].get;
   assert.equal(
     operation.responses["200"].content["application/json"].schema.$ref,
     "#/components/schemas/RunStatus",
   );
-  assert.ok(operation.responses["202"].headers.Location);
-  assert.match(operation.description, /identical retry/i);
-  assert.match(operation.description, /different request/i);
-});
 
-test("the caller selects only an agent and task inputs", () => {
-  const schema = openApi.components.schemas.StartRunRequest;
-  assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(schema.required, ["agentRef", "inputs"]);
-  assert.equal(schema.properties.agentRef.$ref, "#/components/schemas/StrictObjectReference");
-  assert.equal(schema.properties.inputs.type, "object");
-  assert.equal(schema.properties.inputs.additionalProperties, true);
-  for (const forbidden of [
-    "attemptId",
-    "backendRef",
-    "flowGrantRef",
-    "policySnapshotRef",
-    "principal",
-    "runToken",
+  const status = openApi.components.schemas.RunStatus;
+  assert.notEqual(status.additionalProperties, false);
+  assert.deepEqual(status.required, ["runId", "agentRef", "state", "createdAt", "updatedAt"]);
+  assert.equal(status.properties.state.type, "string");
+  assert.equal(status.properties.state.enum, undefined);
+  for (const value of [
+    "admitted",
+    "running",
+    "completed",
+    "failed",
+    "refused",
+    "cancelled",
   ]) {
-    assert.equal(schema.properties[forbidden], undefined);
+    assert.match(status.properties.state.description, new RegExp(value));
+  }
+  assert.match(status.properties.state.description, /parked.*reserved/i);
+  assert.match(status.properties.state.description, /unknown/i);
+  for (const executionField of ["phase", "startedAt", "finishedAt", "links", "results"]) {
+    assert.equal(status.properties[executionField], undefined);
   }
 });
 
-test("admission delivers the run token only to the agent runtime and returns pollable status", () => {
-  const startOperation = openApi.paths["/api/v1/runs"].post;
-  assert.match(startOperation.description, /run token/i);
-  assert.match(startOperation.description, /agent runtime/i);
-  assert.match(startOperation.description, /never.*caller/i);
-  const statusOperation = openApi.paths["/api/v1/runs/{run_id}"].get;
+test("cancellation returns the resulting governance status", () => {
+  const operation = openApi.paths["/api/v1/runs/{run_id}/cancel"].post;
+  assert.equal(operation.requestBody, undefined);
   assert.equal(
-    statusOperation.responses["200"].content["application/json"].schema.$ref,
+    operation.responses["200"].content["application/json"].schema.$ref,
     "#/components/schemas/RunStatus",
   );
-  const status = openApi.components.schemas.RunStatus;
-  assert.notEqual(status.additionalProperties, false);
-  assert.deepEqual(status.required, ["runId", "agentRef", "phase", "createdAt", "updatedAt"]);
-  assert.equal(status.properties.phase.type, "string");
-  assert.equal(status.properties.phase.enum, undefined);
-  assert.match(status.properties.phase.description, /unknown/i);
 });
 
-test("every nested caller response object refuses credential and tool-content fields", async () => {
-  const status = JSON.parse(await readFile(new URL("examples/run-status.valid.json", contract), "utf8"));
+test("entry refusal reason codes are open and do not invoke the target", async () => {
+  const refusal = openApi.components.schemas.EntryGatewayRefusal;
+  assert.deepEqual(refusal.required, ["code", "reason"]);
+  assert.equal(refusal.properties.code.type, "string");
+  assert.equal(refusal.properties.code.enum, undefined);
+  assert.match(refusal.properties.code.description, /unknown/i);
+  assert.match(refusal.description, /target.*not invoked/i);
+
+  const example = JSON.parse(
+    await readFile(new URL("examples/entry-refusal.valid.json", contract), "utf8"),
+  );
+  const validate = await responseValidator("EntryGatewayRefusal");
+  assert.equal(validate(example), true, JSON.stringify(validate.errors));
+  assert.equal(validate({ ...example, code: "future_refusal" }), true);
+});
+
+test("caller responses recursively refuse credentials and tool or model content", async () => {
+  const status = JSON.parse(
+    await readFile(new URL("examples/run-status.valid.json", contract), "utf8"),
+  );
   status.error = {
-    code: "BACKEND_UNAVAILABLE",
+    code: "backend_unavailable",
     reason: "The backend is temporarily unavailable.",
     retryable: true,
     details: { retryAfter: "later" },
   };
-  const results = JSON.parse(
-    await readFile(new URL("examples/run-results.valid.json", contract), "utf8"),
+  const refusal = JSON.parse(
+    await readFile(new URL("examples/entry-refusal.valid.json", contract), "utf8"),
   );
   const error = {
-    code: "RESOURCE_NOT_FOUND",
+    code: "resource_not_found",
     reason: "The requested run was not found.",
     details: { resource: "run-example" },
   };
+
   for (const [schemaName, document] of [
     ["RunStatus", status],
-    ["RunResults", results],
+    ["EntryGatewayRefusal", refusal],
     ["ProtocolError", error],
   ]) {
     const validate = await responseValidator(schemaName);
@@ -176,24 +192,6 @@ test("every nested caller response object refuses credential and tool-content fi
         validate(addFieldAtPath(document, path, "futureField")),
         true,
         `${schemaName}.${path.join(".")}.futureField: ${JSON.stringify(validate.errors)}`,
-      );
-      assert.equal(
-        validate(
-          addFieldAtPath(document, path, "futureObject", {
-            nested: { futureField: "accepted" },
-          }),
-        ),
-        true,
-        `${schemaName}.${path.join(".")}.futureObject: ${JSON.stringify(validate.errors)}`,
-      );
-      assert.equal(
-        validate(
-          addFieldAtPath(document, path, "futureArray", [
-            { nested: { futureField: "accepted" } },
-          ]),
-        ),
-        true,
-        `${schemaName}.${path.join(".")}.futureArray: ${JSON.stringify(validate.errors)}`,
       );
       for (const name of [...credentialFields, ...toolContentFields]) {
         assert.equal(
@@ -225,39 +223,31 @@ test("every nested caller response object refuses credential and tool-content fi
   }
 });
 
-test("results expose references without tool content or run-summary details", () => {
-  const operation = openApi.paths["/api/v1/runs/{run_id}/results"].get;
-  assert.equal(
-    operation.responses["200"].content["application/json"].schema.$ref,
-    "#/components/schemas/RunResults",
-  );
-  const results = openApi.components.schemas.RunResults;
-  const reference = openApi.components.schemas.RunResultReference;
-  assert.notEqual(results.additionalProperties, false);
-  assert.notEqual(reference.additionalProperties, false);
-  assert.deepEqual(results.required, ["runRef", "items"]);
-  assert.equal(results.properties.items.items.$ref, "#/components/schemas/RunResultReference");
-  assert.deepEqual(reference.required, ["resultRef"]);
-  assert.match(reference.description, /reference/i);
-  assert.match(reference.description, /never.*tool content/i);
-  for (const forbidden of ["content", "events", "output", "payload", "toolCalls"]) {
-    assert.equal(reference.properties[forbidden], undefined);
-    assert.equal(results.properties[forbidden], undefined);
-  }
+test("run-token claims are issued by the in-account key and never returned to the caller", () => {
+  const claims = openApi.components.schemas.RunTokenClaims;
+  assert.equal(claims.additionalProperties, false);
+  assert.deepEqual(claims.required, ["run", "runtime", "authority", "iat", "exp"]);
+  assert.equal(claims.properties.run.type, "string");
+  assert.equal(claims.properties.runtime.type, "string");
+  assert.match(claims.properties.runtime.description, /runtime ARN/i);
+  assert.equal(claims.properties.authority.type, "string");
+  assert.equal(claims.properties.authority.pattern, "^sha256:[0-9a-f]{64}$");
+  assert.equal(claims.properties.iat.type, "integer");
+  assert.equal(claims.properties.exp.type, "integer");
+  assert.match(claims.description, /in-account key/i);
+  assert.match(claims.description, /ES256/i);
+  assert.match(claims.description, /never.*caller/i);
 });
 
-test("generic examples cover asynchronous admission, status, and result references", async () => {
-  const request = JSON.parse(
-    await readFile(new URL("examples/start-run-request.valid.json", contract), "utf8"),
+test("the generic status example is a governance object and accepts future states", async () => {
+  const status = JSON.parse(
+    await readFile(new URL("examples/run-status.valid.json", contract), "utf8"),
   );
-  const start = JSON.parse(
-    await readFile(new URL("examples/start-run-response.valid.json", contract), "utf8"),
-  );
-  const status = JSON.parse(await readFile(new URL("examples/run-status.valid.json", contract), "utf8"));
-  const results = JSON.parse(await readFile(new URL("examples/run-results.valid.json", contract), "utf8"));
-  assert.deepEqual(Object.keys(request), ["agentRef", "inputs"]);
-  assert.equal(start.runId, status.runId);
-  assert.equal(Object.keys(start).some((name) => /token/i.test(name)), false);
-  assert.deepEqual(results.runRef, { id: status.runId });
-  assert.equal(Object.hasOwn(results.items[0], "content"), false);
+  assert.equal(status.state, "running");
+  assert.equal(Object.hasOwn(status, "phase"), false);
+  assert.equal(Object.hasOwn(status, "results"), false);
+
+  const validate = await responseValidator("RunStatus");
+  assert.equal(validate(status), true, JSON.stringify(validate.errors));
+  assert.equal(validate({ ...status, state: "future-state" }), true);
 });

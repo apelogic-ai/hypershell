@@ -7,11 +7,12 @@ JSON Schemas define the resources exchanged through that protocol. Examples
 live under `governor/v0/examples/` and include both accepted and rejected
 documents.
 
-`run-api/v0/openapi.json` describes the in-account API for asynchronously
-starting runs and reading their status and result references. Callers use AWS
-IAM Signature Version 4 on every operation. Admission delivers the run token
-directly to the agent runtime; caller responses never contain that credential.
-Examples live under `run-api/v0/examples/`.
+`run-api/v0/openapi.json` describes the in-account governance API for reading
+run status and requesting cancellation. A run starts through the AgentCore
+entry gateway, and its returned session id becomes the run id. Callers use AWS
+IAM Signature Version 4 on every governance operation. Entry admission delivers
+the run token directly to the agent runtime; caller responses never contain
+that credential. Examples live under `run-api/v0/examples/`.
 
 After installing the pinned development dependencies with pnpm, run the local
 contract check with:

@@ -1,12 +1,7 @@
 {
   "runId": "run-example",
   "agentRef": { "id": "agent-example" },
-  "phase": "Running",
+  "state": "running",
   "createdAt": "2026-12-01T00:00:00Z",
-  "updatedAt": "2026-12-01T00:00:04Z",
-  "startedAt": "2026-12-01T00:00:02Z",
-  "links": {
-    "status": "/api/v1/runs/run-example",
-    "results": "/api/v1/runs/run-example/results"
-  }
+  "updatedAt": "2026-12-01T00:00:04Z"
 }
