@@ -83,7 +83,7 @@
     },
     "/api/v1/agents": {
       "get": {
-        "x-hypershell-stability": "stable",
+        "x-hypershell-stability": "internal",
         "summary": "List discovered agents",
         "description": "Returns agents visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.",
         "parameters": [
@@ -107,7 +107,7 @@
     },
     "/api/v1/agents/{agent_id}": {
       "get": {
-        "x-hypershell-stability": "stable",
+        "x-hypershell-stability": "internal",
         "summary": "Read one discovered agent",
         "description": "Returns inventory and findings related to one agent visible to the token's tenant. X-Acting-User identifies the user represented by this service call.",
         "parameters": [
@@ -132,7 +132,7 @@
     },
     "/api/v1/backends": {
       "get": {
-        "x-hypershell-stability": "stable",
+        "x-hypershell-stability": "internal",
         "summary": "List tenant backends",
         "description": "Returns backends visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.",
         "parameters": [
