@@ -927,7 +927,6 @@ run "enforces_sensitive_role_permissions" {
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
           ])
           governor_renewal = concat([
-            "Allow|bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
@@ -974,9 +973,10 @@ run "enforces_sensitive_role_permissions" {
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"entry_gateway_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"cancel_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_renewal_entry_gateway\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"runtime_network_boundary\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"interceptor_updater\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
-      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 6
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 7
     )
     error_message = "All module roles and inline policies must come from the inventoried base table and one tested Runtime grant."
   }
@@ -1079,7 +1079,6 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
           governor_renewal = [
-            "Allow|bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
@@ -1816,7 +1815,6 @@ run "grants_each_admission_action_to_only_its_role" {
       "bedrock-agentcore:GetGateway|*",
       "bedrock-agentcore:GetGatewayTarget|*",
       "bedrock-agentcore:GetResourcePolicy|*",
-      "bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
       "bedrock-agentcore:ListAgentRuntimeEndpoints|*",
       "bedrock-agentcore:ListAgentRuntimes|*",
       "bedrock-agentcore:ListGatewayTargets|*",
@@ -1832,6 +1830,12 @@ run "grants_each_admission_action_to_only_its_role" {
       "lambda:GetAlias|*",
       "lambda:GetFunctionCodeSigningConfig|*",
       "lambda:GetFunctionConfiguration|*",
+      ]) && toset(flatten([
+        for statement in jsondecode(aws_iam_role_policy.governor_renewal_entry_gateway[0].policy).Statement : [
+          for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        ]
+      ])) == toset([
+      "bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
     ])
     error_message = "Renewal may use only its registration, discovery, entry response, local grant-snapshot, decryption, and logging calls."
   }
