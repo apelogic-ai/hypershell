@@ -492,6 +492,42 @@ run "refuses_a_name_prefix_that_overflows_the_endpoint_name" {
   expect_failures = [var.name_prefix]
 }
 
+run "refuses_consecutive_underscores_in_a_name_prefix" {
+  command = plan
+
+  variables {
+    name_prefix = "valid__name"
+  }
+
+  expect_failures = [var.name_prefix]
+}
+
+run "refuses_a_trailing_underscore_in_a_name_prefix" {
+  command = plan
+
+  variables {
+    name_prefix = "valid_"
+  }
+
+  expect_failures = [var.name_prefix]
+}
+
+run "refuses_an_invalid_gateway_target_key" {
+  command = plan
+
+  variables {
+    gateway = {
+      targets = {
+        my_tool = {
+          endpoint = "https://tools.example.invalid/mcp"
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.gateway]
+}
+
 run "accepts_an_underscore_in_a_valid_name_prefix" {
   command = plan
 

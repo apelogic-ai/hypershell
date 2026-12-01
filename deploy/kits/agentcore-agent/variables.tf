@@ -3,8 +3,11 @@ variable "name_prefix" {
   type        = string
 
   validation {
-    condition     = can(regex("^[A-Za-z][A-Za-z0-9_]{0,38}$", var.name_prefix))
-    error_message = "name_prefix must begin with a letter, contain only letters, digits, or underscores, and have at most 39 characters so its derived Runtime and endpoint names are valid."
+    condition = (
+      length(var.name_prefix) <= 39 &&
+      can(regex("^[A-Za-z]([A-Za-z0-9]|_[A-Za-z0-9])*$", var.name_prefix))
+    )
+    error_message = "name_prefix must begin with a letter, contain letters, digits, or single interior underscores, and have at most 39 characters so its derived Runtime, endpoint, and Gateway names are valid."
   }
 }
 
@@ -108,6 +111,14 @@ variable "gateway" {
       var.gateway.authorizer_type,
     )
     error_message = "gateway.authorizer_type must be AWS_IAM, CUSTOM_JWT, or NONE."
+  }
+
+  validation {
+    condition = var.gateway == null ? true : alltrue([
+      for target_name in keys(var.gateway.targets) :
+      can(regex("^([0-9a-zA-Z][-]?){1,100}$", target_name))
+    ])
+    error_message = "gateway target keys must contain only letters, digits, or single hyphens after a letter or digit."
   }
 
   validation {
