@@ -43,6 +43,7 @@ The interceptor requires:
 
 - `HYPERSHELL_AUTHORITY_TABLE`
 - `HYPERSHELL_RUN_TOKEN_KEY_ID`
+- `HYPERSHELL_RUNTIME_ARN`
 
 The Governor requires:
 
@@ -101,10 +102,20 @@ only the allowed and refused Gateway-visible tool names. The registration root
 can be destroyed after the main root is successfully applied because the
 registered credential remains in the external secret.
 
-The interceptor role needs `dynamodb:GetItem` on the authority table,
-`kms:GetPublicKey` on the run-token signing key, and log write access. The
-Governor role needs `secretsmanager:GetSecretValue` on the
-registration secret, `dynamodb:PutItem` on that table,
+The in-account admission path hands these exact SDK actions to its deployment:
+
+- the entry interceptor role needs `kms:Sign` on the locally owned run-token
+  key only, plus `dynamodb:PutItem` on the authority table;
+- the tool interceptor role needs `kms:GetPublicKey` on that same key, plus
+  `dynamodb:GetItem` on the authority table;
+- the cancel API role needs `dynamodb:DeleteItem` on the authority table and
+  `bedrock-agentcore:StopRuntimeSession` on the admitted runtime.
+
+The roles also need their normal log-write access. The later Terraform wiring
+must assert each action and resource scope independently.
+
+The existing Governor role needs `secretsmanager:GetSecretValue` on the
+registration secret, `dynamodb:PutItem` on the authority table,
 `bedrock-agentcore:InvokeAgentRuntime` on the configured Runtime,
 `lambda:CheckpointDurableExecution`, `lambda:GetDurableExecutionState`, and log
 write access. The bootstrap role additionally needs

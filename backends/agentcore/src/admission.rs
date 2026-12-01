@@ -8,6 +8,14 @@ use std::{error::Error, fmt, future::Future};
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 const TOKEN_EXPIRY_TAIL_SECONDS: u64 = 60;
+const P256_ORDER: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
+];
+const P256_HALF_ORDER: [u8; 32] = [
+    0x7f, 0xff, 0xff, 0xff, 0x80, 0x00, 0x00, 0x00, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xde, 0x73, 0x7d, 0x56, 0xd3, 0x8b, 0xcf, 0x42, 0x79, 0xdc, 0xe5, 0x61, 0x7e, 0x31, 0x92, 0xa8,
+];
 
 pub trait RunTokenSigner: Clone + Send + Sync {
     fn key_id(&self) -> &str;
@@ -103,6 +111,7 @@ where
         }
         let claims = RunTokenClaims {
             run: run_id.to_owned(),
+            runtime: runtime_arn.to_owned(),
             authority: authority.grant_digest().to_owned(),
             iat: i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
             exp: i64::try_from(expires_at).map_err(|_| AdmissionError::configuration())?,
@@ -176,7 +185,34 @@ fn der_ecdsa_signature_to_jose(signature: &[u8]) -> Option<[u8; 64]> {
     let mut fixed = [0_u8; 64];
     fixed[32 - r.len()..32].copy_from_slice(r);
     fixed[64 - s.len()..].copy_from_slice(s);
+    if !valid_p256_scalar(&fixed[..32]) || !valid_p256_scalar(&fixed[32..]) {
+        return None;
+    }
+    if fixed[32..] > P256_HALF_ORDER[..] {
+        let normalized = subtract_scalar(&P256_ORDER, &fixed[32..])?;
+        fixed[32..].copy_from_slice(&normalized);
+    }
     Some(fixed)
+}
+
+fn valid_p256_scalar(value: &[u8]) -> bool {
+    value.iter().any(|byte| *byte != 0) && value < &P256_ORDER[..]
+}
+
+fn subtract_scalar(left: &[u8; 32], right: &[u8]) -> Option<[u8; 32]> {
+    let mut output = [0_u8; 32];
+    let mut borrow = 0_i16;
+    for index in (0..32).rev() {
+        let difference = i16::from(left[index]) - i16::from(right[index]) - borrow;
+        if difference < 0 {
+            output[index] = u8::try_from(difference + 256).ok()?;
+            borrow = 1;
+        } else {
+            output[index] = u8::try_from(difference).ok()?;
+            borrow = 0;
+        }
+    }
+    (borrow == 0).then_some(output)
 }
 
 fn take_der_integer(input: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -263,7 +299,7 @@ mod signature_tests {
         let signature = der_ecdsa_signature_to_jose(&high_s_der).expect("high-S DER signature");
 
         assert_eq!(signature.as_slice(), expected);
-        assert!(signature[32..] <= P256_HALF_ORDER);
+        assert!(signature[32..] <= P256_HALF_ORDER[..]);
         UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, public_key)
             .verify(&message, &signature)
             .expect("normalized signature verifies");
@@ -273,6 +309,7 @@ mod signature_tests {
 pub struct RunTokenVerifier<C> {
     key_id: String,
     public_key_der: Vec<u8>,
+    expected_runtime: String,
     clock: C,
 }
 
@@ -283,16 +320,19 @@ where
     pub fn new(
         key_id: impl Into<String>,
         public_key_der: impl Into<Vec<u8>>,
+        expected_runtime: impl Into<String>,
         clock: C,
     ) -> Result<Self, AdmissionError> {
         let key_id = key_id.into();
         let public_key_der = public_key_der.into();
-        if key_id.is_empty() || public_key_der.is_empty() {
+        let expected_runtime = expected_runtime.into();
+        if key_id.is_empty() || public_key_der.is_empty() || expected_runtime.is_empty() {
             return Err(AdmissionError::configuration());
         }
         Ok(Self {
             key_id,
             public_key_der,
+            expected_runtime,
             clock,
         })
     }
@@ -322,6 +362,7 @@ where
             .map_err(|_| AdmissionError::token())?;
         let now = self.clock.unix_nanoseconds().div_euclid(NANOS_PER_SECOND);
         if claims.run.is_empty()
+            || claims.runtime != self.expected_runtime
             || claims.authority.is_empty()
             || i128::from(claims.iat) > now
             || i128::from(claims.exp) <= now
@@ -362,6 +403,7 @@ struct OwnedRunTokenHeader {
 #[serde(deny_unknown_fields)]
 pub struct RunTokenClaims {
     run: String,
+    runtime: String,
     authority: String,
     iat: i64,
     exp: i64,
@@ -371,6 +413,11 @@ impl RunTokenClaims {
     #[must_use]
     pub fn run_id(&self) -> &str {
         &self.run
+    }
+
+    #[must_use]
+    pub fn runtime_arn(&self) -> &str {
+        &self.runtime
     }
 
     #[must_use]

@@ -76,11 +76,10 @@ impl Fixture {
         self.grant_with_backend_and_tools(
             id,
             policy_sequence,
-            BACKEND_ID,
             runtime_arn,
             caller_principals,
             not_after,
-            tools_by_step,
+            (BACKEND_ID, tools_by_step),
         )
     }
 
@@ -88,11 +87,13 @@ impl Fixture {
         self.grant_with_backend_and_tools(
             id,
             policy_sequence,
-            backend_id,
             RUNTIME_ARN,
             Some(json!([ROLE_ARN])),
             "2099-01-01T00:00:00Z",
-            json!({ "step-example": ["tool-one", "tool-two"] }),
+            (
+                backend_id,
+                json!({ "step-example": ["tool-one", "tool-two"] }),
+            ),
         )
     }
 
@@ -100,12 +101,12 @@ impl Fixture {
         &self,
         id: &str,
         policy_sequence: u64,
-        backend_id: &str,
         runtime_arn: &str,
         caller_principals: Option<Value>,
         not_after: &str,
-        tools_by_step: Value,
+        backend_and_tools: (&str, Value),
     ) -> Value {
+        let (backend_id, tools_by_step) = backend_and_tools;
         let mut principal = json!({ "agentRef": { "id": runtime_arn } });
         if let Some(callers) = caller_principals {
             principal
