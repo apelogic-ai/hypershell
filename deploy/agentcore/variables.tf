@@ -3,21 +3,27 @@ variable "aws_region" {
   type        = string
 }
 
+variable "discovery_only" {
+  description = "Whether to install only Governor registration and scheduled renewal/discovery resources."
+  type        = bool
+  default     = false
+}
+
 variable "names" {
   description = "Names for every resource created by this module."
   type = object({
-    gateway                    = string
-    gateway_role               = string
-    gateway_policy             = string
-    gateway_target             = string
-    authority_table            = string
-    runtime                    = string
-    runtime_role               = string
-    runtime_policy             = string
-    interceptor_function       = string
-    interceptor_role           = string
-    interceptor_policy         = string
-    interceptor_log_group      = string
+    gateway                    = optional(string)
+    gateway_role               = optional(string)
+    gateway_policy             = optional(string)
+    gateway_target             = optional(string)
+    authority_table            = optional(string)
+    runtime                    = optional(string)
+    runtime_role               = optional(string)
+    runtime_policy             = optional(string)
+    interceptor_function       = optional(string)
+    interceptor_role           = optional(string)
+    interceptor_policy         = optional(string)
+    interceptor_log_group      = optional(string)
     governor_function          = string
     governor_role              = string
     governor_policy            = string
@@ -27,10 +33,10 @@ variable "names" {
     governor_renewal_policy    = string
     governor_renewal_log_group = string
     governor_renewal_schedule  = string
-    tool_function              = string
-    tool_role                  = string
-    tool_policy                = string
-    tool_log_group             = string
+    tool_function              = optional(string)
+    tool_role                  = optional(string)
+    tool_policy                = optional(string)
+    tool_log_group             = optional(string)
   })
 
 }
@@ -44,9 +50,11 @@ variable "interceptor_artifact" {
     handler                 = string
     runtime                 = string
   })
+  default  = null
+  nullable = true
 
   validation {
-    condition = alltrue([
+    condition = var.interceptor_artifact == null ? true : alltrue([
       trimspace(var.interceptor_artifact.filename) != "",
       trimspace(var.interceptor_artifact.source_code_hash) != "",
       trimspace(var.interceptor_artifact.code_signing_config_arn) != "",
@@ -74,6 +82,8 @@ variable "tool_artifact" {
     runtime          = string
     architecture     = string
   })
+  default  = null
+  nullable = true
 }
 
 variable "functions" {
@@ -136,6 +146,8 @@ variable "durable_execution" {
     execution_timeout = number
     retention_period  = number
   })
+  default  = null
+  nullable = true
 }
 
 variable "runtime" {
@@ -145,6 +157,8 @@ variable "runtime" {
     ecr_repository_arn = string
     model_arns         = list(string)
   })
+  default  = null
+  nullable = true
 }
 
 variable "governor_invoke_runtime" {
@@ -177,9 +191,9 @@ variable "discovery_interval_minutes" {
 variable "handler_contract" {
   description = "External coordinates required by the Governor and interceptor handlers."
   type = object({
-    backend_id       = string
+    backend_id       = optional(string)
     backend_identity = string
-    authority_keys   = string
+    authority_keys   = optional(string)
     api_url          = string
   })
 }
@@ -198,9 +212,11 @@ variable "run_token_authorizer" {
     discovery_url     = string
     allowed_audiences = list(string)
   })
+  default  = null
+  nullable = true
 
   validation {
-    condition = (
+    condition = var.run_token_authorizer == null ? true : (
       trimspace(var.run_token_authorizer.discovery_url) != "" &&
       length(var.run_token_authorizer.allowed_audiences) > 0 &&
       alltrue([for audience in var.run_token_authorizer.allowed_audiences : trimspace(audience) != ""])
@@ -228,11 +244,7 @@ variable "tools" {
       required    = bool
     }))
   }))
-
-  validation {
-    condition     = length(var.tools) > 0
-    error_message = "tools must contain at least one definition."
-  }
+  default = []
 
   validation {
     condition     = length(distinct([for tool in var.tools : tool.name])) == length(var.tools)

@@ -226,7 +226,7 @@ run "plans_smallest_agentcore_path" {
   command = plan
 
   assert {
-    condition     = contains(aws_lambda_function.interceptor.architectures, "arm64")
+    condition     = contains(aws_lambda_function.interceptor[0].architectures, "arm64")
     error_message = "The request interceptor must use arm64."
   }
 
@@ -236,7 +236,7 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
-    condition     = aws_lambda_function.interceptor.runtime == var.interceptor_artifact.runtime && aws_lambda_function.interceptor.handler == var.interceptor_artifact.handler
+    condition     = aws_lambda_function.interceptor[0].runtime == var.interceptor_artifact.runtime && aws_lambda_function.interceptor[0].handler == var.interceptor_artifact.handler
     error_message = "The interceptor runtime and handler must come from artifact inputs."
   }
 
@@ -251,66 +251,169 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
-    condition     = aws_lambda_function.interceptor.code_signing_config_arn == var.interceptor_artifact.code_signing_config_arn
+    condition     = aws_lambda_function.interceptor[0].code_signing_config_arn == var.interceptor_artifact.code_signing_config_arn
     error_message = "The interceptor must enforce Lambda code signing."
   }
 
   assert {
-    condition     = aws_bedrockagentcore_gateway.tools.protocol_type == "MCP"
+    condition     = aws_bedrockagentcore_gateway.tools[0].protocol_type == "MCP"
     error_message = "The tool Gateway must use MCP."
   }
 
   assert {
-    condition     = aws_bedrockagentcore_gateway.tools.authorizer_type == "CUSTOM_JWT"
+    condition     = aws_bedrockagentcore_gateway.tools[0].authorizer_type == "CUSTOM_JWT"
     error_message = "The tool Gateway must authenticate the run token with its JWT authorizer."
   }
 
   assert {
-    condition     = aws_bedrockagentcore_gateway.tools.authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == var.run_token_authorizer.discovery_url && toset(aws_bedrockagentcore_gateway.tools.authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset(var.run_token_authorizer.allowed_audiences)
+    condition     = aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == var.run_token_authorizer.discovery_url && toset(aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset(var.run_token_authorizer.allowed_audiences)
     error_message = "The Gateway JWT authorizer must use the configured discovery URL and audiences."
   }
 
   assert {
-    condition     = length(aws_bedrockagentcore_gateway.tools.interceptor_configuration) == 1 && length(aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].interception_points) == 1 && contains(aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].interception_points, "REQUEST")
+    condition     = length(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration) == 1 && length(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == 1 && contains(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points, "REQUEST")
     error_message = "The Gateway must have exactly one REQUEST interception point."
   }
 
   assert {
-    condition     = aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].input_configuration[0].pass_request_headers
+    condition     = aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].input_configuration[0].pass_request_headers
     error_message = "The Gateway must pass the verified run-token header to the REQUEST interceptor."
   }
 
   assert {
-    condition     = contains(aws_bedrockagentcore_agent_runtime.agent.request_header_configuration[0].request_header_allowlist, "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token")
+    condition     = contains(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist, "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token")
     error_message = "The Runtime must accept the custom run-token handoff header."
   }
 
   assert {
     condition = (
-      length(aws_bedrockagentcore_agent_runtime.agent.environment_variables) == 3 &&
-      aws_bedrockagentcore_agent_runtime.agent.environment_variables["HYPERSHELL_ALLOWED_TOOL"] == var.runtime_environment["HYPERSHELL_ALLOWED_TOOL"] &&
-      aws_bedrockagentcore_agent_runtime.agent.environment_variables["HYPERSHELL_REFUSED_TOOL"] == var.runtime_environment["HYPERSHELL_REFUSED_TOOL"] &&
-      aws_bedrockagentcore_agent_runtime.agent.environment_variables["HYPERSHELL_GATEWAY_URL"] == aws_bedrockagentcore_gateway.tools.gateway_url
+      length(aws_bedrockagentcore_agent_runtime.agent[0].environment_variables) == 3 &&
+      aws_bedrockagentcore_agent_runtime.agent[0].environment_variables["HYPERSHELL_ALLOWED_TOOL"] == var.runtime_environment["HYPERSHELL_ALLOWED_TOOL"] &&
+      aws_bedrockagentcore_agent_runtime.agent[0].environment_variables["HYPERSHELL_REFUSED_TOOL"] == var.runtime_environment["HYPERSHELL_REFUSED_TOOL"] &&
+      aws_bedrockagentcore_agent_runtime.agent[0].environment_variables["HYPERSHELL_GATEWAY_URL"] == aws_bedrockagentcore_gateway.tools[0].gateway_url
     )
     error_message = "The Runtime must receive this apply's Gateway URL together with its configured environment."
   }
 
   assert {
-    condition     = length(aws_bedrockagentcore_gateway.tools.policy_engine_configuration) == 0
+    condition     = length(aws_bedrockagentcore_gateway.tools[0].policy_engine_configuration) == 0
     error_message = "Policy engine attachment must be off by default."
   }
 
   assert {
-    condition     = length(aws_bedrockagentcore_gateway_target.tools.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload) == length(var.tools)
+    condition     = length(aws_bedrockagentcore_gateway_target.tools[0].target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload) == length(var.tools)
     error_message = "The target must expose every variable-defined tool."
   }
 
   assert {
     condition = alltrue([
-      for tool in aws_bedrockagentcore_gateway_target.tools.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload :
+      for tool in aws_bedrockagentcore_gateway_target.tools[0].target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload :
       length(tool.input_schema[0].property) == 1
     ])
     error_message = "Each tool input schema must come from variables."
+  }
+}
+
+run "plans_only_registration_and_discovery_resources" {
+  command = plan
+
+  variables {
+    discovery_only = true
+
+    names = {
+      governor_function          = "example-governor-registration"
+      governor_role              = "example-governor-registration-role"
+      governor_policy            = "example-governor-registration-policy"
+      governor_log_group         = "/aws/lambda/example-governor-registration"
+      governor_renewal_function  = "example-governor-renewal"
+      governor_renewal_role      = "example-governor-renewal-role"
+      governor_renewal_policy    = "example-governor-renewal-policy"
+      governor_renewal_log_group = "/aws/lambda/example-governor-renewal"
+      governor_renewal_schedule  = "example-governor-renewal"
+    }
+
+    handler_contract = {
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+    run_token_authorizer = null
+    tools                = []
+  }
+
+  assert {
+    condition = (
+      length(aws_cloudwatch_log_group.interceptor) == 0 &&
+      length(aws_cloudwatch_log_group.tool_target) == 0 &&
+      length(aws_dynamodb_table.authority) == 0 &&
+      length(aws_lambda_function.interceptor) == 0 &&
+      length(aws_lambda_function.tool_target) == 0 &&
+      length(aws_bedrockagentcore_agent_runtime.agent) == 0 &&
+      length(aws_bedrockagentcore_resource_policy.runtime) == 0 &&
+      length(aws_bedrockagentcore_gateway.tools) == 0 &&
+      length(aws_bedrockagentcore_gateway_target.tools) == 0 &&
+      length(aws_iam_role_policy.governor_runtime) == 0
+    )
+    error_message = "Discovery-only installs must omit every governed Runtime, Gateway, interceptor, authority-table, and tool-target resource."
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_iam_role.execution)) == toset(["governor", "governor_renewal"]) &&
+      toset(keys(aws_iam_role_policy.execution)) == toset(["governor", "governor_renewal"])
+    )
+    error_message = "Discovery-only installs must create only the registration and renewal execution roles."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.execution["governor"].policy).Statement : statement
+      if statement.Effect == "Allow" &&
+      toset(statement.Action) == toset([
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:PutSecretValue",
+      ]) &&
+      statement.Resource == [var.governor_credential_secret.secret_arn]
+    ]) != null
+    error_message = "The registration role must read and replace only the configured credential secret."
+  }
+
+  assert {
+    condition = (
+      length(aws_lambda_function.governor.durable_config) == 0 &&
+      jsonencode(aws_lambda_function.governor.environment[0].variables) == jsonencode({
+        HYPERSHELL_API_URL                        = var.handler_contract.api_url
+        HYPERSHELL_BACKEND_IDENTITY               = var.handler_contract.backend_identity
+        HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
+        HYPERSHELL_GOVERNOR_MODE                  = "register"
+      })
+    )
+    error_message = "The discovery-only Governor function must expose only the registration contract and must not use durable execution."
+  }
+
+  assert {
+    condition = jsonencode(aws_lambda_function.governor_renewal.environment[0].variables) == jsonencode({
+      HYPERSHELL_API_URL                        = var.handler_contract.api_url
+      HYPERSHELL_DISCOVERY_INTERVAL_MINUTES     = tostring(var.discovery_interval_minutes)
+      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
+      HYPERSHELL_GOVERNOR_MODE                  = "renew"
+    })
+    error_message = "Discovery-only renewal must not depend on an interceptor created by the full profile."
+  }
+
+  assert {
+    condition = [
+      for role, policy in aws_iam_role_policy.execution : role
+      if anytrue([
+        for statement in jsondecode(policy.policy).Statement :
+        toset(statement.Action) == toset(local.discovery_read_actions)
+      ])
+    ] == ["governor_renewal"]
+    error_message = "Only the renewal role may receive the nine read-only discovery actions."
   }
 }
 
@@ -318,24 +421,24 @@ run "wires_held_authority" {
   command = plan
 
   assert {
-    condition = aws_dynamodb_table.authority.hash_key == "run_id" && one([
-      for attribute in aws_dynamodb_table.authority.attribute : attribute
+    condition = aws_dynamodb_table.authority[0].hash_key == "run_id" && one([
+      for attribute in aws_dynamodb_table.authority[0].attribute : attribute
       if attribute.name == "run_id" && attribute.type == "S"
     ]) != null
     error_message = "Held authority must be keyed by the string run_id."
   }
 
   assert {
-    condition     = aws_dynamodb_table.authority.ttl[0].enabled && aws_dynamodb_table.authority.ttl[0].attribute_name == "expires_at"
+    condition     = aws_dynamodb_table.authority[0].ttl[0].enabled && aws_dynamodb_table.authority[0].ttl[0].attribute_name == "expires_at"
     error_message = "Held authority must expire through the expires_at TTL field."
   }
 
   assert {
     condition = (
-      length(aws_lambda_function.interceptor.environment[0].variables) == 3 &&
-      aws_lambda_function.interceptor.environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == var.handler_contract.authority_keys &&
-      aws_lambda_function.interceptor.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority.name &&
-      aws_lambda_function.interceptor.environment[0].variables["HYPERSHELL_BACKEND_ID"] == var.handler_contract.backend_id
+      length(aws_lambda_function.interceptor[0].environment[0].variables) == 3 &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == var.handler_contract.authority_keys &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_BACKEND_ID"] == var.handler_contract.backend_id
     )
     error_message = "The interceptor must receive only its approved authority inputs."
   }
@@ -344,8 +447,8 @@ run "wires_held_authority" {
     condition = (
       length(aws_lambda_function.governor.environment[0].variables) == 5 &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
-      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority.name &&
-      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn &&
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
       aws_lambda_function.governor.environment[0].variables["HYPERSHELL_BACKEND_IDENTITY"] == var.handler_contract.backend_identity &&
       !contains(keys(aws_lambda_function.governor.environment[0].variables), "HYPERSHELL_GOVERNOR_CREDENTIAL") &&
@@ -389,11 +492,11 @@ run "enforces_sensitive_role_permissions" {
             ]
           ]])) == toset({
           gateway = [
-            "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor.arn}",
-            "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target.arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor[0].arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
           ]
           governor = concat([
-            "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority.arn}",
+            "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
@@ -405,7 +508,7 @@ run "enforces_sensitive_role_permissions" {
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
           ])
-          interceptor = ["Allow|dynamodb:GetItem|${aws_dynamodb_table.authority.arn}"]
+          interceptor = ["Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}"]
           runtime     = []
           tool_target = []
         }[role])
@@ -424,8 +527,8 @@ run "enforces_sensitive_role_permissions" {
           ]
         ]
         ])) == toset([
-        "Allow|bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn}",
-        "Allow|bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn}/runtime-endpoint/*",
+        "Allow|bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+        "Allow|bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
       ])
     )
     error_message = "The optional Governor Runtime policy must allow only this Runtime and its endpoints."
@@ -447,17 +550,17 @@ run "denies_direct_runtime_invocation" {
   command = plan
 
   assert {
-    condition     = aws_bedrockagentcore_resource_policy.runtime.resource_arn == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+    condition     = aws_bedrockagentcore_resource_policy.runtime[0].resource_arn == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
     error_message = "The invocation boundary must attach to this Runtime and all of its endpoints."
   }
 
   assert {
     condition = one([
-      for statement in jsondecode(aws_bedrockagentcore_resource_policy.runtime.policy).Statement : statement
+      for statement in jsondecode(aws_bedrockagentcore_resource_policy.runtime[0].policy).Statement : statement
       if statement.Effect == "Deny" &&
       statement.Action == "bedrock-agentcore:InvokeAgentRuntime*" &&
       statement.Principal == "*" &&
-      statement.Resource == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn &&
+      statement.Resource == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
       statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.execution["governor"].arn
     ]) != null
     error_message = "The Runtime must deny every invocation action unless the principal is the Governor role."
@@ -510,11 +613,11 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           ])) == toset({
           gateway = [
-            "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor.arn}",
-            "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target.arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor[0].arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
           ]
           governor = [
-            "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority.arn}",
+            "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
@@ -522,7 +625,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           governor_renewal = [
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
-          interceptor = ["Allow|dynamodb:GetItem|${aws_dynamodb_table.authority.arn}"]
+          interceptor = ["Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}"]
           runtime     = []
           tool_target = []
         }[role])
@@ -560,7 +663,7 @@ run "schedules_lease_renewal" {
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_DISCOVERY_INTERVAL_MINUTES"] == "60" &&
-      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_function.interceptor.arn
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_function.interceptor[0].arn
     )
     error_message = "The renewal function must receive only its renewal and discovery coordinates."
   }
@@ -634,7 +737,7 @@ run "attaches_optional_policy_engine" {
   }
 
   assert {
-    condition     = length(aws_bedrockagentcore_gateway.tools.policy_engine_configuration) == 1
+    condition     = length(aws_bedrockagentcore_gateway.tools[0].policy_engine_configuration) == 1
     error_message = "A supplied policy engine must be attached."
   }
 }
@@ -675,7 +778,7 @@ run "refuses_empty_tool_list" {
     tools = []
   }
 
-  expect_failures = [var.tools]
+  expect_failures = [aws_bedrockagentcore_gateway_target.tools[0]]
 }
 
 run "refuses_non_governor_runtime_invoker" {
@@ -688,7 +791,7 @@ run "refuses_non_governor_runtime_invoker" {
     }
   }
 
-  expect_failures = [aws_bedrockagentcore_resource_policy.runtime]
+  expect_failures = [aws_bedrockagentcore_resource_policy.runtime[0]]
 }
 
 run "refuses_duplicate_tool_names" {
@@ -717,10 +820,10 @@ run "uses_default_function_sizing" {
 
   assert {
     condition = (
-      aws_lambda_function.interceptor.memory_size != null &&
-      aws_lambda_function.interceptor.timeout != null &&
-      aws_lambda_function.interceptor.memory_size == var.functions.interceptor.memory_mb &&
-      aws_lambda_function.interceptor.timeout == var.functions.interceptor.timeout &&
+      aws_lambda_function.interceptor[0].memory_size != null &&
+      aws_lambda_function.interceptor[0].timeout != null &&
+      aws_lambda_function.interceptor[0].memory_size == var.functions.interceptor.memory_mb &&
+      aws_lambda_function.interceptor[0].timeout == var.functions.interceptor.timeout &&
       aws_lambda_function.governor.memory_size != null &&
       aws_lambda_function.governor.timeout != null &&
       aws_lambda_function.governor.memory_size == var.functions.governor.memory_mb &&
@@ -729,10 +832,10 @@ run "uses_default_function_sizing" {
       aws_lambda_function.governor_renewal.timeout != null &&
       aws_lambda_function.governor_renewal.memory_size == var.functions.governor_renewal.memory_mb &&
       aws_lambda_function.governor_renewal.timeout == var.functions.governor_renewal.timeout &&
-      aws_lambda_function.tool_target.memory_size != null &&
-      aws_lambda_function.tool_target.timeout != null &&
-      aws_lambda_function.tool_target.memory_size == var.functions.tool_target.memory_mb &&
-      aws_lambda_function.tool_target.timeout == var.functions.tool_target.timeout
+      aws_lambda_function.tool_target[0].memory_size != null &&
+      aws_lambda_function.tool_target[0].timeout != null &&
+      aws_lambda_function.tool_target[0].memory_size == var.functions.tool_target.memory_mb &&
+      aws_lambda_function.tool_target[0].timeout == var.functions.tool_target.timeout
     )
     error_message = "Every Lambda must apply its default memory and timeout settings."
   }
@@ -764,14 +867,14 @@ run "uses_configured_function_sizing" {
 
   assert {
     condition = (
-      aws_lambda_function.interceptor.memory_size == var.functions.interceptor.memory_mb &&
-      aws_lambda_function.interceptor.timeout == var.functions.interceptor.timeout &&
+      aws_lambda_function.interceptor[0].memory_size == var.functions.interceptor.memory_mb &&
+      aws_lambda_function.interceptor[0].timeout == var.functions.interceptor.timeout &&
       aws_lambda_function.governor.memory_size == var.functions.governor.memory_mb &&
       aws_lambda_function.governor.timeout == var.functions.governor.timeout &&
       aws_lambda_function.governor_renewal.memory_size == var.functions.governor_renewal.memory_mb &&
       aws_lambda_function.governor_renewal.timeout == var.functions.governor_renewal.timeout &&
-      aws_lambda_function.tool_target.memory_size == var.functions.tool_target.memory_mb &&
-      aws_lambda_function.tool_target.timeout == var.functions.tool_target.timeout
+      aws_lambda_function.tool_target[0].memory_size == var.functions.tool_target.memory_mb &&
+      aws_lambda_function.tool_target[0].timeout == var.functions.tool_target.timeout
     )
     error_message = "Every Lambda memory and timeout must come from its function settings."
   }

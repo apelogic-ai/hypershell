@@ -50,7 +50,7 @@ locals {
     }]
   })
 
-  execution_role_inventory = {
+  all_execution_role_inventory = {
     gateway = {
       role_name          = var.names.gateway_role
       policy_name        = var.names.gateway_policy
@@ -83,11 +83,16 @@ locals {
     }
   }
 
+  execution_role_inventory = {
+    for role, configuration in local.all_execution_role_inventory : role => configuration
+    if !var.discovery_only || contains(["governor", "governor_renewal"], role)
+  }
+
   governor_qualified_arn   = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.governor_function}:*"
   governor_role_arn        = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${var.names.governor_role}"
-  interceptor_function_arn = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.interceptor_function}"
-  tool_function_arn        = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.tool_function}"
-  runtime_log_group_arn    = "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${var.names.runtime}-*"
+  interceptor_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.interceptor_function}"
+  tool_function_arn        = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.tool_function}"
+  runtime_log_group_arn    = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${var.names.runtime}-*"
 
   runtime_invocation_boundary = jsonencode({
     Version = "2012-10-17"
@@ -95,7 +100,7 @@ locals {
       Effect    = "Deny"
       Action    = "bedrock-agentcore:InvokeAgentRuntime*"
       Principal = "*"
-      Resource  = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+      Resource  = one(aws_bedrockagentcore_agent_runtime.agent[*].agent_runtime_arn)
       Condition = {
         ArnNotEquals = {
           "aws:PrincipalArn" = local.governor_role_arn
@@ -119,24 +124,31 @@ locals {
         {
           Effect   = "Allow"
           Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-          Resource = ["${aws_cloudwatch_log_group.interceptor.arn}:*"]
+          Resource = var.discovery_only ? [] : ["${one(aws_cloudwatch_log_group.interceptor[*].arn)}:*"]
         },
         {
           Effect   = "Allow"
           Action   = ["dynamodb:GetItem"]
-          Resource = [aws_dynamodb_table.authority.arn]
+          Resource = [one(aws_dynamodb_table.authority[*].arn)]
         },
       ]
     }
 
     governor = {
       statements = concat(
-        [
-          {
-            Effect   = "Allow"
-            Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-            Resource = ["${aws_cloudwatch_log_group.governor.arn}:*"]
-          },
+        [{
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = ["${aws_cloudwatch_log_group.governor.arn}:*"]
+        }],
+        var.discovery_only ? [{
+          Effect = "Allow"
+          Action = [
+            "secretsmanager:GetSecretValue",
+            "secretsmanager:PutSecretValue",
+          ]
+          Resource = [var.governor_credential_secret.secret_arn]
+          }] : [
           {
             Effect = "Allow"
             Action = [
@@ -148,7 +160,7 @@ locals {
           {
             Effect   = "Allow"
             Action   = ["dynamodb:PutItem"]
-            Resource = [aws_dynamodb_table.authority.arn]
+            Resource = [one(aws_dynamodb_table.authority[*].arn)]
           },
           {
             Effect   = "Allow"
@@ -157,8 +169,11 @@ locals {
           },
         ],
         var.governor_credential_secret.kms_key_arn == null ? [] : [{
-          Effect   = "Allow"
-          Action   = ["kms:Decrypt"]
+          Effect = "Allow"
+          Action = var.discovery_only ? [
+            "kms:Decrypt",
+            "kms:GenerateDataKey",
+          ] : ["kms:Decrypt"]
           Resource = [var.governor_credential_secret.kms_key_arn]
         }],
       )
@@ -195,7 +210,7 @@ locals {
       statements = [{
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = ["${aws_cloudwatch_log_group.tool_target.arn}:*"]
+        Resource = var.discovery_only ? [] : ["${one(aws_cloudwatch_log_group.tool_target[*].arn)}:*"]
       }]
     }
 
@@ -205,7 +220,7 @@ locals {
           {
             Effect   = "Allow"
             Action   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-            Resource = [var.runtime.ecr_repository_arn]
+            Resource = [try(var.runtime.ecr_repository_arn, null)]
           },
           {
             Effect   = "Allow"
@@ -248,7 +263,7 @@ locals {
             }
           },
         ],
-        length(var.runtime.model_arns) == 0 ? [] : [{
+        length(try(var.runtime.model_arns, [])) == 0 ? [] : [{
           Effect   = "Allow"
           Action   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
           Resource = var.runtime.model_arns
@@ -281,7 +296,7 @@ resource "aws_iam_role_policy" "execution" {
 }
 
 resource "aws_iam_role_policy" "governor_runtime" {
-  count = var.governor_invoke_runtime ? 1 : 0
+  count = !var.discovery_only && var.governor_invoke_runtime ? 1 : 0
 
   name = "${var.names.governor_policy}-runtime"
   role = aws_iam_role.execution["governor"].id
@@ -291,8 +306,8 @@ resource "aws_iam_role_policy" "governor_runtime" {
       Effect = "Allow"
       Action = ["bedrock-agentcore:InvokeAgentRuntime*"]
       Resource = [
-        aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn,
-        "${aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn}/runtime-endpoint/*",
+        aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn,
+        "${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
       ]
     }]
   })
