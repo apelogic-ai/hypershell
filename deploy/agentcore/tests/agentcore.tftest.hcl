@@ -606,7 +606,7 @@ run "allows_one_hosted_enrollment_role_to_write_the_credential_secret" {
     governor_credential_secret = {
       secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
       kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
-      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example/path/hosted-enrollment"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example/team!blue/hosted-enrollment"
     }
   }
 
