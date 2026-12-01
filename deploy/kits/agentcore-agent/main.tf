@@ -1,11 +1,31 @@
 resource "aws_bedrockagentcore_agent_runtime" "agent" {
-  agent_runtime_name = local.runtime_name
-  role_arn           = aws_iam_role.runtime.arn
-  tags               = var.tags
+  agent_runtime_name    = local.runtime_name
+  role_arn              = aws_iam_role.runtime.arn
+  environment_variables = var.runtime_environment
+  tags                  = var.tags
 
   agent_runtime_artifact {
     container_configuration {
       container_uri = var.container_image_uri
+    }
+  }
+
+  dynamic "authorizer_configuration" {
+    for_each = var.runtime_authorizer == null ? [] : [var.runtime_authorizer]
+
+    content {
+      custom_jwt_authorizer {
+        discovery_url    = authorizer_configuration.value.discovery_url
+        allowed_audience = [authorizer_configuration.value.audience]
+      }
+    }
+  }
+
+  dynamic "request_header_configuration" {
+    for_each = var.runtime_authorizer == null ? [] : [var.runtime_authorizer]
+
+    content {
+      request_header_allowlist = ["Authorization"]
     }
   }
 

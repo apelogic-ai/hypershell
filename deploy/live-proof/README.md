@@ -1,0 +1,159 @@
+# Slice-1 live proof
+
+This harness prepares one test-account proof of the complete first slice:
+install the API, enroll a discovery-only backend, discover a plain kit-owned
+Runtime, read its inventory and findings, expand the backend around that
+Runtime, apply the separate Runtime closure, admit and synchronize a FlowGrant,
+invoke through the entry Gateway, cancel the run, observe the next tool call
+being refused, and tear everything down.
+
+No account identifiers, ARNs, credentials, Terraform state, or proof evidence
+belong in the repository. The harness writes them with restricted permissions
+under the git-ignored `/.evidence/` directory.
+
+## Dry run and approval
+
+The credential-free dry run prints all eleven phases and deliberately does not
+call AWS, Terraform, `curl`, or `jq`:
+
+```console
+bash deploy/live-proof/slice-1.sh --dry-run
+```
+
+A live run requires an explicit write-approval flag:
+
+```console
+bash deploy/live-proof/slice-1.sh \
+  --execute \
+  --approve-aws-writes \
+  --config .evidence/slice-1.env
+```
+
+This preparation does not make AWS calls. A coordinator must separately approve
+the live test-account write before anyone runs the second command.
+
+## Local inputs
+
+Copy `slice-1.env.example` and every referenced tfvars, JSON, and secret file
+under `.evidence/`. The inputs reuse existing VPC coordinates, immutable
+container images, signing secrets, and the empty Governor credential secret;
+the harness does not create those prerequisites.
+
+The API tfvars must configure its private enrollment, one portal client, and the
+SHA-256 digest of the separate authority-admission bearer. For disposable proof
+data, configure the database so its later destroy is intentional
+(`deletion_protection = false` and `skip_final_snapshot = true`). The portal
+client secret and authority-admission bearer stay in separate local files. The
+harness exchanges the former at `/api/v1/auth/token` and uses the latter only
+at `/api/v1/authority/flow-grants`.
+
+The kit tfvars configure `deploy/live-proof/kit`, which composes
+`deploy/kits/agentcore-agent` with
+`deploy/agentcore-runtime-closure`. The first apply leaves the Runtime plain
+for discovery. After the full backend exists, the same state applies the
+backend's JWT handoff and caller boundary without transferring Runtime
+ownership.
+
+The discovery and full backend tfvars are JSON tfvars objects and address the same
+`deploy/agentcore` state. The discovery file sets the discovery-only profile.
+The full file sets the full profile with no install-owned Runtime; the harness
+injects the freshly deployed API URL into each local copy and passes the kit
+Runtime ARN through `governed_runtimes`. Governor, entry Gateway, and
+cancellation coordinates come from the resulting Terraform outputs rather than
+prefilled placeholders.
+
+The FlowGrant request is the unsigned `spec.signed` shape from
+`contract/governor/v0/flow-grant.schema.json`. It must bind the discovered
+backend, the kit Runtime ARN in `principal.agentRef.id`, the exact caller role,
+the named tool and step, and an expiry later than the proof.
+
+The entry request enables the test agent's repeating-call mode:
+
+```json
+{
+  "attemptId": "example-attempt",
+  "policySnapshotRef": { "id": "example-policy" },
+  "stepId": "example-step",
+  "stepName": "Example step",
+  "repeatedCall": {
+    "toolName": "example-target___example-tool",
+    "intervalSeconds": 2,
+    "durationSeconds": 20
+  }
+}
+```
+
+Set `CANCEL_AFTER_SECONDS` to a positive value shorter than
+`durationSeconds`. A successful call before cancellation proves the deployed
+run token reached the Runtime and was accepted by the tool Gateway. A later
+`refused` result proves cancellation reached the same governed session. The
+token itself is never returned or written. While the invocation is active, the
+harness reads the newly held run ID from its own authority table; after the
+invocation completes, it verifies that the returned session ID is identical.
+
+The live helper also requires Python `botocore`, the AWS CLI, Terraform,
+`curl`, and `jq`. Review the local evidence after the run, then remove it
+when it is no longer needed. Never add evidence to a commit, pull request,
+issue, or comment.
+
+## Order and teardown
+
+The install order is API → plain kit → discovery backend → full backend →
+Runtime closure. Grant admission and the governed invocation follow. Teardown
+always runs, including after a failed phase, in dependency order: closure → backend → kit → API.
+Removing the closure first restores the kit-owned Runtime
+definition before the entry role disappears.
+
+## AWS resource inventory
+
+The API root declares these resources. The subnet, Elastic IP, NAT gateway,
+route, route table, and associations exist only when the API tfvars opt into
+managed egress. RDS also creates its managed database credential secret.
+
+- `aws_cloudwatch_log_group.api`, `aws_cloudwatch_log_group.private_enrollment`
+- `aws_db_instance.api`, `aws_db_subnet_group.api`
+- `aws_eip.api`, `aws_nat_gateway.api`, `aws_subnet.api_private`
+- `aws_route.api_nat`, `aws_route_table.api_private`, `aws_route_table_association.api_private`
+- `aws_security_group.database`, `aws_security_group.lambda`
+- `aws_vpc_security_group_egress_rule.lambda_database`, `aws_vpc_security_group_egress_rule.lambda_https`, `aws_vpc_security_group_ingress_rule.database_lambda`
+- `aws_iam_role.api`, `aws_iam_role.private_enrollment`, `aws_iam_role_policy.api`, `aws_iam_role_policy.private_enrollment`
+- `aws_lambda_function.api`, `aws_lambda_function.private_enrollment`, `aws_lambda_function_url.api`
+- `aws_lambda_permission.function_url`, `aws_lambda_permission.function_url_invoke`
+
+The kit composition creates the following resources. Gateway resources are
+present only when the kit tfvars configure a tool Gateway; when present, that
+plain Gateway is part of the discovery evidence. The repeating probe uses the
+full backend's governed tool Gateway.
+
+- `aws_bedrockagentcore_agent_runtime.agent`, `aws_bedrockagentcore_agent_runtime_endpoint.agent`
+- `aws_bedrockagentcore_gateway.agent`, `aws_bedrockagentcore_gateway_target.mcp_server`
+- `aws_iam_role.runtime`, `aws_iam_role.gateway`
+- `aws_iam_role_policy.runtime`, `aws_iam_role_policy.gateway_interceptor`
+- `aws_bedrockagentcore_resource_policy.runtime` from the separate closure module
+
+The backend root declares the following resources. The discovery-only apply
+uses only its discovery subset; the same state expands to the full profile.
+The install-owned Runtime resources remain absent because this proof governs
+the kit Runtime: `aws_bedrockagentcore_agent_runtime.agent`,
+`aws_bedrockagentcore_resource_policy.runtime`, and
+`aws_bedrockagentcore_gateway_target.entry`. The private-network resources
+listed last remain absent unless the full tfvars explicitly select that
+optional boundary.
+
+- `aws_cloudwatch_log_group.interceptor`, `aws_cloudwatch_log_group.governor`, `aws_cloudwatch_log_group.governor_renewal`, `aws_cloudwatch_log_group.tool_target`
+- `aws_dynamodb_table.authority`, `aws_lambda_function.interceptor`, `aws_lambda_alias.interceptor`
+- `aws_lambda_function.governor`, `aws_lambda_function.governor_renewal`, `aws_lambda_invocation.initial_grant_sync`
+- `aws_cloudwatch_event_rule.governor_renewal`, `aws_cloudwatch_event_target.governor_renewal`, `aws_lambda_permission.governor_renewal`
+- `aws_lambda_function.tool_target`, `aws_bedrockagentcore_gateway.tools`, `aws_bedrockagentcore_gateway_target.tools`
+- `aws_iam_role.execution`, `aws_iam_role_policy.execution`, `aws_iam_role_policy.interceptor_updater`, `aws_iam_role_policy.governor_runtime`
+- `aws_kms_key.run_token`, `aws_s3_bucket.run_token_issuer`, `aws_s3_bucket_public_access_block.run_token_issuer`, `aws_s3_bucket_policy.run_token_issuer`
+- `aws_cloudfront_origin_access_control.run_token_issuer`, `aws_cloudfront_distribution.run_token_issuer`
+- `aws_s3_object.run_token_discovery`, `aws_s3_object.run_token_jwks`
+- `aws_dynamodb_table.grants`, `aws_cloudwatch_log_group.admission`, `aws_cloudwatch_log_group.cancel`
+- `aws_lambda_function.admission`, `aws_lambda_alias.admission`, `aws_lambda_function.cancel`, `aws_lambda_function_url.cancel`
+- `aws_bedrockagentcore_gateway.entry`, `aws_bedrockagentcore_gateway_target.governed`
+- `aws_iam_role_policy.entry_gateway_runtime`, `aws_iam_role_policy.cancel_runtime`
+- `aws_route53_resolver_firewall_domain_list.runtime_allowed`, `aws_route53_resolver_firewall_domain_list.runtime_blocked`
+- `aws_route53_resolver_firewall_rule_group.runtime`, `aws_route53_resolver_firewall_rule.runtime_allowed`, `aws_route53_resolver_firewall_rule.runtime_blocked`, `aws_route53_resolver_firewall_rule_group_association.runtime`
+- `aws_iam_role_policy.runtime_network_boundary`, `aws_vpc_endpoint.runtime_interface`, `aws_vpc_endpoint.runtime_s3`
+- `aws_wafv2_ip_set.entry`, `aws_wafv2_web_acl.entry`, `aws_wafv2_web_acl_association.entry`
