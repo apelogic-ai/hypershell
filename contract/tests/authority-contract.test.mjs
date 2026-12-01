@@ -78,7 +78,12 @@ test("FlowGrant documents entry runtime and caller principal authority", async (
   assert.equal(principal.properties.callerPrincipals.type, "array");
   assert.equal(principal.properties.callerPrincipals.items.type, "string");
   assert.match(principal.properties.agentRef.description, /runtime ARN/i);
-  assert.match(principal.properties.callerPrincipals.description, /IAM principal ARN/i);
+  assert.match(principal.properties.callerPrincipals.description, /IAM role ARN/i);
+  assert.match(principal.properties.callerPrincipals.description, /path.*ignored/i);
+  assert.match(
+    principal.properties.callerPrincipals.description,
+    /partition.*account.*role name/i,
+  );
 });
 
 test("the entry gateway FlowGrant example has valid signed principal authority", async () => {

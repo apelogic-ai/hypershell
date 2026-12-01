@@ -564,7 +564,7 @@ pub struct FlowGrantSignedPrincipal {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub agent_ref: ::std::option::Option<StrictObjectReference>,
-    #[doc = "IAM principal ARN strings permitted to start the agent through the entry gateway."]
+    #[doc = "IAM role ARN strings permitted to start the agent through the entry gateway. When an assumed-role caller is matched, any IAM path is ignored; the partition, account, and final role name must match exactly."]
     #[serde(
         rename = "callerPrincipals",
         default,
