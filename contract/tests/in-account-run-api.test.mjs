@@ -16,6 +16,25 @@ const operations = [
   ["get", "/api/v1/runs/{run_id}"],
   ["get", "/api/v1/runs/{run_id}/results"],
 ];
+const credentialFields = [
+  "runToken",
+  "token",
+  "accessToken",
+  "idToken",
+  "credential",
+  "credentials",
+  "secret",
+];
+const toolContentFields = [
+  "content",
+  "toolCalls",
+  "toolInput",
+  "toolInputs",
+  "toolOutput",
+  "toolOutputs",
+  "output",
+  "body",
+];
 
 async function responseValidator(schemaName) {
   const dereferenced = await SwaggerParser.dereference(
@@ -23,6 +42,25 @@ async function responseValidator(schemaName) {
   );
   const ajv = new Ajv2020({ strict: false, validateFormats: false });
   return ajv.compile(dereferenced.components.schemas[schemaName]);
+}
+
+function objectPaths(value, path = []) {
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) => objectPaths(item, [...path, index]));
+  }
+  if (value === null || typeof value !== "object") return [];
+  return [
+    ...Object.entries(value).flatMap(([name, child]) => objectPaths(child, [...path, name])),
+    path,
+  ];
+}
+
+function addFieldAtPath(document, path, name) {
+  const changed = structuredClone(document);
+  let target = changed;
+  for (const segment of path) target = target[segment];
+  target[name] = "injected";
+  return changed;
 }
 
 test("the in-account run API OpenAPI document is valid and fully stability-marked", async () => {
@@ -106,52 +144,42 @@ test("admission delivers the run token only to the agent runtime and returns pol
   assert.match(status.properties.phase.description, /unknown/i);
 });
 
-test("no caller response schema contains a token field", async () => {
-  const dereferenced = await SwaggerParser.dereference(
-    fileURLToPath(new URL("openapi.json", contract)),
-  );
-  const seen = new WeakSet();
-  const visit = (value, path = "$") => {
-    if (value === null || typeof value !== "object") return;
-    if (seen.has(value)) return;
-    seen.add(value);
-    if (value.properties !== undefined) {
-      for (const name of Object.keys(value.properties)) {
-        assert.doesNotMatch(name, /token/i, `${path}.properties.${name}`);
-      }
-    }
-    for (const [name, child] of Object.entries(value)) visit(child, `${path}.${name}`);
-  };
-  for (const [method, path] of operations) {
-    for (const [status, response] of Object.entries(dereferenced.paths[path][method].responses)) {
-      const schema = response.content?.["application/json"]?.schema;
-      if (schema !== undefined) visit(schema, `${method.toUpperCase()} ${path} ${status}`);
-    }
-  }
-});
-
-test("run status refuses caller-visible credential fields while accepting future fields", async () => {
+test("every nested caller response object refuses credential and tool-content fields", async () => {
   const status = JSON.parse(await readFile(new URL("examples/run-status.valid.json", contract), "utf8"));
+  status.error = {
+    code: "BACKEND_UNAVAILABLE",
+    reason: "The backend is temporarily unavailable.",
+    retryable: true,
+    details: { retryAfter: "later" },
+  };
   const results = JSON.parse(
     await readFile(new URL("examples/run-results.valid.json", contract), "utf8"),
   );
+  const error = {
+    code: "RESOURCE_NOT_FOUND",
+    reason: "The requested run was not found.",
+    details: { resource: "run-example" },
+  };
   for (const [schemaName, document] of [
     ["RunStatus", status],
     ["RunResults", results],
-    ["RunResultReference", results.items[0]],
+    ["ProtocolError", error],
   ]) {
     const validate = await responseValidator(schemaName);
-    assert.equal(validate({ ...document, futureField: "accepted" }), true, schemaName);
-    for (const name of [
-      "runToken",
-      "token",
-      "accessToken",
-      "idToken",
-      "credential",
-      "credentials",
-      "secret",
-    ]) {
-      assert.equal(validate({ ...document, [name]: "secret" }), false, `${schemaName}.${name}`);
+    assert.equal(validate(document), true, `${schemaName}: ${JSON.stringify(validate.errors)}`);
+    for (const path of objectPaths(document)) {
+      assert.equal(
+        validate(addFieldAtPath(document, path, "futureField")),
+        true,
+        `${schemaName}.${path.join(".")}.futureField: ${JSON.stringify(validate.errors)}`,
+      );
+      for (const name of [...credentialFields, ...toolContentFields]) {
+        assert.equal(
+          validate(addFieldAtPath(document, path, name)),
+          false,
+          `${schemaName}.${path.join(".")}.${name}`,
+        );
+      }
     }
   }
 });
@@ -174,35 +202,6 @@ test("results expose references without tool content or run-summary details", ()
   for (const forbidden of ["content", "events", "output", "payload", "toolCalls"]) {
     assert.equal(reference.properties[forbidden], undefined);
     assert.equal(results.properties[forbidden], undefined);
-  }
-});
-
-test("result references refuse embedded tool content while accepting future fields", async () => {
-  const results = JSON.parse(
-    await readFile(new URL("examples/run-results.valid.json", contract), "utf8"),
-  );
-  for (const [schemaName, document] of [
-    ["RunResults", results],
-    ["RunResultReference", results.items[0]],
-  ]) {
-    const validate = await responseValidator(schemaName);
-    assert.equal(validate({ ...document, futureField: "accepted" }), true, schemaName);
-    for (const name of [
-      "content",
-      "toolCalls",
-      "toolInput",
-      "toolInputs",
-      "toolOutput",
-      "toolOutputs",
-      "output",
-      "body",
-    ]) {
-      assert.equal(
-        validate({ ...document, [name]: "secret" }),
-        false,
-        `${schemaName}.${name}`,
-      );
-    }
   }
 });
 
