@@ -650,6 +650,39 @@ run "refuses_wildcard_allowed_dns_domain" {
   expect_failures = [var.private_network]
 }
 
+run "refuses_provider_wide_allowed_dns_domain" {
+  command = plan
+
+  variables {
+    private_network = {
+      vpc_id                      = "vpc-0123456789abcdef0"
+      subnet_ids                  = ["subnet-0123456789abcdef0"]
+      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
+      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
+      route_table_ids             = ["rtb-0123456789abcdef0"]
+      provisioning_role_name      = "example-provisioner"
+      allowed_dns_domains         = ["*.amazonaws.com"]
+      entry_ipv4_cidrs            = ["192.0.2.0/24"]
+      names = {
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
+        entry_web_acl           = "example-entry-web-acl"
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
+      }
+    }
+  }
+
+  expect_failures = [var.private_network]
+}
+
 run "refuses_empty_entry_ipv4_cidrs" {
   command = plan
 
