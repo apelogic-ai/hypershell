@@ -1,7 +1,9 @@
 use crate::interceptor::HeldRunAuthority;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hypershell_governor_core::authority::{AuthorityError, AuthorityVerifier, BackendClock};
+use hypershell_governor_core::authority::{
+    AuthorityError, AuthorityVerifier, BackendClock, normalize_iam_principal,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{error::Error, fmt, future::Future};
@@ -136,6 +138,9 @@ where
                 HeldRunAuthority {
                     grant_digest: authority.grant_digest().to_owned(),
                     runtime_arn: runtime_arn.to_owned(),
+                    caller_principal: normalize_iam_principal(caller_principal)
+                        .ok_or_else(AdmissionError::authority_refused)?,
+                    expires_at: claims.exp,
                     allowed_tools: authority.allowed_tools().to_vec(),
                 },
                 claims.exp,
@@ -144,6 +149,45 @@ where
         Ok(AdmittedRuntimeRun {
             token,
             grant_digest: authority.grant_digest().to_owned(),
+        })
+    }
+
+    pub async fn continue_run(
+        &self,
+        run_id: &str,
+        held: &HeldRunAuthority,
+        caller_principal: &str,
+    ) -> Result<AdmittedRuntimeRun, AdmissionError> {
+        let caller_principal = normalize_iam_principal(caller_principal)
+            .ok_or_else(AdmissionError::authority_refused)?;
+        let issued_at = self.clock.unix_nanoseconds().div_euclid(NANOS_PER_SECOND);
+        let required_lifetime = self
+            .longest_call_seconds
+            .checked_add(TOKEN_EXPIRY_TAIL_SECONDS)
+            .ok_or_else(AdmissionError::configuration)?;
+        if run_id.is_empty()
+            || held.runtime_arn.is_empty()
+            || held.grant_digest.is_empty()
+            || held.caller_principal != caller_principal
+            || i128::from(held.expires_at)
+                .checked_sub(issued_at)
+                .is_none_or(|lifetime| lifetime <= i128::from(required_lifetime))
+        {
+            return Err(AdmissionError::authority_refused());
+        }
+        let claims = RunTokenClaims {
+            run: run_id.to_owned(),
+            runtime: held.runtime_arn.clone(),
+            authority: held.grant_digest.clone(),
+            iss: self.issuer.clone(),
+            aud: self.audiences.clone(),
+            iat: i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
+            exp: held.expires_at,
+        };
+        let token = mint_token(&self.signer, &claims).await?;
+        Ok(AdmittedRuntimeRun {
+            token,
+            grant_digest: held.grant_digest.clone(),
         })
     }
 }
@@ -504,6 +548,10 @@ impl AdmissionError {
     }
 
     fn authority(_error: AuthorityError) -> Self {
+        Self::new(AdmissionErrorKind::Authority)
+    }
+
+    const fn authority_refused() -> Self {
         Self::new(AdmissionErrorKind::Authority)
     }
 

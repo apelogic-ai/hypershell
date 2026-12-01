@@ -263,7 +263,7 @@ async fn continues_a_held_run_only_for_its_admitted_caller() {
     let continuations = Arc::clone(&admitter.continuations);
     let calls = Arc::clone(&admitter.calls);
     let output = service(
-        Ok(CALLER.to_owned()),
+        Ok("arn:aws:sts::111122223333:assumed-role/example-caller/next-session".to_owned()),
         Err(EntryError::refused()),
         Ok(Some(held(CALLER, i64::MAX))),
         admitter,

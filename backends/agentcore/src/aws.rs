@@ -180,6 +180,16 @@ impl AuthorityStore for DynamoAuthorityStore {
                 .and_then(|value| value.as_s().ok())
                 .filter(|value| !value.is_empty())
                 .ok_or(StoreError)?;
+            let caller_principal = item
+                .get("caller_principal")
+                .and_then(|value| value.as_s().ok())
+                .filter(|value| !value.is_empty())
+                .ok_or(StoreError)?;
+            let expires_at = item
+                .get("expires_at")
+                .and_then(|value| value.as_n().ok())
+                .and_then(|value| value.parse::<i64>().ok())
+                .ok_or(StoreError)?;
             let allowed_tools = item
                 .get("allowed_tools")
                 .and_then(|value| value.as_s().ok())
@@ -189,6 +199,8 @@ impl AuthorityStore for DynamoAuthorityStore {
             Ok(Some(HeldRunAuthority {
                 grant_digest: grant_digest.to_owned(),
                 runtime_arn: runtime_arn.to_owned(),
+                caller_principal: caller_principal.to_owned(),
+                expires_at,
                 allowed_tools,
             }))
         }
@@ -215,6 +227,10 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
                 .item("expires_at", AttributeValue::N(expires_at.to_string()))
                 .item("grant_digest", AttributeValue::S(authority.grant_digest))
                 .item("runtime_arn", AttributeValue::S(authority.runtime_arn))
+                .item(
+                    "caller_principal",
+                    AttributeValue::S(authority.caller_principal),
+                )
                 .item("allowed_tools", AttributeValue::S(allowed_tools))
                 .send()
                 .await

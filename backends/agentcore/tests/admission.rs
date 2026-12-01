@@ -279,7 +279,40 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
         .expect("held authority");
     assert_eq!(held.grant_digest, admitted.grant_digest());
     assert_eq!(held.runtime_arn, RUNTIME_ARN);
+    assert_eq!(held.caller_principal, ROLE_ARN);
+    assert!(held.expires_at > 0);
     assert_eq!(held.allowed_tools, ["allowed-tool"]);
+
+    let continued = admitter
+        .continue_run(
+            "run-example",
+            &held,
+            "arn:aws:sts::123456789012:assumed-role/runtime-caller/next-session",
+        )
+        .await
+        .expect("the same IAM role continues its held run");
+    assert!(
+        RunTokenVerifier::new(
+            RUN_TOKEN_KEY_ID,
+            signer.public_key_der(),
+            RUN_TOKEN_ISSUER,
+            RUNTIME_AUDIENCE,
+            FixedClock,
+        )
+        .expect("run token verifier")
+        .verify(continued.token())
+        .is_ok()
+    );
+    assert!(
+        admitter
+            .continue_run(
+                "run-example",
+                &held,
+                "arn:aws:iam::123456789012:role/other-caller",
+            )
+            .await
+            .is_err()
+    );
 }
 
 fn assert_token_matches_contract(token: &str) {

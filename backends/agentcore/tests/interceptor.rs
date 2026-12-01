@@ -32,6 +32,8 @@ fn stored(grant_digest: &str) -> HeldRunAuthority {
     HeldRunAuthority {
         grant_digest: grant_digest.to_owned(),
         runtime_arn: RUNTIME_ARN.to_owned(),
+        caller_principal: "arn:aws:iam::123456789012:role/runtime-caller".to_owned(),
+        expires_at: i64::MAX,
         allowed_tools: vec!["allowed-tool".to_owned()],
     }
 }
@@ -241,6 +243,8 @@ async fn refuses_a_token_for_another_runtime() {
         MemoryStore(Some(HeldRunAuthority {
             grant_digest: GRANT_DIGEST.to_owned(),
             runtime_arn: OTHER_RUNTIME_ARN.to_owned(),
+            caller_principal: "arn:aws:iam::123456789012:role/runtime-caller".to_owned(),
+            expires_at: i64::MAX,
             allowed_tools: vec!["allowed-tool".to_owned()],
         })),
     )

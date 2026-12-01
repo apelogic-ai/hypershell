@@ -5,11 +5,14 @@ use crate::{
         StsIdentityClient,
     },
     grant_source::{FlowGrantStore, FreshGrantSource},
+    interceptor::{AuthorityStore, HeldRunAuthority},
 };
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{HeaderMap, HeaderName, HeaderValue};
-use hypershell_governor_core::authority::BackendClock;
+use hypershell_governor_core::authority::{BackendClock, normalize_iam_principal};
 use serde_json::{Map, Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{error::Error, fmt, future::Future};
 
 pub const RUNTIME_SESSION_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-session-id";
@@ -74,6 +77,13 @@ pub trait RuntimeRunAdmission: Send + Sync {
         runtime_arn: &str,
         caller_principal: &str,
     ) -> impl Future<Output = Result<String, EntryError>> + Send;
+
+    fn continue_run(
+        &self,
+        run_id: &str,
+        held: &HeldRunAuthority,
+        caller_principal: &str,
+    ) -> impl Future<Output = Result<String, EntryError>> + Send;
 }
 
 impl<C, S, W> RuntimeRunAdmission for RunAdmitter<C, S, W>
@@ -97,45 +107,109 @@ where
                 .map_err(|_| EntryError::refused())
         }
     }
+
+    #[allow(clippy::manual_async_fn)]
+    fn continue_run(
+        &self,
+        run_id: &str,
+        held: &HeldRunAuthority,
+        caller_principal: &str,
+    ) -> impl Future<Output = Result<String, EntryError>> + Send {
+        async move {
+            self.continue_run(run_id, held, caller_principal)
+                .await
+                .map(|admitted| admitted.token().to_owned())
+                .map_err(|_| EntryError::refused())
+        }
+    }
 }
 
-pub struct EntryAdmission<I, G, A> {
+pub trait HeldRunSource: Send + Sync {
+    fn held_run(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<HeldRunAuthority>, EntryError>> + Send;
+}
+
+impl<S> HeldRunSource for S
+where
+    S: AuthorityStore,
+{
+    #[allow(clippy::manual_async_fn)]
+    fn held_run(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<HeldRunAuthority>, EntryError>> + Send {
+        async move {
+            self.held_authority(run_id)
+                .await
+                .map_err(|_| EntryError::refused())
+        }
+    }
+}
+
+pub trait RunIdGenerator: Send + Sync {
+    fn new_run_id(&self) -> Result<String, EntryError>;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SecureRunIdGenerator;
+
+impl RunIdGenerator for SecureRunIdGenerator {
+    fn new_run_id(&self) -> Result<String, EntryError> {
+        let mut bytes = [0_u8; 32];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| EntryError::refused())?;
+        Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    }
+}
+
+pub struct EntryAdmission<I, G, H, R, A> {
     runtime_arn: String,
     identity: I,
     grants: G,
+    held: H,
+    run_ids: R,
     admitter: A,
 }
 
-impl<I, G, A> EntryAdmission<I, G, A>
+impl<I, G, H, R, A> EntryAdmission<I, G, H, R, A>
 where
     I: CallerIdentity,
     G: ActiveGrantSource,
+    H: HeldRunSource,
+    R: RunIdGenerator,
     A: RuntimeRunAdmission,
 {
     #[must_use]
-    pub fn new(runtime_arn: impl Into<String>, identity: I, grants: G, admitter: A) -> Self {
+    pub fn new(
+        runtime_arn: impl Into<String>,
+        identity: I,
+        grants: G,
+        held: H,
+        run_ids: R,
+        admitter: A,
+    ) -> Self {
         Self {
             runtime_arn: runtime_arn.into(),
             identity,
             grants,
+            held,
+            run_ids,
             admitter,
         }
     }
 
-    pub async fn handle(&self, event: Value, run_id: &str, gateway_arn: &str) -> Value {
-        match self.admit(event, run_id, gateway_arn).await {
+    pub async fn handle(&self, event: Value, gateway_arn: &str) -> Value {
+        match self.admit(event, gateway_arn).await {
             Ok(output) => output,
             Err(_) => refusal(),
         }
     }
 
-    async fn admit(
-        &self,
-        event: Value,
-        run_id: &str,
-        gateway_arn: &str,
-    ) -> Result<Value, EntryError> {
-        if run_id.is_empty() || self.runtime_arn.is_empty() || gateway_arn.is_empty() {
+    async fn admit(&self, event: Value, gateway_arn: &str) -> Result<Value, EntryError> {
+        if self.runtime_arn.is_empty() || gateway_arn.is_empty() {
             return Err(EntryError::refused());
         }
         let request = event
@@ -156,11 +230,35 @@ where
             .identity
             .caller_principal(&headers, gateway_arn)
             .await?;
-        let grants = self.grants.active_grants(&self.runtime_arn).await?;
-        let run_token = self
-            .admitter
-            .admit_run(run_id, &grants, &self.runtime_arn, &caller_principal)
-            .await?;
+        let caller_principal =
+            normalize_iam_principal(&caller_principal).ok_or_else(EntryError::refused)?;
+        let requested_run = headers
+            .get(RUNTIME_SESSION_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty());
+        let (run_id, run_token) = if let Some(requested_run) = requested_run {
+            if let Some(held) = self.held.held_run(requested_run).await? {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| EntryError::refused())?
+                    .as_secs();
+                if held.expires_at <= i64::try_from(now).map_err(|_| EntryError::refused())?
+                    || held.runtime_arn != self.runtime_arn
+                    || held.caller_principal != caller_principal
+                {
+                    return Err(EntryError::refused());
+                }
+                let token = self
+                    .admitter
+                    .continue_run(requested_run, &held, &caller_principal)
+                    .await?;
+                (requested_run.to_owned(), token)
+            } else {
+                self.admit_new_run(&caller_principal).await?
+            }
+        } else {
+            self.admit_new_run(&caller_principal).await?
+        };
         let mut transformed_headers = original_headers.clone();
         transformed_headers.retain(|name, _| {
             !name.eq_ignore_ascii_case("authorization")
@@ -174,7 +272,7 @@ where
         );
         transformed_headers.insert(
             "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id".to_owned(),
-            Value::String(run_id.to_owned()),
+            Value::String(run_id),
         );
         Ok(json!({
             "interceptorOutputVersion": "1.0",
@@ -185,6 +283,19 @@ where
                 }
             }
         }))
+    }
+
+    async fn admit_new_run(&self, caller_principal: &str) -> Result<(String, String), EntryError> {
+        let run_id = self.run_ids.new_run_id()?;
+        if run_id.len() < 33 || HeaderValue::from_str(&run_id).is_err() {
+            return Err(EntryError::refused());
+        }
+        let grants = self.grants.active_grants(&self.runtime_arn).await?;
+        let token = self
+            .admitter
+            .admit_run(&run_id, &grants, &self.runtime_arn, caller_principal)
+            .await?;
+        Ok((run_id, token))
     }
 }
 

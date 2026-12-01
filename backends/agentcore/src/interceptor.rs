@@ -16,6 +16,8 @@ pub trait AuthorityStore: Send + Sync {
 pub struct HeldRunAuthority {
     pub grant_digest: String,
     pub runtime_arn: String,
+    pub caller_principal: String,
+    pub expires_at: i64,
     pub allowed_tools: Vec<String>,
 }
 
@@ -92,9 +94,7 @@ where
             Ok(Some(held)) => held,
             Ok(None) | Err(_) => return Ok(deny(request_id)),
         };
-        if held.grant_digest != claims.grant_digest()
-            || held.runtime_arn != claims.runtime_arn()
-        {
+        if held.grant_digest != claims.grant_digest() || held.runtime_arn != claims.runtime_arn() {
             return Ok(deny(request_id));
         }
         let Some(body) = body else {
