@@ -11,8 +11,9 @@ use hypershell_agentcore::{
     admission::{HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
     aws::{
         AwsGovernorConfig, AwsGovernorEffects, AwsRuntimeSessionStopper, DynamoAuthorityStore,
-        KmsRunTokenSigner,
+        DynamoGrantStore, KmsRunTokenSigner,
     },
+    grant_source::FlowGrantStore,
     governor::{GovernorEffects, RuntimeInvocation},
     interceptor::HeldRunAuthority,
 };
@@ -236,6 +237,49 @@ async fn cancelling_authority_deletes_the_run_key() {
         serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
             .expect("DynamoDB request JSON");
     assert_eq!(body["Key"]["run_id"]["S"], "run-example");
+}
+
+#[tokio::test]
+async fn local_grant_reads_start_from_the_current_runtime_snapshot() {
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(br#"{}"#.to_vec()))
+        .expect("DynamoDB response");
+    let (http_client, request) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let store = DynamoGrantStore::new(dynamo, "grants");
+
+    assert!(
+        store
+            .snapshot("arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example")
+            .await
+            .expect("missing current snapshot")
+            .is_none()
+    );
+
+    let request = request.expect_request();
+    assert_eq!(
+        request.headers().get("x-amz-target"),
+        Some("DynamoDB_20120810.GetItem")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+            .expect("DynamoDB request JSON");
+    assert_eq!(body["TableName"], "grants");
+    assert_eq!(
+        body["Key"]["runtime_arn"]["S"],
+        "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example"
+    );
+    assert_eq!(body["Key"]["record_key"]["S"], "current");
+    assert!(body["ConsistentRead"].as_bool().unwrap_or(false));
 }
 
 #[tokio::test]
