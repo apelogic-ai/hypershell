@@ -177,6 +177,23 @@ async function readBackend(
   );
 }
 
+async function heartbeat(
+  credential: string,
+  response: RegistrationResponse,
+  overrides: Record<string, string> = {},
+): Promise<Response> {
+  return fetch(`${baseUrl}/api/v1/governor/heartbeat`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${credential}`,
+      "x-request-id": randomUUID(),
+      "x-governor-session": response.sessionId ?? "",
+      "x-governor-lease-generation": response.leaseGeneration ?? "",
+      ...overrides,
+    },
+  });
+}
+
 before(async () => {
   application = createApiApplication({
     databaseUrl,
@@ -265,6 +282,38 @@ test("registers a backend and reads it as fully observed", async () => {
     SELECT tenant_id FROM backend_registrations WHERE backend_id = ${registeredBackendId}
   `;
   assert.equal(tenants[0]?.tenant_id, "tenant-one");
+});
+
+test("renews a newly registered backend lease immediately", async () => {
+  const { credential, response } = await registerBackend();
+
+  const result = await heartbeat(credential, response);
+
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  const body = await result.json() as {
+    renewedAt: string;
+    expiresAt: string;
+    serverTime: string;
+    credentialRotation: null;
+  };
+  assert.equal(body.serverTime, body.renewedAt);
+  assert.equal(Date.parse(body.expiresAt) - Date.parse(body.renewedAt), 90_000);
+  assert.equal(body.credentialRotation, null);
+});
+
+test("refuses heartbeat for a mismatched Governor session or lease generation", async () => {
+  const { credential, response } = await registerBackend();
+
+  const invalidSessions: Record<string, string>[] = [
+    { "x-governor-session": "another-session" },
+    { "x-governor-lease-generation": "999" },
+  ];
+  for (const overrides of invalidSessions) {
+    const result = await heartbeat(credential, response, overrides);
+    assert.equal(result.status, 409);
+    assert.equal((await result.json()).code, "SESSION_FENCED");
+  }
 });
 
 test("replays an identical enrollment registration", async () => {

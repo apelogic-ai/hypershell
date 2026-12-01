@@ -203,19 +203,48 @@ where
         .ok_or(StartupError::CredentialUnavailable)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LeaseRenewalError {
-    SessionFenced,
-    Unavailable,
+    SessionFenced {
+        status: u16,
+        code: String,
+    },
+    Unavailable {
+        status: Option<u16>,
+        code: Option<String>,
+    },
 }
 
 impl fmt::Display for LeaseRenewalError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SessionFenced => {
-                formatter.write_str("A newer Governor registration has replaced this one.")
+            Self::SessionFenced { status, code } => {
+                write!(
+                    formatter,
+                    "A newer Governor registration has replaced this one. API returned HTTP {status} ({code})."
+                )
             }
-            Self::Unavailable => formatter.write_str("The Governor lease could not be renewed."),
+            Self::Unavailable {
+                status: Some(status),
+                code: Some(code),
+            } => {
+                write!(
+                    formatter,
+                    "The Governor lease could not be renewed. API returned HTTP {status} ({code})."
+                )
+            }
+            Self::Unavailable {
+                status: Some(status),
+                code: None,
+            } => {
+                write!(
+                    formatter,
+                    "The Governor lease could not be renewed. API returned HTTP {status}."
+                )
+            }
+            Self::Unavailable { status: None, .. } => {
+                formatter.write_str("The Governor lease could not be renewed.")
+            }
         }
     }
 }

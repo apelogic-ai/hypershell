@@ -234,20 +234,27 @@ impl LeaseClient for HttpLeaseClient {
                 .header("X-Governor-Lease-Generation", registration.lease_generation)
                 .send()
                 .await
-                .map_err(|_| LeaseRenewalError::Unavailable)?;
+                .map_err(|_| LeaseRenewalError::Unavailable {
+                    status: None,
+                    code: None,
+                })?;
             if response.status().is_success() {
                 return Ok(());
             }
-            let fenced = response
+            let status = response.status().as_u16();
+            let code = response
                 .json::<Value>()
                 .await
                 .ok()
-                .and_then(|body| body.get("code").and_then(Value::as_str).map(str::to_owned))
-                .is_some_and(|code| code == "SESSION_FENCED");
-            Err(if fenced {
-                LeaseRenewalError::SessionFenced
-            } else {
-                LeaseRenewalError::Unavailable
+                .and_then(|body| body.get("code").and_then(Value::as_str).map(str::to_owned));
+            Err(match code {
+                Some(code) if code == "SESSION_FENCED" => {
+                    LeaseRenewalError::SessionFenced { status, code }
+                }
+                code => LeaseRenewalError::Unavailable {
+                    status: Some(status),
+                    code,
+                },
             })
         }
     }

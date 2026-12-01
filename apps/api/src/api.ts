@@ -45,6 +45,7 @@ export type RegistrationResponse = Omit<
   backend: BackendResource;
 };
 export type BackendResource = components["schemas"]["Backend"];
+type HeartbeatResponse = components["schemas"]["HeartbeatResponse"];
 type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
 type DiscoveryRequest = Omit<components["schemas"]["DiscoveryRequest"], "$defs">;
 
@@ -1077,6 +1078,37 @@ class RegistrationStore {
         throw new ApiError(409, "SESSION_FENCED", "A newer Governor process is already registered.");
       }
       return backend.backend_resource;
+    });
+  }
+
+  async heartbeat(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+  ): Promise<HeartbeatResponse> {
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(
+        transaction,
+        token,
+        sessionId,
+        leaseGeneration,
+      );
+      const renewedAt = new Date();
+      const expiresAt = new Date(
+        renewedAt.getTime() + this.config.leaseDurationSeconds * 1_000,
+      );
+      await transaction`
+        UPDATE backend_registrations
+        SET updated_at = ${renewedAt}
+        WHERE backend_id = ${backend.backend_id}
+      `;
+      const timestamp = renewedAt.toISOString();
+      return {
+        renewedAt: timestamp,
+        expiresAt: expiresAt.toISOString(),
+        serverTime: timestamp,
+        credentialRotation: null,
+      };
     });
   }
 }
@@ -2603,6 +2635,22 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         const body = await readJson(request);
         const result = await store.register(token, body);
         sendJson(response, result.status, result.response, { "cache-control": "no-store" });
+        return;
+      }
+
+      if (request.method === "PUT" && url.pathname === "/api/v1/governor/heartbeat") {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        sendJson(
+          response,
+          200,
+          await store.heartbeat(
+            identity.token,
+            identity.sessionId,
+            identity.leaseGeneration,
+          ),
+          { "cache-control": "no-store" },
+        );
         return;
       }
 

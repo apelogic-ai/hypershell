@@ -154,7 +154,7 @@ jobs:
           HYPERSHELL_BACKEND_IDENTITY="registration-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             cargo test --manifest-path backends/Cargo.toml --package hypershell-agentcore \
               --test registration_api --locked -- --ignored --exact \
-              agentcore_registration_request_is_accepted_by_api
+              agentcore_registration_and_immediate_renewal_are_accepted_by_api
 
           HYPERSHELL_API_BASE_URL=http://127.0.0.1:3000 \
           HYPERSHELL_ENROLLMENT_TOKEN="${enrollment_token}" \

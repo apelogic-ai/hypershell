@@ -30,7 +30,10 @@ impl LeaseClient for FakeLease {
             .expect("sessions")
             .push(registration.session_id.clone());
         if self.fenced {
-            Err(LeaseRenewalError::SessionFenced)
+            Err(LeaseRenewalError::SessionFenced {
+                status: 409,
+                code: "SESSION_FENCED".to_owned(),
+            })
         } else {
             Ok(())
         }
@@ -139,10 +142,16 @@ async fn fenced_renewal_is_surfaced() {
         },
     )
     .await;
-    assert_eq!(result, Err(LeaseRenewalError::SessionFenced));
+    assert_eq!(
+        result,
+        Err(LeaseRenewalError::SessionFenced {
+            status: 409,
+            code: "SESSION_FENCED".to_owned(),
+        })
+    );
     assert_eq!(
         result.expect_err("fenced").to_string(),
-        "A newer Governor registration has replaced this one."
+        "A newer Governor registration has replaced this one. API returned HTTP 409 (SESSION_FENCED)."
     );
 }
 
@@ -170,7 +179,57 @@ async fn fenced_http_response_keeps_its_specific_outcome() {
     .await;
 
     server.join().expect("server exits");
-    assert_eq!(result, Err(LeaseRenewalError::SessionFenced));
+    let error = result.expect_err("fenced response is refused");
+    assert_eq!(
+        error,
+        LeaseRenewalError::SessionFenced {
+            status: 409,
+            code: "SESSION_FENCED".to_owned(),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "A newer Governor registration has replaced this one. API returned HTTP 409 (SESSION_FENCED)."
+    );
+}
+
+#[tokio::test]
+async fn refused_http_response_keeps_its_safe_status_and_code() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback listener");
+    let address = listener.local_addr().expect("listener address");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("request");
+        let mut request = [0_u8; 4096];
+        let _ = stream.read(&mut request).expect("read request");
+        let body = r#"{"code":"RESOURCE_NOT_FOUND","reason":"Response detail that must not be logged.","retryable":false}"#;
+        write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("write response");
+    });
+
+    let error = renew_registration(
+        &registration(),
+        HttpLeaseClient::new(format!("http://{address}")),
+    )
+    .await
+    .expect_err("missing endpoint is refused");
+
+    server.join().expect("server exits");
+    assert_eq!(
+        error,
+        LeaseRenewalError::Unavailable {
+            status: Some(404),
+            code: Some("RESOURCE_NOT_FOUND".to_owned()),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "The Governor lease could not be renewed. API returned HTTP 404 (RESOURCE_NOT_FOUND)."
+    );
+    assert!(!error.to_string().contains("Response detail"));
 }
 
 #[tokio::test]
