@@ -1,0 +1,14 @@
+{
+  "runRef": { "id": "run-example" },
+  "items": [
+    {
+      "resultRef": "result-example",
+      "mediaType": "application/json",
+      "digest": {
+        "algorithm": "sha256",
+        "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "byteLength": 128
+    }
+  ]
+}

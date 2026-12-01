@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import SwaggerParser from "@apidevtools/swagger-parser";
+import { prepareStabilitySpec } from "../prepare-stability-spec.mjs";
+import { validateOpenApi } from "../validate-openapi.mjs";
 
 const contract = new URL("../run-api/v0/", import.meta.url);
 const openApi = JSON.parse(await readFile(new URL("openapi.json", contract), "utf8"));
@@ -10,6 +15,11 @@ const operations = [
   ["get", "/api/v1/runs/{run_id}"],
   ["get", "/api/v1/runs/{run_id}/results"],
 ];
+
+test("the in-account run API OpenAPI document is valid and fully stability-marked", async () => {
+  await assert.doesNotReject(validateOpenApi(new URL("openapi.json", contract)));
+  assert.doesNotThrow(() => prepareStabilitySpec(openApi));
+});
 
 test("the in-account run API uses IAM SigV4 on every stable caller operation", () => {
   const scheme = openApi.components.securitySchemes.AwsSigV4;
@@ -87,10 +97,15 @@ test("admission delivers the run token only to the agent runtime and returns pol
   assert.match(status.properties.phase.description, /unknown/i);
 });
 
-test("no caller response schema contains a token field", () => {
-  const responseSchemas = ["RunStatus", "RunResults", "RunResultReference", "ProtocolError"];
+test("no caller response schema contains a token field", async () => {
+  const dereferenced = await SwaggerParser.dereference(
+    fileURLToPath(new URL("openapi.json", contract)),
+  );
+  const seen = new WeakSet();
   const visit = (value, path = "$") => {
     if (value === null || typeof value !== "object") return;
+    if (seen.has(value)) return;
+    seen.add(value);
     if (value.properties !== undefined) {
       for (const name of Object.keys(value.properties)) {
         assert.doesNotMatch(name, /token/i, `${path}.properties.${name}`);
@@ -98,7 +113,12 @@ test("no caller response schema contains a token field", () => {
     }
     for (const [name, child] of Object.entries(value)) visit(child, `${path}.${name}`);
   };
-  for (const name of responseSchemas) visit(openApi.components.schemas[name], name);
+  for (const [method, path] of operations) {
+    for (const [status, response] of Object.entries(dereferenced.paths[path][method].responses)) {
+      const schema = response.content?.["application/json"]?.schema;
+      if (schema !== undefined) visit(schema, `${method.toUpperCase()} ${path} ${status}`);
+    }
+  }
 });
 
 test("results expose references without tool content or run-summary details", () => {
@@ -123,9 +143,15 @@ test("results expose references without tool content or run-summary details", ()
 });
 
 test("generic examples cover asynchronous admission, status, and result references", async () => {
-  const start = JSON.parse(await readFile(new URL("examples/start-run.valid.json", contract), "utf8"));
+  const request = JSON.parse(
+    await readFile(new URL("examples/start-run-request.valid.json", contract), "utf8"),
+  );
+  const start = JSON.parse(
+    await readFile(new URL("examples/start-run-response.valid.json", contract), "utf8"),
+  );
   const status = JSON.parse(await readFile(new URL("examples/run-status.valid.json", contract), "utf8"));
   const results = JSON.parse(await readFile(new URL("examples/run-results.valid.json", contract), "utf8"));
+  assert.deepEqual(Object.keys(request), ["agentRef", "inputs"]);
   assert.equal(start.runId, status.runId);
   assert.equal(Object.keys(start).some((name) => /token/i.test(name)), false);
   assert.deepEqual(results.runRef, { id: status.runId });
