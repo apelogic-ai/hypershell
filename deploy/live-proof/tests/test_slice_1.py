@@ -82,8 +82,10 @@ class SliceOneProofTests(unittest.TestCase):
             "cancel_function_url",
             "governor_function_name",
             "governor_renewal_function_name",
+            "authority_table_name",
         ):
             self.assertIn(f"output -state=\"$backend_state\" -raw {output_name}", source)
+        self.assertIn("dynamodb scan", source)
 
     def test_runbook_inventories_every_terraform_aws_resource(self):
         runbook = (ROOT / "deploy" / "live-proof" / "README.md").read_text(

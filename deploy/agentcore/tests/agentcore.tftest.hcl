@@ -235,6 +235,13 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_lambda_function_url.cancel
+    values = {
+      function_url = "https://cancel.example.invalid/"
+    }
+  }
+
+  override_resource {
     target = aws_bedrockagentcore_gateway.entry
     values = {
       gateway_arn = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/example-entry"
@@ -1478,7 +1485,8 @@ run "plans_entry_admission_and_runtime_closure" {
       output.entry_gateway_url == aws_bedrockagentcore_gateway.entry[0].gateway_url &&
       output.cancel_function_url == aws_lambda_function_url.cancel[0].function_url &&
       output.governor_function_name == aws_lambda_function.governor.function_name &&
-      output.governor_renewal_function_name == aws_lambda_function.governor_renewal.function_name
+      output.governor_renewal_function_name == aws_lambda_function.governor_renewal.function_name &&
+      output.authority_table_name == aws_dynamodb_table.authority[0].name
     )
     error_message = "The live handoff outputs must expose only the deployed invocation coordinates."
   }
