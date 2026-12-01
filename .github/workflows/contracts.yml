@@ -59,10 +59,6 @@ jobs:
           go install github.com/oasdiff/oasdiff@v1.37.0
           oasdiff_bin="$(go env GOPATH)/bin/oasdiff"
           merge_base="$(git merge-base HEAD "${BASE_SHA}")"
-          contracts_file="${RUNNER_TEMP}/contract-documents.txt"
-          find contract -path 'contract/*/v*/openapi.json' -type f | sort > "${contracts_file}"
-          test -s "${contracts_file}"
-
           OASDIFF_BIN="${oasdiff_bin}" \
             node --test contract/tests/stability-breaking.test.mjs
 
@@ -77,27 +73,10 @@ jobs:
             echo "No contract-v* release tag exists; the stable compatibility layer will be skipped."
           fi
 
-          while IFS= read -r contract; do
-            if ! git cat-file -e "${merge_base}:${contract}" 2>/dev/null; then
-              echo "Skipping breaking-change check: ${contract} is new on the merge base."
-              continue
-            fi
-
-            exceptions_file="$(dirname "${contract}")/breaking-exceptions.txt"
-            test -f "${exceptions_file}"
-            stable_contract_args=()
-            if [[ -n "${release_tag}" ]]; then
-              if git cat-file -e "${release_tag}:${contract}" 2>/dev/null; then
-                stable_contract_args+=("${stable_root}/${contract}")
-              else
-                echo "Skipping stable compatibility layer: ${contract} is new since ${release_tag}."
-              fi
-            fi
-
-            OASDIFF_BIN="${oasdiff_bin}" \
-              contract/check-stability.sh \
-                "${base_root}/${contract}" \
-                "${contract}" \
-                "${exceptions_file}" \
-                "${stable_contract_args[@]}"
-          done < "${contracts_file}"
+          stable_root_args=()
+          if [[ -n "${release_tag}" ]]; then
+            stable_root_args+=("${stable_root}")
+          fi
+          OASDIFF_BIN="${oasdiff_bin}" \
+            contract/check-contract-documents.sh \
+              "${base_root}" "." "${stable_root_args[@]}"

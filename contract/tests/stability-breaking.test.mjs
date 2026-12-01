@@ -17,6 +17,10 @@ const fixture = (name) =>
 const defaultExceptions = fileURLToPath(
   new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
 );
+const removedRunApiExceptions = `POST /api/v1/runs API path removed without deprecation
+GET /api/v1/runs/{run_id} API path removed without deprecation
+GET /api/v1/runs/{run_id}/results API path removed without deprecation
+`;
 
 function runCheckPaths(base, revision, stableBase, exceptions = defaultExceptions) {
   const arguments_ = [check, base, revision, exceptions];
@@ -90,17 +94,14 @@ test(
 );
 
 test(
-  "deleting a whole contract document fails both compatibility discovery layers",
+  "deleting a whole contract document fails full compatibility discovery",
   { skip: !oasdiff },
   async (t) => {
     const seeded = await seededRunApiBreak(t);
-    await rm(join(seeded.revisionRoot, "contract/run-api"), {
-      recursive: true,
-      force: true,
-    });
+    await rm(seeded.revision, { force: true });
     const result = spawnSync(
       "bash",
-      [documentsCheck, seeded.baseRoot, seeded.revisionRoot, seeded.stableRoot],
+      [documentsCheck, seeded.baseRoot, seeded.revisionRoot],
       {
         cwd: repository,
         encoding: "utf8",
@@ -110,6 +111,35 @@ test(
     assert.equal(result.error, undefined, String(result.error));
     assert.notEqual(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout + result.stderr, /\/api\/v1\/runs/);
+  },
+);
+
+test(
+  "stable compatibility refuses a deleted document even when the full layer excepts it",
+  { skip: !oasdiff },
+  async (t) => {
+    const seeded = await seededRunApiBreak(t);
+    await rm(seeded.revision, { force: true });
+    await writeFile(seeded.exceptions, removedRunApiExceptions);
+    const runDocumentsCheck = (...roots) => spawnSync(
+      "bash",
+      [documentsCheck, ...roots],
+      {
+        cwd: repository,
+        encoding: "utf8",
+        env: { ...process.env, OASDIFF_BIN: oasdiff },
+      },
+    );
+    const full = runDocumentsCheck(seeded.baseRoot, seeded.revisionRoot);
+    assert.equal(full.status, 0, full.stdout + full.stderr);
+
+    const stable = runDocumentsCheck(
+      seeded.baseRoot,
+      seeded.revisionRoot,
+      seeded.stableRoot,
+    );
+    assert.notEqual(stable.status, 0, stable.stdout + stable.stderr);
+    assert.match(stable.stdout + stable.stderr, /\/api\/v1\/runs/);
   },
 );
 

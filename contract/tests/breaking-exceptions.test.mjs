@@ -59,6 +59,16 @@ test("the compatibility checks separate exceptions from stable operations", asyn
   assert.equal(check.match(/--err-ignore/g)?.length, 1);
   assert.doesNotMatch(check, /governor\/v0\/breaking-exceptions/);
 
+  const documentsCheck = await readFile(
+    new URL("../check-contract-documents.sh", import.meta.url),
+    "utf8",
+  );
+  assert.match(documentsCheck, /full_base_root/);
+  assert.match(documentsCheck, /revision_root/);
+  assert.match(documentsCheck, /stable_base_root/);
+  assert.match(documentsCheck, /breaking-exceptions\.txt/);
+  assert.match(documentsCheck, /sort -u/);
+
   const workflow = await readFile(
     new URL("../../.github/workflows/contracts.yml", import.meta.url),
     "utf8",
@@ -66,9 +76,8 @@ test("the compatibility checks separate exceptions from stable operations", asyn
   assert.match(workflow, /fetch-depth: 0/);
   assert.match(workflow, /git tag --list 'contract-v\*' --sort=-version:refname/);
   assert.match(workflow, /contract\/extract-contract\.sh/);
-  assert.match(workflow, /contract\/check-stability\.sh/);
+  assert.match(workflow, /contract\/check-contract-documents\.sh/);
   assert.match(workflow, /contract\/\*\/v\*\/openapi\.json/);
-  assert.match(workflow, /breaking-exceptions\.txt/);
   assert.doesNotMatch(workflow, /contract="contract\/governor\/v0\/openapi\.json"/);
 
   const runApiExceptions = await readFile(
