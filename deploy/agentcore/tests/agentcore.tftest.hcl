@@ -81,6 +81,20 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_cloudwatch_log_group.admission
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/admission"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudwatch_log_group.cancel
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/cancel"
+    }
+  }
+
+  override_resource {
     target = aws_cloudwatch_log_group.governor
     values = {
       arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/governor"
@@ -452,7 +466,7 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
-    condition     = aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == local.run_token_discovery_url && aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience == [var.run_token_authorizer.tool_gateway_audience]
+    condition     = aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == local.run_token_discovery_url && toset(aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset([var.run_token_authorizer.tool_gateway_audience])
     error_message = "The Gateway JWT authorizer must use the configured discovery URL and audiences."
   }
 
@@ -1213,7 +1227,7 @@ run "plans_entry_admission_and_runtime_closure" {
     condition = (
       length(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration) == 1 &&
       aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == local.run_token_discovery_url &&
-      aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience == [var.run_token_authorizer.runtime_audience] &&
+      toset(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset([var.run_token_authorizer.runtime_audience]) &&
       contains(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist, "Authorization")
     )
     error_message = "The Runtime must validate the in-account run token and accept admission's Authorization handoff."
