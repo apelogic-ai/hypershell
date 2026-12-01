@@ -67,6 +67,7 @@ where
     W: HeldAuthorityWriter,
 {
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         verifier: AuthorityVerifier<C>,
         clock: C,
