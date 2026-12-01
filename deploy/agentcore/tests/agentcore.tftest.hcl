@@ -534,13 +534,24 @@ run "plans_only_registration_and_discovery_resources" {
   assert {
     condition = (
       length(aws_cloudwatch_log_group.interceptor) == 0 &&
+      length(aws_cloudwatch_log_group.admission) == 0 &&
+      length(aws_cloudwatch_log_group.cancel) == 0 &&
       length(aws_cloudwatch_log_group.tool_target) == 0 &&
       length(aws_dynamodb_table.authority) == 0 &&
+      length(aws_dynamodb_table.grants) == 0 &&
       length(aws_lambda_function.interceptor) == 0 &&
+      length(aws_lambda_function.admission) == 0 &&
+      length(aws_lambda_function.cancel) == 0 &&
       length(aws_lambda_function.tool_target) == 0 &&
+      length(aws_lambda_function_url.cancel) == 0 &&
+      length(aws_kms_key.run_token) == 0 &&
+      length(aws_s3_bucket.run_token_issuer) == 0 &&
+      length(aws_cloudfront_distribution.run_token_issuer) == 0 &&
       length(aws_bedrockagentcore_agent_runtime.agent) == 0 &&
       length(aws_bedrockagentcore_resource_policy.runtime) == 0 &&
+      length(aws_bedrockagentcore_gateway.entry) == 0 &&
       length(aws_bedrockagentcore_gateway.tools) == 0 &&
+      length(aws_bedrockagentcore_gateway_target.entry) == 0 &&
       length(aws_bedrockagentcore_gateway_target.tools) == 0 &&
       length(aws_iam_role_policy.governor_runtime) == 0
     )
@@ -621,10 +632,14 @@ run "wires_held_authority" {
 
   assert {
     condition = (
-      length(aws_lambda_function.interceptor[0].environment[0].variables) == 3 &&
+      length(aws_lambda_function.interceptor[0].environment[0].variables) == 7 &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == var.handler_contract.authority_keys &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
-      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_BACKEND_ID"] == var.handler_contract.backend_id
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_BACKEND_ID"] == var.handler_contract.backend_id &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_AUDIENCE"] == var.run_token_authorizer.tool_gateway_audience &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_ISSUER"] == local.run_token_issuer &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_KEY_ID"] == aws_kms_key.run_token[0].key_id &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
     )
     error_message = "The interceptor must receive only its approved authority inputs."
   }
@@ -661,11 +676,16 @@ run "enforces_sensitive_role_permissions" {
             for action_pattern in statement.Action : [
               for sensitive_action in [
                 "bedrock-agentcore:InvokeAgentRuntime",
+                "bedrock-agentcore:StopRuntimeSession",
                 "bedrock-agentcore:UpdateGateway",
+                "dynamodb:DeleteItem",
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
+                "dynamodb:Query",
                 "kms:Decrypt",
                 "kms:GenerateDataKey",
+                "kms:GetPublicKey",
+                "kms:Sign",
                 "lambda:CheckpointDurableExecution",
                 "lambda:GetDurableExecutionState",
                 "lambda:InvokeFunction",
@@ -681,8 +701,23 @@ run "enforces_sensitive_role_permissions" {
             "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor[0].arn}",
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
           ]
-          governor = concat([
+          entry_gateway = [
+            "Allow|bedrock-agentcore:InvokeAgentRuntime|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+            "Allow|bedrock-agentcore:InvokeAgentRuntime|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
+          ]
+          admission = [
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|kms:Sign|${aws_kms_key.run_token[0].arn}",
+          ]
+          cancel = [
+            "Allow|bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+            "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+          ]
+          governor = concat([
+            "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
@@ -694,7 +729,10 @@ run "enforces_sensitive_role_permissions" {
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
           ])
-          interceptor = ["Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}"]
+          interceptor = [
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|kms:GetPublicKey|${aws_kms_key.run_token[0].arn}",
+          ]
           runtime     = []
           tool_target = []
         }[role])
@@ -747,9 +785,9 @@ run "denies_direct_runtime_invocation" {
       statement.Action == "bedrock-agentcore:InvokeAgentRuntime*" &&
       statement.Principal == "*" &&
       statement.Resource == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
-      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.execution["governor"].arn
+      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.execution["entry_gateway"].arn
     ]) != null
-    error_message = "The Runtime must deny every invocation action unless the principal is the Governor role."
+    error_message = "The Runtime must deny every invocation action unless the principal is the entry Gateway role."
   }
 }
 
@@ -781,11 +819,16 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             for action_pattern in statement.Action : [
               for sensitive_action in [
                 "bedrock-agentcore:InvokeAgentRuntime",
+                "bedrock-agentcore:StopRuntimeSession",
                 "bedrock-agentcore:UpdateGateway",
+                "dynamodb:DeleteItem",
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
+                "dynamodb:Query",
                 "kms:Decrypt",
                 "kms:GenerateDataKey",
+                "kms:GetPublicKey",
+                "kms:Sign",
                 "lambda:CheckpointDurableExecution",
                 "lambda:GetDurableExecutionState",
                 "lambda:InvokeFunction",
@@ -802,8 +845,23 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor[0].arn}",
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
           ]
-          governor = [
+          entry_gateway = [
+            "Allow|bedrock-agentcore:InvokeAgentRuntime|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+            "Allow|bedrock-agentcore:InvokeAgentRuntime|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
+          ]
+          admission = [
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|kms:Sign|${aws_kms_key.run_token[0].arn}",
+          ]
+          cancel = [
+            "Allow|bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+            "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+          ]
+          governor = [
+            "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
@@ -811,7 +869,10 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           governor_renewal = [
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
-          interceptor = ["Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}"]
+          interceptor = [
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|kms:GetPublicKey|${aws_kms_key.run_token[0].arn}",
+          ]
           runtime     = []
           tool_target = []
         }[role])
