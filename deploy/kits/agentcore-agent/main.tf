@@ -109,6 +109,16 @@ resource "aws_bedrockagentcore_gateway_target" "mcp_server" {
   gateway_identifier = aws_bedrockagentcore_gateway.agent[0].gateway_id
   name               = "${local.gateway_name_prefix}-${each.key}"
 
+  lifecycle {
+    precondition {
+      condition = (
+        length("${local.gateway_name_prefix}-${each.key}") <= 50 &&
+        can(regex("^([0-9a-zA-Z][-]?){1,100}$", "${local.gateway_name_prefix}-${each.key}"))
+      )
+      error_message = "The derived gateway target name must contain only letters, digits, or single hyphens after a letter or digit and have at most 50 characters."
+    }
+  }
+
   target_configuration {
     mcp {
       mcp_server {

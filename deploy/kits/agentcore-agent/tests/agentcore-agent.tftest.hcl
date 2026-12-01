@@ -528,6 +528,23 @@ run "refuses_an_invalid_gateway_target_key" {
   expect_failures = [var.gateway]
 }
 
+run "refuses_a_gateway_target_name_over_its_combined_limit" {
+  command = plan
+
+  variables {
+    name_prefix = join("", [for index in range(39) : "a"])
+    gateway = {
+      targets = {
+        bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb = {
+          endpoint = "https://tools.example.invalid/mcp"
+        }
+      }
+    }
+  }
+
+  expect_failures = [aws_bedrockagentcore_gateway_target.mcp_server["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]]
+}
+
 run "accepts_an_underscore_in_a_valid_name_prefix" {
   command = plan
 
