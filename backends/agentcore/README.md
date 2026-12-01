@@ -21,8 +21,25 @@ never calls the control-plane API.
 The authority table has a String partition key named `run_id`, no sort key or
 secondary index, and DynamoDB TTL on the Number attribute `expires_at`. The
 item stores only the signed grant digest in `grant_digest` and its one
-allowed-tool list as JSON in `allowed_tools`. Deleting the item cancels its tool
-authority immediately.
+allowed-tool list as JSON in `allowed_tools`, together with safe governance
+state and timestamps. Cancellation or a terminal response removes the digest
+and allowed-tool list in the same conditional update that records the state,
+so the status remains readable while tool authority ends immediately.
+
+## Run status
+
+The IAM-authenticated in-account run API serves a caller's run governance
+status at `GET /api/v1/runs/{run_id}`. Admission records `admitted` or
+`refused`; observed response batches advance an admitted run to `running`;
+cancellation records `cancelled`; and the API derives `expired` after the held
+authority lifetime passes.
+
+An agent signals a terminal response with the final STREAM event
+`hypershell.run.completed` or `hypershell.run.failed`. The response interceptor
+records `completed` or `failed` only when exactly one of those markers is
+present. A markerless or non-streaming response is not completion evidence and
+does not remove tool authority; the run remains active until a marker,
+cancellation, or expiry.
 
 ## Durable Governor
 
@@ -125,21 +142,25 @@ registered credential remains in the external secret.
 The in-account admission path hands these exact SDK actions to its deployment:
 
 - the entry interceptor role needs `kms:Sign` on the locally owned run-token
-  key only, plus `dynamodb:PutItem` on the authority table;
+  key only; `dynamodb:GetItem` and `dynamodb:Query` on the grant table; and
+  `dynamodb:GetItem`, `dynamodb:PutItem`, and `dynamodb:UpdateItem` on the
+  authority table used for admission and response state;
 - the tool interceptor role needs `kms:GetPublicKey` on that same key, plus
   `dynamodb:GetItem` on the authority table;
-- the cancel API role needs `dynamodb:DeleteItem` on the authority table and
+- the run API role needs `dynamodb:GetItem` and `dynamodb:UpdateItem` on the
+  authority table and
   `bedrock-agentcore:StopRuntimeSession` on the admitted runtime.
 
-The roles also need their normal log-write access. The later Terraform wiring
-must assert each action and resource scope independently.
+The roles also need their normal log-write access. Terraform tests assert each
+action and resource scope independently.
 
 The durable Governor role needs `secretsmanager:GetSecretValue` on the
 registration secret, `bedrock-agentcore:InvokeAgentRuntime` on the configured
 Runtime, `lambda:CheckpointDurableExecution`,
 `lambda:GetDurableExecutionState`, and log write access. The renewal Governor
-role may get, query, put, transactionally replace, and delete snapshot rows in
-the grant table only. The bootstrap role additionally needs
+role may read discovery resources, set STREAM response interception on the
+entry Gateway, and get, query, put, transactionally replace, and delete
+snapshot rows in the grant table. The bootstrap role additionally needs
 `secretsmanager:PutSecretValue` on that one secret. The Governor API call uses
 its in-memory session credential over HTTPS and requires no additional IAM
 action. No other role may write the grant table.

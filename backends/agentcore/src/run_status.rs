@@ -217,16 +217,7 @@ fn response_state(event: &Value) -> Option<RunState> {
             _ => RunState::Running,
         });
     }
-    response
-        .get("statusCode")
-        .and_then(Value::as_u64)
-        .map(|status| {
-            if status < 400 {
-                RunState::Completed
-            } else {
-                RunState::Failed
-            }
-        })
+    None
 }
 
 fn response_passthrough() -> Value {
