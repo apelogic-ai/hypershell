@@ -193,8 +193,8 @@ async fn missing_or_ambiguous_stream_end_markers_remain_running() {
 }
 
 #[tokio::test]
-async fn buffered_response_records_success_or_failure_as_terminal() {
-    for (status_code, expected) in [(200, RunState::Completed), (503, RunState::Failed)] {
+async fn a_markerless_buffered_response_keeps_tool_authority_active() {
+    for status_code in [200, 503] {
         let store = MemoryRuns::with(record(RunState::Admitted, i64::MAX));
         RunStatusService::new(FixedClock, store.clone())
             .record_response(json!({
@@ -212,8 +212,9 @@ async fn buffered_response_records_success_or_failure_as_terminal() {
                 }
             }))
             .await
-            .expect("complete response is recorded");
-        assert_eq!(store.state(), expected);
+            .expect("markerless response is observed");
+        assert_eq!(store.state(), RunState::Admitted);
+        assert!(store.state().authorizes_tools());
     }
 }
 
