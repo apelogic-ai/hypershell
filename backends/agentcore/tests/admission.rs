@@ -12,7 +12,7 @@ use hypershell_agentcore::{
     interceptor::{AuthorityStore, HeldRunAuthority, Interceptor, StoreError},
 };
 use hypershell_governor_core::authority::{
-    AuthorityKeySet, AuthorityVerifier, SystemClock, canonicalize_json,
+    AuthorityKeySet, AuthorityVerifier, BackendClock, SystemClock, canonicalize_json,
 };
 use serde_json::{Value, json};
 use std::{
@@ -26,6 +26,15 @@ const RUN_TOKEN_KEY_ID: &str = "run-token-key";
 const RUNTIME_ARN: &str =
     "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
 const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/runtime-caller";
+
+#[derive(Clone, Copy)]
+struct FixedClock;
+
+impl BackendClock for FixedClock {
+    fn unix_nanoseconds(&self) -> i128 {
+        1_800_000_000_000_000_000
+    }
+}
 
 #[derive(Clone)]
 struct LocalKmsSigner {
@@ -90,8 +99,10 @@ impl HeldAuthorityWriter for MemoryAuthorityStore {
     }
 }
 
+type StopCall = (String, String, Option<String>);
+
 #[derive(Clone, Default)]
-struct RecordingStopper(Arc<Mutex<Vec<(String, String, Option<String>)>>>);
+struct RecordingStopper(Arc<Mutex<Vec<StopCall>>>);
 
 impl RuntimeSessionStopper for RecordingStopper {
     async fn stop_session(
@@ -109,7 +120,10 @@ impl RuntimeSessionStopper for RecordingStopper {
     }
 }
 
-fn authority_fixture() -> (AuthorityVerifier<SystemClock>, Value) {
+fn authority_fixture<C>(clock: C, not_after: &str) -> (AuthorityVerifier<C>, Value)
+where
+    C: BackendClock,
+{
     let signer = Ed25519KeyPair::generate().expect("authority signing key");
     let keys = AuthorityKeySet::from_json(
         &json!({
@@ -122,8 +136,8 @@ fn authority_fixture() -> (AuthorityVerifier<SystemClock>, Value) {
         .to_string(),
     )
     .expect("authority key set");
-    let verifier = AuthorityVerifier::new(keys, SystemClock, BACKEND_ID.to_owned())
-        .expect("authority verifier");
+    let verifier =
+        AuthorityVerifier::new(keys, clock, BACKEND_ID.to_owned()).expect("authority verifier");
     let signed = json!({
         "grantId": "grant-example",
         "backendRef": { "id": BACKEND_ID },
@@ -136,7 +150,7 @@ fn authority_fixture() -> (AuthorityVerifier<SystemClock>, Value) {
         "loopBounds": {},
         "spendCap": { "amount": "1.00", "currency": "USD" },
         "policySequence": 1,
-        "notAfter": "2099-01-01T00:00:00Z",
+        "notAfter": not_after,
     });
     let canonical = canonicalize_json(&signed).expect("canonical grant");
     let signature = URL_SAFE_NO_PAD.encode(signer.sign(canonical.as_bytes()).as_ref());
@@ -185,15 +199,16 @@ fn call_event(token: &str) -> Value {
 
 #[tokio::test]
 async fn mints_a_jose_es256_token_from_a_der_signature() {
-    let (authority_verifier, grant) = authority_fixture();
+    let (authority_verifier, grant) = authority_fixture(FixedClock, "2099-01-01T00:00:00Z");
     let signer = LocalKmsSigner::new();
     let store = MemoryAuthorityStore::default();
     let admitter = RunAdmitter::new(
         authority_verifier,
-        SystemClock,
+        FixedClock,
         signer.clone(),
         store.clone(),
         300,
+        120,
     );
 
     let admitted = admitter
@@ -209,7 +224,7 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
             .len(),
         64
     );
-    let claims = RunTokenVerifier::new(RUN_TOKEN_KEY_ID, signer.public_key_der(), SystemClock)
+    let claims = RunTokenVerifier::new(RUN_TOKEN_KEY_ID, signer.public_key_der(), FixedClock)
         .expect("run token verifier")
         .verify(admitted.token())
         .expect("in-account key verifies token");
@@ -218,7 +233,7 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
 
     let other_key = LocalKmsSigner::new();
     assert!(
-        RunTokenVerifier::new(RUN_TOKEN_KEY_ID, other_key.public_key_der(), SystemClock)
+        RunTokenVerifier::new(RUN_TOKEN_KEY_ID, other_key.public_key_der(), FixedClock)
             .expect("other verifier")
             .verify(admitted.token())
             .is_err()
@@ -234,8 +249,28 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
 }
 
 #[tokio::test]
+async fn refuses_a_token_lifetime_without_the_full_call_window() {
+    let (authority_verifier, grant) = authority_fixture(FixedClock, "2027-01-15T08:02:00Z");
+    let result = RunAdmitter::new(
+        authority_verifier,
+        FixedClock,
+        LocalKmsSigner::new(),
+        MemoryAuthorityStore::default(),
+        300,
+        60,
+    )
+    .admit("run-example", &[grant], RUNTIME_ARN, ROLE_ARN)
+    .await;
+
+    assert_eq!(
+        result.expect_err("the token needs more than the sixty-second tail plus the call"),
+        AdmissionError::configuration()
+    );
+}
+
+#[tokio::test]
 async fn cancelling_removes_authority_before_stopping_the_session() {
-    let (authority_verifier, grant) = authority_fixture();
+    let (authority_verifier, grant) = authority_fixture(SystemClock, "2099-01-01T00:00:00Z");
     let signer = LocalKmsSigner::new();
     let store = MemoryAuthorityStore::default();
     let admitted = RunAdmitter::new(
@@ -244,6 +279,7 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
         signer.clone(),
         store.clone(),
         300,
+        120,
     )
     .admit("run-example", &[grant], RUNTIME_ARN, ROLE_ARN)
     .await

@@ -54,6 +54,25 @@ impl Fixture {
         caller_principals: Option<Value>,
         not_after: &str,
     ) -> Value {
+        self.grant_with_tools(
+            id,
+            policy_sequence,
+            runtime_arn,
+            caller_principals,
+            not_after,
+            json!({ "step-example": ["tool-one", "tool-two"] }),
+        )
+    }
+
+    fn grant_with_tools(
+        &self,
+        id: &str,
+        policy_sequence: u64,
+        runtime_arn: &str,
+        caller_principals: Option<Value>,
+        not_after: &str,
+        tools_by_step: Value,
+    ) -> Value {
         let mut principal = json!({ "agentRef": { "id": runtime_arn } });
         if let Some(callers) = caller_principals {
             principal
@@ -66,7 +85,7 @@ impl Fixture {
             "backendRef": { "id": BACKEND_ID },
             "workflowDigest": "sha256:workflow",
             "principal": principal,
-            "toolsByStep": { "step-example": ["tool-one", "tool-two"] },
+            "toolsByStep": tools_by_step,
             "loopBounds": {},
             "spendCap": { "amount": "1.00", "currency": "USD" },
             "policySequence": policy_sequence,
@@ -217,6 +236,34 @@ fn refuses_a_grant_without_allowed_callers() {
         .expect_err("missing caller list is refused");
 
     assert!(error.is_binding());
+}
+
+#[test]
+fn refuses_a_grant_without_exactly_one_tool_list() {
+    let fixture = Fixture::new();
+    for (id, tools_by_step) in [
+        ("grant-no-steps", json!({})),
+        (
+            "grant-several-steps",
+            json!({ "step-one": ["tool-one"], "step-two": ["tool-two"] }),
+        ),
+    ] {
+        let grant = fixture.grant_with_tools(
+            id,
+            1,
+            RUNTIME_ARN,
+            Some(json!([ROLE_ARN])),
+            "2099-01-01T00:00:00Z",
+            tools_by_step,
+        );
+
+        let error = fixture
+            .verifier
+            .admit_runtime_run(&[grant], RUNTIME_ARN, ROLE_ARN)
+            .expect_err("zero or several tool lists are refused");
+
+        assert!(error.is_binding());
+    }
 }
 
 #[test]

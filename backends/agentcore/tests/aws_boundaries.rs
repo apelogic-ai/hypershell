@@ -205,6 +205,40 @@ async fn held_authority_writes_only_digest_tools_and_expiry() {
 }
 
 #[tokio::test]
+async fn cancelling_authority_deletes_the_run_key() {
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(br#"{}"#.to_vec()))
+        .expect("DynamoDB response");
+    let (http_client, request) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let store = DynamoAuthorityStore::new(dynamo, "authority");
+
+    store
+        .delete_authority("run-example")
+        .await
+        .expect("authority deletion");
+
+    let request = request.expect_request();
+    assert_eq!(
+        request.headers().get("x-amz-target"),
+        Some("DynamoDB_20120810.DeleteItem")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+            .expect("DynamoDB request JSON");
+    assert_eq!(body["Key"]["run_id"]["S"], "run-example");
+}
+
+#[tokio::test]
 async fn runtime_stopper_uses_the_documented_session_operation() {
     let (http_client, request) = capture_request(None);
     let runtime = RuntimeClient::from_conf(
