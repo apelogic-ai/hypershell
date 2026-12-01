@@ -147,10 +147,12 @@ const inventory = {
   policyEngines: [],
   workloadIdentities: [],
   findings: [{
+    topic: "runtime",
     code: "runtime.resource-policy.unrestricted",
     resourceRef: "arn:example:runtime/agent-one",
     evidence: { present: true, callerRestricted: false },
   }, {
+    topic: "entry",
     code: "gateway.authorizer.none",
     resourceRef: "arn:example:gateway/gateway-one",
     evidence: { authorizerType: "NONE" },
