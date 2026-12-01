@@ -306,18 +306,73 @@ async fn local_grant_reads_start_from_the_current_runtime_snapshot() {
 }
 
 #[tokio::test]
-async fn local_grant_sync_swaps_the_marker_atomically_before_cleaning_old_rows() {
+async fn older_cleanup_preserves_a_newer_published_snapshot() {
     let runtime_arn = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example";
     let events = [
-        dynamo_event(&format!(
-            r#"{{"Item":{{"runtime_arn":{{"S":"{runtime_arn}"}},"record_key":{{"S":"current"}},"snapshot_id":{{"S":"old"}}}}}}"#
-        )),
         dynamo_event("{}"),
         dynamo_event("{}"),
-        dynamo_event(&format!(
-            r#"{{"Items":[{{"runtime_arn":{{"S":"{runtime_arn}"}},"record_key":{{"S":"snapshot/old/grant/00000000000000000000"}}}}],"Count":1,"ScannedCount":1}}"#
-        )),
+        dynamo_event(
+            &json!({
+                "Item": {
+                    "runtime_arn": { "S": runtime_arn },
+                    "record_key": { "S": "current" },
+                    "snapshot_id": { "S": "newer" },
+                    "snapshot_sequence": { "N": "200" },
+                    "synced_at": { "N": "1900000001" },
+                    "valid_for_seconds": { "N": "600" }
+                }
+            })
+            .to_string(),
+        ),
+        dynamo_event(
+            &json!({
+                "Items": [
+                    {
+                        "runtime_arn": { "S": runtime_arn },
+                        "record_key": { "S": "snapshot/older/grant/00000000000000000000" },
+                        "snapshot_sequence": { "N": "100" }
+                    },
+                    {
+                        "runtime_arn": { "S": runtime_arn },
+                        "record_key": { "S": "snapshot/newer/grant/00000000000000000000" },
+                        "snapshot_sequence": { "N": "200" }
+                    }
+                ],
+                "Count": 2,
+                "ScannedCount": 2
+            })
+            .to_string(),
+        ),
         dynamo_event("{}"),
+        dynamo_event(
+            &json!({
+                "Item": {
+                    "runtime_arn": { "S": runtime_arn },
+                    "record_key": { "S": "current" },
+                    "snapshot_id": { "S": "newer" },
+                    "snapshot_sequence": { "N": "200" },
+                    "synced_at": { "N": "1900000001" },
+                    "valid_for_seconds": { "N": "600" }
+                }
+            })
+            .to_string(),
+        ),
+        dynamo_event(
+            &json!({
+                "Items": [{
+                    "runtime_arn": { "S": runtime_arn },
+                    "record_key": { "S": "snapshot/newer/grant/00000000000000000000" },
+                    "snapshot_sequence": { "N": "200" },
+                    "flow_grant": { "S": json!({
+                        "kind": "FlowGrant",
+                        "metadata": { "id": "newer-grant" }
+                    }).to_string() }
+                }],
+                "Count": 1,
+                "ScannedCount": 1
+            })
+            .to_string(),
+        ),
     ];
     let http = StaticReplayClient::new(events.into());
     let dynamo = DynamoClient::from_conf(
@@ -333,7 +388,8 @@ async fn local_grant_sync_swaps_the_marker_atomically_before_cleaning_old_rows()
     store
         .replace_snapshot(
             runtime_arn,
-            "new",
+            "older",
+            100,
             1_900_000_000,
             600,
             &[json!({ "kind": "FlowGrant", "metadata": { "id": "grant-example" } })],
@@ -341,22 +397,35 @@ async fn local_grant_sync_swaps_the_marker_atomically_before_cleaning_old_rows()
         .await
         .expect("snapshot replacement");
 
-    let requests = http.actual_requests().collect::<Vec<_>>();
-    assert_eq!(requests.len(), 5);
-    assert_eq!(dynamo_target(requests[0]), "DynamoDB_20120810.GetItem");
-    assert_eq!(dynamo_target(requests[1]), "DynamoDB_20120810.PutItem");
+    let snapshot = store
+        .snapshot(runtime_arn)
+        .await
+        .expect("newer snapshot read")
+        .expect("newer snapshot remains current");
     assert_eq!(
-        dynamo_target(requests[2]),
+        snapshot.grants[0].pointer("/metadata/id"),
+        Some(&json!("newer-grant"))
+    );
+
+    let requests = http.actual_requests().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 7);
+    assert_eq!(dynamo_target(requests[0]), "DynamoDB_20120810.PutItem");
+    assert_eq!(
+        dynamo_target(requests[1]),
         "DynamoDB_20120810.TransactWriteItems"
     );
+    assert_eq!(dynamo_target(requests[2]), "DynamoDB_20120810.GetItem");
     assert_eq!(dynamo_target(requests[3]), "DynamoDB_20120810.Query");
     assert_eq!(dynamo_target(requests[4]), "DynamoDB_20120810.DeleteItem");
+    assert_eq!(dynamo_target(requests[5]), "DynamoDB_20120810.GetItem");
+    assert_eq!(dynamo_target(requests[6]), "DynamoDB_20120810.Query");
 
-    let staged = dynamo_body(requests[1]);
+    let staged = dynamo_body(requests[0]);
     assert_eq!(
         staged["Item"]["record_key"]["S"],
-        "snapshot/new/grant/00000000000000000000"
+        "snapshot/older/grant/00000000000000000000"
     );
+    assert_eq!(staged["Item"]["snapshot_sequence"]["N"], "100");
     assert_eq!(
         staged["Item"]["flow_grant"]["S"],
         json!({
@@ -366,29 +435,81 @@ async fn local_grant_sync_swaps_the_marker_atomically_before_cleaning_old_rows()
         .to_string()
     );
 
-    let transaction = dynamo_body(requests[2]);
+    let transaction = dynamo_body(requests[1]);
     let marker = &transaction["TransactItems"][0]["Put"];
     assert_eq!(
         marker["ConditionExpression"],
-        "#snapshot_id = :previous_snapshot"
+        "attribute_not_exists(#snapshot_sequence) OR #snapshot_sequence < :new_sequence"
     );
     assert_eq!(
-        marker["ExpressionAttributeValues"][":previous_snapshot"]["S"],
-        "old"
+        marker["ExpressionAttributeValues"][":new_sequence"]["N"],
+        "100"
     );
     assert_eq!(marker["Item"]["record_key"]["S"], "current");
-    assert_eq!(marker["Item"]["snapshot_id"]["S"], "new");
+    assert_eq!(marker["Item"]["snapshot_id"]["S"], "older");
+    assert_eq!(marker["Item"]["snapshot_sequence"]["N"], "100");
     assert_eq!(marker["Item"]["synced_at"]["N"], "1900000000");
     assert_eq!(marker["Item"]["valid_for_seconds"]["N"], "600");
 
     let deleted = dynamo_body(requests[4]);
     assert_eq!(
         deleted["Key"]["record_key"]["S"],
-        "snapshot/old/grant/00000000000000000000"
+        "snapshot/older/grant/00000000000000000000"
+    );
+}
+
+#[tokio::test]
+async fn older_snapshot_publish_is_refused_and_cleans_only_its_staged_rows() {
+    let runtime_arn = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example";
+    let events = [
+        dynamo_event("{}"),
+        dynamo_event_status(
+            400,
+            r#"{"__type":"com.amazonaws.dynamodb.v20120810#TransactionCanceledException","CancellationReasons":[{"Code":"ConditionalCheckFailed"}],"Message":"The snapshot was superseded."}"#,
+        ),
+        dynamo_event("{}"),
+    ];
+    let http = StaticReplayClient::new(events.into());
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+
+    let result = DynamoGrantStore::new(dynamo, "grants")
+        .replace_snapshot(
+            runtime_arn,
+            "older",
+            100,
+            1_900_000_000,
+            600,
+            &[json!({ "kind": "FlowGrant" })],
+        )
+        .await;
+
+    assert!(result.is_err());
+    let requests = http.actual_requests().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(dynamo_target(requests[0]), "DynamoDB_20120810.PutItem");
+    assert_eq!(
+        dynamo_target(requests[1]),
+        "DynamoDB_20120810.TransactWriteItems"
+    );
+    assert_eq!(dynamo_target(requests[2]), "DynamoDB_20120810.DeleteItem");
+    assert_eq!(
+        dynamo_body(requests[2])["Key"]["record_key"]["S"],
+        "snapshot/older/grant/00000000000000000000"
     );
 }
 
 fn dynamo_event(body: &str) -> ReplayEvent {
+    dynamo_event_status(200, body)
+}
+
+fn dynamo_event_status(status: u16, body: &str) -> ReplayEvent {
     ReplayEvent::new(
         Request::builder()
             .method("POST")
@@ -396,7 +517,7 @@ fn dynamo_event(body: &str) -> ReplayEvent {
             .body(SdkBody::empty())
             .expect("request"),
         Response::builder()
-            .status(200)
+            .status(status)
             .header("content-type", "application/x-amz-json-1.0")
             .body(SdkBody::from(body.as_bytes().to_vec()))
             .expect("response"),

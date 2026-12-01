@@ -62,15 +62,16 @@ impl FlowGrantClient for StubClient {
 }
 
 #[derive(Clone, Default)]
-struct MemoryStore(Arc<Mutex<Option<GrantSnapshot>>>);
+struct MemoryStore(Arc<Mutex<Option<(i128, GrantSnapshot)>>>);
 
 impl GrantSnapshotWriter for MemoryStore {
-    type Error = Infallible;
+    type Error = std::io::Error;
 
     fn replace_snapshot(
         &self,
         _runtime_arn: &str,
         _snapshot_id: &str,
+        snapshot_sequence: i128,
         synced_at: i64,
         valid_for_seconds: u64,
         grants: &[Value],
@@ -82,7 +83,14 @@ impl GrantSnapshotWriter for MemoryStore {
             grants: grants.to_vec(),
         };
         async move {
-            *state.lock().await = Some(snapshot);
+            let mut state = state.lock().await;
+            if state
+                .as_ref()
+                .is_some_and(|(current_sequence, _)| *current_sequence >= snapshot_sequence)
+            {
+                return Err(std::io::Error::other("snapshot was superseded"));
+            }
+            *state = Some((snapshot_sequence, snapshot));
             Ok(())
         }
     }
@@ -94,7 +102,13 @@ impl FlowGrantStore for MemoryStore {
         _runtime_arn: &str,
     ) -> impl Future<Output = Result<Option<GrantSnapshot>, GrantReadError>> + Send {
         let state = Arc::clone(&self.0);
-        async move { Ok(state.lock().await.clone()) }
+        async move {
+            Ok(state
+                .lock()
+                .await
+                .as_ref()
+                .map(|(_, snapshot)| snapshot.clone()))
+        }
     }
 }
 
@@ -223,6 +237,40 @@ async fn sync_controls_which_grants_can_admit_a_run() {
         .await
         .expect("replacement grant sync");
     assert!(!admitted(clock, store).await);
+}
+
+#[tokio::test]
+async fn older_sync_cannot_replace_a_newer_snapshot() {
+    let clock = MutableClock::new(2_000);
+    let client = StubClient(Arc::new(Mutex::new(vec![json!({
+        "kind": "FlowGrant",
+        "metadata": { "id": "newer-grant" }
+    })])));
+    let store = MemoryStore::default();
+    sync_flow_grants(&clock, &registration(), RUNTIME_ARN, 60, &client, &store)
+        .await
+        .expect("newer sync");
+
+    clock.set(1_999);
+    *client.0.lock().await = vec![json!({
+        "kind": "FlowGrant",
+        "metadata": { "id": "older-grant" }
+    })];
+    assert!(
+        sync_flow_grants(&clock, &registration(), RUNTIME_ARN, 60, &client, &store)
+            .await
+            .is_err()
+    );
+
+    clock.set(2_001);
+    let grants = FreshGrantSource::new(clock, store)
+        .grants_for_runtime(RUNTIME_ARN)
+        .await
+        .expect("newer snapshot stays current");
+    assert_eq!(
+        grants[0].pointer("/metadata/id"),
+        Some(&json!("newer-grant"))
+    );
 }
 
 #[tokio::test]
