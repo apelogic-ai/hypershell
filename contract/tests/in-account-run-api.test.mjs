@@ -131,11 +131,28 @@ test("no caller response schema contains a token field", async () => {
 });
 
 test("run status refuses caller-visible credential fields while accepting future fields", async () => {
-  const validate = await responseValidator("RunStatus");
   const status = JSON.parse(await readFile(new URL("examples/run-status.valid.json", contract), "utf8"));
-  assert.equal(validate({ ...status, futureField: "accepted" }), true);
-  for (const name of ["runToken", "accessToken"]) {
-    assert.equal(validate({ ...status, [name]: "secret" }), false, name);
+  const results = JSON.parse(
+    await readFile(new URL("examples/run-results.valid.json", contract), "utf8"),
+  );
+  for (const [schemaName, document] of [
+    ["RunStatus", status],
+    ["RunResults", results],
+    ["RunResultReference", results.items[0]],
+  ]) {
+    const validate = await responseValidator(schemaName);
+    assert.equal(validate({ ...document, futureField: "accepted" }), true, schemaName);
+    for (const name of [
+      "runToken",
+      "token",
+      "accessToken",
+      "idToken",
+      "credential",
+      "credentials",
+      "secret",
+    ]) {
+      assert.equal(validate({ ...document, [name]: "secret" }), false, `${schemaName}.${name}`);
+    }
   }
 });
 
@@ -161,18 +178,31 @@ test("results expose references without tool content or run-summary details", ()
 });
 
 test("result references refuse embedded tool content while accepting future fields", async () => {
-  const validate = await responseValidator("RunResults");
   const results = JSON.parse(
     await readFile(new URL("examples/run-results.valid.json", contract), "utf8"),
   );
-  assert.equal(validate({ ...results, futureField: "accepted" }), true);
-  for (const [name, value] of [
-    ["content", "secret"],
-    ["toolCalls", []],
+  for (const [schemaName, document] of [
+    ["RunResults", results],
+    ["RunResultReference", results.items[0]],
   ]) {
-    const leaked = structuredClone(results);
-    leaked.items[0][name] = value;
-    assert.equal(validate(leaked), false, name);
+    const validate = await responseValidator(schemaName);
+    assert.equal(validate({ ...document, futureField: "accepted" }), true, schemaName);
+    for (const name of [
+      "content",
+      "toolCalls",
+      "toolInput",
+      "toolInputs",
+      "toolOutput",
+      "toolOutputs",
+      "output",
+      "body",
+    ]) {
+      assert.equal(
+        validate({ ...document, [name]: "secret" }),
+        false,
+        `${schemaName}.${name}`,
+      );
+    }
   }
 });
 
