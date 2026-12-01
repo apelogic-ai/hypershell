@@ -17,9 +17,8 @@ const fixture = (name) =>
 const defaultExceptions = fileURLToPath(
   new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
 );
-const removedRunApiExceptions = `POST /api/v1/runs API path removed without deprecation
-GET /api/v1/runs/{run_id} API path removed without deprecation
-GET /api/v1/runs/{run_id}/results API path removed without deprecation
+const removedRunApiExceptions = `GET /api/v1/runs/{run_id} API path removed without deprecation
+POST /api/v1/runs/{run_id}/cancel API path removed without deprecation
 `;
 
 function runCheckPaths(base, revision, stableBase, exceptions = defaultExceptions) {

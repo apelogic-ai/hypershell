@@ -13,6 +13,9 @@ const authorityKinds = new Set(["FlowGrant", "BudgetLease", "ApprovalRecord"]);
 const authorityPublicKey = await readJson(
   new URL("./fixtures/authority-public.jwk.json", import.meta.url),
 );
+const authorityVectorPublicKeys = await readJson(
+  new URL("../governor/v0/vectors/authority/public-keys.json", import.meta.url),
+);
 
 async function readJson(path) {
   return JSON.parse(await readFile(path, "utf8"));
@@ -53,7 +56,10 @@ for (const fixture of await readdir(examplesDirectory)) {
           now: new Date("2026-11-10T00:00:00Z"),
           backendId: "backend-1",
           pathRunId: document.kind === "ApprovalRecord" ? "run-1" : undefined,
-          publicKeys: { "authority-key-1": authorityPublicKey },
+          publicKeys: {
+            "authority-key-1": authorityPublicKey,
+            ...authorityVectorPublicKeys,
+          },
         }));
       }
     } else {
@@ -63,7 +69,10 @@ for (const fixture of await readdir(examplesDirectory)) {
           now: new Date("2026-11-10T00:00:00Z"),
           backendId: fixture.includes("backend-mismatch") ? "backend-other" : "backend-1",
           pathRunId: document.kind === "ApprovalRecord" ? "run-1" : undefined,
-          publicKeys: { "authority-key-1": authorityPublicKey },
+          publicKeys: {
+            "authority-key-1": authorityPublicKey,
+            ...authorityVectorPublicKeys,
+          },
         }));
       }
     }
