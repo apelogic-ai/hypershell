@@ -204,7 +204,7 @@ locals {
         },
         {
           Effect   = "Allow"
-          Action   = ["dynamodb:DeleteItem"]
+          Action   = ["dynamodb:DeleteItem", "dynamodb:GetItem"]
           Resource = var.discovery_only ? [] : [one(aws_dynamodb_table.authority[*].arn)]
         },
       ]
