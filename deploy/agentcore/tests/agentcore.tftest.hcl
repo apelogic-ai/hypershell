@@ -891,6 +891,7 @@ run "enforces_sensitive_role_permissions" {
           ]
           cancel = [
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
           ]
           governor = concat([
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
@@ -1041,6 +1042,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           cancel = [
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
           ]
           governor = [
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
@@ -1519,6 +1521,18 @@ run "governs_two_existing_runtimes_without_creating_one" {
   }
 
   assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.cancel_runtime[0].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+      ]
+      ])) == toset([
+      "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
+      "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
+    ])
+    error_message = "Cancellation may stop sessions on every and only declared governed Runtime."
+  }
+
+  assert {
     condition = output.runtime_closure_configuration == {
       entry_gateway_role_arn = aws_iam_role.execution["entry_gateway"].arn
       jwt_authorizer = {
@@ -1689,7 +1703,6 @@ run "grants_each_admission_action_to_only_its_role" {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["entry_gateway"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if action == "lambda:InvokeFunction"
       ]
       ])) == toset([
       "lambda:InvokeFunction|${aws_lambda_alias.admission[0].arn}",
@@ -1708,9 +1721,10 @@ run "grants_each_admission_action_to_only_its_role" {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["admission"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if contains(["kms:Sign", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"], action)
       ]
       ])) == toset([
+      "logs:CreateLogStream|${aws_cloudwatch_log_group.admission[0].arn}:*",
+      "logs:PutLogEvents|${aws_cloudwatch_log_group.admission[0].arn}:*",
       "kms:Sign|${aws_kms_key.run_token[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
@@ -1737,10 +1751,12 @@ run "grants_each_admission_action_to_only_its_role" {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["cancel"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if action == "dynamodb:DeleteItem"
       ]
       ])) == toset([
+      "logs:CreateLogStream|${aws_cloudwatch_log_group.cancel[0].arn}:*",
+      "logs:PutLogEvents|${aws_cloudwatch_log_group.cancel[0].arn}:*",
       "dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
       ]) && toset(flatten([
         for statement in jsondecode(aws_iam_role_policy.cancel_runtime[0].policy).Statement : [
           for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
@@ -1748,23 +1764,40 @@ run "grants_each_admission_action_to_only_its_role" {
       ])) == toset([
       "bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
     ])
-    error_message = "Cancellation may only delete held authority and stop this Runtime session."
+    error_message = "Cancellation may only read and delete held authority, write its logs, and stop this Runtime session."
   }
 
   assert {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if startswith(action, "dynamodb:")
       ]
       ])) == toset([
+      "logs:CreateLogStream|${aws_cloudwatch_log_group.governor_renewal.arn}:*",
+      "logs:PutLogEvents|${aws_cloudwatch_log_group.governor_renewal.arn}:*",
+      "secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
+      "kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
+      "bedrock-agentcore:GetAgentRuntime|*",
+      "bedrock-agentcore:GetGateway|*",
+      "bedrock-agentcore:GetGatewayTarget|*",
+      "bedrock-agentcore:GetResourcePolicy|*",
+      "bedrock-agentcore:ListAgentRuntimeEndpoints|*",
+      "bedrock-agentcore:ListAgentRuntimes|*",
+      "bedrock-agentcore:ListGatewayTargets|*",
+      "bedrock-agentcore:ListGateways|*",
+      "bedrock-agentcore:ListPolicies|*",
+      "bedrock-agentcore:ListPolicyEngines|*",
+      "bedrock-agentcore:ListWorkloadIdentities|*",
       "dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
+      "lambda:GetAlias|*",
+      "lambda:GetFunctionCodeSigningConfig|*",
+      "lambda:GetFunctionConfiguration|*",
     ])
-    error_message = "Only the renewal Governor may atomically replace and clean local grant snapshots in the grant table."
+    error_message = "Renewal may use only its registration, discovery, local grant-snapshot, decryption, and logging calls."
   }
 }
 
