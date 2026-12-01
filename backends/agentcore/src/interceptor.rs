@@ -1,9 +1,6 @@
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hypershell_governor_core::{
-    authority::{AuthorityKeySet, AuthorityVerifier, SystemClock},
-    generated::FlowGrant,
-};
-use serde_json::{Map, Value, json};
+use crate::admission::RunTokenVerifier;
+use hypershell_governor_core::authority::SystemClock;
+use serde_json::{Value, json};
 use std::{error::Error, fmt, future::Future};
 
 pub(crate) const DENIED_MESSAGE: &str = "This tool call is not authorized.";
@@ -17,8 +14,8 @@ pub trait AuthorityStore: Send + Sync {
 
 #[derive(Clone, Debug)]
 pub struct HeldRunAuthority {
-    pub flow_grant: Value,
-    pub current_step: String,
+    pub grant_digest: String,
+    pub allowed_tools: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -54,7 +51,7 @@ impl fmt::Display for InterceptorError {
 impl Error for InterceptorError {}
 
 pub struct Interceptor<S> {
-    verifier: AuthorityVerifier<SystemClock>,
+    verifier: RunTokenVerifier<SystemClock>,
     store: S,
 }
 
@@ -63,13 +60,12 @@ where
     S: AuthorityStore,
 {
     pub fn new(
-        backend_id: impl Into<String>,
-        public_keys_json: &str,
+        key_id: impl Into<String>,
+        public_key_der: impl Into<Vec<u8>>,
+        expected_runtime: impl Into<String>,
         store: S,
     ) -> Result<Self, InterceptorError> {
-        let keys = AuthorityKeySet::from_json(public_keys_json)
-            .map_err(|_| InterceptorError::configuration())?;
-        let verifier = AuthorityVerifier::new(keys, SystemClock, backend_id.into())
+        let verifier = RunTokenVerifier::new(key_id, public_key_der, expected_runtime, SystemClock)
             .map_err(|_| InterceptorError::configuration())?;
         Ok(Self { verifier, store })
     }
@@ -78,79 +74,53 @@ where
         let request = event.pointer("/mcp/gatewayRequest");
         let body = request.and_then(|value| value.get("body"));
         let request_id = body.and_then(|value| value.get("id")).cloned();
-        let Some(claims) = request.and_then(VerifiedClaims::from_request) else {
+        let Some(token) = request.and_then(bearer_token) else {
             return Ok(deny(request_id));
         };
-        let held = match self.store.held_authority(&claims.run_id).await {
+        let Ok(claims) = self.verifier.verify(token) else {
+            return Ok(deny(request_id));
+        };
+        let held = match self.store.held_authority(claims.run_id()).await {
             Ok(Some(held)) => held,
             Ok(None) | Err(_) => return Ok(deny(request_id)),
         };
-        if self.verifier.verify_flow_grant(&held.flow_grant).is_err() {
+        if held.grant_digest != claims.grant_digest() {
             return Ok(deny(request_id));
         }
-        let Ok(grant) = serde_json::from_value::<FlowGrant>(held.flow_grant) else {
-            return Ok(deny(request_id));
-        };
         let Some(body) = body else {
             return Ok(deny(request_id));
         };
         match body.get("method").and_then(Value::as_str) {
-            // Discovery remains available to agents. The Gateway policy filters
-            // this list for the caller's envelope before it reaches the agent.
+            // Discovery remains available to an admitted run. The Gateway
+            // applies its configured discovery behavior before the response.
             Some("tools/list") => Ok(passthrough(body.clone())),
-            Some("tools/call") => authorize_call(body, &claims, &held.current_step, &grant),
+            Some("tools/call") => authorize_call(body, claims.run_id(), &held.allowed_tools),
             _ => Ok(deny(request_id)),
         }
     }
 }
 
-#[derive(Debug)]
-struct VerifiedClaims {
-    run_id: String,
-    envelope: String,
-}
-
-impl VerifiedClaims {
-    fn from_request(request: &Value) -> Option<Self> {
-        let headers = request.get("headers")?.as_object()?;
-        let authorization = headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))?
-            .1;
-        // The Gateway's CUSTOM_JWT authorizer verifies this token before its role
-        // can invoke the interceptor. Decode only the already-verified payload.
-        let token = authorization.as_str()?.strip_prefix("Bearer ")?;
-        let mut parts = token.split('.');
-        let _header = parts.next()?;
-        let payload = parts.next()?;
-        let _signature = parts.next()?;
-        if parts.next().is_some() {
-            return None;
-        }
-        let payload = URL_SAFE_NO_PAD.decode(payload).ok()?;
-        let claims: Map<String, Value> = serde_json::from_slice(&payload).ok()?;
-        Some(Self {
-            run_id: required_claim(&claims, "run")?.to_owned(),
-            envelope: required_claim(&claims, "envelope")?.to_owned(),
-        })
-    }
-}
-
-fn required_claim<'a>(claims: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
-    claims.get(name)?.as_str().filter(|value| !value.is_empty())
+fn bearer_token(request: &Value) -> Option<&str> {
+    request
+        .get("headers")?
+        .as_object()?
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))?
+        .1
+        .as_str()?
+        .strip_prefix("Bearer ")
 }
 
 fn authorize_call(
     body: &Value,
-    claims: &VerifiedClaims,
-    current_step: &str,
-    grant: &FlowGrant,
+    run_id: &str,
+    allowed_tools: &[String],
 ) -> Result<Value, InterceptorError> {
     let request_id = body.get("id").cloned();
     let Some(tool) = body.pointer("/params/name").and_then(Value::as_str) else {
         return Ok(deny(request_id));
     };
-    if !tool_is_allowed(grant, current_step, tool) {
+    if !allowed_tools.iter().any(|allowed| allowed == tool) {
         return Ok(deny(request_id));
     }
     let mut transformed = body.clone();
@@ -163,22 +133,10 @@ fn authorize_call(
     arguments.insert(
         "_hypershell".to_owned(),
         json!({
-            "runId": claims.run_id,
-            "stepId": current_step,
-            "envelope": claims.envelope,
+            "runId": run_id,
         }),
     );
     Ok(passthrough(transformed))
-}
-
-fn tool_is_allowed(grant: &FlowGrant, step_id: &str, tool: &str) -> bool {
-    grant
-        .spec
-        .signed
-        .tools_by_step
-        .get(step_id)
-        .and_then(Value::as_array)
-        .is_some_and(|tools| tools.iter().any(|value| value.as_str() == Some(tool)))
 }
 
 fn passthrough(body: Value) -> Value {
