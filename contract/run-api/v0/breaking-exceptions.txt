@@ -1,1 +1,3 @@
-# No pre-release compatibility exceptions.
+# Pre-release contract corrections before the first contract tag.
+POST /api/v1/runs API path removed without deprecation
+GET /api/v1/runs/{run_id}/results API path removed without deprecation

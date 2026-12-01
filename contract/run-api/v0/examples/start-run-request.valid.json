@@ -1,7 +1,0 @@
-{
-  "agentRef": { "id": "agent-example" },
-  "inputs": {
-    "task": "Summarize the provided document",
-    "documentRef": "document-example"
-  }
-}

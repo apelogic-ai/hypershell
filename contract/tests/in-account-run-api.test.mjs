@@ -22,10 +22,7 @@ async function responseValidator(schemaName) {
     { dereference: { circular: "ignore" } },
   );
   const ajv = new Ajv2020({ strict: false, validateFormats: false });
-  return ajv.compile({
-    ...dereferenced,
-    $ref: `#/components/schemas/${schemaName}`,
-  });
+  return ajv.compile(dereferenced.components.schemas[schemaName]);
 }
 
 test("the in-account run API OpenAPI document is valid and fully stability-marked", async () => {
@@ -129,6 +126,7 @@ test("run-token claims are issued by the in-account key and never returned to th
   assert.deepEqual(claims.required, ["run", "authority", "iat", "exp"]);
   assert.equal(claims.properties.run.type, "string");
   assert.equal(claims.properties.authority.type, "string");
+  assert.equal(claims.properties.authority.pattern, "^sha256:[0-9a-f]{64}$");
   assert.equal(claims.properties.iat.type, "integer");
   assert.equal(claims.properties.exp.type, "integer");
   assert.match(claims.description, /in-account key/i);

@@ -537,8 +537,7 @@ pub struct FlowGrantSigned {
     pub not_after: std::string::String,
     #[serde(rename = "policySequence")]
     pub policy_sequence: ::std::num::NonZeroU64,
-    #[doc = "The admitted principal. Its exact identity shape remains open."]
-    pub principal: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    pub principal: FlowGrantSignedPrincipal,
     #[serde(rename = "spendCap")]
     pub spend_cap: Money,
     #[doc = "The signed tool ceiling keyed by workflow step."]
@@ -553,6 +552,23 @@ pub struct FlowGrantSigned {
 pub struct FlowGrantSignedLoopBoundsValue {
     #[serde(rename = "maxTraversals")]
     pub max_traversals: ::std::num::NonZeroU64,
+}
+#[doc = "The admitted principal. The documented entry fields do not close its identity shape."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+pub struct FlowGrantSignedPrincipal {
+    #[doc = "The agent object reference whose id is the AgentCore runtime ARN."]
+    #[serde(
+        rename = "agentRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub agent_ref: ::std::option::Option<StrictObjectReference>,
+    #[doc = "IAM principal ARN strings permitted to start the agent through the entry gateway."]
+    #[serde(
+        rename = "callerPrincipals",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub caller_principals: ::std::vec::Vec<std::string::String>,
 }
 #[doc = "`FlowGrantSpec`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

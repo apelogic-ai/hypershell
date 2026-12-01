@@ -1,0 +1,45 @@
+{
+  "apiVersion": "v0",
+  "kind": "FlowGrant",
+  "metadata": {
+    "id": "flow-grant-entry-example",
+    "generation": 1,
+    "resourceVersion": "flow-grant-entry-example-version-1",
+    "createdAt": "2026-11-29T00:00:00.000Z",
+    "updatedAt": "2026-11-29T00:00:00.000Z"
+  },
+  "spec": {
+    "signed": {
+      "grantId": "flow-grant-entry-example",
+      "backendRef": {
+        "id": "backend-1"
+      },
+      "workflowDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "principal": {
+        "agentRef": {
+          "id": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime"
+        },
+        "callerPrincipals": [
+          "arn:aws:iam::example-account:role/example-caller"
+        ]
+      },
+      "toolsByStep": {},
+      "loopBounds": {},
+      "spendCap": {
+        "amount": "10.00",
+        "currency": "USD"
+      },
+      "policySequence": 1,
+      "notAfter": "2099-01-01T00:00:00Z"
+    },
+    "signature": {
+      "algorithm": "Ed25519",
+      "keyId": "authority-vector-test-key",
+      "value": "mQCwkP9A19t_rKEMmtcs1wp8RSnkeBV-SSat7zeXaTQZMrBIijI7ItFe-PvJbSt94Q8KHfwg16bcFTgPh4_EBw"
+    }
+  },
+  "status": {
+    "observedGeneration": 0,
+    "conditions": []
+  }
+}
