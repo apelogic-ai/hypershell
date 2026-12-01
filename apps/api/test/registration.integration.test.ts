@@ -286,6 +286,14 @@ test("registers a backend and reads it as fully observed", async () => {
 
 test("renews a newly registered backend lease immediately", async () => {
   const { credential, response } = await registerBackend();
+  const backendId = response.backendId;
+  assert.ok(backendId);
+  const previousUpdate = new Date("2000-01-01T00:00:00.000Z");
+  await sql`
+    UPDATE backend_registrations
+    SET updated_at = ${previousUpdate}
+    WHERE backend_id = ${backendId}
+  `;
 
   const result = await heartbeat(credential, response);
 
@@ -300,6 +308,13 @@ test("renews a newly registered backend lease immediately", async () => {
   assert.equal(body.serverTime, body.renewedAt);
   assert.equal(Date.parse(body.expiresAt) - Date.parse(body.renewedAt), 90_000);
   assert.equal(body.credentialRotation, null);
+  const rows = await sql<{ updated_at: Date }[]>`
+    SELECT updated_at
+    FROM backend_registrations
+    WHERE backend_id = ${backendId}
+  `;
+  assert.equal(rows[0]?.updated_at.toISOString(), body.renewedAt);
+  assert.ok(rows[0]!.updated_at > previousUpdate);
 });
 
 test("refuses heartbeat for a mismatched Governor session or lease generation", async () => {
@@ -314,6 +329,15 @@ test("refuses heartbeat for a mismatched Governor session or lease generation", 
     assert.equal(result.status, 409);
     assert.equal((await result.json()).code, "SESSION_FENCED");
   }
+});
+
+test("refuses heartbeat with an unknown Governor credential", async () => {
+  const { response } = await registerBackend();
+
+  const result = await heartbeat("gov_unknown.unknown-secret", response);
+
+  assert.equal(result.status, 401);
+  assert.equal((await result.json()).code, "AUTHENTICATION_FAILED");
 });
 
 test("replays an identical enrollment registration", async () => {
