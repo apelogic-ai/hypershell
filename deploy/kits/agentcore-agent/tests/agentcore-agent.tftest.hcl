@@ -360,6 +360,27 @@ run "supports_vpc_networking" {
   }
 }
 
+run "attaches_an_optional_runtime_authorizer_for_external_governance" {
+  command = plan
+
+  variables {
+    runtime_authorizer = {
+      discovery_url = "https://issuer.example.invalid/.well-known/openid-configuration"
+      audience      = "example-runtime"
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_agent_runtime.agent.authorizer_configuration) == 1 &&
+      aws_bedrockagentcore_agent_runtime.agent.authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == var.runtime_authorizer.discovery_url &&
+      toset(aws_bedrockagentcore_agent_runtime.agent.authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset([var.runtime_authorizer.audience]) &&
+      contains(aws_bedrockagentcore_agent_runtime.agent.request_header_configuration[0].request_header_allowlist, "Authorization")
+    )
+    error_message = "The kit owner must be able to apply the governed Runtime JWT handoff without transferring Runtime ownership."
+  }
+}
+
 run "refuses_custom_jwt_without_configuration" {
   command = plan
 
