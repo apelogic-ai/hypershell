@@ -7,8 +7,8 @@ use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
     AgentCoreDriver,
     aws::{
-        AwsGovernorConfig, AwsGovernorEffects, DynamoGrantStore, HttpLeaseClient,
-        SecretsManagerCredentialSource,
+        AwsGovernorConfig, AwsGovernorEffects, DynamoGrantStore, EntryGatewayUpdater,
+        HttpLeaseClient, SecretsManagerCredentialSource,
     },
     discovery::{
         AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, HttpDiscoveryControl,
@@ -36,6 +36,7 @@ const MODE_ENV: &str = "HYPERSHELL_GOVERNOR_MODE";
 const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
 const INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_INTERCEPTOR_ARN";
 const ADMISSION_INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_ADMISSION_INTERCEPTOR_ARN";
+const ENTRY_GATEWAY_ID_ENV: &str = "HYPERSHELL_ENTRY_GATEWAY_ID";
 const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const GRANT_SNAPSHOT_VALID_FOR_ENV: &str = "HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS";
 
@@ -47,6 +48,7 @@ struct RenewalDiscovery {
     process_started: Instant,
     expected_interceptors: ExpectedInterceptors,
     grant_sync: Option<RenewalGrantSync>,
+    entry_gateway: Option<RenewalEntryGateway>,
 }
 
 #[derive(Clone)]
@@ -55,6 +57,13 @@ struct RenewalGrantSync {
     store: DynamoGrantStore,
     runtime_arns: Vec<String>,
     valid_for_seconds: u64,
+}
+
+#[derive(Clone)]
+struct RenewalEntryGateway {
+    updater: EntryGatewayUpdater,
+    gateway_id: String,
+    interceptor_arn: String,
 }
 
 #[tokio::main]
@@ -95,6 +104,10 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             expected_admission_interceptor_arn.as_deref(),
         );
         let grant_sync = renewal_grant_sync(&api_url, DynamoClient::new(&sdk_config))?;
+        let entry_gateway = renewal_entry_gateway(
+            ControlClient::new(&sdk_config),
+            expected_admission_interceptor_arn.as_deref(),
+        )?;
         let discovery = RenewalDiscovery {
             scanner: AwsDiscoveryScanner::new(
                 ControlClient::new(&sdk_config),
@@ -105,6 +118,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             process_started: Instant::now(),
             expected_interceptors,
             grant_sync,
+            entry_gateway,
         };
         return lambda_runtime::run(service_fn(move |_: LambdaEvent<Value>| {
             invoke_renew(
@@ -180,6 +194,12 @@ async fn invoke_renew(
             .await?;
         }
     }
+    if let Some(entry_gateway) = &discovery.entry_gateway {
+        entry_gateway
+            .updater
+            .enable_streaming_responses(&entry_gateway.gateway_id, &entry_gateway.interceptor_arn)
+            .await?;
+    }
     let mut schedule = discovery.schedule.lock().await;
     run_discovery(
         &mut schedule,
@@ -192,6 +212,26 @@ async fn invoke_renew(
     )
     .await?;
     Ok(())
+}
+
+fn renewal_entry_gateway(
+    client: ControlClient,
+    interceptor_arn: Option<&str>,
+) -> Result<Option<RenewalEntryGateway>, io::Error> {
+    let gateway_id = env::var(ENTRY_GATEWAY_ID_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    match (gateway_id, interceptor_arn) {
+        (None, None) => Ok(None),
+        (Some(gateway_id), Some(interceptor_arn)) => Ok(Some(RenewalEntryGateway {
+            updater: EntryGatewayUpdater::new(client),
+            gateway_id,
+            interceptor_arn: interceptor_arn.to_owned(),
+        })),
+        _ => Err(io::Error::other(
+            "Entry Gateway response configuration is invalid.",
+        )),
+    }
 }
 
 fn renewal_grant_sync(

@@ -58,7 +58,9 @@ impl RunStatusWriter for MemoryRuns {
         updated_at: i64,
     ) -> Result<(), RunStatusError> {
         let mut runs = self.0.lock().expect("run lock");
-        let record = runs.get_mut(run_id).ok_or_else(RunStatusError::unavailable)?;
+        let record = runs
+            .get_mut(run_id)
+            .ok_or_else(RunStatusError::unavailable)?;
         if !record.state.authorizes_tools() {
             return Err(RunStatusError::unavailable());
         }
@@ -138,10 +140,7 @@ async fn refuses_another_caller_and_an_unknown_run() {
 
     assert!(
         service
-            .read(
-                RUN_ID,
-                "arn:aws:iam::123456789012:role/other-caller"
-            )
+            .read(RUN_ID, "arn:aws:iam::123456789012:role/other-caller")
             .await
             .is_err()
     );
@@ -165,10 +164,13 @@ async fn stream_end_markers_make_terminal_states_without_storing_content() {
             .expect("end marker is recorded");
 
         assert_eq!(store.state(), expected);
-        assert_eq!(output, json!({
-            "interceptorOutputVersion": "1.0",
-            "http": {}
-        }));
+        assert_eq!(
+            output,
+            json!({
+                "interceptorOutputVersion": "1.0",
+                "http": {}
+            })
+        );
     }
 }
 
@@ -219,12 +221,14 @@ fn assert_run_status_matches_contract(status: &Value) {
     let openapi: Value =
         serde_json::from_str(include_str!("../../../contract/run-api/v0/openapi.json"))
             .expect("run API contract");
-    let common: Value =
-        serde_json::from_str(include_str!("../../../contract/governor/v0/common.schema.json"))
-            .expect("common contract");
-    let protocol_error: Value =
-        serde_json::from_str(include_str!("../../../contract/governor/v0/error.schema.json"))
-            .expect("error contract");
+    let common: Value = serde_json::from_str(include_str!(
+        "../../../contract/governor/v0/common.schema.json"
+    ))
+    .expect("common contract");
+    let protocol_error: Value = serde_json::from_str(include_str!(
+        "../../../contract/governor/v0/error.schema.json"
+    ))
+    .expect("error contract");
     let mut schema = json!({
         "$ref": "#/components/schemas/RunStatus",
         "components": openapi["components"].clone()

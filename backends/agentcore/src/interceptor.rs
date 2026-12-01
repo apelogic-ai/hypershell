@@ -1,4 +1,5 @@
 use crate::admission::RunTokenVerifier;
+use crate::run_status::RunState;
 use hypershell_governor_core::authority::SystemClock;
 use serde_json::{Value, json};
 use std::{error::Error, fmt, future::Future};
@@ -17,6 +18,9 @@ pub struct HeldRunAuthority {
     pub grant_digest: String,
     pub runtime_arn: String,
     pub caller_principal: String,
+    pub state: RunState,
+    pub created_at: i64,
+    pub updated_at: i64,
     pub expires_at: i64,
     pub allowed_tools: Vec<String>,
 }
@@ -94,7 +98,10 @@ where
             Ok(Some(held)) => held,
             Ok(None) | Err(_) => return Ok(deny(request_id)),
         };
-        if held.grant_digest != claims.grant_digest() || held.runtime_arn != claims.runtime_arn() {
+        if !held.state.authorizes_tools()
+            || held.grant_digest != claims.grant_digest()
+            || held.runtime_arn != claims.runtime_arn()
+        {
             return Ok(deny(request_id));
         }
         let Some(body) = body else {

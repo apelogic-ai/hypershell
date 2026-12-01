@@ -298,7 +298,7 @@ resource "aws_lambda_function" "cancel" {
 
   environment {
     variables = {
-      HYPERSHELL_INTERCEPTOR_MODE = "cancel"
+      HYPERSHELL_INTERCEPTOR_MODE = "run-api"
       HYPERSHELL_AUTHORITY_TABLE  = aws_dynamodb_table.authority[0].name
     }
   }

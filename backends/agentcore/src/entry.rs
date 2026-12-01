@@ -1,3 +1,4 @@
+use crate::run_status::{RefusedRunWriter, RunRecord, RunState};
 use crate::{
     admission::{HeldAuthorityWriter, RunAdmitter, RunTokenSigner},
     entry_identity::{
@@ -129,11 +130,19 @@ pub trait HeldRunSource: Send + Sync {
         &self,
         run_id: &str,
     ) -> impl Future<Output = Result<Option<HeldRunAuthority>, EntryError>> + Send;
+
+    fn record_refused(
+        &self,
+        _run_id: &str,
+        _record: RunRecord,
+    ) -> impl Future<Output = Result<(), EntryError>> + Send {
+        std::future::ready(Ok(()))
+    }
 }
 
 impl<S> HeldRunSource for S
 where
-    S: AuthorityStore,
+    S: AuthorityStore + RefusedRunWriter,
 {
     #[allow(clippy::manual_async_fn)]
     fn held_run(
@@ -145,6 +154,12 @@ where
                 .await
                 .map_err(|_| EntryError::refused())
         }
+    }
+
+    async fn record_refused(&self, run_id: &str, record: RunRecord) -> Result<(), EntryError> {
+        RefusedRunWriter::record_refused(self, run_id, record)
+            .await
+            .map_err(|_| EntryError::refused())
     }
 }
 
@@ -300,12 +315,38 @@ where
         if run_id.len() < 33 || HeaderValue::from_str(&run_id).is_err() {
             return Err(EntryError::refused());
         }
-        let grants = self.grants.active_grants(runtime_arn).await?;
-        let token = self
-            .admitter
-            .admit_run(&run_id, &grants, runtime_arn, caller_principal)
-            .await?;
-        Ok((run_id, token))
+        let attempt = match self.grants.active_grants(runtime_arn).await {
+            Ok(grants) => {
+                self.admitter
+                    .admit_run(&run_id, &grants, runtime_arn, caller_principal)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        match attempt {
+            Ok(token) => Ok((run_id, token)),
+            Err(error) => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| EntryError::refused())?
+                    .as_secs();
+                let now = i64::try_from(now).map_err(|_| EntryError::refused())?;
+                self.held
+                    .record_refused(
+                        &run_id,
+                        RunRecord {
+                            agent_ref: runtime_arn.to_owned(),
+                            caller_principal: caller_principal.to_owned(),
+                            state: RunState::Refused,
+                            created_at: now,
+                            updated_at: now,
+                            expires_at: None,
+                        },
+                    )
+                    .await?;
+                Err(error)
+            }
+        }
     }
 }
 

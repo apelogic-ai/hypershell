@@ -184,7 +184,7 @@ locals {
         },
         {
           Effect   = "Allow"
-          Action   = ["dynamodb:PutItem"]
+          Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem"]
           Resource = var.discovery_only ? [] : [one(aws_dynamodb_table.authority[*].arn)]
         },
         {
@@ -204,7 +204,7 @@ locals {
         },
         {
           Effect   = "Allow"
-          Action   = ["dynamodb:DeleteItem", "dynamodb:GetItem"]
+          Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
           Resource = var.discovery_only ? [] : [one(aws_dynamodb_table.authority[*].arn)]
         },
       ]
@@ -289,17 +289,19 @@ locals {
             Resource = ["*"]
           },
         ],
-        var.discovery_only ? [] : [{
-          Effect = "Allow"
-          Action = [
-            "dynamodb:DeleteItem",
-            "dynamodb:GetItem",
-            "dynamodb:PutItem",
-            "dynamodb:Query",
-            "dynamodb:TransactWriteItems",
-          ]
-          Resource = [one(aws_dynamodb_table.grants[*].arn)]
-        }],
+        var.discovery_only ? [] : [
+          {
+            Effect = "Allow"
+            Action = [
+              "dynamodb:DeleteItem",
+              "dynamodb:GetItem",
+              "dynamodb:PutItem",
+              "dynamodb:Query",
+              "dynamodb:TransactWriteItems",
+            ]
+            Resource = [one(aws_dynamodb_table.grants[*].arn)]
+          },
+        ],
         var.governor_credential_secret.kms_key_arn == null ? [] : [{
           Effect   = "Allow"
           Action   = ["kms:Decrypt"]
@@ -480,6 +482,21 @@ resource "aws_iam_role_policy" "cancel_runtime" {
       Effect   = "Allow"
       Action   = ["bedrock-agentcore:StopRuntimeSession"]
       Resource = local.governed_runtime_arns
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "governor_renewal_entry_gateway" {
+  count = var.discovery_only ? 0 : 1
+
+  name = "${var.names.governor_renewal_policy}-entry-gateway"
+  role = aws_iam_role.execution["governor_renewal"].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["bedrock-agentcore:UpdateGateway"]
+      Resource = [aws_bedrockagentcore_gateway.entry[0].gateway_arn]
     }]
   })
 }

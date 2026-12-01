@@ -11,7 +11,8 @@ use hypershell_agentcore::{
     entry::{EntryAdmission, SecureRunIdGenerator},
     entry_identity::{IamIdentityVerifier, ReqwestStsIdentityClient, SystemIdentityClock},
     grant_source::FreshGrantSource,
-    interceptor::{AuthorityStore, Interceptor},
+    interceptor::Interceptor,
+    run_status::{RunStatus, RunStatusService},
 };
 use hypershell_governor_core::authority::{AuthorityKeySet, AuthorityVerifier, SystemClock};
 use lambda_runtime::{Error, LambdaEvent, service_fn};
@@ -36,7 +37,7 @@ const STS_DNS_SUFFIX_ENV: &str = "HYPERSHELL_STS_DNS_SUFFIX";
 enum InterceptorMode {
     Tool,
     Admission,
-    Cancel,
+    RunApi,
 }
 
 impl InterceptorMode {
@@ -44,7 +45,7 @@ impl InterceptorMode {
         match value {
             Some("tool") => Ok(Self::Tool),
             Some("admission") => Ok(Self::Admission),
-            Some("cancel") => Ok(Self::Cancel),
+            Some("run-api") => Ok(Self::RunApi),
             _ => Err(io::Error::other("The interceptor mode is invalid.")),
         }
     }
@@ -58,7 +59,7 @@ async fn main() -> Result<(), Error> {
     match mode {
         InterceptorMode::Tool => run_tool(&sdk_config).await,
         InterceptorMode::Admission => run_admission(&sdk_config).await,
-        InterceptorMode::Cancel => run_cancel(&sdk_config).await,
+        InterceptorMode::RunApi => run_run_api(&sdk_config).await,
     }
 }
 
@@ -105,6 +106,7 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
         .map_err(|_| io::Error::other("The authority verifier configuration is invalid."))?;
     let dynamo = DynamoClient::new(sdk_config);
     let authority = DynamoAuthorityStore::new(dynamo.clone(), authority_table);
+    let response_status = Arc::new(RunStatusService::new(SystemClock, authority.clone()));
     let service = Arc::new(EntryAdmission::new(
         governed_runtimes,
         IamIdentityVerifier::new(
@@ -129,7 +131,14 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
     ));
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
         let service = Arc::clone(&service);
+        let response_status = Arc::clone(&response_status);
         async move {
+            if event.payload.pointer("/http/gatewayResponse").is_some() {
+                return response_status
+                    .record_response(event.payload)
+                    .await
+                    .map_err(|error| -> Error { Box::new(error) });
+            }
             let (_, gateway_arn) = entry_coordinates(
                 &event.context.request_id,
                 event
@@ -144,44 +153,48 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
     .await
 }
 
-async fn run_cancel(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
+async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
     let authority = DynamoAuthorityStore::new(
         DynamoClient::new(sdk_config),
         required_env(AUTHORITY_TABLE_ENV)?,
     );
+    let status = RunStatusService::new(SystemClock, authority.clone());
     let stopper = AwsRuntimeSessionStopper::new(RuntimeClient::new(sdk_config));
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
         let authority = authority.clone();
+        let status = status.clone();
         let stopper = stopper.clone();
         async move {
-            let (run_id, caller_principal) = cancel_request(&event.payload)?;
-            let runtime_arn = authority
-                .held_authority(&run_id)
-                .await?
-                .ok_or_else(|| io::Error::other("The run was not admitted."))?
-                .runtime_arn;
-            cancel_run(
-                &authority,
-                &stopper,
-                &run_id,
-                &runtime_arn,
-                &caller_principal,
-                None,
-            )
-            .await
-            .map_err(|error| -> Error { Box::new(error) })?;
-            let updated_at = jiff::Timestamp::now().to_string();
-            Ok::<_, Error>(json!({
-                "statusCode": 200,
-                "headers": { "content-type": "application/json" },
-                "body": json!({
-                    "runId": run_id,
-                    "agentRef": { "id": runtime_arn },
-                    "state": "cancelled",
-                    "createdAt": updated_at,
-                    "updatedAt": updated_at,
-                }).to_string()
-            }))
+            let request = match run_api_request(&event.payload) {
+                Ok(request) => request,
+                Err(_) => return Ok::<_, Error>(run_api_refusal()),
+            };
+            let (run_id, caller_principal) = request.coordinates();
+            let current = match status.read(run_id, caller_principal).await {
+                Ok(current) => current,
+                Err(_) => return Ok(run_api_refusal()),
+            };
+            if matches!(request, RunApiRequest::Cancel { .. }) {
+                if cancel_run(
+                    &authority,
+                    &stopper,
+                    run_id,
+                    &current.agent_ref.id,
+                    caller_principal,
+                    None,
+                )
+                .await
+                .is_err()
+                {
+                    return Ok(run_api_refusal());
+                }
+                let cancelled = match status.read(run_id, caller_principal).await {
+                    Ok(cancelled) => cancelled,
+                    Err(_) => return Ok(run_api_refusal()),
+                };
+                return Ok(run_status_response(&cancelled));
+            }
+            Ok(run_status_response(&current))
         }
     }))
     .await
@@ -203,29 +216,87 @@ fn entry_coordinates(
     Ok((request_id.to_owned(), gateway_arn.to_owned()))
 }
 
-fn cancel_request(event: &Value) -> Result<(String, String), io::Error> {
-    if event
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum RunApiRequest {
+    Read {
+        run_id: String,
+        caller_principal: String,
+    },
+    Cancel {
+        run_id: String,
+        caller_principal: String,
+    },
+}
+
+impl RunApiRequest {
+    fn coordinates(&self) -> (&str, &str) {
+        match self {
+            Self::Read {
+                run_id,
+                caller_principal,
+            }
+            | Self::Cancel {
+                run_id,
+                caller_principal,
+            } => (run_id, caller_principal),
+        }
+    }
+}
+
+fn run_api_request(event: &Value) -> Result<RunApiRequest, io::Error> {
+    let method = event
         .pointer("/requestContext/http/method")
         .and_then(Value::as_str)
-        != Some("POST")
-    {
-        return Err(io::Error::other("The cancellation request is invalid."));
-    }
+        .ok_or_else(|| io::Error::other("The run request is invalid."))?;
     let path = event
         .get("rawPath")
         .and_then(Value::as_str)
-        .ok_or_else(|| io::Error::other("The cancellation request is invalid."))?;
-    let run_id = path
-        .strip_prefix("/api/v1/runs/")
-        .and_then(|path| path.strip_suffix("/cancel"))
-        .filter(|run_id| !run_id.is_empty() && !run_id.contains('/'))
-        .ok_or_else(|| io::Error::other("The cancellation request is invalid."))?;
+        .ok_or_else(|| io::Error::other("The run request is invalid."))?;
     let caller = event
         .pointer("/requestContext/authorizer/iam/userArn")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| io::Error::other("The cancellation caller is unavailable."))?;
-    Ok((run_id.to_owned(), caller.to_owned()))
+        .ok_or_else(|| io::Error::other("The run caller is unavailable."))?;
+    let suffix = path
+        .strip_prefix("/api/v1/runs/")
+        .filter(|suffix| !suffix.is_empty())
+        .ok_or_else(|| io::Error::other("The run request is invalid."))?;
+    match method {
+        "GET" if !suffix.contains('/') => Ok(RunApiRequest::Read {
+            run_id: suffix.to_owned(),
+            caller_principal: caller.to_owned(),
+        }),
+        "POST" => {
+            let run_id = suffix
+                .strip_suffix("/cancel")
+                .filter(|run_id| !run_id.is_empty() && !run_id.contains('/'))
+                .ok_or_else(|| io::Error::other("The run request is invalid."))?;
+            Ok(RunApiRequest::Cancel {
+                run_id: run_id.to_owned(),
+                caller_principal: caller.to_owned(),
+            })
+        }
+        _ => Err(io::Error::other("The run request is invalid.")),
+    }
+}
+
+fn run_status_response(status: &RunStatus) -> Value {
+    json!({
+        "statusCode": 200,
+        "headers": { "content-type": "application/json" },
+        "body": status.as_value().to_string()
+    })
+}
+
+fn run_api_refusal() -> Value {
+    json!({
+        "statusCode": 403,
+        "headers": { "content-type": "application/json" },
+        "body": json!({
+            "code": "PERMISSION_DENIED",
+            "reason": "The run is unavailable to this caller."
+        }).to_string()
+    })
 }
 
 fn required_json_strings(name: &str) -> Result<Vec<String>, io::Error> {
@@ -295,7 +366,9 @@ fn required_env(name: &str) -> Result<String, io::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{InterceptorMode, cancel_request, entry_coordinates, load_public_key};
+    use super::{
+        InterceptorMode, RunApiRequest, entry_coordinates, load_public_key, run_api_request,
+    };
     use aws_sdk_kms::{
         Client as KmsClient,
         config::{Credentials, Region},
@@ -317,8 +390,8 @@ mod tests {
             InterceptorMode::Admission
         );
         assert_eq!(
-            InterceptorMode::from_value(Some("cancel")).expect("cancel mode"),
-            InterceptorMode::Cancel
+            InterceptorMode::from_value(Some("run-api")).expect("run API mode"),
+            InterceptorMode::RunApi
         );
         assert!(InterceptorMode::from_value(Some("unknown")).is_err());
         assert!(InterceptorMode::from_value(None).is_err());
@@ -346,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_the_iam_authenticated_cancel_path() {
+    fn accepts_only_the_iam_authenticated_run_api_paths() {
         let event = json!({
             "requestContext": {
                 "http": { "method": "POST" },
@@ -356,18 +429,36 @@ mod tests {
         });
 
         assert_eq!(
-            cancel_request(&event).expect("cancel request"),
-            (
-                "run-example".to_owned(),
-                "arn:aws:iam::111122223333:role/example-caller".to_owned()
-            )
+            run_api_request(&event).expect("cancel request"),
+            RunApiRequest::Cancel {
+                run_id: "run-example".to_owned(),
+                caller_principal: "arn:aws:iam::111122223333:role/example-caller".to_owned()
+            }
         );
-        let mut wrong_method = event.clone();
-        *wrong_method
+        let mut read = event.clone();
+        *read
             .pointer_mut("/requestContext/http/method")
             .expect("method") = json!("GET");
-        assert!(cancel_request(&wrong_method).is_err());
-        assert!(cancel_request(&json!({})).is_err());
+        *read.get_mut("rawPath").expect("path") = json!("/api/v1/runs/run-example");
+        assert_eq!(
+            run_api_request(&read).expect("read request"),
+            RunApiRequest::Read {
+                run_id: "run-example".to_owned(),
+                caller_principal: "arn:aws:iam::111122223333:role/example-caller".to_owned()
+            }
+        );
+
+        let mut unsigned = read.clone();
+        unsigned
+            .pointer_mut("/requestContext/authorizer/iam")
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("IAM context")
+            .remove("userArn");
+        assert!(run_api_request(&unsigned).is_err());
+        let mut malformed = read;
+        *malformed.get_mut("rawPath").expect("path") = json!("/api/v1/runs/a/b");
+        assert!(run_api_request(&malformed).is_err());
+        assert!(run_api_request(&json!({})).is_err());
     }
 
     #[tokio::test]
