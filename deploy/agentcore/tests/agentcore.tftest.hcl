@@ -1119,18 +1119,19 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 9 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 10 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_DISCOVERY_INTERVAL_MINUTES"] == "60" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_alias.interceptor[0].arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ADMISSION_INTERCEPTOR_ARN"] == aws_lambda_alias.admission[0].arn &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ENTRY_GATEWAY_ID"] == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
       jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"]) == [aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn] &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS"] == "600"
     )
-    error_message = "The renewal function must receive only its renewal, discovery, and local grant-sync coordinates."
+    error_message = "The renewal function must receive only its renewal, discovery, entry response, and local grant-sync coordinates."
   }
 
   assert {
@@ -1717,8 +1718,11 @@ run "plans_local_run_authority_boundaries" {
   }
 
   assert {
-    condition     = aws_lambda_function_url.cancel[0].authorization_type == "AWS_IAM"
-    error_message = "Cancellation must require native AWS IAM authentication."
+    condition = (
+      aws_lambda_function_url.cancel[0].authorization_type == "AWS_IAM" &&
+      aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_INTERCEPTOR_MODE"] == "run-api"
+    )
+    error_message = "The in-account run API must require native AWS IAM authentication."
   }
 }
 
@@ -1756,8 +1760,9 @@ run "grants_each_admission_action_to_only_its_role" {
       "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
       "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
+      "dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
     ])
-    error_message = "Admission may read current grants, hold admitted authority, and sign only with the local run-token key."
+    error_message = "Admission may read current grants, record run state, and sign only with the local run-token key."
   }
 
   assert {
@@ -1781,8 +1786,8 @@ run "grants_each_admission_action_to_only_its_role" {
       ])) == toset([
       "logs:CreateLogStream|${aws_cloudwatch_log_group.cancel[0].arn}:*",
       "logs:PutLogEvents|${aws_cloudwatch_log_group.cancel[0].arn}:*",
-      "dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+      "dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
       ]) && toset(flatten([
         for statement in jsondecode(aws_iam_role_policy.cancel_runtime[0].policy).Statement : [
           for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
@@ -1790,7 +1795,7 @@ run "grants_each_admission_action_to_only_its_role" {
       ])) == toset([
       "bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
     ])
-    error_message = "Cancellation may only read and delete held authority, write its logs, and stop this Runtime session."
+    error_message = "The run API may only read and update run state, write its logs, and stop this Runtime session."
   }
 
   assert {
@@ -1822,8 +1827,14 @@ run "grants_each_admission_action_to_only_its_role" {
       "lambda:GetAlias|*",
       "lambda:GetFunctionCodeSigningConfig|*",
       "lambda:GetFunctionConfiguration|*",
+      ]) && toset(flatten([
+        for statement in jsondecode(aws_iam_role_policy.governor_renewal_entry_gateway[0].policy).Statement : [
+          for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        ]
+      ])) == toset([
+      "bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
     ])
-    error_message = "Renewal may use only its registration, discovery, local grant-snapshot, decryption, and logging calls."
+    error_message = "Renewal may use only its registration, discovery, entry response, local grant-snapshot, decryption, and logging calls."
   }
 }
 

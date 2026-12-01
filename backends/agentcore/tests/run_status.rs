@@ -219,10 +219,23 @@ fn assert_run_status_matches_contract(status: &Value) {
     let openapi: Value =
         serde_json::from_str(include_str!("../../../contract/run-api/v0/openapi.json"))
             .expect("run API contract");
-    let schema = openapi
-        .pointer("/components/schemas/RunStatus")
-        .expect("run status schema");
-    let validator = jsonschema::validator_for(schema).expect("run status validator");
+    let common: Value =
+        serde_json::from_str(include_str!("../../../contract/governor/v0/common.schema.json"))
+            .expect("common contract");
+    let protocol_error: Value =
+        serde_json::from_str(include_str!("../../../contract/governor/v0/error.schema.json"))
+            .expect("error contract");
+    let mut schema = json!({
+        "$ref": "#/components/schemas/RunStatus",
+        "components": openapi["components"].clone()
+    });
+    *schema
+        .pointer_mut("/components/schemas/ObjectReference")
+        .expect("object reference schema") = common["$defs"]["objectReference"].clone();
+    *schema
+        .pointer_mut("/components/schemas/ProtocolError/allOf/0")
+        .expect("protocol error schema") = protocol_error;
+    let validator = jsonschema::validator_for(&schema).expect("run status validator");
     let errors = validator
         .iter_errors(status)
         .map(|error| error.to_string())

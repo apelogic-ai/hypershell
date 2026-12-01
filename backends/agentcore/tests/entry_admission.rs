@@ -5,6 +5,7 @@ use hypershell_agentcore::{
         RunIdGenerator, RuntimeRunAdmission,
     },
     interceptor::HeldRunAuthority,
+    run_status::{RunRecord, RunState},
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, future::Future, sync::Arc};
@@ -44,14 +45,39 @@ impl ActiveGrantSource for StubGrants {
 }
 
 #[derive(Clone)]
-struct StubHeld(Result<Option<HeldRunAuthority>, EntryError>);
+struct StubHeld {
+    result: Result<Option<HeldRunAuthority>, EntryError>,
+    refusals: Arc<Mutex<Vec<(String, RunRecord)>>>,
+}
+
+impl StubHeld {
+    fn new(result: Result<Option<HeldRunAuthority>, EntryError>) -> Self {
+        Self {
+            result,
+            refusals: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
 
 impl HeldRunSource for StubHeld {
     fn held_run(
         &self,
         _run_id: &str,
     ) -> impl Future<Output = Result<Option<HeldRunAuthority>, EntryError>> + Send {
-        std::future::ready(self.0.clone())
+        std::future::ready(self.result.clone())
+    }
+
+    fn record_refused(
+        &self,
+        run_id: &str,
+        record: RunRecord,
+    ) -> impl Future<Output = Result<(), EntryError>> + Send {
+        let refusals = Arc::clone(&self.refusals);
+        let run_id = run_id.to_owned();
+        async move {
+            refusals.lock().await.push((run_id, record));
+            Ok(())
+        }
     }
 }
 
@@ -166,6 +192,9 @@ fn held(caller: &str, expires_at: i64) -> HeldRunAuthority {
             .to_owned(),
         runtime_arn: RUNTIME_ARN.to_owned(),
         caller_principal: caller.to_owned(),
+        state: RunState::Admitted,
+        created_at: 1_800_000_000,
+        updated_at: 1_800_000_000,
         expires_at,
         allowed_tools: vec!["allowed-tool".to_owned()],
     }
@@ -181,7 +210,7 @@ fn service(
         HashMap::from([("example-target".to_owned(), RUNTIME_ARN.to_owned())]),
         StubIdentity(identity),
         StubGrants(grants),
-        StubHeld(existing),
+        StubHeld::new(existing),
         StubRunIds(Ok(RUN_ID.to_owned())),
         admitter,
     )
@@ -198,7 +227,7 @@ async fn admits_each_configured_runtime_by_gateway_target() {
         ]),
         StubIdentity(Ok(CALLER.to_owned())),
         StubGrants(Ok(vec![json!({ "kind": "FlowGrant" })])),
-        StubHeld(Ok(None)),
+        StubHeld::new(Ok(None)),
         StubRunIds(Ok(RUN_ID.to_owned())),
         admitter,
     );
@@ -417,7 +446,7 @@ async fn refuses_without_the_gateway_owned_entry_arn_or_a_valid_generated_run_id
         HashMap::from([("example-target".to_owned(), RUNTIME_ARN.to_owned())]),
         StubIdentity(Ok(CALLER.to_owned())),
         StubGrants(Ok(vec![json!({ "kind": "FlowGrant" })])),
-        StubHeld(Ok(None)),
+        StubHeld::new(Ok(None)),
         StubRunIds(Ok("too-short".to_owned())),
         StubAdmitter::admitted(),
     )
@@ -427,4 +456,57 @@ async fn refuses_without_the_gateway_owned_entry_arn_or_a_valid_generated_run_id
         output.pointer("/http/transformedGatewayResponse/statusCode"),
         Some(&json!(403))
     );
+}
+
+#[tokio::test]
+async fn records_a_refused_attempt_after_assigning_its_run_id() {
+    let held = StubHeld::new(Ok(None));
+    let refusals = Arc::clone(&held.refusals);
+    let service = EntryAdmission::new(
+        HashMap::from([("example-target".to_owned(), RUNTIME_ARN.to_owned())]),
+        StubIdentity(Ok(CALLER.to_owned())),
+        StubGrants(Ok(vec![json!({ "kind": "FlowGrant" })])),
+        held,
+        StubRunIds(Ok(RUN_ID.to_owned())),
+        StubAdmitter {
+            result: Err(EntryError::refused()),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            continuations: Arc::new(Mutex::new(Vec::new())),
+        },
+    );
+
+    let output = service.handle(event(None), ENTRY_GATEWAY_ARN).await;
+
+    assert_eq!(
+        output.pointer("/http/transformedGatewayResponse/statusCode"),
+        Some(&json!(403))
+    );
+    let refusals = refusals.lock().await;
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].0, RUN_ID);
+    assert_eq!(refusals[0].1.agent_ref, RUNTIME_ARN);
+    assert_eq!(refusals[0].1.caller_principal, CALLER);
+    assert_eq!(refusals[0].1.state, RunState::Refused);
+    assert_eq!(refusals[0].1.expires_at, None);
+}
+
+#[tokio::test]
+async fn records_a_refused_attempt_when_local_grants_are_unavailable() {
+    let held = StubHeld::new(Ok(None));
+    let refusals = Arc::clone(&held.refusals);
+    let service = EntryAdmission::new(
+        HashMap::from([("example-target".to_owned(), RUNTIME_ARN.to_owned())]),
+        StubIdentity(Ok(CALLER.to_owned())),
+        StubGrants(Err(EntryError::refused())),
+        held,
+        StubRunIds(Ok(RUN_ID.to_owned())),
+        StubAdmitter::admitted(),
+    );
+
+    service.handle(event(None), ENTRY_GATEWAY_ARN).await;
+
+    let refusals = refusals.lock().await;
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].0, RUN_ID);
+    assert_eq!(refusals[0].1.state, RunState::Refused);
 }
