@@ -73,7 +73,7 @@ fn required_env(name: &str) -> Result<String, io::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::load_public_key;
+    use super::{InterceptorMode, cancel_request, entry_coordinates, load_public_key};
     use aws_sdk_kms::{
         Client as KmsClient,
         config::{Credentials, Region},
@@ -81,6 +81,72 @@ mod tests {
     use aws_smithy_http_client::test_util::capture_request;
     use aws_smithy_types::body::SdkBody;
     use http::Response;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    #[test]
+    fn selects_only_the_declared_handler_modes() {
+        assert_eq!(
+            InterceptorMode::from_value(Some("tool")).expect("tool mode"),
+            InterceptorMode::Tool
+        );
+        assert_eq!(
+            InterceptorMode::from_value(Some("admission")).expect("admission mode"),
+            InterceptorMode::Admission
+        );
+        assert_eq!(
+            InterceptorMode::from_value(Some("cancel")).expect("cancel mode"),
+            InterceptorMode::Cancel
+        );
+        assert!(InterceptorMode::from_value(Some("unknown")).is_err());
+        assert!(InterceptorMode::from_value(None).is_err());
+    }
+
+    #[test]
+    fn reads_entry_coordinates_only_from_lambda_context() {
+        let custom = HashMap::from([(
+            "GATEWAY_ARN".to_owned(),
+            "arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/example".to_owned(),
+        )]);
+
+        let (request_id, gateway_arn) = entry_coordinates(
+            "request-id-long-enough-for-agentcore-session",
+            Some(&custom),
+        )
+        .expect("trusted coordinates");
+
+        assert_eq!(request_id, "request-id-long-enough-for-agentcore-session");
+        assert_eq!(
+            gateway_arn,
+            "arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/example"
+        );
+        assert!(entry_coordinates("", None).is_err());
+    }
+
+    #[test]
+    fn accepts_only_the_iam_authenticated_cancel_path() {
+        let event = json!({
+            "requestContext": {
+                "http": { "method": "POST" },
+                "authorizer": { "iam": { "userArn": "arn:aws:iam::111122223333:role/example-caller" } }
+            },
+            "rawPath": "/api/v1/runs/run-example/cancel"
+        });
+
+        assert_eq!(
+            cancel_request(&event).expect("cancel request"),
+            (
+                "run-example",
+                "arn:aws:iam::111122223333:role/example-caller"
+            )
+        );
+        let mut wrong_method = event.clone();
+        *wrong_method
+            .pointer_mut("/requestContext/http/method")
+            .expect("method") = json!("GET");
+        assert!(cancel_request(&wrong_method).is_err());
+        assert!(cancel_request(&json!({})).is_err());
+    }
 
     #[tokio::test]
     async fn loads_the_expected_in_account_signing_key() {
