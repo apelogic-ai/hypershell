@@ -8,20 +8,25 @@ fi
 
 ref="$1"
 output_directory="$2"
-contract_directory="contract/governor/v0"
-openapi_path="${contract_directory}/openapi.json"
-
-if ! git cat-file -e "${ref}:${openapi_path}" 2>/dev/null; then
-  echo "${openapi_path} is missing at ${ref}." >&2
-  exit 1
-fi
+found_document=0
 
 while IFS= read -r path; do
   case "${path}" in
-    contract/governor/v0/openapi.json|contract/governor/v0/*.schema.json)
+    contract/*/v*/openapi.json)
+      found_document=1
+      destination="${output_directory}/${path}"
+      mkdir -p "$(dirname "${destination}")"
+      git show "${ref}:${path}" > "${destination}"
+      ;;
+    contract/*/v*/*.schema.json|contract/*/v*/breaking-exceptions.txt)
       destination="${output_directory}/${path}"
       mkdir -p "$(dirname "${destination}")"
       git show "${ref}:${path}" > "${destination}"
       ;;
   esac
-done < <(git ls-tree -r --name-only "${ref}" -- "${contract_directory}")
+done < <(git ls-tree -r --name-only "${ref}" -- contract)
+
+if [[ "${found_document}" -eq 0 ]]; then
+  echo "No versioned OpenAPI contract documents were found at ${ref}." >&2
+  exit 1
+fi

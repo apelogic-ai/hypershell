@@ -40,46 +40,43 @@ jobs:
           grep -Fq 'Apache License' LICENSE
           grep -Fq 'Version 2.0, January 2004' LICENSE
 
-      - name: Lint the OpenAPI document
-        run: >-
-          pnpm --package=@redocly/cli@2.76.0 dlx redocly lint
-          --extends minimal
-          --skip-rule no-empty-servers
-          --skip-rule security-defined
-          --skip-rule operation-operationId
-          contract/governor/v0/openapi.json
+      - name: Lint the OpenAPI documents
+        run: |
+          find contract -path 'contract/*/v*/openapi.json' -type f | sort |
+            while IFS= read -r contract; do
+              pnpm --package=@redocly/cli@2.76.0 dlx redocly lint \
+                --extends minimal \
+                --skip-rule no-empty-servers \
+                --skip-rule security-defined \
+                --skip-rule operation-operationId \
+                "${contract}"
+            done
 
-      - name: Check the OpenAPI document for breaking changes
+      - name: Check the OpenAPI documents for breaking changes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           go install github.com/oasdiff/oasdiff@v1.37.0
           oasdiff_bin="$(go env GOPATH)/bin/oasdiff"
-          contract="contract/governor/v0/openapi.json"
           merge_base="$(git merge-base HEAD "${BASE_SHA}")"
-
           OASDIFF_BIN="${oasdiff_bin}" \
             node --test contract/tests/stability-breaking.test.mjs
 
-          if git cat-file -e "${merge_base}:${contract}" 2>/dev/null; then
-            base_root="${RUNNER_TEMP}/base"
-            base_contract="${base_root}/${contract}"
-            contract/extract-contract.sh "${merge_base}" "${base_root}"
+          base_root="${RUNNER_TEMP}/base"
+          contract/extract-contract.sh "${merge_base}" "${base_root}"
 
-            stable_contract_args=()
-            release_tag="$(git tag --list 'contract-v*' --sort=-version:refname | head -n 1)"
-            if [[ -n "${release_tag}" ]]; then
-              stable_root="${RUNNER_TEMP}/stable-base"
-              stable_contract="${stable_root}/${contract}"
-              contract/extract-contract.sh "${release_tag}" "${stable_root}"
-              stable_contract_args+=("${stable_contract}")
-            else
-              echo "No contract-v* release tag exists; the stable compatibility layer will be skipped."
-            fi
-
-            OASDIFF_BIN="${oasdiff_bin}" \
-              contract/check-stability.sh \
-                "${base_contract}" "${contract}" "${stable_contract_args[@]}"
+          release_tag="$(git tag --list 'contract-v*' --sort=-version:refname | head -n 1)"
+          if [[ -n "${release_tag}" ]]; then
+            stable_root="${RUNNER_TEMP}/stable-base"
+            contract/extract-contract.sh "${release_tag}" "${stable_root}"
           else
-            echo "Skipping breaking-change check: ${contract} is new on the merge base."
+            echo "No contract-v* release tag exists; the stable compatibility layer will be skipped."
           fi
+
+          stable_root_args=()
+          if [[ -n "${release_tag}" ]]; then
+            stable_root_args+=("${stable_root}")
+          fi
+          OASDIFF_BIN="${oasdiff_bin}" \
+            contract/check-contract-documents.sh \
+              "${base_root}" "." "${stable_root_args[@]}"
