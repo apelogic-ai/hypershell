@@ -107,7 +107,9 @@ locals {
   governor_role_arn        = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${var.names.governor_role}"
   entry_gateway_role_arn   = var.discovery_only ? "" : aws_iam_role.execution["entry_gateway"].arn
   admission_function_arn   = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.admission_function}"
+  admission_alias_arn      = var.discovery_only ? "" : "${local.admission_function_arn}:${var.names.admission_alias}"
   interceptor_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.interceptor_function}"
+  interceptor_alias_arn    = var.discovery_only ? "" : "${local.interceptor_function_arn}:${var.names.interceptor_alias}"
   tool_function_arn        = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.tool_function}"
   runtime_log_group_arn    = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${var.names.runtime}-*"
 
@@ -349,7 +351,7 @@ locals {
         Effect = "Allow"
         Action = ["lambda:InvokeFunction"]
         Resource = [
-          local.interceptor_function_arn,
+          local.interceptor_alias_arn,
           local.tool_function_arn,
         ]
       }]
@@ -359,10 +361,41 @@ locals {
       statements = [{
         Effect   = "Allow"
         Action   = ["lambda:InvokeFunction"]
-        Resource = var.discovery_only ? [] : [local.admission_function_arn]
+        Resource = var.discovery_only ? [] : [local.admission_alias_arn]
       }]
     }
   }
+}
+
+resource "aws_iam_role_policy" "interceptor_updater" {
+  count = var.discovery_only ? 0 : 1
+
+  # Both alias actions support resource-level permissions. Keep the updater
+  # bound to these two aliases and their two parent functions; no wildcard
+  # resource is required.
+  name = var.names.interceptor_updater_policy
+  role = var.names.interceptor_updater_role
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = ["lambda:UpdateAlias"]
+        Resource = [
+          aws_lambda_alias.admission[0].arn,
+          aws_lambda_alias.interceptor[0].arn,
+        ]
+      },
+      {
+        Effect = "Deny"
+        Action = ["lambda:CreateAlias"]
+        Resource = [
+          aws_lambda_function.admission[0].arn,
+          aws_lambda_function.interceptor[0].arn,
+        ]
+      },
+    ]
+  })
 }
 
 resource "aws_iam_role_policy" "execution" {
