@@ -7,6 +7,7 @@ use std::{future::Future, sync::Arc};
 use tokio::sync::Mutex;
 
 const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-east-2:111122223333:runtime/example";
+type AdmissionCall = (String, String, String, usize);
 
 #[derive(Clone)]
 struct StubIdentity(Result<String, EntryError>);
@@ -16,8 +17,7 @@ impl CallerIdentity for StubIdentity {
         &self,
         _headers: &HeaderMap,
     ) -> impl Future<Output = Result<String, EntryError>> + Send {
-        let result = self.0.clone();
-        async move { result }
+        std::future::ready(self.0.clone())
     }
 }
 
@@ -29,15 +29,14 @@ impl ActiveGrantSource for StubGrants {
         &self,
         _runtime_arn: &str,
     ) -> impl Future<Output = Result<Vec<Value>, EntryError>> + Send {
-        let result = self.0.clone();
-        async move { result }
+        std::future::ready(self.0.clone())
     }
 }
 
 #[derive(Clone)]
 struct StubAdmitter {
     result: Result<String, EntryError>,
-    calls: Arc<Mutex<Vec<(String, String, String, usize)>>>,
+    calls: Arc<Mutex<Vec<AdmissionCall>>>,
 }
 
 impl StubAdmitter {
@@ -50,6 +49,7 @@ impl StubAdmitter {
 }
 
 impl RuntimeRunAdmission for StubAdmitter {
+    #[allow(clippy::manual_async_fn)]
     fn admit_run(
         &self,
         run_id: &str,
@@ -132,9 +132,20 @@ async fn admits_with_local_grants_and_owns_the_runtime_session() {
         headers.get("X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"),
         Some(&json!("11111111-1111-4111-8111-111111111111"))
     );
-    assert_eq!(headers.get("content-type"), Some(&json!("application/json")));
-    assert!(!headers.keys().any(|name| name.eq_ignore_ascii_case("x-hypershell-aws-identity")));
-    assert!(!headers.keys().any(|name| name.eq_ignore_ascii_case("x-hypershell-entry")));
+    assert_eq!(
+        headers.get("content-type"),
+        Some(&json!("application/json"))
+    );
+    assert!(
+        !headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("x-hypershell-aws-identity"))
+    );
+    assert!(
+        !headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("x-hypershell-entry"))
+    );
     assert_eq!(
         calls.lock().await.as_slice(),
         [(
@@ -158,7 +169,10 @@ async fn refuses_before_admission_when_identity_is_invalid() {
     .handle(event(), "11111111-1111-4111-8111-111111111111")
     .await;
 
-    assert_eq!(output.pointer("/http/transformedGatewayResponse/statusCode"), Some(&json!(403)));
+    assert_eq!(
+        output.pointer("/http/transformedGatewayResponse/statusCode"),
+        Some(&json!(403))
+    );
     assert!(calls.lock().await.is_empty());
 }
 
@@ -174,7 +188,10 @@ async fn refuses_before_admission_when_local_grants_are_stale() {
     .handle(event(), "11111111-1111-4111-8111-111111111111")
     .await;
 
-    assert_eq!(output.pointer("/http/transformedGatewayResponse/statusCode"), Some(&json!(403)));
+    assert_eq!(
+        output.pointer("/http/transformedGatewayResponse/statusCode"),
+        Some(&json!(403))
+    );
     assert!(calls.lock().await.is_empty());
 }
 
@@ -192,5 +209,8 @@ async fn refuses_when_signed_authority_does_not_admit_the_run() {
     .handle(event(), "11111111-1111-4111-8111-111111111111")
     .await;
 
-    assert_eq!(output.pointer("/http/transformedGatewayResponse/statusCode"), Some(&json!(403)));
+    assert_eq!(
+        output.pointer("/http/transformedGatewayResponse/statusCode"),
+        Some(&json!(403))
+    );
 }
