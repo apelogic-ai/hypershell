@@ -1,0 +1,6 @@
+{
+  "FunctionName": "governor-admission",
+  "FunctionArn": "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:8",
+  "Version": "8",
+  "SigningJobArn": "arn:aws:signer:us-west-2:123456789012:signing-job/example-admission"
+}

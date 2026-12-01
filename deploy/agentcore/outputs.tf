@@ -28,6 +28,16 @@ output "interceptor_function_arn" {
   value       = one(aws_lambda_function.interceptor[*].arn)
 }
 
+output "interceptor_alias_arn" {
+  description = "Alias-qualified ARN used by the Gateway REQUEST interceptor."
+  value       = one(aws_lambda_alias.interceptor[*].arn)
+}
+
+output "admission_alias_arn" {
+  description = "Alias-qualified ARN used by the entry Gateway REQUEST interceptor."
+  value       = one(aws_lambda_alias.admission[*].arn)
+}
+
 output "governor_function_arn" {
   description = "ARN of the durable Governor Lambda."
   value       = aws_lambda_function.governor.arn

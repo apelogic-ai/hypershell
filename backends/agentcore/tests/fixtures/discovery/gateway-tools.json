@@ -1,0 +1,25 @@
+{
+  "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/tools",
+  "gatewayId": "tools",
+  "createdAt": "2026-11-30T11:00:00Z",
+  "updatedAt": "2026-11-30T12:00:00Z",
+  "status": "READY",
+  "name": "tools-gateway",
+  "roleArn": "arn:aws:iam::123456789012:role/example-tools",
+  "protocolType": "MCP",
+  "authorizerType": "CUSTOM_JWT",
+  "interceptorConfigurations": [
+    {
+      "interceptor": {
+        "lambda": {
+          "arn": "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live"
+        }
+      },
+      "interceptionPoints": ["REQUEST"]
+    }
+  ],
+  "policyEngineConfiguration": {
+    "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
+    "mode": "ENFORCE"
+  }
+}

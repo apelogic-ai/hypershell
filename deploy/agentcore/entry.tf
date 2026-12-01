@@ -233,6 +233,7 @@ resource "aws_lambda_function" "admission" {
   function_name           = var.names.admission_function
   handler                 = var.interceptor_artifact.handler
   memory_size             = var.functions.interceptor.memory_mb
+  publish                 = true
   role                    = aws_iam_role.execution["admission"].arn
   runtime                 = var.interceptor_artifact.runtime
   source_code_hash        = var.interceptor_artifact.source_code_hash
@@ -263,6 +264,21 @@ resource "aws_lambda_function" "admission" {
     aws_cloudwatch_log_group.admission[0],
     aws_iam_role_policy.execution["admission"],
   ]
+}
+
+resource "aws_lambda_alias" "admission" {
+  count = var.discovery_only ? 0 : 1
+
+  function_name    = aws_lambda_function.admission[0].function_name
+  function_version = coalesce(var.admission_alias_version, aws_lambda_function.admission[0].version)
+  name             = var.names.admission_alias
+
+  lifecycle {
+    precondition {
+      condition     = coalesce(var.admission_alias_version, aws_lambda_function.admission[0].version) != "$LATEST"
+      error_message = "The admission alias must select a published function version."
+    }
+  }
 }
 
 resource "aws_lambda_function" "cancel" {
@@ -315,7 +331,7 @@ resource "aws_bedrockagentcore_gateway" "entry" {
 
     interceptor {
       lambda {
-        arn = aws_lambda_function.admission[0].arn
+        arn = aws_lambda_alias.admission[0].arn
       }
     }
 

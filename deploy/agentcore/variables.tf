@@ -28,10 +28,14 @@ variable "names" {
     runtime_role               = optional(string)
     runtime_policy             = optional(string)
     interceptor_function       = optional(string)
+    interceptor_alias          = optional(string)
     interceptor_role           = optional(string)
     interceptor_policy         = optional(string)
+    interceptor_updater_role   = optional(string)
+    interceptor_updater_policy = optional(string)
     interceptor_log_group      = optional(string)
     admission_function         = optional(string)
+    admission_alias            = optional(string)
     admission_role             = optional(string)
     admission_policy           = optional(string)
     admission_log_group        = optional(string)
@@ -54,6 +58,30 @@ variable "names" {
     tool_log_group             = optional(string)
   })
 
+}
+
+variable "admission_alias_version" {
+  description = "Published admission-interceptor version selected by its stable alias; null selects the version published by this apply."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.admission_alias_version == null ? true : can(regex("^[1-9][0-9]*$", var.admission_alias_version))
+    error_message = "The admission alias version must be a positive published Lambda version, never $LATEST."
+  }
+}
+
+variable "interceptor_alias_version" {
+  description = "Published interceptor version selected by the stable alias; null selects the version published by this apply."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.interceptor_alias_version == null ? true : can(regex("^[1-9][0-9]*$", var.interceptor_alias_version))
+    error_message = "The interceptor alias version must be a positive published Lambda version, never $LATEST."
+  }
 }
 
 variable "interceptor_artifact" {
