@@ -43,7 +43,7 @@
     },
     "/api/v1/auth/token": {
       "post": {
-        "x-hypershell-stability": "stable",
+        "x-hypershell-stability": "internal",
         "summary": "Issue a tenant-bound portal access token",
         "description": "Authenticates a configured portal service client with OAuth client credentials. The tenant is derived from the client credential.",
         "security": [
@@ -83,7 +83,7 @@
     },
     "/api/v1/agents": {
       "get": {
-        "x-hypershell-stability": "stable",
+        "x-hypershell-stability": "internal",
         "summary": "List discovered agents",
         "description": "Returns agents visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.",
         "parameters": [
@@ -107,7 +107,7 @@
     },
     "/api/v1/agents/{agent_id}": {
       "get": {
-        "x-hypershell-stability": "stable",
+        "x-hypershell-stability": "internal",
         "summary": "Read one discovered agent",
         "description": "Returns inventory and findings related to one agent visible to the token's tenant. X-Acting-User identifies the user represented by this service call.",
         "parameters": [
@@ -132,7 +132,7 @@
     },
     "/api/v1/backends": {
       "get": {
-        "x-hypershell-stability": "stable",
+        "x-hypershell-stability": "internal",
         "summary": "List tenant backends",
         "description": "Returns backends visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.",
         "parameters": [
@@ -156,7 +156,7 @@
     },
     "/api/v1/backends/{backend_id}/discovery-requests": {
       "post": {
-        "x-hypershell-stability": "stable",
+        "x-hypershell-stability": "internal",
         "summary": "Request agent discovery",
         "description": "Creates an on-demand discovery request for a backend visible to the token's tenant. X-Acting-User identifies the user represented by the portal service.",
         "parameters": [
@@ -181,7 +181,7 @@
     },
     "/api/v1/backends/{backend_id}/discovery-requests/{request_id}": {
       "get": {
-        "x-hypershell-stability": "stable",
+        "x-hypershell-stability": "internal",
         "summary": "Read a discovery request",
         "description": "Returns one discovery request for a backend visible to the token's tenant. X-Acting-User identifies the user represented by the portal service.",
         "parameters": [

@@ -48,9 +48,9 @@ test("the Governor reports an internal inventory snapshot", () => {
   );
 });
 
-test("the stable portal contract uses client credentials and an acting user per read", () => {
+test("portal token and inventory read operations are internal", () => {
   const token = openApi.paths["/api/v1/auth/token"].post;
-  assert.equal(token["x-hypershell-stability"], "stable");
+  assert.equal(token["x-hypershell-stability"], "internal");
   assert.deepEqual(token.security, [{ PortalClientCredentials: [] }]);
   assert.equal(
     token.requestBody.content["application/x-www-form-urlencoded"].schema.properties.grant_type.const,
@@ -66,7 +66,7 @@ test("the stable portal contract uses client credentials and an acting user per 
     ["/api/v1/backends", "BackendList"],
   ]) {
     const operation = openApi.paths[path].get;
-    assert.equal(operation["x-hypershell-stability"], "stable");
+    assert.equal(operation["x-hypershell-stability"], "internal");
     assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
     assert.ok(operation.parameters.some(
       (parameter) => parameter.$ref === "#/components/parameters/ActingUser",
@@ -149,7 +149,7 @@ test("the valid inventory binds endpoint ARNs to runtime IDs and endpoint names"
   }
 });
 
-test("portal discovery request operations are stable acting-user boundaries", async () => {
+test("portal discovery request operations are internal acting-user boundaries", async () => {
   for (const [method, path, status, responseSchema] of [
     ["post", "/api/v1/backends/{backend_id}/discovery-requests", "202", "DiscoveryRequestAccepted"],
     [
@@ -160,7 +160,7 @@ test("portal discovery request operations are stable acting-user boundaries", as
     ],
   ]) {
     const operation = openApi.paths[path][method];
-    assert.equal(operation["x-hypershell-stability"], "stable");
+    assert.equal(operation["x-hypershell-stability"], "internal");
     assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
     assert.ok(operation.parameters.some(
       (parameter) => parameter.$ref === "#/components/parameters/ActingUser",
