@@ -55,11 +55,11 @@ function objectPaths(value, path = []) {
   ];
 }
 
-function addFieldAtPath(document, path, name) {
+function addFieldAtPath(document, path, name, value = "injected") {
   const changed = structuredClone(document);
   let target = changed;
   for (const segment of path) target = target[segment];
-  target[name] = "injected";
+  target[name] = value;
   return changed;
 }
 
@@ -173,11 +173,48 @@ test("every nested caller response object refuses credential and tool-content fi
         true,
         `${schemaName}.${path.join(".")}.futureField: ${JSON.stringify(validate.errors)}`,
       );
+      assert.equal(
+        validate(
+          addFieldAtPath(document, path, "futureObject", {
+            nested: { futureField: "accepted" },
+          }),
+        ),
+        true,
+        `${schemaName}.${path.join(".")}.futureObject: ${JSON.stringify(validate.errors)}`,
+      );
+      assert.equal(
+        validate(
+          addFieldAtPath(document, path, "futureArray", [
+            { nested: { futureField: "accepted" } },
+          ]),
+        ),
+        true,
+        `${schemaName}.${path.join(".")}.futureArray: ${JSON.stringify(validate.errors)}`,
+      );
       for (const name of [...credentialFields, ...toolContentFields]) {
         assert.equal(
           validate(addFieldAtPath(document, path, name)),
           false,
           `${schemaName}.${path.join(".")}.${name}`,
+        );
+        assert.equal(
+          validate(addFieldAtPath(document, path, "futureObject", { [name]: "injected" })),
+          false,
+          `${schemaName}.${path.join(".")}.futureObject.${name}`,
+        );
+        assert.equal(
+          validate(
+            addFieldAtPath(document, path, "futureObject", {
+              nested: { [name]: "injected" },
+            }),
+          ),
+          false,
+          `${schemaName}.${path.join(".")}.futureObject.nested.${name}`,
+        );
+        assert.equal(
+          validate(addFieldAtPath(document, path, "futureArray", [{ [name]: "injected" }])),
+          false,
+          `${schemaName}.${path.join(".")}.futureArray.0.${name}`,
         );
       }
     }
