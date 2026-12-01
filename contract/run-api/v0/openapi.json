@@ -144,17 +144,62 @@
       }
     },
     "schemas": {
+      "NoCredentialFields": {
+        "type": "object",
+        "description": "Reusable caller-response constraint that refuses credential-bearing property names while leaving other properties open.",
+        "propertyNames": {
+          "not": {
+            "enum": ["runToken", "token", "accessToken", "idToken", "credential", "credentials", "secret"]
+          }
+        }
+      },
+      "NoToolContent": {
+        "type": "object",
+        "description": "Reusable caller-response constraint that refuses embedded model and tool-content property names while leaving other properties open.",
+        "propertyNames": {
+          "not": {
+            "enum": ["content", "toolCalls", "toolInput", "toolInputs", "toolOutput", "toolOutputs", "output", "body"]
+          }
+        }
+      },
+      "CallerResponseMap": {
+        "type": "object",
+        "description": "An open caller-response map with credential and tool-content fields refused.",
+        "allOf": [
+          { "$ref": "#/components/schemas/NoCredentialFields" },
+          { "$ref": "#/components/schemas/NoToolContent" }
+        ],
+        "additionalProperties": true
+      },
       "StrictObjectReference": {
         "$ref": "../../governor/v0/common.schema.json#/$defs/strictObjectReference"
       },
       "ObjectReference": {
-        "$ref": "../../governor/v0/common.schema.json#/$defs/objectReference"
+        "allOf": [
+          { "$ref": "../../governor/v0/common.schema.json#/$defs/objectReference" },
+          { "$ref": "#/components/schemas/NoCredentialFields" },
+          { "$ref": "#/components/schemas/NoToolContent" }
+        ]
       },
       "Digest": {
-        "$ref": "../../governor/v0/common.schema.json#/$defs/digest"
+        "allOf": [
+          { "$ref": "../../governor/v0/common.schema.json#/$defs/digest" },
+          { "$ref": "#/components/schemas/NoCredentialFields" },
+          { "$ref": "#/components/schemas/NoToolContent" }
+        ]
       },
       "ProtocolError": {
-        "$ref": "../../governor/v0/error.schema.json"
+        "allOf": [
+          { "$ref": "../../governor/v0/error.schema.json" },
+          { "$ref": "#/components/schemas/NoCredentialFields" },
+          { "$ref": "#/components/schemas/NoToolContent" },
+          {
+            "type": "object",
+            "properties": {
+              "details": { "$ref": "#/components/schemas/CallerResponseMap" }
+            }
+          }
+        ]
       },
       "StartRunRequest": {
         "type": "object",
@@ -172,6 +217,10 @@
       },
       "RunLinks": {
         "type": "object",
+        "allOf": [
+          { "$ref": "#/components/schemas/NoCredentialFields" },
+          { "$ref": "#/components/schemas/NoToolContent" }
+        ],
         "required": ["status", "results"],
         "properties": {
           "status": { "type": "string", "minLength": 1 },
@@ -180,12 +229,11 @@
       },
       "RunStatus": {
         "type": "object",
-        "description": "An evolvable caller response. Unknown fields are allowed, but credential-bearing field names are refused.",
-        "propertyNames": {
-          "not": {
-            "enum": ["runToken", "token", "accessToken", "idToken", "credential", "credentials", "secret"]
-          }
-        },
+        "description": "An evolvable caller response. Unknown fields are allowed, but credential-bearing fields and embedded model or tool content are refused.",
+        "allOf": [
+          { "$ref": "#/components/schemas/NoCredentialFields" },
+          { "$ref": "#/components/schemas/NoToolContent" }
+        ],
         "required": ["runId", "agentRef", "phase", "createdAt", "updatedAt"],
         "properties": {
           "runId": { "type": "string", "minLength": 1 },
@@ -206,11 +254,10 @@
       "RunResultReference": {
         "type": "object",
         "description": "An evolvable opaque reference to one run result. It never embeds model output, tool content, or tool-call data. Unknown fields are allowed, but credential-bearing fields and embedded model or tool content are refused.",
-        "propertyNames": {
-          "not": {
-            "enum": ["runToken", "token", "accessToken", "idToken", "credential", "credentials", "secret", "content", "toolCalls", "toolInput", "toolInputs", "toolOutput", "toolOutputs", "output", "body"]
-          }
-        },
+        "allOf": [
+          { "$ref": "#/components/schemas/NoCredentialFields" },
+          { "$ref": "#/components/schemas/NoToolContent" }
+        ],
         "required": ["resultRef"],
         "properties": {
           "resultRef": { "type": "string", "minLength": 1 },
@@ -222,11 +269,10 @@
       "RunResults": {
         "type": "object",
         "description": "An evolvable result-reference response. Unknown fields are allowed, but credential-bearing fields and embedded model or tool content are refused.",
-        "propertyNames": {
-          "not": {
-            "enum": ["runToken", "token", "accessToken", "idToken", "credential", "credentials", "secret", "content", "toolCalls", "toolInput", "toolInputs", "toolOutput", "toolOutputs", "output", "body"]
-          }
-        },
+        "allOf": [
+          { "$ref": "#/components/schemas/NoCredentialFields" },
+          { "$ref": "#/components/schemas/NoToolContent" }
+        ],
         "required": ["runRef", "items"],
         "properties": {
           "runRef": { "$ref": "#/components/schemas/ObjectReference" },
