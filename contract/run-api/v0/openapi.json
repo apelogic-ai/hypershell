@@ -180,6 +180,12 @@
       },
       "RunStatus": {
         "type": "object",
+        "description": "An evolvable caller response. Unknown fields are allowed, but credential-bearing field names are refused.",
+        "propertyNames": {
+          "not": {
+            "enum": ["runToken", "token", "accessToken", "idToken", "credential", "credentials", "secret"]
+          }
+        },
         "required": ["runId", "agentRef", "phase", "createdAt", "updatedAt"],
         "properties": {
           "runId": { "type": "string", "minLength": 1 },
@@ -199,7 +205,12 @@
       },
       "RunResultReference": {
         "type": "object",
-        "description": "An opaque reference to one run result. The reference never embeds model output, tool content, or tool-call data.",
+        "description": "An evolvable opaque reference to one run result. It never embeds model output, tool content, or tool-call data. Unknown fields are allowed, but credential-bearing fields and embedded model or tool content are refused.",
+        "propertyNames": {
+          "not": {
+            "enum": ["runToken", "token", "accessToken", "idToken", "credential", "credentials", "secret", "content", "toolCalls", "toolInput", "toolInputs", "toolOutput", "toolOutputs", "output", "body"]
+          }
+        },
         "required": ["resultRef"],
         "properties": {
           "resultRef": { "type": "string", "minLength": 1 },
@@ -210,6 +221,12 @@
       },
       "RunResults": {
         "type": "object",
+        "description": "An evolvable result-reference response. Unknown fields are allowed, but credential-bearing fields and embedded model or tool content are refused.",
+        "propertyNames": {
+          "not": {
+            "enum": ["runToken", "token", "accessToken", "idToken", "credential", "credentials", "secret", "content", "toolCalls", "toolInput", "toolInputs", "toolOutput", "toolOutputs", "output", "body"]
+          }
+        },
         "required": ["runRef", "items"],
         "properties": {
           "runRef": { "$ref": "#/components/schemas/ObjectReference" },
