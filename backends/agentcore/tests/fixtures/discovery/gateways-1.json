@@ -8,6 +8,15 @@
       "updatedAt": "2026-11-30T12:00:00Z",
       "authorizerType": "CUSTOM_JWT",
       "protocolType": "MCP"
+    },
+    {
+      "gatewayId": "tools",
+      "name": "tools-gateway",
+      "status": "READY",
+      "createdAt": "2026-11-30T11:00:00Z",
+      "updatedAt": "2026-11-30T12:00:00Z",
+      "authorizerType": "CUSTOM_JWT",
+      "protocolType": "MCP"
     }
   ],
   "nextToken": "gateways-2"

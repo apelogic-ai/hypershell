@@ -2032,6 +2032,29 @@ mod tests {
     }
 
     #[test]
+    fn runtime_boundary_is_unproven_without_an_entry_gateway_role() {
+        let policy = json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime",
+                "Resource": "*",
+                "Condition": {
+                    "ArnNotEquals": {
+                        "aws:PrincipalArn": "arn:aws:iam::123456789012:role/entry"
+                    }
+                }
+            }]
+        });
+
+        let assessment = assess_runtime_policy(Some(&policy.to_string()), RUNTIME_ARN, &[]);
+
+        assert!(!assessment.summary.caller_restricted);
+        assert_eq!(assessment.failure_reason, Some(POLICY_ENTRY_ROLE_UNKNOWN));
+    }
+
+    #[test]
     fn log_only_policy_produces_tools_topic_evidence() {
         let finding = policy_enforcement_finding(
             "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy/example",

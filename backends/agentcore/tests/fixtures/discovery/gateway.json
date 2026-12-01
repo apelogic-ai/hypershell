@@ -12,7 +12,7 @@
     {
       "interceptor": {
         "lambda": {
-          "arn": "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live"
+          "arn": "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live"
         }
       },
       "interceptionPoints": ["REQUEST"]
