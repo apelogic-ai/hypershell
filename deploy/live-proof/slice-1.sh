@@ -108,11 +108,76 @@ entry_pid=""
 
 evidence() { printf 'EVIDENCE %s -> %s\n' "$1" "$2"; }
 
+capture_failure_logs() {
+  local candidates="$evidence_dir/failure-log-groups.candidates"
+  local groups="$evidence_dir/failure-log-groups.txt"
+  local runtime_names="$evidence_dir/failure-runtime-names.txt"
+  local errors="$evidence_dir/failure-log-capture-errors.txt"
+  local start_time_ms="$((($(date +%s) - 2400) * 1000))"
+  local index=0
+  local log_group
+  local runtime_name
+  local runtime_groups
+
+  : >"$candidates"
+  : >"$runtime_names"
+  : >"$errors"
+
+  if [[ "$api_applied" == true ]]; then
+    TF_DATA_DIR="$api_data" terraform -chdir="$api_root" show -json "$api_state" 2>>"$errors" |
+      jq -r '.. | objects | select(.type? == "aws_cloudwatch_log_group") | .values.name? // empty' \
+        >>"$candidates" 2>>"$errors" || true
+  fi
+  if [[ "$backend_applied" == true ]]; then
+    TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" show -json "$backend_state" 2>>"$errors" |
+      jq -r '.. | objects | select(.type? == "aws_cloudwatch_log_group") | .values.name? // empty' \
+        >>"$candidates" 2>>"$errors" || true
+  fi
+  if [[ "$kit_applied" == true ]]; then
+    TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" show -json "$kit_state" 2>>"$errors" |
+      jq -r '.. | objects | select(.type? == "aws_cloudwatch_log_group") | .values.name? // empty' \
+        >>"$candidates" 2>>"$errors" || true
+    TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" show -json "$kit_state" 2>>"$errors" |
+      jq -r '.. | objects | select(.type? == "aws_bedrockagentcore_agent_runtime") | .values.agent_runtime_name? // empty' \
+        >>"$runtime_names" 2>>"$errors" || true
+  fi
+
+  while IFS= read -r runtime_name; do
+    [[ -n "$runtime_name" ]] || continue
+    index=$((index + 1))
+    runtime_groups="$evidence_dir/failure-runtime-groups-$index.json"
+    aws "${aws_args[@]}" logs describe-log-groups \
+      --log-group-name-prefix "/aws/bedrock-agentcore/runtimes/$runtime_name-" \
+      --output json \
+      >"$runtime_groups" 2>>"$errors" || true
+    jq -r '.logGroups[]?.logGroupName // empty' "$runtime_groups" \
+      >>"$candidates" 2>>"$errors" || true
+  done <"$runtime_names"
+
+  sort -u "$candidates" >"$groups" || true
+  : >"$evidence_dir/failure-log-manifest.txt"
+  index=0
+  while IFS= read -r log_group; do
+    [[ -n "$log_group" ]] || continue
+    index=$((index + 1))
+    printf '%02d\t%s\n' "$index" "$log_group" >>"$evidence_dir/failure-log-manifest.txt"
+    aws "${aws_args[@]}" logs filter-log-events \
+      --log-group-name "$log_group" \
+      --start-time "$start_time_ms" \
+      --output json \
+      >"$(printf '%s/failure-log-%02d.json' "$evidence_dir" "$index")" \
+      2>>"$errors" || true
+  done <"$groups"
+}
+
 teardown() {
   local status=$?
   local cleanup_failed=0
   [[ "$teardown_started" == false ]] || return "$status"
   teardown_started=true
+  if ((status != 0)); then
+    capture_failure_logs || true
+  fi
   evidence "${labels[10]}" "$evidence_dir/11-teardown.txt"
   {
     if [[ -n "$entry_pid" ]] && kill -0 "$entry_pid" 2>/dev/null; then
