@@ -253,6 +253,24 @@ async fn responded_timestamp_changes_only_for_a_real_later_state_change() {
 }
 
 #[tokio::test]
+async fn terminal_markers_move_responded_runs_to_completed_or_failed() {
+    for (marker, expected) in [
+        (COMPLETED_EVENT, RunState::Completed),
+        (FAILED_EVENT, RunState::Failed),
+    ] {
+        let store = MemoryRuns::with(record(RunState::Responded, i64::MAX));
+        RunStatusService::new(FixedClock, store.clone())
+            .record_response(stream_event(json!([{ "event": marker, "data": {} }])))
+            .await
+            .expect("terminal marker is recorded after a response");
+
+        assert_eq!(store.state(), expected);
+        assert_eq!(store.updated_at(), 1_800_000_100);
+        assert!(!store.state().authorizes_tools());
+    }
+}
+
+#[tokio::test]
 async fn terminal_states_never_move_back_to_responded() {
     for terminal_state in [
         RunState::Completed,

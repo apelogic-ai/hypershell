@@ -375,16 +375,42 @@ async fn cancelling_authority_keeps_status_and_removes_authorizing_fields() {
 
 #[tokio::test]
 async fn response_state_updates_preserve_authority_and_only_real_changes_advance() {
-    for (state, expected_condition, removes_authority) in [
+    for (state, expected_condition, expected_update, expected_values) in [
+        (
+            RunState::Running,
+            "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state = :admitted)",
+            "SET #state = :state, updated_at = :updated_at",
+            &[":admitted", ":state", ":updated_at"][..],
+        ),
         (
             RunState::Responded,
             "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running))",
-            false,
+            "SET #state = :state, updated_at = :updated_at",
+            &[":admitted", ":running", ":state", ":updated_at"][..],
         ),
         (
             RunState::Completed,
             "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running, :responded))",
-            true,
+            "SET #state = :state, updated_at = :updated_at REMOVE grant_digest, allowed_tools",
+            &[
+                ":admitted",
+                ":responded",
+                ":running",
+                ":state",
+                ":updated_at",
+            ][..],
+        ),
+        (
+            RunState::Failed,
+            "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running, :responded))",
+            "SET #state = :state, updated_at = :updated_at REMOVE grant_digest, allowed_tools",
+            &[
+                ":admitted",
+                ":responded",
+                ":running",
+                ":state",
+                ":updated_at",
+            ][..],
         ),
     ] {
         let response = Response::builder()
@@ -412,11 +438,26 @@ async fn response_state_updates_preserve_authority_and_only_real_changes_advance
             serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
                 .expect("DynamoDB request JSON");
         assert_eq!(body["ConditionExpression"], expected_condition);
+        assert_eq!(body["UpdateExpression"], expected_update);
+        let supplied_values = body["ExpressionAttributeValues"]
+            .as_object()
+            .expect("expression values");
+        let supplied_names = supplied_values
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(
-            body["UpdateExpression"]
-                .as_str()
-                .is_some_and(|expression| expression.contains("REMOVE grant_digest, allowed_tools")),
-            removes_authority
+            supplied_names,
+            expected_values
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        let expressions = format!("{expected_condition} {expected_update}");
+        assert!(
+            supplied_values
+                .keys()
+                .all(|placeholder| expressions.contains(placeholder))
         );
     }
 }
