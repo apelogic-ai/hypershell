@@ -6,28 +6,23 @@ for `arm64` on the `provided.al2023` runtime with `bootstrap` as the handler.
 
 ## Enforcement path
 
-The tool Gateway's JWT authorizer authenticates the run token before the
-REQUEST interceptor runs. With request-header passing enabled, the interceptor
-base64url-decodes the already-verified raw Bearer token payload and reads the
-string claims `run` and `envelope`; it does not repeat signature verification.
-Similarly named MCP arguments are not trusted. The current step
-is not a token claim because offline step changes must not require a new token.
+The REQUEST interceptor verifies each ES256 run token against the public half
+of the in-account signing key. It checks the signature, key ID, issue and expiry
+times, run ID, and signed grant digest. Similarly named MCP arguments are not
+trusted.
 
-For each `tools/call`, the interceptor reads the held FlowGrant from the
-backend-local DynamoDB table, reads its `current_step`, verifies the grant's
-signature, expiry, and backend binding with `hypershell-governor-core`, and
-checks the requested tool against the `toolsByStep` string array for that step.
-An admitted call gets a
-fresh `_hypershell` argument containing the verified run, step, and envelope,
-overwriting any caller value. A refusal returns an MCP JSON-RPC error without
-calling the target. The enforcement path never calls the control-plane API.
+For each `tools/call`, the interceptor reads the held authority from the
+backend-local DynamoDB table, requires its grant digest to match the token, and
+checks the requested tool against the held allowed-tool list. An admitted call
+gets a fresh `_hypershell.runId`, overwriting any caller value. A refusal
+returns an MCP JSON-RPC error without calling the target. The enforcement path
+never calls the control-plane API.
 
 The authority table has a String partition key named `run_id`, no sort key or
 secondary index, and DynamoDB TTL on the Number attribute `expires_at`. The
-signed document is stored as a JSON string in `flow_grant`. The Governor also
-writes the String attribute `current_step`. That attribute is intentionally
-unsigned: only the Governor role can write the item, and the signed FlowGrant
-still bounds the tool set for every step.
+item stores only the signed grant digest in `grant_digest` and its one
+allowed-tool list as JSON in `allowed_tools`. Deleting the item cancels its tool
+authority immediately.
 
 ## Durable Governor
 
@@ -46,9 +41,9 @@ flow-specific output template.
 
 The interceptor requires:
 
-- `HYPERSHELL_BACKEND_ID`
-- `HYPERSHELL_AUTHORITY_KEYS`
 - `HYPERSHELL_AUTHORITY_TABLE`
+- `HYPERSHELL_RUN_TOKEN_KEY_ID`
+- `HYPERSHELL_RUNTIME_ARN`
 
 The Governor requires:
 
@@ -107,9 +102,20 @@ only the allowed and refused Gateway-visible tool names. The registration root
 can be destroyed after the main root is successfully applied because the
 registered credential remains in the external secret.
 
-The interceptor role needs `dynamodb:GetItem` on the authority table and log
-write access. The Governor role needs `secretsmanager:GetSecretValue` on the
-registration secret, `dynamodb:PutItem` on that table,
+The in-account admission path hands these exact SDK actions to its deployment:
+
+- the entry interceptor role needs `kms:Sign` on the locally owned run-token
+  key only, plus `dynamodb:PutItem` on the authority table;
+- the tool interceptor role needs `kms:GetPublicKey` on that same key, plus
+  `dynamodb:GetItem` on the authority table;
+- the cancel API role needs `dynamodb:DeleteItem` on the authority table and
+  `bedrock-agentcore:StopRuntimeSession` on the admitted runtime.
+
+The roles also need their normal log-write access. The later Terraform wiring
+must assert each action and resource scope independently.
+
+The existing Governor role needs `secretsmanager:GetSecretValue` on the
+registration secret, `dynamodb:PutItem` on the authority table,
 `bedrock-agentcore:InvokeAgentRuntime` on the configured Runtime,
 `lambda:CheckpointDurableExecution`, `lambda:GetDurableExecutionState`, and log
 write access. The bootstrap role additionally needs

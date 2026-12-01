@@ -3,12 +3,18 @@ use aws_sdk_bedrockagentcore::{
     config::{Credentials, Region},
 };
 use aws_sdk_dynamodb::Client as DynamoClient;
+use aws_sdk_kms::Client as KmsClient;
 use aws_smithy_http_client::test_util::{CaptureRequestReceiver, capture_request};
 use aws_smithy_types::body::SdkBody;
 use http::Response;
 use hypershell_agentcore::{
-    aws::{AwsGovernorConfig, AwsGovernorEffects},
+    admission::{HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
+    aws::{
+        AwsGovernorConfig, AwsGovernorEffects, AwsRuntimeSessionStopper, DynamoAuthorityStore,
+        KmsRunTokenSigner,
+    },
     governor::{GovernorEffects, RuntimeInvocation},
+    interceptor::HeldRunAuthority,
 };
 use serde_json::json;
 
@@ -120,4 +126,150 @@ async fn runtime_non_success_keeps_status_and_probe_error_without_inputs() {
     );
     assert!(!diagnostic.contains("signed-run-token"));
     assert!(!diagnostic.contains("request-body-secret"));
+}
+
+#[tokio::test]
+async fn kms_signer_requests_raw_es256_and_returns_the_der_signature() {
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.1")
+        .body(SdkBody::from(
+            br#"{"KeyId":"key-example","Signature":"AQID","SigningAlgorithm":"ECDSA_SHA_256"}"#
+                .to_vec(),
+        ))
+        .expect("KMS response");
+    let (http_client, request) = capture_request(Some(response));
+    let kms = KmsClient::from_conf(
+        aws_sdk_kms::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://kms.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let signer = KmsRunTokenSigner::new(kms, "key-example");
+
+    let signature = signer.sign(b"header.payload").await.expect("KMS signature");
+
+    assert_eq!(signature, [1, 2, 3]);
+    let request = request.expect_request();
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("KMS request body"))
+            .expect("KMS request JSON");
+    assert_eq!(body["KeyId"], "key-example");
+    assert_eq!(body["Message"], "aGVhZGVyLnBheWxvYWQ=");
+    assert_eq!(body["MessageType"], "RAW");
+    assert_eq!(body["SigningAlgorithm"], "ECDSA_SHA_256");
+}
+
+#[tokio::test]
+async fn held_authority_writes_only_digest_tools_and_expiry() {
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(br#"{}"#.to_vec()))
+        .expect("DynamoDB response");
+    let (http_client, request) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let store = DynamoAuthorityStore::new(dynamo, "authority");
+
+    store
+        .hold_authority(
+            "run-example",
+            HeldRunAuthority {
+                grant_digest: "sha256:digest-example".to_owned(),
+                allowed_tools: vec!["tool-one".to_owned()],
+            },
+            1_900_000_000,
+        )
+        .await
+        .expect("authority hold");
+
+    let request = request.expect_request();
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+            .expect("DynamoDB request JSON");
+    assert_eq!(body["Item"]["run_id"]["S"], "run-example");
+    assert_eq!(body["Item"]["grant_digest"]["S"], "sha256:digest-example");
+    assert_eq!(body["Item"]["allowed_tools"]["S"], r#"["tool-one"]"#);
+    assert_eq!(body["Item"]["expires_at"]["N"], "1900000000");
+    assert!(body["Item"].get("flow_grant").is_none());
+    assert!(body["Item"].get("run_token").is_none());
+}
+
+#[tokio::test]
+async fn cancelling_authority_deletes_the_run_key() {
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(br#"{}"#.to_vec()))
+        .expect("DynamoDB response");
+    let (http_client, request) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let store = DynamoAuthorityStore::new(dynamo, "authority");
+
+    store
+        .delete_authority("run-example")
+        .await
+        .expect("authority deletion");
+
+    let request = request.expect_request();
+    assert_eq!(
+        request.headers().get("x-amz-target"),
+        Some("DynamoDB_20120810.DeleteItem")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+            .expect("DynamoDB request JSON");
+    assert_eq!(body["Key"]["run_id"]["S"], "run-example");
+}
+
+#[tokio::test]
+async fn runtime_stopper_uses_the_documented_session_operation() {
+    let (http_client, request) = capture_request(None);
+    let runtime = RuntimeClient::from_conf(
+        aws_sdk_bedrockagentcore::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://runtime.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let stopper = AwsRuntimeSessionStopper::new(runtime);
+
+    let _ = stopper
+        .stop_session(
+            "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/runtime-example",
+            "run-example",
+            Some("endpoint-example"),
+        )
+        .await;
+
+    let request = request.expect_request();
+    assert!(request.uri().contains("/stopruntimesession"));
+    assert!(request.uri().ends_with("?qualifier=endpoint-example"));
+    assert_eq!(
+        request
+            .headers()
+            .get("x-amzn-bedrock-agentcore-runtime-session-id"),
+        Some("run-example")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("runtime request body"))
+            .expect("runtime request JSON");
+    assert_eq!(body["clientToken"], "run-example");
 }
