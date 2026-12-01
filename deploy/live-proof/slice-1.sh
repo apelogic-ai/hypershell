@@ -109,29 +109,36 @@ evidence() { printf 'EVIDENCE %s -> %s\n' "$1" "$2"; }
 
 teardown() {
   local status=$?
+  local cleanup_failed=0
   [[ "$teardown_started" == false ]] || return "$status"
   teardown_started=true
   evidence "${labels[10]}" "$evidence_dir/11-teardown.txt"
   {
     if [[ -n "$entry_pid" ]] && kill -0 "$entry_pid" 2>/dev/null; then
-      kill "$entry_pid"
+      kill "$entry_pid" || cleanup_failed=1
       wait "$entry_pid" || true
       entry_pid=""
     fi
     if [[ "$kit_closed" == true ]]; then
-      TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"
-      kit_closed=false
+      if TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"; then
+        kit_closed=false
+      else
+        cleanup_failed=1
+      fi
     fi
     if [[ "$backend_applied" == true ]]; then
-      TF_VAR_governed_runtimes="$governed_runtimes_json" TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" destroy -auto-approve -input=false -state="$backend_state" -var-file="$backend_destroy_tfvars"
+      TF_VAR_governed_runtimes="$governed_runtimes_json" TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" destroy -auto-approve -input=false -state="$backend_state" -var-file="$backend_destroy_tfvars" || cleanup_failed=1
     fi
     if [[ "$kit_applied" == true ]]; then
-      TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" destroy -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"
+      TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" destroy -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS" || cleanup_failed=1
     fi
     if [[ "$api_applied" == true ]]; then
-      TF_DATA_DIR="$api_data" terraform -chdir="$api_root" destroy -auto-approve -input=false -state="$api_state" -var-file="$API_TFVARS"
+      TF_DATA_DIR="$api_data" terraform -chdir="$api_root" destroy -auto-approve -input=false -state="$api_state" -var-file="$API_TFVARS" || cleanup_failed=1
     fi
-  } >"$evidence_dir/11-teardown.txt" 2>&1 || status=1
+  } >"$evidence_dir/11-teardown.txt" 2>&1
+  if ((cleanup_failed)); then
+    status=1
+  fi
   return "$status"
 }
 trap teardown EXIT
@@ -209,8 +216,8 @@ runtime_environment_json="$(jq -cn --arg gateway "$tool_gateway_url" --arg allow
 
 evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
 {
-  TF_VAR_governance="$closure_json" TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"
   kit_closed=true
+  TF_VAR_governance="$closure_json" TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"
   aws "${aws_args[@]}" lambda invoke --function-name "$GOVERNOR_RENEWAL_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/06-discovery.json"
   curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/agents/$agent_id" >"$evidence_dir/06-inventory.json"
   jq -e --arg arn "$runtime_arn" '.runtimes[] | select(.agentRuntimeArn == $arn) | .resourcePolicy.callerRestricted == true' "$evidence_dir/06-inventory.json" >/dev/null
