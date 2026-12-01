@@ -30,6 +30,9 @@ first, and writes the raw token straight to that secret. A successful invocation
 returns only `{"success":true}`. Re-invocation is refused before another secret
 write. The function has no Function URL; its role can read only the RDS-managed
 database secret and can write only the configured credential secret.
+Set `private_enrollment.credential_kms_key_arn` when that secret uses a
+customer-managed key; the enrollment role can use that key only for encryption
+through Secrets Manager in the configured region.
 
 Set `private_enrollment.tenant_id` to bind the enrolled backend to a tenant.
 Configure one or more `portal_clients` with tenant identifiers, client

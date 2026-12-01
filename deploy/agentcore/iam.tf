@@ -264,8 +264,14 @@ locals {
           Action = var.discovery_only ? [
             "kms:Decrypt",
             "kms:GenerateDataKey",
+            "kms:Encrypt",
           ] : ["kms:Decrypt"]
           Resource = [var.governor_credential_secret.kms_key_arn]
+          Condition = {
+            StringEquals = {
+              "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+            }
+          }
         }],
       )
     }
@@ -306,6 +312,11 @@ locals {
           Effect   = "Allow"
           Action   = ["kms:Decrypt"]
           Resource = [var.governor_credential_secret.kms_key_arn]
+          Condition = {
+            StringEquals = {
+              "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+            }
+          }
         }],
       )
     }

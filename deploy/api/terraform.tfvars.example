@@ -73,8 +73,9 @@ portal_clients = [
 ]
 
 private_enrollment = {
-  credential_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:example-governor-credential"
-  tenant_id             = "example-tenant"
+  credential_secret_arn  = "arn:aws:secretsmanager:us-east-2:123456789012:secret:example-governor-credential"
+  credential_kms_key_arn = "arn:aws:kms:us-east-2:123456789012:key/example-governor-credential"
+  tenant_id              = "example-tenant"
   token_ttl_seconds      = 600
 }
 

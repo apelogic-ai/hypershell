@@ -2,7 +2,10 @@ mock_provider "aws" {
   override_during = plan
 
   mock_data "aws_partition" {
-    defaults = { partition = "aws" }
+    defaults = {
+      dns_suffix = "amazonaws.com"
+      partition  = "aws"
+    }
   }
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
@@ -75,9 +78,10 @@ variables {
     secret_sha256 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
   }]
   private_enrollment = {
-    credential_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:governor-credential"
-    tenant_id             = "tenant-one"
-    token_ttl_seconds     = 600
+    credential_secret_arn  = "arn:aws:secretsmanager:us-east-2:123456789012:secret:governor-credential"
+    credential_kms_key_arn = "arn:aws:kms:us-east-2:123456789012:key/governor-credential"
+    tenant_id              = "tenant-one"
+    token_ttl_seconds      = 600
   }
   tags = { Service = "api" }
 }
@@ -312,8 +316,10 @@ run "hosts_the_api_with_managed_credentials" {
       "ec2:UnassignPrivateIpAddresses",
       "secretsmanager:GetSecretValue",
       "secretsmanager:PutSecretValue",
+      "kms:Encrypt",
+      "kms:GenerateDataKey",
     ])
-    error_message = "Private enrollment must have only logging, VPC attachment, and its two exact secret actions."
+    error_message = "Private enrollment must have only logging, VPC attachment, its two exact secret actions, and credential-key encryption."
   }
 
   assert {
@@ -346,6 +352,51 @@ run "hosts_the_api_with_managed_credentials" {
     error_message = "Private enrollment must have no other Secrets Manager access, including wildcards."
   }
 
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement
+      if toset(statement.Action) == toset(["kms:Encrypt", "kms:GenerateDataKey"])
+      ]) == {
+      Effect   = "Allow"
+      Action   = ["kms:GenerateDataKey", "kms:Encrypt"]
+      Resource = [var.private_enrollment.credential_kms_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+        }
+      }
+    }
+    error_message = "Private enrollment must encrypt only through Secrets Manager with the configured credential key."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement :
+      !anytrue([for action in statement.Action : startswith(lower(action), "kms:")]) || statement.Resource != ["*"]
+    ])
+    error_message = "Private enrollment must never receive wildcard KMS resources."
+  }
+
+}
+
+run "omits_private_enrollment_kms_without_a_customer_key" {
+  command = plan
+
+  variables {
+    private_enrollment = {
+      credential_secret_arn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:governor-credential"
+      tenant_id             = "tenant-one"
+      token_ttl_seconds     = 600
+    }
+  }
+
+  assert {
+    condition = length([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement
+      if anytrue([for action in statement.Action : startswith(lower(action), "kms:")])
+    ]) == 0
+    error_message = "Private enrollment must receive no KMS permissions when no credential key is configured."
+  }
 }
 
 run "creates_opt_in_managed_egress" {
