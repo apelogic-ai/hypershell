@@ -158,6 +158,11 @@ locals {
           Action   = ["dynamodb:PutItem"]
           Resource = var.discovery_only ? [] : [one(aws_dynamodb_table.authority[*].arn)]
         },
+        {
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem"]
+          Resource = var.discovery_only ? [] : [one(aws_dynamodb_table.authority[*].arn)]
+        },
       ]
     }
 

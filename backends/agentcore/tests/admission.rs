@@ -109,8 +109,19 @@ impl HeldAuthorityWriter for MemoryAuthorityStore {
         Ok(())
     }
 
-    async fn delete_authority(&self, _run_id: &str) -> Result<(), AdmissionError> {
-        *self.0.lock().expect("authority lock") = None;
+    async fn delete_authority(
+        &self,
+        _run_id: &str,
+        caller_principal: &str,
+    ) -> Result<(), AdmissionError> {
+        let mut held = self.0.lock().expect("authority lock");
+        if held
+            .as_ref()
+            .is_none_or(|authority| authority.caller_principal != caller_principal)
+        {
+            return Err(AdmissionError::storage());
+        }
+        *held = None;
         Ok(())
     }
 }
@@ -415,11 +426,25 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
     assert!(allowed.pointer("/mcp/transformedGatewayRequest").is_some());
 
     let stopper = RecordingStopper::default();
+    assert!(
+        cancel_run(
+            &store,
+            &stopper,
+            "run-example",
+            RUNTIME_ARN,
+            "arn:aws:iam::123456789012:role/other-caller",
+            Some("endpoint-example"),
+        )
+        .await
+        .is_err()
+    );
+    assert!(stopper.0.lock().expect("stop lock").is_empty());
     cancel_run(
         &store,
         &stopper,
         "run-example",
         RUNTIME_ARN,
+        ROLE_ARN,
         Some("endpoint-example"),
     )
     .await

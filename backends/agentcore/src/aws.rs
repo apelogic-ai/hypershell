@@ -242,15 +242,22 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
     fn delete_authority(
         &self,
         run_id: &str,
+        caller_principal: &str,
     ) -> impl Future<Output = Result<(), AdmissionError>> + Send {
         let client = self.client.clone();
         let table_name = self.table_name.clone();
         let run_id = run_id.to_owned();
+        let caller_principal = caller_principal.to_owned();
         async move {
             client
                 .delete_item()
                 .table_name(table_name)
                 .key("run_id", AttributeValue::S(run_id))
+                .condition_expression("caller_principal = :caller_principal")
+                .expression_attribute_values(
+                    ":caller_principal",
+                    AttributeValue::S(caller_principal),
+                )
                 .send()
                 .await
                 .map_err(|_| AdmissionError::storage())?;

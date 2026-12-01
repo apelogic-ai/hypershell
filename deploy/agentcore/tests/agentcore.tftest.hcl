@@ -403,6 +403,11 @@ variables {
     tool_gateway_audience = "tool-gateway-audience"
   }
 
+  run_token_lifetime = {
+    valid_for_seconds = 300
+    longest_call      = 120
+  }
+
   tools = [
     {
       name        = "example_allowed_tool"
@@ -662,7 +667,8 @@ run "wires_held_authority" {
 
   assert {
     condition = (
-      length(aws_lambda_function.interceptor[0].environment[0].variables) == 6 &&
+      length(aws_lambda_function.interceptor[0].environment[0].variables) == 7 &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_INTERCEPTOR_MODE"] == "tool" &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == var.handler_contract.authority_keys &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_BACKEND_ID"] == var.handler_contract.backend_id &&
@@ -735,6 +741,7 @@ run "enforces_sensitive_role_permissions" {
           ]
           admission = [
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
             "Allow|kms:Sign|${aws_kms_key.run_token[0].arn}",
@@ -878,6 +885,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           admission = [
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
             "Allow|kms:Sign|${aws_kms_key.run_token[0].arn}",
@@ -1346,7 +1354,9 @@ run "plans_local_run_authority_boundaries" {
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_KEY_ID"] == aws_kms_key.run_token[0].key_id &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
-      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_ENTRY_GATEWAY_ARN_PREFIX"] == "arn:${data.aws_partition.current.partition}:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:gateway/"
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_STS_DNS_SUFFIX"] == data.aws_partition.current.dns_suffix &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS"] == "300" &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_LONGEST_CALL_SECONDS"] == "120"
     )
     error_message = "Admission must receive only its local grant, held-authority, signing-key, Runtime, and entry coordinates."
   }
@@ -1388,6 +1398,7 @@ run "grants_each_admission_action_to_only_its_role" {
       ])) == toset([
       "kms:Sign|${aws_kms_key.run_token[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
       "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
     ])

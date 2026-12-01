@@ -36,6 +36,7 @@ pub trait HeldAuthorityWriter: Clone + Send + Sync {
     fn delete_authority(
         &self,
         run_id: &str,
+        caller_principal: &str,
     ) -> impl Future<Output = Result<(), AdmissionError>> + Send;
 }
 
@@ -197,13 +198,16 @@ pub async fn cancel_run<W, T>(
     stopper: &T,
     run_id: &str,
     runtime_arn: &str,
+    caller_principal: &str,
     qualifier: Option<&str>,
 ) -> Result<(), AdmissionError>
 where
     W: HeldAuthorityWriter,
     T: RuntimeSessionStopper,
 {
-    store.delete_authority(run_id).await?;
+    let caller_principal =
+        normalize_iam_principal(caller_principal).ok_or_else(AdmissionError::authority_refused)?;
+    store.delete_authority(run_id, &caller_principal).await?;
     stopper.stop_session(runtime_arn, run_id, qualifier).await
 }
 

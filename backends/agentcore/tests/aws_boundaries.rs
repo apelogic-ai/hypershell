@@ -236,7 +236,7 @@ async fn cancelling_authority_deletes_the_run_key() {
     let store = DynamoAuthorityStore::new(dynamo, "authority");
 
     store
-        .delete_authority("run-example")
+        .delete_authority("run-example", "arn:aws:iam::aws:role/example-caller")
         .await
         .expect("authority deletion");
 
@@ -249,6 +249,14 @@ async fn cancelling_authority_deletes_the_run_key() {
         serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
             .expect("DynamoDB request JSON");
     assert_eq!(body["Key"]["run_id"]["S"], "run-example");
+    assert_eq!(
+        body["ConditionExpression"],
+        "caller_principal = :caller_principal"
+    );
+    assert_eq!(
+        body["ExpressionAttributeValues"][":caller_principal"]["S"],
+        "arn:aws:iam::aws:role/example-caller"
+    );
 }
 
 #[tokio::test]

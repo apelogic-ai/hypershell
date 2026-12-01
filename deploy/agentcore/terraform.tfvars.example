@@ -87,6 +87,11 @@ run_token_authorizer = {
   tool_gateway_audience = "TOOL_GATEWAY_AUDIENCE"
 }
 
+run_token_lifetime = {
+  valid_for_seconds = RUN_TOKEN_VALID_FOR_SECONDS
+  longest_call      = LONGEST_RUNTIME_CALL_SECONDS
+}
+
 tools = [
   {
     name        = "ALLOWED_TOOL_NAME"

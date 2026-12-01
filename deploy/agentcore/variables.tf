@@ -240,6 +240,26 @@ variable "run_token_authorizer" {
   }
 }
 
+variable "run_token_lifetime" {
+  description = "Run-token lifetime and the longest admitted Runtime call, in seconds."
+  type = object({
+    valid_for_seconds = number
+    longest_call      = number
+  })
+  default  = null
+  nullable = true
+
+  validation {
+    condition = var.run_token_lifetime == null ? true : (
+      floor(var.run_token_lifetime.valid_for_seconds) == var.run_token_lifetime.valid_for_seconds &&
+      floor(var.run_token_lifetime.longest_call) == var.run_token_lifetime.longest_call &&
+      var.run_token_lifetime.longest_call > 0 &&
+      var.run_token_lifetime.valid_for_seconds > var.run_token_lifetime.longest_call + 60
+    )
+    error_message = "run_token_lifetime must use whole positive seconds and leave more than 60 seconds after the longest call."
+  }
+}
+
 variable "runtime_server_protocol" {
   description = "Protocol served by the agent in AgentCore Runtime."
   type        = string

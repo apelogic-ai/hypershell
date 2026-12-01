@@ -219,19 +219,21 @@ resource "aws_lambda_function" "admission" {
 
   environment {
     variables = {
-      HYPERSHELL_INTERCEPTOR_MODE         = "admission"
-      HYPERSHELL_AUTHORITY_KEYS           = var.handler_contract.authority_keys
-      HYPERSHELL_AUTHORITY_TABLE          = aws_dynamodb_table.authority[0].name
-      HYPERSHELL_BACKEND_ID               = var.handler_contract.backend_id
-      HYPERSHELL_ENTRY_GATEWAY_ARN_PREFIX = "arn:${data.aws_partition.current.partition}:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:gateway/"
-      HYPERSHELL_GRANT_TABLE              = aws_dynamodb_table.grants[0].name
+      HYPERSHELL_INTERCEPTOR_MODE = "admission"
+      HYPERSHELL_AUTHORITY_KEYS   = var.handler_contract.authority_keys
+      HYPERSHELL_AUTHORITY_TABLE  = aws_dynamodb_table.authority[0].name
+      HYPERSHELL_BACKEND_ID       = var.handler_contract.backend_id
+      HYPERSHELL_GRANT_TABLE      = aws_dynamodb_table.grants[0].name
       HYPERSHELL_RUN_TOKEN_AUDIENCES = jsonencode([
         var.run_token_authorizer.runtime_audience,
         var.run_token_authorizer.tool_gateway_audience,
       ])
-      HYPERSHELL_RUN_TOKEN_ISSUER = local.run_token_issuer
-      HYPERSHELL_RUN_TOKEN_KEY_ID = aws_kms_key.run_token[0].key_id
-      HYPERSHELL_RUNTIME_ARN      = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+      HYPERSHELL_RUN_TOKEN_ISSUER            = local.run_token_issuer
+      HYPERSHELL_RUN_TOKEN_KEY_ID            = aws_kms_key.run_token[0].key_id
+      HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS = tostring(var.run_token_lifetime.valid_for_seconds)
+      HYPERSHELL_LONGEST_CALL_SECONDS        = tostring(var.run_token_lifetime.longest_call)
+      HYPERSHELL_RUNTIME_ARN                 = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+      HYPERSHELL_STS_DNS_SUFFIX              = data.aws_partition.current.dns_suffix
     }
   }
 

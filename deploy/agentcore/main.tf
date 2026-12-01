@@ -65,6 +65,7 @@ resource "aws_lambda_function" "interceptor" {
 
   environment {
     variables = {
+      HYPERSHELL_INTERCEPTOR_MODE   = "tool"
       HYPERSHELL_BACKEND_ID         = var.handler_contract.backend_id
       HYPERSHELL_AUTHORITY_KEYS     = var.handler_contract.authority_keys
       HYPERSHELL_AUTHORITY_TABLE    = aws_dynamodb_table.authority[0].name
