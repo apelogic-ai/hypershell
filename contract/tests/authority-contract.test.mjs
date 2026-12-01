@@ -13,6 +13,12 @@ const example = async (name) => JSON.parse(
 const publicKey = JSON.parse(
   await readFile(new URL("./fixtures/authority-public.jwk.json", import.meta.url), "utf8"),
 );
+const vectorPublicKeys = JSON.parse(
+  await readFile(
+    new URL("../governor/v0/vectors/authority/public-keys.json", import.meta.url),
+    "utf8",
+  ),
+);
 const schema = async (name) => JSON.parse(
   await readFile(new URL(`../governor/v0/${name}.schema.json`, import.meta.url), "utf8"),
 );
@@ -31,6 +37,35 @@ test("authority canonicalization matches the RFC 8785 sample", () => {
     canonicalizeAuthority(value),
     "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}",
   );
+});
+
+test("FlowGrant documents entry runtime and caller principal authority", async () => {
+  const document = await schema("flow-grant");
+  const principal = document.$defs.signed.properties.principal;
+  assert.equal(principal.additionalProperties, true);
+  assert.equal(
+    principal.properties.agentRef.$ref,
+    "common.schema.json#/$defs/strictObjectReference",
+  );
+  assert.equal(principal.properties.callerPrincipals.type, "array");
+  assert.equal(principal.properties.callerPrincipals.items.type, "string");
+  assert.match(principal.properties.agentRef.description, /runtime ARN/i);
+  assert.match(principal.properties.callerPrincipals.description, /IAM principal ARN/i);
+});
+
+test("the entry gateway FlowGrant example has valid signed principal authority", async () => {
+  const document = await example("flow-grant.entry-gateway.valid.json");
+  assert.match(document.spec.signed.principal.agentRef.id, /^arn:/);
+  assert.ok(
+    document.spec.signed.principal.callerPrincipals.every((value) => value.startsWith("arn:")),
+  );
+  assert.ok(document.spec.signed.principal.callerPrincipals.length > 0);
+  assert.equal(Object.keys(document.spec.signed.toolsByStep).length, 1);
+  assert.doesNotThrow(() => validateAuthorityResource(document, {
+    now: new Date("2026-11-10T00:00:00Z"),
+    backendId: "backend-1",
+    publicKeys: vectorPublicKeys,
+  }));
 });
 
 for (const name of ["flow-grant", "approval-record"]) {

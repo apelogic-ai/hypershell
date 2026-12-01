@@ -40,7 +40,18 @@
         "workflowDigest": { "type": "string", "minLength": 1 },
         "principal": {
           "type": "object",
-          "description": "The admitted principal. Its exact identity shape remains open.",
+          "description": "The admitted principal. The documented entry fields do not close its identity shape.",
+          "properties": {
+            "agentRef": {
+              "$ref": "common.schema.json#/$defs/strictObjectReference",
+              "description": "The agent object reference whose id is the AgentCore runtime ARN."
+            },
+            "callerPrincipals": {
+              "type": "array",
+              "description": "IAM principal ARN strings permitted to start the agent through the entry gateway.",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
           "additionalProperties": true
         },
         "toolsByStep": {

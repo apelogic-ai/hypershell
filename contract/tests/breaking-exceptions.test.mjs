@@ -84,7 +84,13 @@ test("the compatibility checks separate exceptions from stable operations", asyn
     new URL("../run-api/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",
   );
-  assert.match(runApiExceptions, /no pre-release compatibility exceptions/i);
+  assert.equal(
+    runApiExceptions,
+    `# Pre-release contract corrections before the first contract tag.
+POST /api/v1/runs API path removed without deprecation
+GET /api/v1/runs/{run_id}/results API path removed without deprecation
+`,
+  );
 
   const readme = await readFile(
     new URL("../README.md", import.meta.url),
