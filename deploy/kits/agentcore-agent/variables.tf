@@ -1,6 +1,14 @@
 variable "name_prefix" {
   description = "Prefix used to derive the names of resources created by the module."
   type        = string
+
+  validation {
+    condition = (
+      length(var.name_prefix) <= 39 &&
+      can(regex("^[A-Za-z]([A-Za-z0-9]|_[A-Za-z0-9])*$", var.name_prefix))
+    )
+    error_message = "name_prefix must begin with a letter, contain letters, digits, or single interior underscores, and have at most 39 characters so its derived Runtime and endpoint names are valid."
+  }
 }
 
 variable "tags" {

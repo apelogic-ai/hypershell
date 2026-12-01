@@ -471,3 +471,60 @@ run "refuses_an_invalid_policy_engine_mode" {
 
   expect_failures = [var.gateway]
 }
+
+run "refuses_a_hyphenated_name_prefix" {
+  command = plan
+
+  variables {
+    name_prefix = "invalid-name"
+  }
+
+  expect_failures = [var.name_prefix]
+}
+
+run "refuses_a_name_prefix_that_overflows_the_endpoint_name" {
+  command = plan
+
+  variables {
+    name_prefix = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+
+  expect_failures = [var.name_prefix]
+}
+
+run "refuses_consecutive_underscores_in_a_name_prefix" {
+  command = plan
+
+  variables {
+    name_prefix = "valid__name"
+  }
+
+  expect_failures = [var.name_prefix]
+}
+
+run "refuses_a_trailing_underscore_in_a_name_prefix" {
+  command = plan
+
+  variables {
+    name_prefix = "valid_"
+  }
+
+  expect_failures = [var.name_prefix]
+}
+
+run "accepts_an_underscore_in_a_valid_name_prefix" {
+  command = plan
+
+  variables {
+    name_prefix = "valid_name"
+    gateway     = null
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_agent_runtime.agent.agent_runtime_name == "valid_name_runtime" &&
+      aws_bedrockagentcore_agent_runtime_endpoint.agent.name == "valid_name_endpoint"
+    )
+    error_message = "The Runtime and endpoint must receive valid names derived from the prefix."
+  }
+}
