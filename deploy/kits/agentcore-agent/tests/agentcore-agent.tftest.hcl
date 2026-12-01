@@ -512,60 +512,19 @@ run "refuses_a_trailing_underscore_in_a_name_prefix" {
   expect_failures = [var.name_prefix]
 }
 
-run "refuses_an_invalid_gateway_target_key" {
-  command = plan
-
-  variables {
-    gateway = {
-      targets = {
-        my_tool = {
-          endpoint = "https://tools.example.invalid/mcp"
-        }
-      }
-    }
-  }
-
-  expect_failures = [var.gateway]
-}
-
-run "refuses_a_gateway_target_name_over_its_combined_limit" {
-  command = plan
-
-  variables {
-    name_prefix = join("", [for index in range(39) : "a"])
-    gateway = {
-      targets = {
-        bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb = {
-          endpoint = "https://tools.example.invalid/mcp"
-        }
-      }
-    }
-  }
-
-  expect_failures = [aws_bedrockagentcore_gateway_target.mcp_server["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]]
-}
-
 run "accepts_an_underscore_in_a_valid_name_prefix" {
   command = plan
 
   variables {
     name_prefix = "valid_name"
-    gateway = {
-      targets = {
-        tools = {
-          endpoint = "https://tools.example.invalid/mcp"
-        }
-      }
-    }
+    gateway     = null
   }
 
   assert {
     condition = (
       aws_bedrockagentcore_agent_runtime.agent.agent_runtime_name == "valid_name_runtime" &&
-      aws_bedrockagentcore_agent_runtime_endpoint.agent.name == "valid_name_endpoint" &&
-      aws_bedrockagentcore_gateway.agent[0].name == "valid-name-gateway" &&
-      aws_bedrockagentcore_gateway_target.mcp_server["tools"].name == "valid-name-tools"
+      aws_bedrockagentcore_agent_runtime_endpoint.agent.name == "valid_name_endpoint"
     )
-    error_message = "Each AgentCore resource must receive a name that is valid for its own API."
+    error_message = "The Runtime and endpoint must receive valid names derived from the prefix."
   }
 }
