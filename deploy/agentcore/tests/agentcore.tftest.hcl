@@ -31,6 +31,15 @@ mock_provider "aws" {
     }
   }
 
+  override_data {
+    target = data.aws_iam_session_context.current
+    values = {
+      issuer_arn  = "arn:aws:iam::aws:role/example-deployer"
+      issuer_id   = "example-deployer"
+      issuer_name = "example-deployer"
+    }
+  }
+
   override_resource {
     target = aws_lambda_function.interceptor
     values = {
@@ -1200,7 +1209,7 @@ run "publishes_the_in_account_run_token_issuer" {
       statement.Principal == "*" &&
       toset(statement.Action) == toset(["s3:DeleteObject", "s3:PutObject"]) &&
       statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
-      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == data.aws_caller_identity.current.arn
+      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == data.aws_iam_session_context.current.issuer_arn
     ]) != null
     error_message = "Only the deployment identity may replace issuer objects."
   }
