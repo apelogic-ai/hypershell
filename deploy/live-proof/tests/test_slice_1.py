@@ -248,6 +248,7 @@ fi
             ({"expected_backend_id": "backend-other"}, "backend ID"),
             ({"expected_runtime_arn": "arn:example:other"}, "Runtime ARN"),
             ({"full_backend_id": "backend-other"}, "backend ID"),
+            ({"grant_backend_id": "backend-other"}, "backend ID"),
             ({"grant_runtime_arn": "arn:example:other"}, "Runtime ARN"),
         )
         for arguments, message in cases:
