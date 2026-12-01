@@ -411,6 +411,31 @@ variables {
     model_arns         = ["arn:aws:bedrock:us-east-2::foundation-model/example"]
   }
 
+  private_network = {
+    vpc_id                      = "vpc-0123456789abcdef0"
+    subnet_ids                  = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+    runtime_security_group_ids  = ["sg-0123456789abcdef0"]
+    endpoint_security_group_ids = ["sg-0123456789abcdef1"]
+    route_table_ids             = ["rtb-0123456789abcdef0", "rtb-0123456789abcdef1"]
+    provisioning_role_name      = "example-provisioner"
+    allowed_dns_domains         = ["updates.example.invalid"]
+    entry_ipv4_cidrs            = ["192.0.2.0/24"]
+    names = {
+      runtime_boundary_policy = "example-runtime-network-boundary"
+      dns_allow_domain_list   = "example-allowed-domains"
+      dns_block_domain_list   = "example-blocked-domains"
+      dns_rule_group          = "example-dns-firewall"
+      dns_allow_rule          = "example-dns-allow"
+      dns_block_rule          = "example-dns-block"
+      dns_association         = "example-dns-association"
+      entry_ip_set            = "example-entry-addresses"
+      entry_web_acl           = "example-entry-web-acl"
+      entry_web_acl_metric    = "example-entry-web-acl"
+      entry_allow_rule        = "example-entry-address-allow"
+      entry_allow_rule_metric = "example-entry-address-allow"
+    }
+  }
+
   governor_invoke_runtime           = true
   governor_renewal_interval_minutes = 5
 
@@ -946,8 +971,9 @@ run "enforces_sensitive_role_permissions" {
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"entry_gateway_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"cancel_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"runtime_network_boundary\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"interceptor_updater\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
-      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 5
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 6
     )
     error_message = "All module roles and inline policies must come from the inventoried base table and one tested Runtime grant."
   }

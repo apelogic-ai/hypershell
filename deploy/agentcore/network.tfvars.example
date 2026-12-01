@@ -1,0 +1,25 @@
+private_network = {
+  vpc_id                      = "VPC_ID"
+  subnet_ids                  = ["PRIVATE_SUBNET_ID_A", "PRIVATE_SUBNET_ID_B"]
+  runtime_security_group_ids  = ["RUNTIME_SECURITY_GROUP_ID"]
+  endpoint_security_group_ids = ["ENDPOINT_SECURITY_GROUP_ID"]
+  route_table_ids             = ["PRIVATE_ROUTE_TABLE_ID_A", "PRIVATE_ROUTE_TABLE_ID_B"]
+  provisioning_role_name      = "PROVISIONING_ROLE_NAME"
+  allowed_dns_domains         = ["ADDITIONAL_ALLOWED_DOMAIN"]
+  entry_ipv4_cidrs            = ["ENTRY_SOURCE_IPV4_CIDR"]
+
+  names = {
+    runtime_boundary_policy = "RUNTIME_NETWORK_BOUNDARY_POLICY_NAME"
+    dns_allow_domain_list   = "DNS_ALLOW_DOMAIN_LIST_NAME"
+    dns_block_domain_list   = "DNS_BLOCK_DOMAIN_LIST_NAME"
+    dns_rule_group          = "DNS_RULE_GROUP_NAME"
+    dns_allow_rule          = "DNS_ALLOW_RULE_NAME"
+    dns_block_rule          = "DNS_BLOCK_RULE_NAME"
+    dns_association         = "DNS_ASSOCIATION_NAME"
+    entry_ip_set            = "ENTRY_IP_SET_NAME"
+    entry_web_acl           = "ENTRY_WEB_ACL_NAME"
+    entry_web_acl_metric    = "ENTRY_WEB_ACL_METRIC_NAME"
+    entry_allow_rule        = "ENTRY_ALLOW_RULE_NAME"
+    entry_allow_rule_metric = "ENTRY_ALLOW_RULE_METRIC_NAME"
+  }
+}
