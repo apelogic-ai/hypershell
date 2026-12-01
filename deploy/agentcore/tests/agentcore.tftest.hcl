@@ -641,6 +641,18 @@ run "allows_one_hosted_enrollment_role_to_write_the_credential_secret" {
   }
 }
 
+run "allows_the_maximum_iam_role_path_length" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/${join("", [for index in range(510) : "a"])}/r"
+    }
+  }
+}
+
 run "refuses_hosted_enrollment_without_a_customer_key" {
   command = plan
 
@@ -732,6 +744,62 @@ run "refuses_an_invalid_hosted_enrollment_role_name" {
       secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
       kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
       hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/not a role"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_an_overlong_hosted_enrollment_role_path" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/${join("", [for index in range(511) : "a"])}/r"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_a_space_in_the_hosted_enrollment_role_path" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/team blue/hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_a_question_mark_in_the_hosted_enrollment_role_path" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/team?blue/hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_an_overlong_hosted_enrollment_role_name" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/${join("", [for index in range(65) : "a"])}"
     }
   }
 

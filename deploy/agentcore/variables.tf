@@ -275,8 +275,8 @@ variable "governor_credential_secret" {
       var.governor_credential_secret.hosted_enrollment_role_arn == null ||
       (
         can(regex(
-          "^arn:[a-z0-9-]+:iam::[0-9]{12}:role/([!-~]+/)?[A-Za-z0-9+=,.@_-]+$",
-          trimspace(var.governor_credential_secret.hosted_enrollment_role_arn)
+          "^arn:[a-z0-9-]+:iam::[0-9]{12}:role/([!-~]{1,510}/)?[A-Za-z0-9+=,.@_-]{1,64}$",
+          var.governor_credential_secret.hosted_enrollment_role_arn
         )) &&
         !strcontains(var.governor_credential_secret.hosted_enrollment_role_arn, "*") &&
         !strcontains(var.governor_credential_secret.hosted_enrollment_role_arn, "?") &&
