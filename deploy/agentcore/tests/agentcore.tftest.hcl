@@ -1528,6 +1528,20 @@ run "governs_two_existing_runtimes_without_creating_one" {
     }
     error_message = "The full install must expose exactly the values a Runtime owner needs to apply the separate closure module."
   }
+
+  assert {
+    condition = jsonencode(output.governed_runtime_targets) == jsonencode({
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first" = {
+        target_name     = "${var.names.entry_gateway_target}-${substr(sha256("arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"), 0, 12)}"
+        invocation_path = "/${var.names.entry_gateway_target}-${substr(sha256("arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"), 0, 12)}/invocations"
+      }
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second" = {
+        target_name     = "${var.names.entry_gateway_target}-${substr(sha256("arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"), 0, 12)}"
+        invocation_path = "/${var.names.entry_gateway_target}-${substr(sha256("arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"), 0, 12)}/invocations"
+      }
+    })
+    error_message = "Each existing Runtime must expose its deterministic caller address from the configured entry target prefix and Runtime ARN."
+  }
 }
 
 run "publishes_the_in_account_run_token_issuer" {
