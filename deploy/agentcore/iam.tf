@@ -1,5 +1,14 @@
 locals {
   discovery_read_actions = jsondecode(file("${path.module}/discovery-read-actions.json"))
+  create_install_runtime = !var.discovery_only && var.runtime != null
+  existing_governed_runtimes = {
+    for runtime in var.governed_runtimes : runtime.arn => {
+      arn           = runtime.arn
+      endpoint_name = runtime.endpoint_name
+      runtime_id    = split("/", runtime.arn)[1]
+      target_name   = "${var.names.entry_gateway_target}-${substr(sha256(runtime.arn), 0, 12)}"
+    }
+  }
 
   lambda_assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -100,7 +109,8 @@ locals {
 
   execution_role_inventory = {
     for role, configuration in local.all_execution_role_inventory : role => configuration
-    if !var.discovery_only || contains(["governor", "governor_renewal"], role)
+    if(!var.discovery_only || contains(["governor", "governor_renewal"], role)) &&
+    (role != "runtime" || local.create_install_runtime)
   }
 
   governor_qualified_arn   = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.governor_function}:*"
@@ -111,7 +121,24 @@ locals {
   interceptor_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.interceptor_function}"
   interceptor_alias_arn    = var.discovery_only ? "" : "${local.interceptor_function_arn}:${var.names.interceptor_alias}"
   tool_function_arn        = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.tool_function}"
-  runtime_log_group_arn    = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${var.names.runtime}-*"
+  runtime_log_group_arn    = local.create_install_runtime ? "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${var.names.runtime}-*" : ""
+
+  governed_runtime_arns = concat(
+    [for runtime in local.existing_governed_runtimes : runtime.arn],
+    local.create_install_runtime ? [one(aws_bedrockagentcore_agent_runtime.agent[*].agent_runtime_arn)] : [],
+  )
+  admission_runtime_targets = merge(
+    { for runtime in local.existing_governed_runtimes : runtime.target_name => runtime.arn },
+    local.create_install_runtime ? {
+      (var.names.entry_gateway_target) = one(aws_bedrockagentcore_agent_runtime.agent[*].agent_runtime_arn)
+    } : {},
+  )
+  governed_runtime_resources = flatten([
+    for runtime_arn in local.governed_runtime_arns : [
+      runtime_arn,
+      "${runtime_arn}/runtime-endpoint/*",
+    ]
+  ])
 
   runtime_invocation_boundary = jsonencode({
     Version = "2012-10-17"
@@ -410,7 +437,7 @@ resource "aws_iam_role_policy" "execution" {
 }
 
 resource "aws_iam_role_policy" "governor_runtime" {
-  count = !var.discovery_only && var.governor_invoke_runtime ? 1 : 0
+  count = local.create_install_runtime && var.governor_invoke_runtime ? 1 : 0
 
   name = "${var.names.governor_policy}-runtime"
   role = aws_iam_role.execution["governor"].id
@@ -428,25 +455,22 @@ resource "aws_iam_role_policy" "governor_runtime" {
 }
 
 resource "aws_iam_role_policy" "entry_gateway_runtime" {
-  count = var.discovery_only ? 0 : 1
+  count = !var.discovery_only && length(local.governed_runtime_arns) > 0 ? 1 : 0
 
   name = "${var.names.entry_gateway_policy}-runtime"
   role = aws_iam_role.execution["entry_gateway"].id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect = "Allow"
-      Action = ["bedrock-agentcore:InvokeAgentRuntime*"]
-      Resource = [
-        aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn,
-        "${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
-      ]
+      Effect   = "Allow"
+      Action   = ["bedrock-agentcore:InvokeAgentRuntime*"]
+      Resource = local.governed_runtime_resources
     }]
   })
 }
 
 resource "aws_iam_role_policy" "cancel_runtime" {
-  count = var.discovery_only ? 0 : 1
+  count = !var.discovery_only && length(local.governed_runtime_arns) > 0 ? 1 : 0
 
   name = "${var.names.cancel_policy}-runtime"
   role = aws_iam_role.execution["cancel"].id
@@ -455,7 +479,7 @@ resource "aws_iam_role_policy" "cancel_runtime" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["bedrock-agentcore:StopRuntimeSession"]
-      Resource = [aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn]
+      Resource = local.governed_runtime_arns
     }]
   })
 }

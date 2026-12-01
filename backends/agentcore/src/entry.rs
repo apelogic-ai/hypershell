@@ -13,7 +13,7 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use hypershell_governor_core::authority::{BackendClock, normalize_iam_principal};
 use serde_json::{Map, Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{error::Error, fmt, future::Future};
+use std::{collections::HashMap, error::Error, fmt, future::Future};
 
 pub const RUNTIME_SESSION_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-session-id";
 
@@ -166,7 +166,7 @@ impl RunIdGenerator for SecureRunIdGenerator {
 }
 
 pub struct EntryAdmission<I, G, H, R, A> {
-    runtime_arn: String,
+    governed_runtimes: HashMap<String, String>,
     identity: I,
     grants: G,
     held: H,
@@ -184,7 +184,7 @@ where
 {
     #[must_use]
     pub fn new(
-        runtime_arn: impl Into<String>,
+        governed_runtimes: HashMap<String, String>,
         identity: I,
         grants: G,
         held: H,
@@ -192,7 +192,7 @@ where
         admitter: A,
     ) -> Self {
         Self {
-            runtime_arn: runtime_arn.into(),
+            governed_runtimes,
             identity,
             grants,
             held,
@@ -209,7 +209,7 @@ where
     }
 
     async fn admit(&self, event: Value, gateway_arn: &str) -> Result<Value, EntryError> {
-        if self.runtime_arn.is_empty() || gateway_arn.is_empty() {
+        if self.governed_runtimes.is_empty() || gateway_arn.is_empty() {
             return Err(EntryError::refused());
         }
         let request = event
@@ -220,6 +220,12 @@ where
             .get("body")
             .filter(|body| body.is_string())
             .cloned()
+            .ok_or_else(EntryError::refused)?;
+        let runtime_arn = request
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(runtime_target_name)
+            .and_then(|target| self.governed_runtimes.get(target))
             .ok_or_else(EntryError::refused)?;
         let original_headers = request
             .get("headers")
@@ -243,7 +249,7 @@ where
                     .map_err(|_| EntryError::refused())?
                     .as_secs();
                 if held.expires_at <= i64::try_from(now).map_err(|_| EntryError::refused())?
-                    || held.runtime_arn != self.runtime_arn
+                    || held.runtime_arn != *runtime_arn
                     || held.caller_principal != caller_principal
                 {
                     return Err(EntryError::refused());
@@ -254,10 +260,10 @@ where
                     .await?;
                 (requested_run.to_owned(), token)
             } else {
-                self.admit_new_run(&caller_principal).await?
+                self.admit_new_run(runtime_arn, &caller_principal).await?
             }
         } else {
-            self.admit_new_run(&caller_principal).await?
+            self.admit_new_run(runtime_arn, &caller_principal).await?
         };
         let mut transformed_headers = original_headers.clone();
         transformed_headers.retain(|name, _| {
@@ -285,18 +291,28 @@ where
         }))
     }
 
-    async fn admit_new_run(&self, caller_principal: &str) -> Result<(String, String), EntryError> {
+    async fn admit_new_run(
+        &self,
+        runtime_arn: &str,
+        caller_principal: &str,
+    ) -> Result<(String, String), EntryError> {
         let run_id = self.run_ids.new_run_id()?;
         if run_id.len() < 33 || HeaderValue::from_str(&run_id).is_err() {
             return Err(EntryError::refused());
         }
-        let grants = self.grants.active_grants(&self.runtime_arn).await?;
+        let grants = self.grants.active_grants(runtime_arn).await?;
         let token = self
             .admitter
-            .admit_run(&run_id, &grants, &self.runtime_arn, caller_principal)
+            .admit_run(&run_id, &grants, runtime_arn, caller_principal)
             .await?;
         Ok((run_id, token))
     }
+}
+
+fn runtime_target_name(path: &str) -> Option<&str> {
+    let mut segments = path.strip_prefix('/')?.split('/');
+    let target = segments.next().filter(|target| !target.is_empty())?;
+    (segments.next() == Some("invocations") && segments.next().is_none()).then_some(target)
 }
 
 #[derive(Clone, Debug)]

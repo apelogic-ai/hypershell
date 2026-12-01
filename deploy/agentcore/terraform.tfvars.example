@@ -70,12 +70,27 @@ durable_execution = {
   retention_period  = DURABLE_RETENTION_DAYS
 }
 
+# Leave this null when every governed Runtime is owned by another Terraform
+# configuration. Supply it only to create one Runtime with this module.
 runtime = {
   container_uri      = "RUNTIME_CONTAINER_URI"
   ecr_repository_arn = "RUNTIME_ECR_REPOSITORY_ARN"
   # Direct model access bypasses the gateway.
   model_arns = []
 }
+
+# Existing Runtimes remain owned by their current Terraform configurations.
+# Apply deploy/agentcore-runtime-closure there, then list each Runtime here so
+# the entry Gateway creates one admission-controlled passthrough target.
+governed_runtimes = [
+  {
+    arn = "EXISTING_RUNTIME_ARN"
+  },
+  {
+    arn           = "ANOTHER_EXISTING_RUNTIME_ARN"
+    endpoint_name = "RUNTIME_ENDPOINT_NAME"
+  },
+]
 
 governor_invoke_runtime = GOVERNOR_INVOKES_RUNTIME
 governor_renewal_interval_minutes = GOVERNOR_RENEWAL_INTERVAL_MINUTES

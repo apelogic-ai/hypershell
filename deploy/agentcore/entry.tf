@@ -255,7 +255,7 @@ resource "aws_lambda_function" "admission" {
       HYPERSHELL_RUN_TOKEN_KEY_ID            = aws_kms_key.run_token[0].key_id
       HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS = tostring(var.run_token_lifetime.valid_for_seconds)
       HYPERSHELL_LONGEST_CALL_SECONDS        = tostring(var.run_token_lifetime.longest_call)
-      HYPERSHELL_RUNTIME_ARN                 = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+      HYPERSHELL_GOVERNED_RUNTIMES           = jsonencode(local.admission_runtime_targets)
       HYPERSHELL_STS_DNS_SUFFIX              = data.aws_partition.current.dns_suffix
     }
   }
@@ -300,7 +300,6 @@ resource "aws_lambda_function" "cancel" {
     variables = {
       HYPERSHELL_INTERCEPTOR_MODE = "cancel"
       HYPERSHELL_AUTHORITY_TABLE  = aws_dynamodb_table.authority[0].name
-      HYPERSHELL_RUNTIME_ARN      = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
     }
   }
 
@@ -344,7 +343,7 @@ resource "aws_bedrockagentcore_gateway" "entry" {
 }
 
 resource "aws_bedrockagentcore_gateway_target" "entry" {
-  count = var.discovery_only ? 0 : 1
+  count = local.create_install_runtime ? 1 : 0
 
   gateway_identifier = aws_bedrockagentcore_gateway.entry[0].gateway_id
   name               = var.names.entry_gateway_target
@@ -361,6 +360,32 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
         static_query_parameters = {
           accountId = data.aws_caller_identity.current.account_id
           qualifier = "DEFAULT"
+        }
+      }
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.execution["entry_gateway"]]
+}
+
+resource "aws_bedrockagentcore_gateway_target" "governed" {
+  for_each = var.discovery_only ? {} : local.existing_governed_runtimes
+
+  gateway_identifier = aws_bedrockagentcore_gateway.entry[0].gateway_id
+  name               = each.value.target_name
+
+  credential_provider_configuration {
+    gateway_iam_role {}
+  }
+
+  target_configuration {
+    http {
+      passthrough {
+        endpoint      = "https://bedrock-agentcore.${var.aws_region}.${data.aws_partition.current.dns_suffix}/runtimes/${each.value.runtime_id}"
+        protocol_type = "CUSTOM"
+        static_query_parameters = {
+          accountId = data.aws_caller_identity.current.account_id
+          qualifier = each.value.endpoint_name
         }
       }
     }
