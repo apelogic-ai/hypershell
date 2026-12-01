@@ -1,0 +1,6 @@
+{
+  "FunctionName": "governor-interceptor",
+  "FunctionArn": "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:7",
+  "Version": "7",
+  "SigningJobArn": "arn:aws:signer:us-west-2:123456789012:signing-job/example"
+}

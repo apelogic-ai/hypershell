@@ -1,0 +1,15 @@
+{
+  "policies": [
+    {
+      "policyId": "example-policy",
+      "name": "example-policy",
+      "policyEngineId": "example",
+      "createdAt": "2026-11-30T11:00:00Z",
+      "updatedAt": "2026-11-30T12:00:00Z",
+      "policyArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy/example-policy",
+      "status": "ACTIVE",
+      "enforcementMode": "ACTIVE"
+    }
+  ],
+  "nextToken": "policy-page-2"
+}

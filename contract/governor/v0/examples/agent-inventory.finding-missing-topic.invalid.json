@@ -1,0 +1,13 @@
+{
+  "runtimes": [],
+  "gateways": [],
+  "policyEngines": [],
+  "workloadIdentities": [],
+  "findings": [
+    {
+      "code": "runtime.resource-policy.unrestricted",
+      "resourceRef": "runtime/example-runtime",
+      "evidence": {}
+    }
+  ]
+}

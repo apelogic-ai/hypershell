@@ -25,11 +25,17 @@ async function validator(schemaName) {
 
 const openApi = await readJson("openapi.json");
 const findingCodes = [
-  "gateway.interceptor.missing",
+  "gateway.interceptor.unapproved",
   "gateway.authorizer.none",
   "runtime.resource-policy.unrestricted",
-  "gateway.policy-engine.missing",
+  "runtime.network.public",
+  "runtime.network.evidence-missing",
+  "gateway.policy-enforcement.log-only",
+  "gateway.policy-enforcement.evidence-missing",
+  "policy.enforcement.log-only",
+  "policy.enforcement.evidence-missing",
 ];
+const findingTopics = ["entry", "runtime", "network", "tools", "upgrades"];
 
 test("the Governor reports an internal inventory snapshot", () => {
   const operation = openApi.paths["/api/v1/governor/inventory"].put;
@@ -87,7 +93,11 @@ test("AgentInventory documents its required discovery fields and known finding c
     "workloadIdentities",
     "findings",
   ]);
-  assert.deepEqual(schema.$defs.finding.required, ["code", "resourceRef", "evidence"]);
+  assert.deepEqual(schema.$defs.finding.required, ["topic", "code", "resourceRef", "evidence"]);
+  assert.equal(schema.$defs.finding.properties.topic.type, "string");
+  for (const topic of findingTopics) {
+    assert.match(schema.$defs.finding.properties.topic.description, new RegExp(topic));
+  }
   assert.equal(schema.$defs.finding.properties.code.type, "string");
   for (const code of findingCodes) {
     assert.match(schema.$defs.finding.properties.code.description, new RegExp(code));
@@ -130,6 +140,7 @@ test("AgentInventory accepts future fields and finding codes", async () => {
   inventory.runtimes[0].futureField = true;
   inventory.runtimes[0].endpoints[0].futureField = true;
   inventory.findings[0].futureField = true;
+  inventory.findings[0].topic = "future-topic";
   inventory.findings[0].code = "future.finding.code";
   assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
 });

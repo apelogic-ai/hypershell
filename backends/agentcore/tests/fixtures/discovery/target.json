@@ -1,0 +1,16 @@
+{
+  "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
+  "targetId": "example-target",
+  "createdAt": "2026-11-30T11:00:00Z",
+  "updatedAt": "2026-11-30T12:00:00Z",
+  "status": "READY",
+  "name": "example-target",
+  "targetConfiguration": {
+    "http": {
+      "agentcoreRuntime": {
+        "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example"
+      }
+    }
+  },
+  "credentialProviderConfigurations": []
+}
