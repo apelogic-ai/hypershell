@@ -207,19 +207,21 @@ variable "portal_clients" {
 variable "private_enrollment" {
   description = "One-shot private enrollment settings and the existing Governor credential secret coordinate."
   type = object({
-    credential_secret_arn = string
-    tenant_id             = string
-    token_ttl_seconds     = number
+    credential_secret_arn  = string
+    credential_kms_key_arn = optional(string)
+    tenant_id              = string
+    token_ttl_seconds      = number
   })
 
   validation {
     condition = (
       trimspace(var.private_enrollment.credential_secret_arn) != "" &&
+      (var.private_enrollment.credential_kms_key_arn == null || trimspace(var.private_enrollment.credential_kms_key_arn) != "") &&
       trimspace(var.private_enrollment.tenant_id) != "" &&
       var.private_enrollment.token_ttl_seconds > 0 &&
       floor(var.private_enrollment.token_ttl_seconds) == var.private_enrollment.token_ttl_seconds
     )
-    error_message = "private_enrollment must contain a credential secret ARN and a positive integer token lifetime."
+    error_message = "private_enrollment must contain a credential secret ARN, a non-empty customer key ARN when supplied, and a positive integer token lifetime."
   }
 }
 

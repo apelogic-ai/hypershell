@@ -50,7 +50,7 @@ locals {
 
   private_enrollment_policy = {
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -78,7 +78,16 @@ locals {
         Action   = ["secretsmanager:PutSecretValue"]
         Resource = [var.private_enrollment.credential_secret_arn]
       },
-    ]
+      ], var.private_enrollment.credential_kms_key_arn == null ? [] : [{
+        Effect   = "Allow"
+        Action   = ["kms:GenerateDataKey", "kms:Encrypt"]
+        Resource = [var.private_enrollment.credential_kms_key_arn]
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+          }
+        }
+    }])
   }
 }
 

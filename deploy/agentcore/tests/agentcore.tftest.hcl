@@ -4,7 +4,8 @@ mock_provider "aws" {
   override_data {
     target = data.aws_partition.current
     values = {
-      partition = "aws"
+      dns_suffix = "amazonaws.com"
+      partition  = "aws"
     }
   }
 
@@ -789,6 +790,54 @@ run "plans_only_registration_and_discovery_resources" {
   }
 
   assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.execution["governor"].policy).Statement : statement
+      if anytrue([for action in statement.Action : startswith(lower(action), "kms:")])
+      ]) == {
+      Effect = "Allow"
+      Action = [
+        "kms:Decrypt",
+        "kms:GenerateDataKey",
+        "kms:Encrypt",
+      ]
+      Resource = [var.governor_credential_secret.kms_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+        }
+      }
+    }
+    error_message = "Registration must read and encrypt the credential only through Secrets Manager with the configured key."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement : statement
+      if anytrue([for action in statement.Action : startswith(lower(action), "kms:")])
+      ]) == {
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [var.governor_credential_secret.kms_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+        }
+      }
+    }
+    error_message = "Renewal must decrypt the credential only through Secrets Manager with the configured key."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for policy in values(aws_iam_role_policy.execution) : [
+        for statement in jsondecode(policy.policy).Statement :
+        !anytrue([for action in statement.Action : startswith(lower(action), "kms:")]) || statement.Resource != ["*"]
+      ]
+    ]))
+    error_message = "Registration and renewal must never receive wildcard KMS resources."
+  }
+
+  assert {
     condition = (
       length(aws_lambda_function.governor.durable_config) == 0 &&
       jsonencode(aws_lambda_function.governor.environment[0].variables) == jsonencode({
@@ -894,6 +943,7 @@ run "enforces_sensitive_role_permissions" {
                 "dynamodb:TransactWriteItems",
                 "dynamodb:UpdateItem",
                 "kms:Decrypt",
+                "kms:Encrypt",
                 "kms:GenerateDataKey",
                 "kms:GetPublicKey",
                 "kms:Sign",
@@ -954,6 +1004,30 @@ run "enforces_sensitive_role_permissions" {
       ])
     )
     error_message = "Every module role must have exactly its declared sensitive actions and concrete resources."
+  }
+
+  assert {
+    condition = alltrue([
+      for role in ["governor", "governor_renewal"] : one([
+        for statement in jsondecode(aws_iam_role_policy.execution[role].policy).Statement : statement
+        if anytrue([for action in statement.Action : startswith(lower(action), "kms:")])
+      ]).Condition.StringEquals["kms:ViaService"] == "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}" &&
+      one([
+        for statement in jsondecode(aws_iam_role_policy.execution[role].policy).Statement : statement
+        if anytrue([for action in statement.Action : startswith(lower(action), "kms:")])
+      ]).Resource == [var.governor_credential_secret.kms_key_arn]
+    ])
+    error_message = "Governor readers must use only the configured credential key through Secrets Manager."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for policy in values(aws_iam_role_policy.execution) : [
+        for statement in jsondecode(policy.policy).Statement :
+        !anytrue([for action in statement.Action : startswith(lower(action), "kms:")]) || statement.Resource != ["*"]
+      ]
+    ]))
+    error_message = "Execution roles must never receive wildcard KMS resources."
   }
 
   assert {
@@ -1048,6 +1122,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
                 "dynamodb:TransactWriteItems",
                 "dynamodb:UpdateItem",
                 "kms:Decrypt",
+                "kms:Encrypt",
                 "kms:GenerateDataKey",
                 "kms:GetPublicKey",
                 "kms:Sign",
@@ -1105,6 +1180,16 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
       ])
     )
     error_message = "The sensitive permission table must stay exact when no customer key or Runtime invocation is configured."
+  }
+
+  assert {
+    condition = alltrue([
+      for role in ["governor", "governor_renewal"] : length([
+        for statement in jsondecode(aws_iam_role_policy.execution[role].policy).Statement : statement
+        if anytrue([for action in statement.Action : startswith(lower(action), "kms:")])
+      ]) == 0
+    ])
+    error_message = "Governor roles must receive no credential-key KMS permissions when no customer key is configured."
   }
 
   assert {
