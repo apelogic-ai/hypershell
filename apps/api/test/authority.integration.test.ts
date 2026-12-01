@@ -303,10 +303,18 @@ test("lists only active signed FlowGrants for the authenticated backend", async 
   assertAuthoritySignature(secondBody.items[0]);
 });
 
-test("refuses FlowGrant listing without a valid Governor session", async () => {
+test("refuses FlowGrant listing without valid Governor credentials and session", async () => {
+  const missingCredential = governorHeaders();
+  delete missingCredential.authorization;
+  assert.equal((await listFlowGrants(missingCredential)).status, 401);
+
   const missingSession = governorHeaders();
   delete missingSession["x-governor-session"];
   assert.equal((await listFlowGrants(missingSession)).status, 400);
+
+  const missingLeaseGeneration = governorHeaders();
+  delete missingLeaseGeneration["x-governor-lease-generation"];
+  assert.equal((await listFlowGrants(missingLeaseGeneration)).status, 400);
 
   assert.equal((await listFlowGrants({
     ...governorHeaders(),

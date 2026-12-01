@@ -1144,6 +1144,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/governor/authority/flow-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List active FlowGrants for this Backend
+         * @description Returns active signed FlowGrants bound to the authenticated Backend. Grants for another Backend are never returned.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    "X-Request-Id": components["parameters"]["XRequestId"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The authenticated Backend's active signed FlowGrants. */
+                200: {
+                    headers: {
+                        "Cache-Control": components["headers"]["CacheControl"];
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["FlowGrantList"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/authority/flow-grants": {
         parameters: {
             query?: never;
@@ -1422,6 +1465,10 @@ export interface components {
         DiscoveryRequest: components["schemas"]["discovery-request.schema"];
         BackendContractError: components["schemas"]["error.schema"];
         FlowGrant: components["schemas"]["flow-grant.schema"];
+        /** @description An evolvable list of active signed FlowGrants for one authenticated Backend. */
+        FlowGrantList: {
+            items: components["schemas"]["flow-grant.schema"][];
+        };
         InventoryReport: components["schemas"]["inventory-report.schema"];
         PolicySnapshot: components["schemas"]["policy-snapshot.schema"];
         /** @description Strict because unknown event fields could change the meaning of a Governor control input. */

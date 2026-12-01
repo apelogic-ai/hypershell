@@ -143,8 +143,9 @@ interface RegistrationResult {
 
 type AuthorityKind = "FlowGrant" | "BudgetLease" | "ApprovalRecord";
 type WithoutSchemaDefinitions<T> = Omit<T, "$defs">;
+type FlowGrantResource = WithoutSchemaDefinitions<components["schemas"]["FlowGrant"]>;
 type AuthorityResource =
-  | WithoutSchemaDefinitions<components["schemas"]["FlowGrant"]>
+  | FlowGrantResource
   | WithoutSchemaDefinitions<components["schemas"]["BudgetLease"]>
   | WithoutSchemaDefinitions<components["schemas"]["ApprovalRecord"]>;
 
@@ -1635,6 +1636,18 @@ function validateStoredAuthority(row: AuthorityRow): void {
   }
 }
 
+function flowGrantIsActive(row: AuthorityRow, now: Date): boolean {
+  const notAfter = record(record(row.document.spec)?.signed)?.notAfter;
+  if (typeof notAfter !== "string") {
+    throw new ApiError(409, "INVALID_AUTHORITY", "The stored authority expiry is invalid.");
+  }
+  const expiresAt = new Date(notAfter);
+  if (!Number.isFinite(expiresAt.getTime())) {
+    throw new ApiError(409, "INVALID_AUTHORITY", "The stored authority expiry is invalid.");
+  }
+  return expiresAt.getTime() > now.getTime();
+}
+
 function validateGovernorSession(
   credential: CredentialRow | undefined,
   backend: BackendRow | undefined,
@@ -1835,6 +1848,32 @@ class AuthorityStore {
       }
       validateStoredAuthority(row);
       return row.document;
+    });
+  }
+
+  async listActiveFlowGrants(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+  ): Promise<{ items: FlowGrantResource[] }> {
+    return this.sql.begin(async (transaction) => {
+      const backend = await this.authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      const rows = await transaction<AuthorityRow[]>`
+        SELECT kind, resource_id, backend_id, resource_version, signed_digest,
+               signing_key_id, signing_public_key, document
+        FROM authority_resources
+        WHERE kind = 'FlowGrant' AND backend_id = ${backend.backend_id}
+        ORDER BY resource_id
+      `;
+      const now = new Date();
+      const items: FlowGrantResource[] = [];
+      for (const row of rows) {
+        validateStoredAuthority(row);
+        if (flowGrantIsActive(row, now)) {
+          items.push(row.document as FlowGrantResource);
+        }
+      }
+      return { items };
     });
   }
 
@@ -2600,6 +2639,18 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           identity.sessionId,
           identity.leaseGeneration,
           await readJson(request),
+        );
+        sendJson(response, 200, result, { "cache-control": "no-store" });
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/v1/governor/authority/flow-grants") {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        const result = await authorities.listActiveFlowGrants(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
         );
         sendJson(response, 200, result, { "cache-control": "no-store" });
         return;
