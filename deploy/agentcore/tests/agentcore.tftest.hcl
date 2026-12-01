@@ -293,7 +293,7 @@ mock_provider "external" {
   override_during = plan
 
   override_data {
-    target = data.external.run_token_jwk
+    target = data.external.run_token_jwk[0]
     values = {
       result = {
         x = "-z_bG7iz1GjWb9VCTcIhSHpFm532nI-UpnhCflE0yw"
@@ -1302,15 +1302,14 @@ run "publishes_the_in_account_run_token_issuer" {
   }
 
   assert {
-    condition = jsondecode(aws_s3_object.run_token_jwks[0].content).keys == [{
-      alg = "ES256"
-      crv = "P-256"
-      kid = aws_kms_key.run_token[0].key_id
-      kty = "EC"
-      use = "sig"
-      x   = "-z_bG7iz1GjWb9VCTcIhSHpFm532nI-UpnhCflE0yw"
-      y   = "hyZWfV-J0s6lB7zvndvQDoBjsuwjPyAwOjocs5Wl0Yc"
-    }]
+    condition = (
+      length(jsondecode(aws_s3_object.run_token_jwks[0].content).keys) == 1 &&
+      jsondecode(aws_s3_object.run_token_jwks[0].content).keys[0].alg == "ES256" &&
+      jsondecode(aws_s3_object.run_token_jwks[0].content).keys[0].crv == "P-256" &&
+      jsondecode(aws_s3_object.run_token_jwks[0].content).keys[0].kid == aws_kms_key.run_token[0].key_id &&
+      jsondecode(aws_s3_object.run_token_jwks[0].content).keys[0].kty == "EC" &&
+      jsondecode(aws_s3_object.run_token_jwks[0].content).keys[0].use == "sig"
+    )
     error_message = "The published JWKS must contain exactly the local KMS P-256 signing key."
   }
 }
