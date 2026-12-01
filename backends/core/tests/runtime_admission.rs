@@ -10,6 +10,8 @@ const KEY_ID: &str = "authority-key";
 const RUNTIME_ARN: &str =
     "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
 const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/runtime-caller";
+const PATHED_ROLE_ARN: &str =
+    "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/runtime-caller";
 const ASSUMED_ROLE_ARN: &str =
     "arn:aws:sts::123456789012:assumed-role/runtime-caller/session-example";
 
@@ -204,6 +206,25 @@ fn admits_an_assumed_role_as_its_iam_role() {
 }
 
 #[test]
+fn admits_an_assumed_role_when_the_granted_role_has_an_iam_path() {
+    let fixture = Fixture::new();
+    let grant = fixture.grant(
+        "grant-pathed-role",
+        1,
+        RUNTIME_ARN,
+        Some(json!([PATHED_ROLE_ARN])),
+        "2099-01-01T00:00:00Z",
+    );
+
+    assert!(
+        fixture
+            .verifier
+            .admit_runtime_run(&[grant], RUNTIME_ARN, ASSUMED_ROLE_ARN)
+            .is_ok()
+    );
+}
+
+#[test]
 fn refuses_when_no_grant_exists() {
     let fixture = Fixture::new();
 
@@ -235,22 +256,41 @@ fn refuses_a_grant_for_another_runtime() {
 }
 
 #[test]
-fn refuses_a_grant_for_another_caller() {
+fn refuses_role_grant_mismatches_and_non_role_entries() {
     let fixture = Fixture::new();
-    let grant = fixture.grant(
-        "grant-other-caller",
-        1,
-        RUNTIME_ARN,
-        Some(json!(["arn:aws:iam::123456789012:role/other-caller"])),
-        "2099-01-01T00:00:00Z",
-    );
+    for (id, principal) in [
+        (
+            "grant-other-role-name",
+            "arn:aws:iam::123456789012:role/path/other-caller",
+        ),
+        (
+            "grant-other-account",
+            "arn:aws:iam::210987654321:role/path/runtime-caller",
+        ),
+        (
+            "grant-other-partition",
+            "arn:aws-us-gov:iam::123456789012:role/path/runtime-caller",
+        ),
+        (
+            "grant-non-role-principal",
+            "arn:aws:iam::123456789012:user/runtime-caller",
+        ),
+    ] {
+        let grant = fixture.grant(
+            id,
+            1,
+            RUNTIME_ARN,
+            Some(json!([principal])),
+            "2099-01-01T00:00:00Z",
+        );
 
-    let error = fixture
-        .verifier
-        .admit_runtime_run(&[grant], RUNTIME_ARN, ROLE_ARN)
-        .expect_err("wrong caller is refused");
+        let error = fixture
+            .verifier
+            .admit_runtime_run(&[grant], RUNTIME_ARN, ASSUMED_ROLE_ARN)
+            .expect_err("mismatched or non-role authority is refused");
 
-    assert!(error.is_binding());
+        assert!(error.is_binding());
+    }
 }
 
 #[test]
