@@ -12,6 +12,22 @@ mock_provider "aws" {
     target = data.aws_caller_identity.current
     values = {
       account_id = "aws"
+      arn        = "arn:aws:iam::aws:role/example-deployer"
+      user_id    = "example-deployer"
+    }
+  }
+
+  override_data {
+    target = data.aws_kms_public_key.run_token
+    values = {
+      customer_master_key_spec = "ECC_NIST_P256"
+      key_usage                = "SIGN_VERIFY"
+      public_key_pem           = <<-PEM
+        -----BEGIN PUBLIC KEY-----
+        MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+z/bG7iz1GjWb9VCTcIhSHpFm532nI+UpnhCflE0yxhyZWfV+J0s6lB7zvndvQDoBjsuwjPyAwOjocs5Wl0Yfw==
+        -----END PUBLIC KEY-----
+      PEM
+      signing_algorithms       = ["ECDSA_SHA_256"]
     }
   }
 
@@ -113,6 +129,80 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_dynamodb_table.grants
+    values = {
+      arn  = "arn:aws:dynamodb:us-east-2:aws:table/example-grants"
+      id   = "example-grants"
+      name = "example-grants"
+    }
+  }
+
+  override_resource {
+    target = aws_kms_key.run_token
+    values = {
+      arn    = "arn:aws:kms:us-east-2:aws:key/run-token-key"
+      key_id = "run-token-key"
+    }
+  }
+
+  override_resource {
+    target = aws_s3_bucket.run_token_issuer
+    values = {
+      arn                         = "arn:aws:s3:::example-run-token-issuer"
+      bucket                      = "example-run-token-issuer"
+      bucket_regional_domain_name = "example-run-token-issuer.s3.us-east-2.amazonaws.com"
+      id                          = "example-run-token-issuer"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudfront_distribution.run_token_issuer
+    values = {
+      arn         = "arn:aws:cloudfront::aws:distribution/example-run-token-issuer"
+      domain_name = "issuer.example.invalid"
+      id          = "example-run-token-issuer"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudfront_origin_access_control.run_token_issuer
+    values = {
+      id = "example-origin-access-control"
+    }
+  }
+
+  override_resource {
+    target = aws_lambda_function.admission
+    values = {
+      arn = "arn:aws:lambda:us-east-2:aws:function:example-admission"
+      id  = "example-admission"
+    }
+  }
+
+  override_resource {
+    target = aws_lambda_function.cancel
+    values = {
+      arn = "arn:aws:lambda:us-east-2:aws:function:example-cancel"
+      id  = "example-cancel"
+    }
+  }
+
+  override_resource {
+    target = aws_bedrockagentcore_gateway.entry
+    values = {
+      gateway_arn = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/example-entry"
+      gateway_id  = "entry-gateway-example"
+    }
+  }
+
+  override_resource {
+    target = aws_bedrockagentcore_gateway_target.entry
+    values = {
+      target_id = "entry-target-example"
+    }
+  }
+
+  override_resource {
     target = aws_lambda_function.tool_target
     values = {
       arn                           = "arn:aws:lambda:us-east-2:aws:function:example-tool-function"
@@ -184,7 +274,14 @@ variables {
     gateway_role               = "example-gateway-role"
     gateway_policy             = "example-gateway-policy"
     gateway_target             = "example-tool-target"
+    entry_gateway              = "example-entry-gateway"
+    entry_gateway_role         = "example-entry-gateway-role"
+    entry_gateway_policy       = "example-entry-gateway-policy"
+    entry_gateway_target       = "example-entry-target"
     authority_table            = "example-authority"
+    grant_table                = "example-grants"
+    run_token_issuer_bucket    = "example-run-token-issuer"
+    run_token_issuer_oac       = "example-run-token-issuer-oac"
     runtime                    = "example_runtime"
     runtime_role               = "example-runtime-role"
     runtime_policy             = "example-runtime-policy"
@@ -192,6 +289,14 @@ variables {
     interceptor_role           = "example-interceptor-role"
     interceptor_policy         = "example-interceptor-policy"
     interceptor_log_group      = "/aws/lambda/example-interceptor"
+    admission_function         = "example-admission"
+    admission_role             = "example-admission-role"
+    admission_policy           = "example-admission-policy"
+    admission_log_group        = "/aws/lambda/example-admission"
+    cancel_function            = "example-cancel"
+    cancel_role                = "example-cancel-role"
+    cancel_policy              = "example-cancel-policy"
+    cancel_log_group           = "/aws/lambda/example-cancel"
     governor_function          = "example-governor"
     governor_role              = "example-governor-role"
     governor_policy            = "example-governor-policy"
@@ -257,8 +362,8 @@ variables {
   }
 
   run_token_authorizer = {
-    discovery_url     = "https://issuer.example.invalid/.well-known/openid-configuration"
-    allowed_audiences = ["example-audience"]
+    runtime_audience      = "runtime-audience"
+    tool_gateway_audience = "tool-gateway-audience"
   }
 
   tools = [
@@ -338,7 +443,7 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
-    condition     = aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == var.run_token_authorizer.discovery_url && toset(aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset(var.run_token_authorizer.allowed_audiences)
+    condition     = aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == local.run_token_discovery_url && aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience == [var.run_token_authorizer.tool_gateway_audience]
     error_message = "The Gateway JWT authorizer must use the configured discovery URL and audiences."
   }
 
@@ -1043,8 +1148,8 @@ run "plans_entry_admission_and_runtime_closure" {
   assert {
     condition = (
       length(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration) == 1 &&
-      aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == var.run_token_authorizer.discovery_url &&
-      toset(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset(var.run_token_authorizer.allowed_audiences) &&
+      aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == local.run_token_discovery_url &&
+      aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience == [var.run_token_authorizer.runtime_audience] &&
       contains(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist, "Authorization")
     )
     error_message = "The Runtime must validate the in-account run token and accept admission's Authorization handoff."
@@ -1060,6 +1165,74 @@ run "plans_entry_admission_and_runtime_closure" {
       statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.execution["entry_gateway"].arn
     ]) != null
     error_message = "Every direct Runtime invocation must be refused unless it comes from the entry Gateway role."
+  }
+}
+
+run "publishes_the_in_account_run_token_issuer" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_s3_bucket_public_access_block.run_token_issuer[0].block_public_acls &&
+      aws_s3_bucket_public_access_block.run_token_issuer[0].block_public_policy &&
+      aws_s3_bucket_public_access_block.run_token_issuer[0].ignore_public_acls &&
+      aws_s3_bucket_public_access_block.run_token_issuer[0].restrict_public_buckets
+    )
+    error_message = "The run-token issuer bucket must refuse every public access path."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Allow" &&
+      statement.Principal.Service == "cloudfront.amazonaws.com" &&
+      statement.Action == "s3:GetObject" &&
+      statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
+      statement.Condition.StringEquals["AWS:SourceArn"] == aws_cloudfront_distribution.run_token_issuer[0].arn
+    ]) != null
+    error_message = "Only this CloudFront distribution may read issuer objects."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      statement.Principal == "*" &&
+      toset(statement.Action) == toset(["s3:DeleteObject", "s3:PutObject"]) &&
+      statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
+      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == data.aws_caller_identity.current.arn
+    ]) != null
+    error_message = "Only the deployment identity may replace issuer objects."
+  }
+
+  assert {
+    condition = (
+      aws_cloudfront_distribution.run_token_issuer[0].origin[0].domain_name == aws_s3_bucket.run_token_issuer[0].bucket_regional_domain_name &&
+      aws_cloudfront_distribution.run_token_issuer[0].origin[0].origin_access_control_id == aws_cloudfront_origin_access_control.run_token_issuer[0].id &&
+      aws_cloudfront_distribution.run_token_issuer[0].default_cache_behavior[0].viewer_protocol_policy == "https-only"
+    )
+    error_message = "The in-account issuer must be served only through signed HTTPS CloudFront reads."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_s3_object.run_token_discovery[0].content).issuer == local.run_token_issuer &&
+      jsondecode(aws_s3_object.run_token_discovery[0].content).jwks_uri == "${local.run_token_issuer}/.well-known/jwks.json"
+    )
+    error_message = "The discovery document must name this in-account issuer and its JWKS."
+  }
+
+  assert {
+    condition = jsondecode(aws_s3_object.run_token_jwks[0].content).keys == [{
+      alg = "ES256"
+      crv = "P-256"
+      kid = aws_kms_key.run_token[0].key_id
+      kty = "EC"
+      use = "sig"
+      x   = "-z_bG7iz1GjWb9VCTcIhSHpFm532nI-UpnhCflE0yw"
+      y   = "hyZWfV-J0s6lB7zvndvQDoBjsuwjPyAwOjocs5Wl0Yc"
+    }]
+    error_message = "The published JWKS must contain exactly the local KMS P-256 signing key."
   }
 }
 
