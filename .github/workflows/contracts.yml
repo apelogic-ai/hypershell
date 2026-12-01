@@ -40,46 +40,64 @@ jobs:
           grep -Fq 'Apache License' LICENSE
           grep -Fq 'Version 2.0, January 2004' LICENSE
 
-      - name: Lint the OpenAPI document
-        run: >-
-          pnpm --package=@redocly/cli@2.76.0 dlx redocly lint
-          --extends minimal
-          --skip-rule no-empty-servers
-          --skip-rule security-defined
-          --skip-rule operation-operationId
-          contract/governor/v0/openapi.json
+      - name: Lint the OpenAPI documents
+        run: |
+          find contract -path 'contract/*/v*/openapi.json' -type f | sort |
+            while IFS= read -r contract; do
+              pnpm --package=@redocly/cli@2.76.0 dlx redocly lint \
+                --extends minimal \
+                --skip-rule no-empty-servers \
+                --skip-rule security-defined \
+                --skip-rule operation-operationId \
+                "${contract}"
+            done
 
-      - name: Check the OpenAPI document for breaking changes
+      - name: Check the OpenAPI documents for breaking changes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           go install github.com/oasdiff/oasdiff@v1.37.0
           oasdiff_bin="$(go env GOPATH)/bin/oasdiff"
-          contract="contract/governor/v0/openapi.json"
           merge_base="$(git merge-base HEAD "${BASE_SHA}")"
+          contracts_file="${RUNNER_TEMP}/contract-documents.txt"
+          find contract -path 'contract/*/v*/openapi.json' -type f | sort > "${contracts_file}"
+          test -s "${contracts_file}"
 
           OASDIFF_BIN="${oasdiff_bin}" \
             node --test contract/tests/stability-breaking.test.mjs
 
-          if git cat-file -e "${merge_base}:${contract}" 2>/dev/null; then
-            base_root="${RUNNER_TEMP}/base"
-            base_contract="${base_root}/${contract}"
-            contract/extract-contract.sh "${merge_base}" "${base_root}"
+          base_root="${RUNNER_TEMP}/base"
+          contract/extract-contract.sh "${merge_base}" "${base_root}"
 
+          release_tag="$(git tag --list 'contract-v*' --sort=-version:refname | head -n 1)"
+          if [[ -n "${release_tag}" ]]; then
+            stable_root="${RUNNER_TEMP}/stable-base"
+            contract/extract-contract.sh "${release_tag}" "${stable_root}"
+          else
+            echo "No contract-v* release tag exists; the stable compatibility layer will be skipped."
+          fi
+
+          while IFS= read -r contract; do
+            if ! git cat-file -e "${merge_base}:${contract}" 2>/dev/null; then
+              echo "Skipping breaking-change check: ${contract} is new on the merge base."
+              continue
+            fi
+
+            exceptions_file="$(dirname "${contract}")/breaking-exceptions.txt"
+            test -f "${exceptions_file}"
             stable_contract_args=()
-            release_tag="$(git tag --list 'contract-v*' --sort=-version:refname | head -n 1)"
             if [[ -n "${release_tag}" ]]; then
-              stable_root="${RUNNER_TEMP}/stable-base"
-              stable_contract="${stable_root}/${contract}"
-              contract/extract-contract.sh "${release_tag}" "${stable_root}"
-              stable_contract_args+=("${stable_contract}")
-            else
-              echo "No contract-v* release tag exists; the stable compatibility layer will be skipped."
+              if git cat-file -e "${release_tag}:${contract}" 2>/dev/null; then
+                stable_contract_args+=("${stable_root}/${contract}")
+              else
+                echo "Skipping stable compatibility layer: ${contract} is new since ${release_tag}."
+              fi
             fi
 
             OASDIFF_BIN="${oasdiff_bin}" \
               contract/check-stability.sh \
-                "${base_contract}" "${contract}" "${stable_contract_args[@]}"
-          else
-            echo "Skipping breaking-change check: ${contract} is new on the merge base."
-          fi
+                "${base_root}/${contract}" \
+                "${contract}" \
+                "${exceptions_file}" \
+                "${stable_contract_args[@]}"
+          done < "${contracts_file}"

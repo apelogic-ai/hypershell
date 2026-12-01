@@ -54,7 +54,7 @@ test("the compatibility checks separate exceptions from stable operations", asyn
   );
   assert.match(
     check,
-    /breaking \\\n  --stability-level stable \\\n  --fail-on ERR \\\n  "\$\{temporary_root\}\/stable-base\/openapi\.stability\.json"/,
+    /breaking \\\n  --stability-level stable \\\n  --fail-on ERR \\\n  "\$\{stable_stability\}" \\\n  "\$\{revision_stability\}"/,
   );
   assert.equal(check.match(/--err-ignore/g)?.length, 1);
   assert.doesNotMatch(check, /governor\/v0\/breaking-exceptions/);

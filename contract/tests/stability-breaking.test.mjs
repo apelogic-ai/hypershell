@@ -13,7 +13,7 @@ const check = process.env.STABILITY_CHECK ??
 const fixture = (name) =>
   fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 const defaultExceptions = fileURLToPath(
-  new URL("../run-api/v0/breaking-exceptions.txt", import.meta.url),
+  new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
 );
 
 function runCheckPaths(base, revision, stableBase, exceptions = defaultExceptions) {
