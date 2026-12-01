@@ -16,7 +16,14 @@ variable "names" {
     gateway_role               = optional(string)
     gateway_policy             = optional(string)
     gateway_target             = optional(string)
+    entry_gateway              = optional(string)
+    entry_gateway_role         = optional(string)
+    entry_gateway_policy       = optional(string)
+    entry_gateway_target       = optional(string)
     authority_table            = optional(string)
+    grant_table                = optional(string)
+    run_token_issuer_bucket    = optional(string)
+    run_token_issuer_oac       = optional(string)
     runtime                    = optional(string)
     runtime_role               = optional(string)
     runtime_policy             = optional(string)
@@ -24,6 +31,14 @@ variable "names" {
     interceptor_role           = optional(string)
     interceptor_policy         = optional(string)
     interceptor_log_group      = optional(string)
+    admission_function         = optional(string)
+    admission_role             = optional(string)
+    admission_policy           = optional(string)
+    admission_log_group        = optional(string)
+    cancel_function            = optional(string)
+    cancel_role                = optional(string)
+    cancel_policy              = optional(string)
+    cancel_log_group           = optional(string)
     governor_function          = string
     governor_role              = string
     governor_policy            = string
@@ -207,21 +222,41 @@ variable "governor_credential_secret" {
 }
 
 variable "run_token_authorizer" {
-  description = "JWT issuer discovery and audiences for run-token verification."
+  description = "Audiences for the in-account run-token issuer."
   type = object({
-    discovery_url     = string
-    allowed_audiences = list(string)
+    runtime_audience      = string
+    tool_gateway_audience = string
   })
   default  = null
   nullable = true
 
   validation {
     condition = var.run_token_authorizer == null ? true : (
-      trimspace(var.run_token_authorizer.discovery_url) != "" &&
-      length(var.run_token_authorizer.allowed_audiences) > 0 &&
-      alltrue([for audience in var.run_token_authorizer.allowed_audiences : trimspace(audience) != ""])
+      trimspace(var.run_token_authorizer.runtime_audience) != "" &&
+      trimspace(var.run_token_authorizer.tool_gateway_audience) != "" &&
+      var.run_token_authorizer.runtime_audience != var.run_token_authorizer.tool_gateway_audience
     )
-    error_message = "run_token_authorizer must include a discovery URL and at least one audience."
+    error_message = "run_token_authorizer must include distinct non-empty Runtime and tool Gateway audiences."
+  }
+}
+
+variable "run_token_lifetime" {
+  description = "Run-token lifetime and the longest admitted Runtime call, in seconds."
+  type = object({
+    valid_for_seconds = number
+    longest_call      = number
+  })
+  default  = null
+  nullable = true
+
+  validation {
+    condition = var.run_token_lifetime == null ? true : (
+      floor(var.run_token_lifetime.valid_for_seconds) == var.run_token_lifetime.valid_for_seconds &&
+      floor(var.run_token_lifetime.longest_call) == var.run_token_lifetime.longest_call &&
+      var.run_token_lifetime.longest_call > 0 &&
+      var.run_token_lifetime.valid_for_seconds > var.run_token_lifetime.longest_call + 60
+    )
+    error_message = "run_token_lifetime must use whole positive seconds and leave more than 60 seconds after the longest call."
   }
 }
 

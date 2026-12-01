@@ -1,6 +1,8 @@
 use crate::{
     admission::{AdmissionError, HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
     governor::{GovernorEffects, GovernorError, RuntimeInvocation},
+    grant_source::{FlowGrantStore, GrantReadError, GrantSnapshot},
+    grant_sync::GrantSnapshotWriter,
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
     startup::{
         CredentialSource, LeaseClient, LeaseRenewalError, RegistrationSecret,
@@ -9,7 +11,11 @@ use crate::{
 };
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcore::operation::invoke_agent_runtime::InvokeAgentRuntimeError;
-use aws_sdk_dynamodb::{Client as DynamoClient, types::AttributeValue};
+use aws_sdk_dynamodb::{
+    Client as DynamoClient,
+    operation::transact_write_items::TransactWriteItemsError,
+    types::{AttributeValue, Put, TransactWriteItem},
+};
 use aws_sdk_kms::{
     Client as KmsClient,
     types::{MessageType, SigningAlgorithmSpec},
@@ -174,6 +180,21 @@ impl AuthorityStore for DynamoAuthorityStore {
                 .and_then(|value| value.as_s().ok())
                 .filter(|value| !value.is_empty())
                 .ok_or(StoreError)?;
+            let runtime_arn = item
+                .get("runtime_arn")
+                .and_then(|value| value.as_s().ok())
+                .filter(|value| !value.is_empty())
+                .ok_or(StoreError)?;
+            let caller_principal = item
+                .get("caller_principal")
+                .and_then(|value| value.as_s().ok())
+                .filter(|value| !value.is_empty())
+                .ok_or(StoreError)?;
+            let expires_at = item
+                .get("expires_at")
+                .and_then(|value| value.as_n().ok())
+                .and_then(|value| value.parse::<i64>().ok())
+                .ok_or(StoreError)?;
             let allowed_tools = item
                 .get("allowed_tools")
                 .and_then(|value| value.as_s().ok())
@@ -182,6 +203,9 @@ impl AuthorityStore for DynamoAuthorityStore {
                 serde_json::from_str::<Vec<String>>(allowed_tools).map_err(|_| StoreError)?;
             Ok(Some(HeldRunAuthority {
                 grant_digest: grant_digest.to_owned(),
+                runtime_arn: runtime_arn.to_owned(),
+                caller_principal: caller_principal.to_owned(),
+                expires_at,
                 allowed_tools,
             }))
         }
@@ -207,6 +231,11 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
                 .item("run_id", AttributeValue::S(run_id))
                 .item("expires_at", AttributeValue::N(expires_at.to_string()))
                 .item("grant_digest", AttributeValue::S(authority.grant_digest))
+                .item("runtime_arn", AttributeValue::S(authority.runtime_arn))
+                .item(
+                    "caller_principal",
+                    AttributeValue::S(authority.caller_principal),
+                )
                 .item("allowed_tools", AttributeValue::S(allowed_tools))
                 .send()
                 .await
@@ -218,21 +247,300 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
     fn delete_authority(
         &self,
         run_id: &str,
+        caller_principal: &str,
     ) -> impl Future<Output = Result<(), AdmissionError>> + Send {
         let client = self.client.clone();
         let table_name = self.table_name.clone();
         let run_id = run_id.to_owned();
+        let caller_principal = caller_principal.to_owned();
         async move {
             client
                 .delete_item()
                 .table_name(table_name)
                 .key("run_id", AttributeValue::S(run_id))
+                .condition_expression("caller_principal = :caller_principal")
+                .expression_attribute_values(
+                    ":caller_principal",
+                    AttributeValue::S(caller_principal),
+                )
                 .send()
                 .await
                 .map_err(|_| AdmissionError::storage())?;
             Ok(())
         }
     }
+}
+
+#[derive(Clone)]
+pub struct DynamoGrantStore {
+    client: DynamoClient,
+    table_name: String,
+}
+
+impl DynamoGrantStore {
+    #[must_use]
+    pub fn new(client: DynamoClient, table_name: impl Into<String>) -> Self {
+        Self {
+            client,
+            table_name: table_name.into(),
+        }
+    }
+}
+
+impl FlowGrantStore for DynamoGrantStore {
+    fn snapshot(
+        &self,
+        runtime_arn: &str,
+    ) -> impl Future<Output = Result<Option<GrantSnapshot>, GrantReadError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let runtime_arn = runtime_arn.to_owned();
+        async move {
+            let marker = client
+                .get_item()
+                .table_name(&table_name)
+                .key("runtime_arn", AttributeValue::S(runtime_arn.clone()))
+                .key("record_key", AttributeValue::S("current".to_owned()))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| GrantReadError::unavailable())?;
+            let Some(marker) = marker.item else {
+                return Ok(None);
+            };
+            let snapshot_id = required_string(&marker, "snapshot_id")?;
+            let synced_at = required_number::<i64>(&marker, "synced_at")?;
+            let valid_for_seconds = required_number::<u64>(&marker, "valid_for_seconds")?;
+            let prefix = format!("snapshot/{snapshot_id}/grant/");
+            let mut grants = Vec::new();
+            let mut start_key = None;
+            loop {
+                let page = client
+                    .query()
+                    .table_name(&table_name)
+                    .key_condition_expression(
+                        "#runtime_arn = :runtime_arn AND begins_with(#record_key, :prefix)",
+                    )
+                    .expression_attribute_names("#runtime_arn", "runtime_arn")
+                    .expression_attribute_names("#record_key", "record_key")
+                    .expression_attribute_values(
+                        ":runtime_arn",
+                        AttributeValue::S(runtime_arn.clone()),
+                    )
+                    .expression_attribute_values(":prefix", AttributeValue::S(prefix.clone()))
+                    .set_exclusive_start_key(start_key)
+                    .consistent_read(true)
+                    .send()
+                    .await
+                    .map_err(|_| GrantReadError::unavailable())?;
+                for item in page.items() {
+                    let grant = required_string(item, "flow_grant")?;
+                    grants.push(
+                        serde_json::from_str(grant).map_err(|_| GrantReadError::unavailable())?,
+                    );
+                }
+                start_key = page.last_evaluated_key.filter(|key| !key.is_empty());
+                if start_key.is_none() {
+                    break;
+                }
+            }
+            Ok(Some(GrantSnapshot {
+                synced_at,
+                valid_for_seconds,
+                grants,
+            }))
+        }
+    }
+}
+
+impl GrantSnapshotWriter for DynamoGrantStore {
+    type Error = GrantReadError;
+
+    fn replace_snapshot(
+        &self,
+        runtime_arn: &str,
+        snapshot_id: &str,
+        snapshot_sequence: i128,
+        synced_at: i64,
+        valid_for_seconds: u64,
+        grants: &[Value],
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let runtime_arn = runtime_arn.to_owned();
+        let snapshot_id = snapshot_id.to_owned();
+        let grants = grants.to_vec();
+        async move {
+            let snapshot_prefix = format!("snapshot/{snapshot_id}/grant/");
+            let mut staged_keys = Vec::with_capacity(grants.len());
+            for (index, grant) in grants.iter().enumerate() {
+                let flow_grant =
+                    serde_json::to_string(grant).map_err(|_| GrantReadError::unavailable())?;
+                let record_key = format!("{snapshot_prefix}{index:020}");
+                client
+                    .put_item()
+                    .table_name(&table_name)
+                    .item("runtime_arn", AttributeValue::S(runtime_arn.clone()))
+                    .item("record_key", AttributeValue::S(record_key.clone()))
+                    .item(
+                        "snapshot_sequence",
+                        AttributeValue::N(snapshot_sequence.to_string()),
+                    )
+                    .item("flow_grant", AttributeValue::S(flow_grant))
+                    .send()
+                    .await
+                    .map_err(|_| GrantReadError::unavailable())?;
+                staged_keys.push(record_key);
+            }
+
+            let marker = std::collections::HashMap::from([
+                (
+                    "runtime_arn".to_owned(),
+                    AttributeValue::S(runtime_arn.clone()),
+                ),
+                (
+                    "record_key".to_owned(),
+                    AttributeValue::S("current".to_owned()),
+                ),
+                (
+                    "snapshot_id".to_owned(),
+                    AttributeValue::S(snapshot_id.clone()),
+                ),
+                (
+                    "snapshot_sequence".to_owned(),
+                    AttributeValue::N(snapshot_sequence.to_string()),
+                ),
+                (
+                    "synced_at".to_owned(),
+                    AttributeValue::N(synced_at.to_string()),
+                ),
+                (
+                    "valid_for_seconds".to_owned(),
+                    AttributeValue::N(valid_for_seconds.to_string()),
+                ),
+            ]);
+            let put = Put::builder()
+                .table_name(&table_name)
+                .set_item(Some(marker))
+                .condition_expression(
+                    "attribute_not_exists(#snapshot_sequence) OR #snapshot_sequence < :new_sequence",
+                )
+                .expression_attribute_names("#snapshot_sequence", "snapshot_sequence")
+                .expression_attribute_values(
+                    ":new_sequence",
+                    AttributeValue::N(snapshot_sequence.to_string()),
+                );
+            let put = put.build().map_err(|_| GrantReadError::unavailable())?;
+            let published = client
+                .transact_write_items()
+                .transact_items(TransactWriteItem::builder().put(put).build())
+                .send()
+                .await;
+            if let Err(error) = published {
+                if transaction_condition_failed(&error) {
+                    for record_key in staged_keys {
+                        client
+                            .delete_item()
+                            .table_name(&table_name)
+                            .key("runtime_arn", AttributeValue::S(runtime_arn.clone()))
+                            .key("record_key", AttributeValue::S(record_key))
+                            .send()
+                            .await
+                            .map_err(|_| GrantReadError::unavailable())?;
+                    }
+                }
+                return Err(GrantReadError::unavailable());
+            }
+
+            let current = client
+                .get_item()
+                .table_name(&table_name)
+                .key("runtime_arn", AttributeValue::S(runtime_arn.clone()))
+                .key("record_key", AttributeValue::S("current".to_owned()))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| GrantReadError::unavailable())?
+                .item
+                .ok_or_else(GrantReadError::unavailable)?;
+            let current_sequence = required_number::<i128>(&current, "snapshot_sequence")?;
+
+            let mut start_key = None;
+            loop {
+                let page = client
+                    .query()
+                    .table_name(&table_name)
+                    .key_condition_expression("#runtime_arn = :runtime_arn")
+                    .expression_attribute_names("#runtime_arn", "runtime_arn")
+                    .expression_attribute_values(
+                        ":runtime_arn",
+                        AttributeValue::S(runtime_arn.clone()),
+                    )
+                    .set_exclusive_start_key(start_key)
+                    .consistent_read(true)
+                    .send()
+                    .await
+                    .map_err(|_| GrantReadError::unavailable())?;
+                for item in page.items() {
+                    let record_key = required_string(item, "record_key")?;
+                    if record_key.starts_with("snapshot/") {
+                        let row_sequence = required_number::<i128>(item, "snapshot_sequence")?;
+                        if row_sequence >= current_sequence {
+                            continue;
+                        }
+                        client
+                            .delete_item()
+                            .table_name(&table_name)
+                            .key("runtime_arn", AttributeValue::S(runtime_arn.clone()))
+                            .key("record_key", AttributeValue::S(record_key.to_owned()))
+                            .send()
+                            .await
+                            .map_err(|_| GrantReadError::unavailable())?;
+                    }
+                }
+                start_key = page.last_evaluated_key.filter(|key| !key.is_empty());
+                if start_key.is_none() {
+                    break;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn transaction_condition_failed(error: &SdkError<TransactWriteItemsError, HttpResponse>) -> bool {
+    matches!(
+        error.as_service_error(),
+        Some(TransactWriteItemsError::TransactionCanceledException(cancelled))
+            if cancelled
+                .cancellation_reasons()
+                .iter()
+                .any(|reason| reason.code() == Some("ConditionalCheckFailed"))
+    )
+}
+
+fn required_string<'a>(
+    item: &'a std::collections::HashMap<String, AttributeValue>,
+    name: &str,
+) -> Result<&'a str, GrantReadError> {
+    item.get(name)
+        .and_then(|value| value.as_s().ok())
+        .filter(|value| !value.is_empty())
+        .map(String::as_str)
+        .ok_or_else(GrantReadError::unavailable)
+}
+
+fn required_number<T>(
+    item: &std::collections::HashMap<String, AttributeValue>,
+    name: &str,
+) -> Result<T, GrantReadError>
+where
+    T: std::str::FromStr,
+{
+    item.get(name)
+        .and_then(|value| value.as_n().ok())
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(GrantReadError::unavailable)
 }
 
 #[derive(Clone)]

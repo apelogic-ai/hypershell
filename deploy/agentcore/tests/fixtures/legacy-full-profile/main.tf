@@ -140,8 +140,8 @@ resource "aws_bedrockagentcore_gateway" "tools" {
 
   authorizer_configuration {
     custom_jwt_authorizer {
-      discovery_url    = var.run_token_authorizer.discovery_url
-      allowed_audience = var.run_token_authorizer.allowed_audiences
+      discovery_url    = "https://issuer.example.invalid/.well-known/openid-configuration"
+      allowed_audience = [var.run_token_authorizer.tool_gateway_audience]
     }
   }
 

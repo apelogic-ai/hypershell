@@ -65,9 +65,13 @@ resource "aws_lambda_function" "interceptor" {
 
   environment {
     variables = {
-      HYPERSHELL_BACKEND_ID      = var.handler_contract.backend_id
-      HYPERSHELL_AUTHORITY_KEYS  = var.handler_contract.authority_keys
-      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority[0].name
+      HYPERSHELL_INTERCEPTOR_MODE   = "tool"
+      HYPERSHELL_BACKEND_ID         = var.handler_contract.backend_id
+      HYPERSHELL_AUTHORITY_KEYS     = var.handler_contract.authority_keys
+      HYPERSHELL_AUTHORITY_TABLE    = aws_dynamodb_table.authority[0].name
+      HYPERSHELL_RUN_TOKEN_AUDIENCE = var.run_token_authorizer.tool_gateway_audience
+      HYPERSHELL_RUN_TOKEN_ISSUER   = local.run_token_issuer
+      HYPERSHELL_RUN_TOKEN_KEY_ID   = aws_kms_key.run_token[0].key_id
     }
   }
 
@@ -137,7 +141,10 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
       HYPERSHELL_GOVERNOR_MODE                  = "renew"
       }, var.discovery_only ? {} : {
-      HYPERSHELL_INTERCEPTOR_ARN = aws_lambda_function.interceptor[0].arn
+      HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
+      HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
+      HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_function.interceptor[0].arn
+      HYPERSHELL_RUNTIME_ARN                      = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
     })
   }
 
@@ -145,6 +152,16 @@ resource "aws_lambda_function" "governor_renewal" {
     aws_cloudwatch_log_group.governor_renewal,
     aws_iam_role_policy.execution["governor_renewal"],
   ]
+}
+
+resource "aws_lambda_invocation" "initial_grant_sync" {
+  count = var.discovery_only ? 0 : 1
+
+  function_name   = aws_lambda_function.governor_renewal.function_name
+  input           = jsonencode({})
+  lifecycle_scope = "CREATE_ONLY"
+
+  depends_on = [aws_iam_role_policy.execution["governor_renewal"]]
 }
 
 resource "aws_cloudwatch_event_rule" "governor_renewal" {
@@ -209,6 +226,13 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
     }
   }
 
+  authorizer_configuration {
+    custom_jwt_authorizer {
+      discovery_url    = local.run_token_discovery_url
+      allowed_audience = [var.run_token_authorizer.runtime_audience]
+    }
+  }
+
   network_configuration {
     network_mode = "PUBLIC"
   }
@@ -218,7 +242,10 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
   }
 
   request_header_configuration {
-    request_header_allowlist = ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"]
+    request_header_allowlist = [
+      "Authorization",
+      "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+    ]
   }
 }
 
@@ -230,8 +257,8 @@ resource "aws_bedrockagentcore_resource_policy" "runtime" {
 
   lifecycle {
     precondition {
-      condition     = local.governor_role_arn == aws_iam_role.execution["governor"].arn
-      error_message = "The Runtime invocation boundary may allow only the Governor role."
+      condition     = local.entry_gateway_role_arn == aws_iam_role.execution["entry_gateway"].arn
+      error_message = "The Runtime invocation boundary may allow only the entry Gateway role."
     }
   }
 }
@@ -247,8 +274,8 @@ resource "aws_bedrockagentcore_gateway" "tools" {
 
   authorizer_configuration {
     custom_jwt_authorizer {
-      discovery_url    = var.run_token_authorizer.discovery_url
-      allowed_audience = var.run_token_authorizer.allowed_audiences
+      discovery_url    = local.run_token_discovery_url
+      allowed_audience = [var.run_token_authorizer.tool_gateway_audience]
     }
   }
 

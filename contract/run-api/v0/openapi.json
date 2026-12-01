@@ -139,7 +139,7 @@
         "type": "object",
         "additionalProperties": false,
         "description": "Strict ES256 run-token claims issued by the in-account key after entry admission and delivered only to the agent runtime. The run token is never returned to the caller.",
-        "required": ["run", "runtime", "authority", "iat", "exp"],
+        "required": ["run", "runtime", "authority", "iss", "aud", "iat", "exp"],
         "properties": {
           "run": {
             "type": "string",
@@ -155,6 +155,19 @@
             "type": "string",
             "pattern": "^sha256:[0-9a-f]{64}$",
             "description": "The admitted FlowGrant digest in sha256: followed by 64 lowercase hexadecimal characters."
+          },
+          "iss": {
+            "type": "string",
+            "format": "uri",
+            "minLength": 1,
+            "description": "The HTTPS in-account issuer that publishes the signing key."
+          },
+          "aud": {
+            "type": "array",
+            "minItems": 2,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 },
+            "description": "The distinct AgentCore Runtime and tool Gateway audiences allowed to consume the run token."
           },
           "iat": {
             "type": "integer",

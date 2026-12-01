@@ -1,7 +1,9 @@
 use crate::interceptor::HeldRunAuthority;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hypershell_governor_core::authority::{AuthorityError, AuthorityVerifier, BackendClock};
+use hypershell_governor_core::authority::{
+    AuthorityError, AuthorityVerifier, BackendClock, normalize_iam_principal,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{error::Error, fmt, future::Future};
@@ -34,6 +36,7 @@ pub trait HeldAuthorityWriter: Clone + Send + Sync {
     fn delete_authority(
         &self,
         run_id: &str,
+        caller_principal: &str,
     ) -> impl Future<Output = Result<(), AdmissionError>> + Send;
 }
 
@@ -51,6 +54,8 @@ pub struct RunAdmitter<C, S, W> {
     clock: C,
     signer: S,
     store: W,
+    issuer: String,
+    audiences: Vec<String>,
     token_ttl_seconds: u64,
     longest_call_seconds: u64,
 }
@@ -62,11 +67,14 @@ where
     W: HeldAuthorityWriter,
 {
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         verifier: AuthorityVerifier<C>,
         clock: C,
         signer: S,
         store: W,
+        issuer: impl Into<String>,
+        audiences: impl IntoIterator<Item = impl Into<String>>,
         token_ttl_seconds: u64,
         longest_call_seconds: u64,
     ) -> Self {
@@ -75,6 +83,8 @@ where
             clock,
             signer,
             store,
+            issuer: issuer.into(),
+            audiences: audiences.into_iter().map(Into::into).collect(),
             token_ttl_seconds,
             longest_call_seconds,
         }
@@ -91,7 +101,12 @@ where
             .longest_call_seconds
             .checked_add(TOKEN_EXPIRY_TAIL_SECONDS)
             .ok_or_else(AdmissionError::configuration)?;
-        if run_id.is_empty() || self.token_ttl_seconds <= required_lifetime {
+        if run_id.is_empty()
+            || self.issuer.is_empty()
+            || self.audiences.is_empty()
+            || self.audiences.iter().any(String::is_empty)
+            || self.token_ttl_seconds <= required_lifetime
+        {
             return Err(AdmissionError::configuration());
         }
         let authority = self
@@ -113,6 +128,8 @@ where
             run: run_id.to_owned(),
             runtime: runtime_arn.to_owned(),
             authority: authority.grant_digest().to_owned(),
+            iss: self.issuer.clone(),
+            aud: self.audiences.clone(),
             iat: i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
             exp: i64::try_from(expires_at).map_err(|_| AdmissionError::configuration())?,
         };
@@ -122,6 +139,10 @@ where
                 run_id,
                 HeldRunAuthority {
                     grant_digest: authority.grant_digest().to_owned(),
+                    runtime_arn: runtime_arn.to_owned(),
+                    caller_principal: normalize_iam_principal(caller_principal)
+                        .ok_or_else(AdmissionError::authority_refused)?,
+                    expires_at: claims.exp,
                     allowed_tools: authority.allowed_tools().to_vec(),
                 },
                 claims.exp,
@@ -132,6 +153,45 @@ where
             grant_digest: authority.grant_digest().to_owned(),
         })
     }
+
+    pub async fn continue_run(
+        &self,
+        run_id: &str,
+        held: &HeldRunAuthority,
+        caller_principal: &str,
+    ) -> Result<AdmittedRuntimeRun, AdmissionError> {
+        let caller_principal = normalize_iam_principal(caller_principal)
+            .ok_or_else(AdmissionError::authority_refused)?;
+        let issued_at = self.clock.unix_nanoseconds().div_euclid(NANOS_PER_SECOND);
+        let required_lifetime = self
+            .longest_call_seconds
+            .checked_add(TOKEN_EXPIRY_TAIL_SECONDS)
+            .ok_or_else(AdmissionError::configuration)?;
+        if run_id.is_empty()
+            || held.runtime_arn.is_empty()
+            || held.grant_digest.is_empty()
+            || held.caller_principal != caller_principal
+            || i128::from(held.expires_at)
+                .checked_sub(issued_at)
+                .is_none_or(|lifetime| lifetime <= i128::from(required_lifetime))
+        {
+            return Err(AdmissionError::authority_refused());
+        }
+        let claims = RunTokenClaims {
+            run: run_id.to_owned(),
+            runtime: held.runtime_arn.clone(),
+            authority: held.grant_digest.clone(),
+            iss: self.issuer.clone(),
+            aud: self.audiences.clone(),
+            iat: i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
+            exp: held.expires_at,
+        };
+        let token = mint_token(&self.signer, &claims).await?;
+        Ok(AdmittedRuntimeRun {
+            token,
+            grant_digest: held.grant_digest.clone(),
+        })
+    }
 }
 
 pub async fn cancel_run<W, T>(
@@ -139,13 +199,16 @@ pub async fn cancel_run<W, T>(
     stopper: &T,
     run_id: &str,
     runtime_arn: &str,
+    caller_principal: &str,
     qualifier: Option<&str>,
 ) -> Result<(), AdmissionError>
 where
     W: HeldAuthorityWriter,
     T: RuntimeSessionStopper,
 {
-    store.delete_authority(run_id).await?;
+    let caller_principal =
+        normalize_iam_principal(caller_principal).ok_or_else(AdmissionError::authority_refused)?;
+    store.delete_authority(run_id, &caller_principal).await?;
     stopper.stop_session(runtime_arn, run_id, qualifier).await
 }
 
@@ -309,7 +372,8 @@ mod signature_tests {
 pub struct RunTokenVerifier<C> {
     key_id: String,
     public_key_der: Vec<u8>,
-    expected_runtime: String,
+    expected_issuer: String,
+    expected_audience: String,
     clock: C,
 }
 
@@ -320,19 +384,26 @@ where
     pub fn new(
         key_id: impl Into<String>,
         public_key_der: impl Into<Vec<u8>>,
-        expected_runtime: impl Into<String>,
+        expected_issuer: impl Into<String>,
+        expected_audience: impl Into<String>,
         clock: C,
     ) -> Result<Self, AdmissionError> {
         let key_id = key_id.into();
         let public_key_der = public_key_der.into();
-        let expected_runtime = expected_runtime.into();
-        if key_id.is_empty() || public_key_der.is_empty() || expected_runtime.is_empty() {
+        let expected_issuer = expected_issuer.into();
+        let expected_audience = expected_audience.into();
+        if key_id.is_empty()
+            || public_key_der.is_empty()
+            || expected_issuer.is_empty()
+            || expected_audience.is_empty()
+        {
             return Err(AdmissionError::configuration());
         }
         Ok(Self {
             key_id,
             public_key_der,
-            expected_runtime,
+            expected_issuer,
+            expected_audience,
             clock,
         })
     }
@@ -362,8 +433,13 @@ where
             .map_err(|_| AdmissionError::token())?;
         let now = self.clock.unix_nanoseconds().div_euclid(NANOS_PER_SECOND);
         if claims.run.is_empty()
-            || claims.runtime != self.expected_runtime
+            || claims.runtime.is_empty()
             || claims.authority.is_empty()
+            || claims.iss != self.expected_issuer
+            || !claims
+                .aud
+                .iter()
+                .any(|audience| audience == &self.expected_audience)
             || i128::from(claims.iat) > now
             || i128::from(claims.exp) <= now
             || claims.exp <= claims.iat
@@ -405,6 +481,8 @@ pub struct RunTokenClaims {
     run: String,
     runtime: String,
     authority: String,
+    iss: String,
+    aud: Vec<String>,
     iat: i64,
     exp: i64,
 }
@@ -423,6 +501,16 @@ impl RunTokenClaims {
     #[must_use]
     pub fn grant_digest(&self) -> &str {
         &self.authority
+    }
+
+    #[must_use]
+    pub fn issuer(&self) -> &str {
+        &self.iss
+    }
+
+    #[must_use]
+    pub fn audiences(&self) -> &[String] {
+        &self.aud
     }
 }
 
@@ -465,6 +553,10 @@ impl AdmissionError {
     }
 
     fn authority(_error: AuthorityError) -> Self {
+        Self::new(AdmissionErrorKind::Authority)
+    }
+
+    const fn authority_refused() -> Self {
         Self::new(AdmissionErrorKind::Authority)
     }
 

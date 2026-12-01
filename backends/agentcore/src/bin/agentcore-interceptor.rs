@@ -1,29 +1,76 @@
 use aws_config::BehaviorVersion;
+use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_dynamodb::Client as DynamoClient;
 use aws_sdk_kms::{
     Client as KmsClient,
     types::{KeySpec, KeyUsageType, SigningAlgorithmSpec},
 };
-use hypershell_agentcore::{aws::DynamoAuthorityStore, interceptor::Interceptor};
+use hypershell_agentcore::{
+    admission::{RunAdmitter, cancel_run},
+    aws::{AwsRuntimeSessionStopper, DynamoAuthorityStore, DynamoGrantStore, KmsRunTokenSigner},
+    entry::{EntryAdmission, SecureRunIdGenerator},
+    entry_identity::{IamIdentityVerifier, ReqwestStsIdentityClient, SystemIdentityClock},
+    grant_source::FreshGrantSource,
+    interceptor::Interceptor,
+};
+use hypershell_governor_core::authority::{AuthorityKeySet, AuthorityVerifier, SystemClock};
 use lambda_runtime::{Error, LambdaEvent, service_fn};
-use serde_json::Value;
-use std::{env, io, sync::Arc};
+use serde_json::{Value, json};
+use std::{collections::HashMap, env, io, sync::Arc};
 
+const MODE_ENV: &str = "HYPERSHELL_INTERCEPTOR_MODE";
 const AUTHORITY_TABLE_ENV: &str = "HYPERSHELL_AUTHORITY_TABLE";
+const AUTHORITY_KEYS_ENV: &str = "HYPERSHELL_AUTHORITY_KEYS";
+const BACKEND_ID_ENV: &str = "HYPERSHELL_BACKEND_ID";
+const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const RUN_TOKEN_KEY_ID_ENV: &str = "HYPERSHELL_RUN_TOKEN_KEY_ID";
+const RUN_TOKEN_ISSUER_ENV: &str = "HYPERSHELL_RUN_TOKEN_ISSUER";
+const RUN_TOKEN_AUDIENCE_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCE";
+const RUN_TOKEN_AUDIENCES_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCES";
+const RUN_TOKEN_TTL_ENV: &str = "HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS";
+const LONGEST_CALL_ENV: &str = "HYPERSHELL_LONGEST_CALL_SECONDS";
 const RUNTIME_ARN_ENV: &str = "HYPERSHELL_RUNTIME_ARN";
+const STS_DNS_SUFFIX_ENV: &str = "HYPERSHELL_STS_DNS_SUFFIX";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InterceptorMode {
+    Tool,
+    Admission,
+    Cancel,
+}
+
+impl InterceptorMode {
+    fn from_value(value: Option<&str>) -> Result<Self, io::Error> {
+        match value {
+            Some("tool") => Ok(Self::Tool),
+            Some("admission") => Ok(Self::Admission),
+            Some("cancel") => Ok(Self::Cancel),
+            _ => Err(io::Error::other("The interceptor mode is invalid.")),
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     lambda_runtime::tracing::init_default_subscriber();
-    let key_id = required_env(RUN_TOKEN_KEY_ID_ENV)?;
-    let runtime_arn = required_env(RUNTIME_ARN_ENV)?;
-    let table_name = required_env(AUTHORITY_TABLE_ENV)?;
+    let mode = InterceptorMode::from_value(env::var(MODE_ENV).ok().as_deref())?;
     let sdk_config = aws_config::load_defaults(BehaviorVersion::latest()).await;
-    let store = DynamoAuthorityStore::new(DynamoClient::new(&sdk_config), table_name);
-    let public_key = load_public_key(&KmsClient::new(&sdk_config), &key_id).await?;
+    match mode {
+        InterceptorMode::Tool => run_tool(&sdk_config).await,
+        InterceptorMode::Admission => run_admission(&sdk_config).await,
+        InterceptorMode::Cancel => run_cancel(&sdk_config).await,
+    }
+}
+
+async fn run_tool(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
+    let key_id = required_env(RUN_TOKEN_KEY_ID_ENV)?;
+    let issuer = required_env(RUN_TOKEN_ISSUER_ENV)?;
+    let audience = required_env(RUN_TOKEN_AUDIENCE_ENV)?;
+    let table_name = required_env(AUTHORITY_TABLE_ENV)?;
+    let store = DynamoAuthorityStore::new(DynamoClient::new(sdk_config), table_name);
+    let public_key = load_public_key(&KmsClient::new(sdk_config), &key_id).await?;
     let interceptor = Arc::new(
-        Interceptor::new(key_id, public_key, runtime_arn, store)
+        Interceptor::new(key_id, public_key, issuer, audience, store)
             .map_err(|_| io::Error::other("The interceptor configuration is invalid."))?,
     );
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
@@ -36,6 +83,165 @@ async fn main() -> Result<(), Error> {
         }
     }))
     .await
+}
+
+async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
+    let region = sdk_config
+        .region()
+        .map(|region| region.as_ref().to_owned())
+        .ok_or_else(|| io::Error::other("The AWS Region is unavailable."))?;
+    let dns_suffix = required_env(STS_DNS_SUFFIX_ENV)?;
+    let runtime_arn = required_env(RUNTIME_ARN_ENV)?;
+    let authority_table = required_env(AUTHORITY_TABLE_ENV)?;
+    let grant_table = required_env(GRANT_TABLE_ENV)?;
+    let key_id = required_env(RUN_TOKEN_KEY_ID_ENV)?;
+    let issuer = required_env(RUN_TOKEN_ISSUER_ENV)?;
+    let audiences = required_json_strings(RUN_TOKEN_AUDIENCES_ENV)?;
+    let ttl = required_u64(RUN_TOKEN_TTL_ENV)?;
+    let longest_call = required_u64(LONGEST_CALL_ENV)?;
+    let keys = AuthorityKeySet::from_json(&required_env(AUTHORITY_KEYS_ENV)?)
+        .map_err(|_| io::Error::other("The authority key configuration is invalid."))?;
+    let verifier = AuthorityVerifier::new(keys, SystemClock, required_env(BACKEND_ID_ENV)?)
+        .map_err(|_| io::Error::other("The authority verifier configuration is invalid."))?;
+    let dynamo = DynamoClient::new(sdk_config);
+    let authority = DynamoAuthorityStore::new(dynamo.clone(), authority_table);
+    let service = Arc::new(EntryAdmission::new(
+        runtime_arn,
+        IamIdentityVerifier::new(
+            &region,
+            &dns_suffix,
+            SystemIdentityClock,
+            ReqwestStsIdentityClient::new()?,
+        ),
+        FreshGrantSource::new(SystemClock, DynamoGrantStore::new(dynamo, grant_table)),
+        authority.clone(),
+        SecureRunIdGenerator,
+        RunAdmitter::new(
+            verifier,
+            SystemClock,
+            KmsRunTokenSigner::new(KmsClient::new(sdk_config), key_id),
+            authority,
+            issuer,
+            audiences,
+            ttl,
+            longest_call,
+        ),
+    ));
+    lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
+        let service = Arc::clone(&service);
+        async move {
+            let (_, gateway_arn) = entry_coordinates(
+                &event.context.request_id,
+                event
+                    .context
+                    .client_context
+                    .as_ref()
+                    .map(|value| &value.custom),
+            )?;
+            Ok::<_, Error>(service.handle(event.payload, &gateway_arn).await)
+        }
+    }))
+    .await
+}
+
+async fn run_cancel(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
+    let runtime_arn = required_env(RUNTIME_ARN_ENV)?;
+    let authority = DynamoAuthorityStore::new(
+        DynamoClient::new(sdk_config),
+        required_env(AUTHORITY_TABLE_ENV)?,
+    );
+    let stopper = AwsRuntimeSessionStopper::new(RuntimeClient::new(sdk_config));
+    lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
+        let authority = authority.clone();
+        let stopper = stopper.clone();
+        let runtime_arn = runtime_arn.clone();
+        async move {
+            let (run_id, caller_principal) = cancel_request(&event.payload)?;
+            cancel_run(
+                &authority,
+                &stopper,
+                &run_id,
+                &runtime_arn,
+                &caller_principal,
+                None,
+            )
+            .await
+            .map_err(|error| -> Error { Box::new(error) })?;
+            let updated_at = jiff::Timestamp::now().to_string();
+            Ok::<_, Error>(json!({
+                "statusCode": 200,
+                "headers": { "content-type": "application/json" },
+                "body": json!({
+                    "runId": run_id,
+                    "agentRef": { "id": runtime_arn },
+                    "state": "cancelled",
+                    "createdAt": updated_at,
+                    "updatedAt": updated_at,
+                }).to_string()
+            }))
+        }
+    }))
+    .await
+}
+
+fn entry_coordinates(
+    request_id: &str,
+    custom: Option<&HashMap<String, String>>,
+) -> Result<(String, String), io::Error> {
+    let gateway_arn = custom
+        .and_then(|custom| custom.get("GATEWAY_ARN"))
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| io::Error::other("The entry Gateway identity is unavailable."))?;
+    if request_id.is_empty() {
+        return Err(io::Error::other(
+            "The Lambda request identity is unavailable.",
+        ));
+    }
+    Ok((request_id.to_owned(), gateway_arn.to_owned()))
+}
+
+fn cancel_request(event: &Value) -> Result<(String, String), io::Error> {
+    if event
+        .pointer("/requestContext/http/method")
+        .and_then(Value::as_str)
+        != Some("POST")
+    {
+        return Err(io::Error::other("The cancellation request is invalid."));
+    }
+    let path = event
+        .get("rawPath")
+        .and_then(Value::as_str)
+        .ok_or_else(|| io::Error::other("The cancellation request is invalid."))?;
+    let run_id = path
+        .strip_prefix("/api/v1/runs/")
+        .and_then(|path| path.strip_suffix("/cancel"))
+        .filter(|run_id| !run_id.is_empty() && !run_id.contains('/'))
+        .ok_or_else(|| io::Error::other("The cancellation request is invalid."))?;
+    let caller = event
+        .pointer("/requestContext/authorizer/iam/userArn")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| io::Error::other("The cancellation caller is unavailable."))?;
+    Ok((run_id.to_owned(), caller.to_owned()))
+}
+
+fn required_json_strings(name: &str) -> Result<Vec<String>, io::Error> {
+    let values = serde_json::from_str::<Vec<String>>(&required_env(name)?)
+        .map_err(|_| io::Error::other("Required interceptor configuration is invalid."))?;
+    if values.is_empty() || values.iter().any(String::is_empty) {
+        return Err(io::Error::other(
+            "Required interceptor configuration is invalid.",
+        ));
+    }
+    Ok(values)
+}
+
+fn required_u64(name: &str) -> Result<u64, io::Error> {
+    required_env(name)?
+        .parse()
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or_else(|| io::Error::other("Required interceptor configuration is invalid."))
 }
 
 async fn load_public_key(client: &KmsClient, key_id: &str) -> Result<Vec<u8>, io::Error> {
@@ -71,7 +277,7 @@ fn required_env(name: &str) -> Result<String, io::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::load_public_key;
+    use super::{InterceptorMode, cancel_request, entry_coordinates, load_public_key};
     use aws_sdk_kms::{
         Client as KmsClient,
         config::{Credentials, Region},
@@ -79,6 +285,72 @@ mod tests {
     use aws_smithy_http_client::test_util::capture_request;
     use aws_smithy_types::body::SdkBody;
     use http::Response;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    #[test]
+    fn selects_only_the_declared_handler_modes() {
+        assert_eq!(
+            InterceptorMode::from_value(Some("tool")).expect("tool mode"),
+            InterceptorMode::Tool
+        );
+        assert_eq!(
+            InterceptorMode::from_value(Some("admission")).expect("admission mode"),
+            InterceptorMode::Admission
+        );
+        assert_eq!(
+            InterceptorMode::from_value(Some("cancel")).expect("cancel mode"),
+            InterceptorMode::Cancel
+        );
+        assert!(InterceptorMode::from_value(Some("unknown")).is_err());
+        assert!(InterceptorMode::from_value(None).is_err());
+    }
+
+    #[test]
+    fn reads_entry_coordinates_only_from_lambda_context() {
+        let custom = HashMap::from([(
+            "GATEWAY_ARN".to_owned(),
+            "arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/example".to_owned(),
+        )]);
+
+        let (request_id, gateway_arn) = entry_coordinates(
+            "request-id-long-enough-for-agentcore-session",
+            Some(&custom),
+        )
+        .expect("trusted coordinates");
+
+        assert_eq!(request_id, "request-id-long-enough-for-agentcore-session");
+        assert_eq!(
+            gateway_arn,
+            "arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/example"
+        );
+        assert!(entry_coordinates("", None).is_err());
+    }
+
+    #[test]
+    fn accepts_only_the_iam_authenticated_cancel_path() {
+        let event = json!({
+            "requestContext": {
+                "http": { "method": "POST" },
+                "authorizer": { "iam": { "userArn": "arn:aws:iam::111122223333:role/example-caller" } }
+            },
+            "rawPath": "/api/v1/runs/run-example/cancel"
+        });
+
+        assert_eq!(
+            cancel_request(&event).expect("cancel request"),
+            (
+                "run-example".to_owned(),
+                "arn:aws:iam::111122223333:role/example-caller".to_owned()
+            )
+        );
+        let mut wrong_method = event.clone();
+        *wrong_method
+            .pointer_mut("/requestContext/http/method")
+            .expect("method") = json!("GET");
+        assert!(cancel_request(&wrong_method).is_err());
+        assert!(cancel_request(&json!({})).is_err());
+    }
 
     #[tokio::test]
     async fn loads_the_expected_in_account_signing_key() {

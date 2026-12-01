@@ -83,8 +83,13 @@ governor_credential_secret = {
 }
 
 run_token_authorizer = {
-  discovery_url     = "TEST_ISSUER_DISCOVERY_URL"
-  allowed_audiences = ["TEST_ISSUER_AUDIENCE"]
+  runtime_audience      = "RUNTIME_AUDIENCE"
+  tool_gateway_audience = "TOOL_GATEWAY_AUDIENCE"
+}
+
+run_token_lifetime = {
+  valid_for_seconds = RUN_TOKEN_VALID_FOR_SECONDS
+  longest_call      = LONGEST_RUNTIME_CALL_SECONDS
 }
 
 tools = [
