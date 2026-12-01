@@ -274,12 +274,22 @@ variable "governor_credential_secret" {
     condition = (
       var.governor_credential_secret.hosted_enrollment_role_arn == null ||
       (
-        trimspace(var.governor_credential_secret.hosted_enrollment_role_arn) != "" &&
+        can(regex(
+          "^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[^*?]+$",
+          trimspace(var.governor_credential_secret.hosted_enrollment_role_arn)
+        )) &&
+        can(regex(
+          "^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[^*?]+$",
+          trimspace(var.governor_credential_secret.secret_arn)
+        )) &&
         var.governor_credential_secret.kms_key_arn != null &&
-        trimspace(var.governor_credential_secret.kms_key_arn) != ""
+        can(regex(
+          "^arn:[a-z0-9-]+:kms:[a-z0-9-]+:[0-9]{12}:key/[^*?]+$",
+          trimspace(var.governor_credential_secret.kms_key_arn)
+        ))
       )
     )
-    error_message = "A hosted enrollment role requires a non-empty role ARN and a customer-managed key ARN."
+    error_message = "Hosted enrollment requires exact role, credential secret, and customer-managed key ARNs without wildcards."
   }
 }
 
