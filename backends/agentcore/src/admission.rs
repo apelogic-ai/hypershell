@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::{error::Error, fmt, future::Future};
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
+const TOKEN_EXPIRY_TAIL_SECONDS: u64 = 60;
 
 pub trait RunTokenSigner: Clone + Send + Sync {
     fn key_id(&self) -> &str;
@@ -44,6 +45,7 @@ pub struct RunAdmitter<C, S, W> {
     signer: S,
     store: W,
     token_ttl_seconds: u64,
+    longest_call_seconds: u64,
 }
 
 impl<C, S, W> RunAdmitter<C, S, W>
@@ -59,6 +61,7 @@ where
         signer: S,
         store: W,
         token_ttl_seconds: u64,
+        longest_call_seconds: u64,
     ) -> Self {
         Self {
             verifier,
@@ -66,6 +69,7 @@ where
             signer,
             store,
             token_ttl_seconds,
+            longest_call_seconds,
         }
     }
 
@@ -76,7 +80,11 @@ where
         runtime_arn: &str,
         caller_principal: &str,
     ) -> Result<AdmittedRuntimeRun, AdmissionError> {
-        if run_id.is_empty() || self.token_ttl_seconds == 0 {
+        let required_lifetime = self
+            .longest_call_seconds
+            .checked_add(TOKEN_EXPIRY_TAIL_SECONDS)
+            .ok_or_else(AdmissionError::configuration)?;
+        if run_id.is_empty() || self.token_ttl_seconds <= required_lifetime {
             return Err(AdmissionError::configuration());
         }
         let authority = self
@@ -88,6 +96,12 @@ where
             .checked_add(i128::from(self.token_ttl_seconds))
             .ok_or_else(AdmissionError::configuration)?;
         let expires_at = token_expiry.min(authority.not_after());
+        if expires_at
+            .checked_sub(issued_at)
+            .is_none_or(|lifetime| lifetime <= i128::from(required_lifetime))
+        {
+            return Err(AdmissionError::configuration());
+        }
         let claims = RunTokenClaims {
             run: run_id.to_owned(),
             authority: authority.grant_digest().to_owned(),

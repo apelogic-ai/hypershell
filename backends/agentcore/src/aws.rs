@@ -1,4 +1,5 @@
 use crate::{
+    admission::{AdmissionError, HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
     governor::{GovernorEffects, GovernorError, RuntimeInvocation},
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
     startup::{
@@ -9,6 +10,10 @@ use crate::{
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcore::operation::invoke_agent_runtime::InvokeAgentRuntimeError;
 use aws_sdk_dynamodb::{Client as DynamoClient, types::AttributeValue};
+use aws_sdk_kms::{
+    Client as KmsClient,
+    types::{MessageType, SigningAlgorithmSpec},
+};
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use aws_smithy_runtime_api::client::{orchestrator::HttpResponse, result::SdkError};
 use aws_smithy_types::Blob;
@@ -179,6 +184,138 @@ impl AuthorityStore for DynamoAuthorityStore {
                 grant_digest: grant_digest.to_owned(),
                 allowed_tools,
             }))
+        }
+    }
+}
+
+impl HeldAuthorityWriter for DynamoAuthorityStore {
+    fn hold_authority(
+        &self,
+        run_id: &str,
+        authority: HeldRunAuthority,
+        expires_at: i64,
+    ) -> impl Future<Output = Result<(), AdmissionError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            let allowed_tools = serde_json::to_string(&authority.allowed_tools)
+                .map_err(|_| AdmissionError::storage())?;
+            client
+                .put_item()
+                .table_name(table_name)
+                .item("run_id", AttributeValue::S(run_id))
+                .item("expires_at", AttributeValue::N(expires_at.to_string()))
+                .item("grant_digest", AttributeValue::S(authority.grant_digest))
+                .item("allowed_tools", AttributeValue::S(allowed_tools))
+                .send()
+                .await
+                .map_err(|_| AdmissionError::storage())?;
+            Ok(())
+        }
+    }
+
+    fn delete_authority(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<(), AdmissionError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            client
+                .delete_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .send()
+                .await
+                .map_err(|_| AdmissionError::storage())?;
+            Ok(())
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct KmsRunTokenSigner {
+    client: KmsClient,
+    key_id: String,
+}
+
+impl KmsRunTokenSigner {
+    #[must_use]
+    pub fn new(client: KmsClient, key_id: impl Into<String>) -> Self {
+        Self {
+            client,
+            key_id: key_id.into(),
+        }
+    }
+}
+
+impl RunTokenSigner for KmsRunTokenSigner {
+    fn key_id(&self) -> &str {
+        &self.key_id
+    }
+
+    fn sign(&self, message: &[u8]) -> impl Future<Output = Result<Vec<u8>, AdmissionError>> + Send {
+        let client = self.client.clone();
+        let key_id = self.key_id.clone();
+        let message = Blob::new(message);
+        async move {
+            let output = client
+                .sign()
+                .key_id(key_id)
+                .message(message)
+                .message_type(MessageType::Raw)
+                .signing_algorithm(SigningAlgorithmSpec::EcdsaSha256)
+                .send()
+                .await
+                .map_err(|_| AdmissionError::signing())?;
+            if output.signing_algorithm() != Some(&SigningAlgorithmSpec::EcdsaSha256) {
+                return Err(AdmissionError::signing());
+            }
+            output
+                .signature
+                .map(|signature| signature.into_inner())
+                .filter(|signature| !signature.is_empty())
+                .ok_or_else(AdmissionError::signing)
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AwsRuntimeSessionStopper {
+    client: RuntimeClient,
+}
+
+impl AwsRuntimeSessionStopper {
+    #[must_use]
+    pub fn new(client: RuntimeClient) -> Self {
+        Self { client }
+    }
+}
+
+impl RuntimeSessionStopper for AwsRuntimeSessionStopper {
+    fn stop_session(
+        &self,
+        runtime_arn: &str,
+        run_id: &str,
+        qualifier: Option<&str>,
+    ) -> impl Future<Output = Result<(), AdmissionError>> + Send {
+        let client = self.client.clone();
+        let runtime_arn = runtime_arn.to_owned();
+        let run_id = run_id.to_owned();
+        let qualifier = qualifier.map(str::to_owned);
+        async move {
+            client
+                .stop_runtime_session()
+                .agent_runtime_arn(runtime_arn)
+                .runtime_session_id(&run_id)
+                .set_qualifier(qualifier)
+                .client_token(run_id)
+                .send()
+                .await
+                .map_err(|_| AdmissionError::runtime())?;
+            Ok(())
         }
     }
 }
