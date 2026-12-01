@@ -125,10 +125,11 @@ resource "aws_lambda_function" "governor" {
       HYPERSHELL_BACKEND_IDENTITY               = var.handler_contract.backend_identity
       }, var.discovery_only ? {
       HYPERSHELL_GOVERNOR_MODE = "register"
-      } : {
-      HYPERSHELL_RUNTIME_ARN     = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
-      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority[0].name
-    })
+      } : merge({
+        HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority[0].name
+        }, local.create_install_runtime ? {
+        HYPERSHELL_RUNTIME_ARN = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+    } : {}))
   }
 
   depends_on = [
@@ -161,7 +162,7 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
       HYPERSHELL_ADMISSION_INTERCEPTOR_ARN        = aws_lambda_alias.admission[0].arn
       HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_alias.interceptor[0].arn
-      HYPERSHELL_RUNTIME_ARN                      = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+      HYPERSHELL_RUNTIME_ARNS                     = jsonencode(local.governed_runtime_arns)
     })
   }
 
@@ -228,7 +229,7 @@ resource "aws_lambda_function" "tool_target" {
 }
 
 resource "aws_bedrockagentcore_agent_runtime" "agent" {
-  count = var.discovery_only ? 0 : 1
+  count = local.create_install_runtime ? 1 : 0
 
   agent_runtime_name = var.names.runtime
   role_arn           = aws_iam_role.execution["runtime"].arn
@@ -279,7 +280,7 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
 }
 
 resource "aws_bedrockagentcore_resource_policy" "runtime" {
-  count = var.discovery_only ? 0 : 1
+  count = local.create_install_runtime ? 1 : 0
 
   policy       = local.runtime_invocation_boundary
   resource_arn = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn

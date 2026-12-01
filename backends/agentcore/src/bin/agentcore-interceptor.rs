@@ -11,7 +11,7 @@ use hypershell_agentcore::{
     entry::{EntryAdmission, SecureRunIdGenerator},
     entry_identity::{IamIdentityVerifier, ReqwestStsIdentityClient, SystemIdentityClock},
     grant_source::FreshGrantSource,
-    interceptor::Interceptor,
+    interceptor::{AuthorityStore, Interceptor},
 };
 use hypershell_governor_core::authority::{AuthorityKeySet, AuthorityVerifier, SystemClock};
 use lambda_runtime::{Error, LambdaEvent, service_fn};
@@ -29,7 +29,7 @@ const RUN_TOKEN_AUDIENCE_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCE";
 const RUN_TOKEN_AUDIENCES_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCES";
 const RUN_TOKEN_TTL_ENV: &str = "HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS";
 const LONGEST_CALL_ENV: &str = "HYPERSHELL_LONGEST_CALL_SECONDS";
-const RUNTIME_ARN_ENV: &str = "HYPERSHELL_RUNTIME_ARN";
+const GOVERNED_RUNTIMES_ENV: &str = "HYPERSHELL_GOVERNED_RUNTIMES";
 const STS_DNS_SUFFIX_ENV: &str = "HYPERSHELL_STS_DNS_SUFFIX";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,7 +91,7 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
         .map(|region| region.as_ref().to_owned())
         .ok_or_else(|| io::Error::other("The AWS Region is unavailable."))?;
     let dns_suffix = required_env(STS_DNS_SUFFIX_ENV)?;
-    let runtime_arn = required_env(RUNTIME_ARN_ENV)?;
+    let governed_runtimes = required_json_string_map(GOVERNED_RUNTIMES_ENV)?;
     let authority_table = required_env(AUTHORITY_TABLE_ENV)?;
     let grant_table = required_env(GRANT_TABLE_ENV)?;
     let key_id = required_env(RUN_TOKEN_KEY_ID_ENV)?;
@@ -106,7 +106,7 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
     let dynamo = DynamoClient::new(sdk_config);
     let authority = DynamoAuthorityStore::new(dynamo.clone(), authority_table);
     let service = Arc::new(EntryAdmission::new(
-        runtime_arn,
+        governed_runtimes,
         IamIdentityVerifier::new(
             &region,
             &dns_suffix,
@@ -145,7 +145,6 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
 }
 
 async fn run_cancel(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
-    let runtime_arn = required_env(RUNTIME_ARN_ENV)?;
     let authority = DynamoAuthorityStore::new(
         DynamoClient::new(sdk_config),
         required_env(AUTHORITY_TABLE_ENV)?,
@@ -154,9 +153,13 @@ async fn run_cancel(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
         let authority = authority.clone();
         let stopper = stopper.clone();
-        let runtime_arn = runtime_arn.clone();
         async move {
             let (run_id, caller_principal) = cancel_request(&event.payload)?;
+            let runtime_arn = authority
+                .held_authority(&run_id)
+                .await?
+                .ok_or_else(|| io::Error::other("The run was not admitted."))?
+                .runtime_arn;
             cancel_run(
                 &authority,
                 &stopper,
@@ -229,6 +232,21 @@ fn required_json_strings(name: &str) -> Result<Vec<String>, io::Error> {
     let values = serde_json::from_str::<Vec<String>>(&required_env(name)?)
         .map_err(|_| io::Error::other("Required interceptor configuration is invalid."))?;
     if values.is_empty() || values.iter().any(String::is_empty) {
+        return Err(io::Error::other(
+            "Required interceptor configuration is invalid.",
+        ));
+    }
+    Ok(values)
+}
+
+fn required_json_string_map(name: &str) -> Result<HashMap<String, String>, io::Error> {
+    let values = serde_json::from_str::<HashMap<String, String>>(&required_env(name)?)
+        .map_err(|_| io::Error::other("Required interceptor configuration is invalid."))?;
+    if values.is_empty()
+        || values
+            .iter()
+            .any(|(target, runtime)| target.is_empty() || runtime.is_empty())
+    {
         return Err(io::Error::other(
             "Required interceptor configuration is invalid.",
         ));

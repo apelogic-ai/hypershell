@@ -7,10 +7,11 @@ use hypershell_agentcore::{
     interceptor::HeldRunAuthority,
 };
 use serde_json::{Value, json};
-use std::{future::Future, sync::Arc};
+use std::{collections::HashMap, future::Future, sync::Arc};
 use tokio::sync::Mutex;
 
 const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-east-2:111122223333:runtime/example";
+const SECOND_RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-east-2:111122223333:runtime/second";
 const ENTRY_GATEWAY_ARN: &str = "arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/example";
 const RUN_ID: &str = "11111111-1111-4111-8111-111111111111";
 const CALLER: &str = "arn:aws:iam::111122223333:role/example-caller";
@@ -124,7 +125,7 @@ impl RuntimeRunAdmission for StubAdmitter {
     }
 }
 
-fn event(session_id: Option<&str>) -> Value {
+fn event_for(target: &str, session_id: Option<&str>) -> Value {
     let mut headers = serde_json::Map::from_iter([
         (
             "authorization".to_owned(),
@@ -146,13 +147,17 @@ fn event(session_id: Option<&str>) -> Value {
     json!({
         "http": {
             "gatewayRequest": {
-                "path": "/example-target/invocations",
+                "path": format!("/{target}/invocations"),
                 "httpMethod": "POST",
                 "headers": headers,
                 "body": "eyJ0YXNrIjoiZXhhbXBsZSJ9"
             }
         }
     })
+}
+
+fn event(session_id: Option<&str>) -> Value {
+    event_for("example-target", session_id)
 }
 
 fn held(caller: &str, expires_at: i64) -> HeldRunAuthority {
@@ -173,13 +178,62 @@ fn service(
     admitter: StubAdmitter,
 ) -> EntryAdmission<StubIdentity, StubGrants, StubHeld, StubRunIds, StubAdmitter> {
     EntryAdmission::new(
-        RUNTIME_ARN,
+        HashMap::from([("example-target".to_owned(), RUNTIME_ARN.to_owned())]),
         StubIdentity(identity),
         StubGrants(grants),
         StubHeld(existing),
         StubRunIds(Ok(RUN_ID.to_owned())),
         admitter,
     )
+}
+
+#[tokio::test]
+async fn admits_each_configured_runtime_by_gateway_target() {
+    let admitter = StubAdmitter::admitted();
+    let calls = Arc::clone(&admitter.calls);
+    let service = EntryAdmission::new(
+        HashMap::from([
+            ("example-target".to_owned(), RUNTIME_ARN.to_owned()),
+            ("second-target".to_owned(), SECOND_RUNTIME_ARN.to_owned()),
+        ]),
+        StubIdentity(Ok(CALLER.to_owned())),
+        StubGrants(Ok(vec![json!({ "kind": "FlowGrant" })])),
+        StubHeld(Ok(None)),
+        StubRunIds(Ok(RUN_ID.to_owned())),
+        admitter,
+    );
+
+    let output = service
+        .handle(event_for("second-target", None), ENTRY_GATEWAY_ARN)
+        .await;
+
+    assert_eq!(
+        output.pointer(
+            "/http/transformedGatewayRequest/headers/X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
+        ),
+        Some(&json!(RUN_ID))
+    );
+    assert_eq!(calls.lock().await[0].1, SECOND_RUNTIME_ARN);
+}
+
+#[tokio::test]
+async fn refuses_a_runtime_target_outside_the_configured_set() {
+    let admitter = StubAdmitter::admitted();
+    let calls = Arc::clone(&admitter.calls);
+    let output = service(
+        Ok(CALLER.to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        admitter,
+    )
+    .handle(event_for("unknown-target", None), ENTRY_GATEWAY_ARN)
+    .await;
+
+    assert_eq!(
+        output.pointer("/http/transformedGatewayResponse/statusCode"),
+        Some(&json!(403))
+    );
+    assert!(calls.lock().await.is_empty());
 }
 
 #[tokio::test]
@@ -360,7 +414,7 @@ async fn refuses_without_the_gateway_owned_entry_arn_or_a_valid_generated_run_id
     );
 
     let output = EntryAdmission::new(
-        RUNTIME_ARN,
+        HashMap::from([("example-target".to_owned(), RUNTIME_ARN.to_owned())]),
         StubIdentity(Ok(CALLER.to_owned())),
         StubGrants(Ok(vec![json!({ "kind": "FlowGrant" })])),
         StubHeld(Ok(None)),

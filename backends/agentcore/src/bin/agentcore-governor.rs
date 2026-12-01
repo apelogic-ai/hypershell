@@ -28,6 +28,7 @@ use std::{env, io, sync::Arc, time::Instant};
 use tokio::sync::Mutex;
 
 const RUNTIME_ARN_ENV: &str = "HYPERSHELL_RUNTIME_ARN";
+const RUNTIME_ARNS_ENV: &str = "HYPERSHELL_RUNTIME_ARNS";
 const API_URL_ENV: &str = "HYPERSHELL_API_URL";
 const AUTHORITY_TABLE_ENV: &str = "HYPERSHELL_AUTHORITY_TABLE";
 const BACKEND_IDENTITY_ENV: &str = "HYPERSHELL_BACKEND_IDENTITY";
@@ -52,7 +53,7 @@ struct RenewalDiscovery {
 struct RenewalGrantSync {
     client: HttpFlowGrantClient,
     store: DynamoGrantStore,
-    runtime_arn: String,
+    runtime_arns: Vec<String>,
     valid_for_seconds: u64,
 }
 
@@ -167,15 +168,17 @@ async fn invoke_renew(
         return Err(error.into());
     }
     if let Some(sync) = &discovery.grant_sync {
-        sync_flow_grants(
-            &SystemClock,
-            &registration,
-            &sync.runtime_arn,
-            sync.valid_for_seconds,
-            &sync.client,
-            &sync.store,
-        )
-        .await?;
+        for runtime_arn in &sync.runtime_arns {
+            sync_flow_grants(
+                &SystemClock,
+                &registration,
+                runtime_arn,
+                sync.valid_for_seconds,
+                &sync.client,
+                &sync.store,
+            )
+            .await?;
+        }
     }
     let mut schedule = discovery.schedule.lock().await;
     run_discovery(
@@ -198,15 +201,19 @@ fn renewal_grant_sync(
     let table = env::var(GRANT_TABLE_ENV)
         .ok()
         .filter(|value| !value.is_empty());
-    let runtime_arn = env::var(RUNTIME_ARN_ENV)
+    let runtime_arns = env::var(RUNTIME_ARNS_ENV)
         .ok()
         .filter(|value| !value.is_empty());
     let valid_for_seconds = env::var(GRANT_SNAPSHOT_VALID_FOR_ENV)
         .ok()
         .filter(|value| !value.is_empty());
-    match (table, runtime_arn, valid_for_seconds) {
+    match (table, runtime_arns, valid_for_seconds) {
         (None, None, None) => Ok(None),
-        (Some(table), Some(runtime_arn), Some(valid_for_seconds)) => {
+        (Some(table), Some(runtime_arns), Some(valid_for_seconds)) => {
+            let runtime_arns = serde_json::from_str::<Vec<String>>(&runtime_arns)
+                .ok()
+                .filter(|values| values.iter().all(|value| !value.is_empty()))
+                .ok_or_else(|| io::Error::other("Grant sync configuration is invalid."))?;
             let valid_for_seconds = valid_for_seconds
                 .parse::<u64>()
                 .ok()
@@ -215,7 +222,7 @@ fn renewal_grant_sync(
             Ok(Some(RenewalGrantSync {
                 client: HttpFlowGrantClient::new(api_url),
                 store: DynamoGrantStore::new(dynamo, table),
-                runtime_arn,
+                runtime_arns,
                 valid_for_seconds,
             }))
         }

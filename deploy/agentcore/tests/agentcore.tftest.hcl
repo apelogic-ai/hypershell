@@ -916,6 +916,7 @@ run "enforces_sensitive_role_permissions" {
           ]
           cancel = [
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
           ]
           governor = concat([
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
@@ -1067,6 +1068,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           cancel = [
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
           ]
           governor = [
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
@@ -1125,7 +1127,7 @@ run "schedules_lease_renewal" {
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_alias.interceptor[0].arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ADMISSION_INTERCEPTOR_ARN"] == aws_lambda_alias.admission[0].arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
-      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"]) == [aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn] &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS"] == "600"
     )
     error_message = "The renewal function must receive only its renewal, discovery, and local grant-sync coordinates."
@@ -1471,6 +1473,117 @@ run "plans_entry_admission_and_runtime_closure" {
   }
 }
 
+run "governs_two_existing_runtimes_without_creating_one" {
+  command = plan
+
+  variables {
+    runtime                 = null
+    governor_invoke_runtime = false
+    governed_runtimes = [
+      {
+        arn = "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"
+      },
+      {
+        arn           = "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"
+        endpoint_name = "LIVE"
+      },
+    ]
+  }
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_agent_runtime.agent) == 0 &&
+      length(aws_bedrockagentcore_resource_policy.runtime) == 0 &&
+      length(aws_bedrockagentcore_gateway_target.entry) == 0
+    )
+    error_message = "The install-owned Runtime and its target must be absent unless its optional artifact is supplied."
+  }
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_gateway_target.governed) == 2 &&
+      endswith(
+        aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].endpoint,
+        "/runtimes/first",
+      ) &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "DEFAULT" &&
+      endswith(
+        aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].endpoint,
+        "/runtimes/second",
+      ) &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "LIVE"
+    )
+    error_message = "Each governed Runtime must receive one passthrough entry target with its selected endpoint."
+  }
+
+  assert {
+    condition = (
+      toset(values(jsondecode(aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_GOVERNED_RUNTIMES"]))) == toset([
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
+      ]) &&
+      toset(jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"])) == toset([
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
+      ]) &&
+      !contains(keys(aws_lambda_function.admission[0].environment[0].variables), "HYPERSHELL_RUNTIME_ARN") &&
+      !contains(keys(aws_lambda_function.governor.environment[0].variables), "HYPERSHELL_RUNTIME_ARN") &&
+      !contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_RUNTIME_ARN") &&
+      !contains(keys(aws_lambda_function.cancel[0].environment[0].variables), "HYPERSHELL_RUNTIME_ARN")
+    )
+    error_message = "Admission and grant renewal must receive only the declared governed Runtime set when no install-owned Runtime exists."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.entry_gateway_runtime[0].policy).Statement : statement.Resource
+      ])) == toset([
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first/runtime-endpoint/*",
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second/runtime-endpoint/*",
+    ])
+    error_message = "The entry Gateway may invoke every and only declared governed Runtime."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.cancel_runtime[0].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+      ]
+      ])) == toset([
+      "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
+      "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
+    ])
+    error_message = "Cancellation may stop sessions on every and only declared governed Runtime."
+  }
+
+  assert {
+    condition = output.runtime_closure_configuration == {
+      entry_gateway_role_arn = aws_iam_role.execution["entry_gateway"].arn
+      jwt_authorizer = {
+        discovery_url = local.run_token_discovery_url
+        audience      = var.run_token_authorizer.runtime_audience
+      }
+    }
+    error_message = "The full install must expose exactly the values a Runtime owner needs to apply the separate closure module."
+  }
+
+  assert {
+    condition = jsonencode(output.governed_runtime_targets) == jsonencode({
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first" = {
+        target_name     = "${var.names.entry_gateway_target}-${substr(sha256("arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"), 0, 12)}"
+        invocation_path = "/${var.names.entry_gateway_target}-${substr(sha256("arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"), 0, 12)}/invocations"
+      }
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second" = {
+        target_name     = "${var.names.entry_gateway_target}-${substr(sha256("arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"), 0, 12)}"
+        invocation_path = "/${var.names.entry_gateway_target}-${substr(sha256("arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"), 0, 12)}/invocations"
+      }
+    })
+    error_message = "Each existing Runtime must expose its deterministic caller address from the configured entry target prefix and Runtime ARN."
+  }
+}
+
 run "publishes_the_in_account_run_token_issuer" {
   command = plan
 
@@ -1593,7 +1706,9 @@ run "plans_local_run_authority_boundaries" {
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_KEY_ID"] == aws_kms_key.run_token[0].key_id &&
-      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      jsondecode(aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_GOVERNED_RUNTIMES"]) == {
+        (var.names.entry_gateway_target) = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+      } &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_STS_DNS_SUFFIX"] == data.aws_partition.current.dns_suffix &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS"] == "300" &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_LONGEST_CALL_SECONDS"] == "120"
@@ -1614,7 +1729,6 @@ run "grants_each_admission_action_to_only_its_role" {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["entry_gateway"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if action == "lambda:InvokeFunction"
       ]
       ])) == toset([
       "lambda:InvokeFunction|${aws_lambda_alias.admission[0].arn}",
@@ -1633,9 +1747,10 @@ run "grants_each_admission_action_to_only_its_role" {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["admission"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if contains(["kms:Sign", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"], action)
       ]
       ])) == toset([
+      "logs:CreateLogStream|${aws_cloudwatch_log_group.admission[0].arn}:*",
+      "logs:PutLogEvents|${aws_cloudwatch_log_group.admission[0].arn}:*",
       "kms:Sign|${aws_kms_key.run_token[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
@@ -1662,10 +1777,12 @@ run "grants_each_admission_action_to_only_its_role" {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["cancel"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if action == "dynamodb:DeleteItem"
       ]
       ])) == toset([
+      "logs:CreateLogStream|${aws_cloudwatch_log_group.cancel[0].arn}:*",
+      "logs:PutLogEvents|${aws_cloudwatch_log_group.cancel[0].arn}:*",
       "dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
       ]) && toset(flatten([
         for statement in jsondecode(aws_iam_role_policy.cancel_runtime[0].policy).Statement : [
           for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
@@ -1673,23 +1790,40 @@ run "grants_each_admission_action_to_only_its_role" {
       ])) == toset([
       "bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
     ])
-    error_message = "Cancellation may only delete held authority and stop this Runtime session."
+    error_message = "Cancellation may only read and delete held authority, write its logs, and stop this Runtime session."
   }
 
   assert {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if startswith(action, "dynamodb:")
       ]
       ])) == toset([
+      "logs:CreateLogStream|${aws_cloudwatch_log_group.governor_renewal.arn}:*",
+      "logs:PutLogEvents|${aws_cloudwatch_log_group.governor_renewal.arn}:*",
+      "secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
+      "kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
+      "bedrock-agentcore:GetAgentRuntime|*",
+      "bedrock-agentcore:GetGateway|*",
+      "bedrock-agentcore:GetGatewayTarget|*",
+      "bedrock-agentcore:GetResourcePolicy|*",
+      "bedrock-agentcore:ListAgentRuntimeEndpoints|*",
+      "bedrock-agentcore:ListAgentRuntimes|*",
+      "bedrock-agentcore:ListGatewayTargets|*",
+      "bedrock-agentcore:ListGateways|*",
+      "bedrock-agentcore:ListPolicies|*",
+      "bedrock-agentcore:ListPolicyEngines|*",
+      "bedrock-agentcore:ListWorkloadIdentities|*",
       "dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
+      "lambda:GetAlias|*",
+      "lambda:GetFunctionCodeSigningConfig|*",
+      "lambda:GetFunctionConfiguration|*",
     ])
-    error_message = "Only the renewal Governor may atomically replace and clean local grant snapshots in the grant table."
+    error_message = "Renewal may use only its registration, discovery, local grant-snapshot, decryption, and logging calls."
   }
 }
 

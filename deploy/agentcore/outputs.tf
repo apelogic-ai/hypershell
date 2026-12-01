@@ -38,6 +38,27 @@ output "admission_alias_arn" {
   value       = one(aws_lambda_alias.admission[*].arn)
 }
 
+output "runtime_closure_configuration" {
+  description = "Inputs for the separate module that closes an existing Runtime to this entry Gateway."
+  value = var.discovery_only ? null : {
+    entry_gateway_role_arn = aws_iam_role.execution["entry_gateway"].arn
+    jwt_authorizer = {
+      discovery_url = local.run_token_discovery_url
+      audience      = var.run_token_authorizer.runtime_audience
+    }
+  }
+}
+
+output "governed_runtime_targets" {
+  description = "Caller-visible entry target name and invocation path for each governed Runtime ARN."
+  value = var.discovery_only ? {} : {
+    for target_name, runtime_arn in local.admission_runtime_targets : runtime_arn => {
+      target_name     = target_name
+      invocation_path = "/${target_name}/invocations"
+    }
+  }
+}
+
 output "governor_function_arn" {
   description = "ARN of the durable Governor Lambda."
   value       = aws_lambda_function.governor.arn

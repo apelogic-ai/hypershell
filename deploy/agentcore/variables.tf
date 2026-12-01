@@ -194,7 +194,7 @@ variable "durable_execution" {
 }
 
 variable "runtime" {
-  description = "AgentCore Runtime artifact and least-privilege resource scopes."
+  description = "Optional install-owned AgentCore Runtime for the Governor-launched path."
   type = object({
     container_uri      = string
     ecr_repository_arn = string
@@ -202,6 +202,27 @@ variable "runtime" {
   })
   default  = null
   nullable = true
+}
+
+variable "governed_runtimes" {
+  description = "Existing AgentCore Runtimes exposed through the entry Gateway."
+  type = list(object({
+    arn           = string
+    endpoint_name = optional(string, "DEFAULT")
+  }))
+  default = []
+
+  validation {
+    condition = (
+      length(distinct([for runtime in var.governed_runtimes : runtime.arn])) == length(var.governed_runtimes) &&
+      alltrue([
+        for runtime in var.governed_runtimes :
+        can(regex("^arn:[^:]+:bedrock-agentcore:[^:]+:[^:]+:runtime/[^/]+$", runtime.arn)) &&
+        trimspace(runtime.endpoint_name) != ""
+      ])
+    )
+    error_message = "governed_runtimes must contain unique Runtime ARNs and non-empty endpoint names."
+  }
 }
 
 variable "governor_invoke_runtime" {
