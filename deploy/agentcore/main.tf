@@ -234,7 +234,12 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
   }
 
   network_configuration {
-    network_mode = "PUBLIC"
+    network_mode = "VPC"
+
+    network_mode_config {
+      subnets         = local.private_network.subnet_ids
+      security_groups = local.private_network.runtime_security_group_ids
+    }
   }
 
   protocol_configuration {
@@ -246,6 +251,13 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
       "Authorization",
       "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
     ]
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.private_network != null
+      error_message = "The full Agent Runtime profile requires private_network."
+    }
   }
 }
 
