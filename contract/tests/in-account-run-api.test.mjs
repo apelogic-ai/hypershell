@@ -39,9 +39,13 @@ const toolContentFields = [
 async function responseValidator(schemaName) {
   const dereferenced = await SwaggerParser.dereference(
     fileURLToPath(new URL("openapi.json", contract)),
+    { dereference: { circular: "ignore" } },
   );
   const ajv = new Ajv2020({ strict: false, validateFormats: false });
-  return ajv.compile(dereferenced.components.schemas[schemaName]);
+  return ajv.compile({
+    ...dereferenced,
+    $ref: `#/components/schemas/${schemaName}`,
+  });
 }
 
 function objectPaths(value, path = []) {
