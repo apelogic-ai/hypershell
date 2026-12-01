@@ -1,6 +1,7 @@
 use crate::{
     admission::{AdmissionError, HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
     governor::{GovernorEffects, GovernorError, RuntimeInvocation},
+    grant_source::{FlowGrantStore, GrantReadError, GrantSnapshot},
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
     startup::{
         CredentialSource, LeaseClient, LeaseRenewalError, RegistrationSecret,
@@ -233,6 +234,112 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
             Ok(())
         }
     }
+}
+
+#[derive(Clone)]
+pub struct DynamoGrantStore {
+    client: DynamoClient,
+    table_name: String,
+}
+
+impl DynamoGrantStore {
+    #[must_use]
+    pub fn new(client: DynamoClient, table_name: impl Into<String>) -> Self {
+        Self {
+            client,
+            table_name: table_name.into(),
+        }
+    }
+}
+
+impl FlowGrantStore for DynamoGrantStore {
+    fn snapshot(
+        &self,
+        runtime_arn: &str,
+    ) -> impl Future<Output = Result<Option<GrantSnapshot>, GrantReadError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let runtime_arn = runtime_arn.to_owned();
+        async move {
+            let marker = client
+                .get_item()
+                .table_name(&table_name)
+                .key("runtime_arn", AttributeValue::S(runtime_arn.clone()))
+                .key("record_key", AttributeValue::S("current".to_owned()))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| GrantReadError::unavailable())?;
+            let Some(marker) = marker.item else {
+                return Ok(None);
+            };
+            let snapshot_id = required_string(&marker, "snapshot_id")?;
+            let synced_at = required_number::<i64>(&marker, "synced_at")?;
+            let valid_for_seconds = required_number::<u64>(&marker, "valid_for_seconds")?;
+            let prefix = format!("snapshot/{snapshot_id}/grant/");
+            let mut grants = Vec::new();
+            let mut start_key = None;
+            loop {
+                let page = client
+                    .query()
+                    .table_name(&table_name)
+                    .key_condition_expression(
+                        "#runtime_arn = :runtime_arn AND begins_with(#record_key, :prefix)",
+                    )
+                    .expression_attribute_names("#runtime_arn", "runtime_arn")
+                    .expression_attribute_names("#record_key", "record_key")
+                    .expression_attribute_values(
+                        ":runtime_arn",
+                        AttributeValue::S(runtime_arn.clone()),
+                    )
+                    .expression_attribute_values(":prefix", AttributeValue::S(prefix.clone()))
+                    .set_exclusive_start_key(start_key)
+                    .consistent_read(true)
+                    .send()
+                    .await
+                    .map_err(|_| GrantReadError::unavailable())?;
+                for item in page.items() {
+                    let grant = required_string(item, "flow_grant")?;
+                    grants.push(
+                        serde_json::from_str(grant).map_err(|_| GrantReadError::unavailable())?,
+                    );
+                }
+                start_key = page.last_evaluated_key.filter(|key| !key.is_empty());
+                if start_key.is_none() {
+                    break;
+                }
+            }
+            Ok(Some(GrantSnapshot {
+                synced_at,
+                valid_for_seconds,
+                grants,
+            }))
+        }
+    }
+}
+
+fn required_string<'a>(
+    item: &'a std::collections::HashMap<String, AttributeValue>,
+    name: &str,
+) -> Result<&'a str, GrantReadError> {
+    item.get(name)
+        .and_then(|value| value.as_s().ok())
+        .filter(|value| !value.is_empty())
+        .map(String::as_str)
+        .ok_or_else(GrantReadError::unavailable)
+}
+
+fn required_number<T>(
+    item: &std::collections::HashMap<String, AttributeValue>,
+    name: &str,
+) -> Result<T, GrantReadError>
+where
+    T: std::str::FromStr,
+{
+    item.get(name)
+        .and_then(|value| value.as_n().ok())
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(GrantReadError::unavailable)
 }
 
 #[derive(Clone)]
