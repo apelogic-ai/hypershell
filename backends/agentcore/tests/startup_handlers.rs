@@ -134,7 +134,7 @@ impl LeaseClient for FakeLeaseClient {
             .lock()
             .expect("sessions")
             .push(registration.session_id.clone());
-        self.result
+        self.result.clone()
     }
 }
 
@@ -212,12 +212,20 @@ async fn renew_handler_calls_control_plane_with_stored_session() {
 
 #[tokio::test]
 async fn renew_handler_surfaces_session_fenced() {
-    assert_renewal_error(LeaseRenewalError::SessionFenced).await;
+    assert_renewal_error(LeaseRenewalError::SessionFenced {
+        status: 409,
+        code: "SESSION_FENCED".to_owned(),
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn renew_handler_surfaces_unavailable_error() {
-    assert_renewal_error(LeaseRenewalError::Unavailable).await;
+    assert_renewal_error(LeaseRenewalError::Unavailable {
+        status: None,
+        code: None,
+    })
+    .await;
 }
 
 async fn assert_renewal_error(expected: LeaseRenewalError) {
@@ -226,7 +234,7 @@ async fn assert_renewal_error(expected: LeaseRenewalError) {
         &startup_config(),
         FakeSecretStore::with_value(stored_registration()),
         FakeLeaseClient {
-            result: Err(expected),
+            result: Err(expected.clone()),
             sessions: sessions.clone(),
         },
     )
