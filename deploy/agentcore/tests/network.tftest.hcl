@@ -37,9 +37,16 @@ mock_provider "aws" {
   }
 
   override_resource {
-    target = aws_route53_resolver_firewall_domain_list.runtime
+    target = aws_route53_resolver_firewall_domain_list.runtime_allowed
     values = {
-      id = "rslvr-fdl-example"
+      id = "rslvr-fdl-allowed"
+    }
+  }
+
+  override_resource {
+    target = aws_route53_resolver_firewall_domain_list.runtime_blocked
+    values = {
+      id = "rslvr-fdl-blocked"
     }
   }
 
@@ -212,13 +219,15 @@ variables {
     ]
     route_table_ids        = ["rtb-0123456789abcdef0", "rtb-0123456789abcdef1"]
     provisioning_role_name = "example-provisioner"
-    blocked_dns_domains    = ["blocked.example.invalid"]
+    allowed_dns_domains    = ["updates.example.invalid"]
     entry_ipv4_cidrs       = ["192.0.2.0/24"]
     names = {
       runtime_boundary_policy = "example-runtime-network-boundary"
-      dns_domain_list         = "example-blocked-domains"
+      dns_allow_domain_list   = "example-allowed-domains"
+      dns_block_domain_list   = "example-blocked-domains"
       dns_rule_group          = "example-dns-firewall"
-      dns_rule                = "example-dns-block"
+      dns_allow_rule          = "example-dns-allow"
+      dns_block_rule          = "example-dns-block"
       dns_association         = "example-dns-association"
       entry_ip_set            = "example-entry-addresses"
       entry_web_acl           = "example-entry-web-acl"
@@ -272,18 +281,30 @@ run "denies_public_and_unapproved_runtime_networks" {
   }
 }
 
-run "blocks_declared_dns_domains_in_the_runtime_vpc" {
+run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
   command = plan
 
   assert {
     condition = (
-      aws_route53_resolver_firewall_domain_list.runtime[0].domains == var.private_network.blocked_dns_domains &&
-      aws_route53_resolver_firewall_rule.runtime[0].action == "BLOCK" &&
-      aws_route53_resolver_firewall_rule.runtime[0].firewall_domain_list_id == aws_route53_resolver_firewall_domain_list.runtime[0].id &&
+      toset(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains) == setunion(var.private_network.allowed_dns_domains, toset([
+        "api.ecr.${var.aws_region}.amazonaws.com",
+        "*.dkr.ecr.${var.aws_region}.amazonaws.com",
+        "s3.${var.aws_region}.amazonaws.com",
+        "*.s3.${var.aws_region}.amazonaws.com",
+        "*.gateway.bedrock-agentcore.${var.aws_region}.amazonaws.com",
+      ])) &&
+      !contains(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains, "undeclared.example.invalid") &&
+      aws_route53_resolver_firewall_rule.runtime_allowed[0].action == "ALLOW" &&
+      aws_route53_resolver_firewall_rule.runtime_allowed[0].priority < aws_route53_resolver_firewall_rule.runtime_blocked[0].priority &&
+      aws_route53_resolver_firewall_rule.runtime_allowed[0].firewall_domain_list_id == aws_route53_resolver_firewall_domain_list.runtime_allowed[0].id &&
+      toset(aws_route53_resolver_firewall_domain_list.runtime_blocked[0].domains) == toset(["*"]) &&
+      aws_route53_resolver_firewall_rule.runtime_blocked[0].action == "BLOCK" &&
+      aws_route53_resolver_firewall_rule.runtime_blocked[0].block_response == "NXDOMAIN" &&
+      aws_route53_resolver_firewall_rule.runtime_blocked[0].firewall_domain_list_id == aws_route53_resolver_firewall_domain_list.runtime_blocked[0].id &&
       aws_route53_resolver_firewall_rule_group_association.runtime[0].vpc_id == var.private_network.vpc_id &&
       aws_route53_resolver_firewall_rule_group_association.runtime[0].mutation_protection == "ENABLED"
     )
-    error_message = "The Runtime VPC must use the mutation-protected DNS Firewall blocking rule group."
+    error_message = "The Runtime VPC must allow only required and declared domains before blocking every other query."
   }
 }
 
@@ -365,30 +386,329 @@ run "refuses_full_profile_without_private_network_inputs" {
   expect_failures = [aws_bedrockagentcore_agent_runtime.agent]
 }
 
-run "refuses_incomplete_private_network_inputs" {
+run "refuses_empty_vpc_id" {
+  command = plan
+
+  variables {
+    private_network = {
+      vpc_id                      = ""
+      subnet_ids                  = ["subnet-0123456789abcdef0"]
+      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
+      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
+      route_table_ids             = ["rtb-0123456789abcdef0"]
+      provisioning_role_name      = "example-provisioner"
+      allowed_dns_domains         = ["updates.example.invalid"]
+      entry_ipv4_cidrs            = ["192.0.2.0/24"]
+      names = {
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
+        entry_web_acl           = "example-entry-web-acl"
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
+      }
+    }
+  }
+
+  expect_failures = [var.private_network]
+}
+
+run "refuses_empty_subnet_ids" {
   command = plan
 
   variables {
     private_network = {
       vpc_id                      = "vpc-0123456789abcdef0"
       subnet_ids                  = []
+      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
+      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
+      route_table_ids             = ["rtb-0123456789abcdef0"]
+      provisioning_role_name      = "example-provisioner"
+      allowed_dns_domains         = ["updates.example.invalid"]
+      entry_ipv4_cidrs            = ["192.0.2.0/24"]
+      names = {
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
+        entry_web_acl           = "example-entry-web-acl"
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
+      }
+    }
+  }
+
+  expect_failures = [var.private_network]
+}
+
+run "refuses_empty_runtime_security_group_ids" {
+  command = plan
+
+  variables {
+    private_network = {
+      vpc_id                      = "vpc-0123456789abcdef0"
+      subnet_ids                  = ["subnet-0123456789abcdef0"]
       runtime_security_group_ids  = []
+      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
+      route_table_ids             = ["rtb-0123456789abcdef0"]
+      provisioning_role_name      = "example-provisioner"
+      allowed_dns_domains         = ["updates.example.invalid"]
+      entry_ipv4_cidrs            = ["192.0.2.0/24"]
+      names = {
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
+        entry_web_acl           = "example-entry-web-acl"
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
+      }
+    }
+  }
+
+  expect_failures = [var.private_network]
+}
+
+run "refuses_empty_endpoint_security_group_ids" {
+  command = plan
+
+  variables {
+    private_network = {
+      vpc_id                      = "vpc-0123456789abcdef0"
+      subnet_ids                  = ["subnet-0123456789abcdef0"]
+      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
       endpoint_security_group_ids = []
+      route_table_ids             = ["rtb-0123456789abcdef0"]
+      provisioning_role_name      = "example-provisioner"
+      allowed_dns_domains         = ["updates.example.invalid"]
+      entry_ipv4_cidrs            = ["192.0.2.0/24"]
+      names = {
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
+        entry_web_acl           = "example-entry-web-acl"
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
+      }
+    }
+  }
+
+  expect_failures = [var.private_network]
+}
+
+run "refuses_empty_route_table_ids" {
+  command = plan
+
+  variables {
+    private_network = {
+      vpc_id                      = "vpc-0123456789abcdef0"
+      subnet_ids                  = ["subnet-0123456789abcdef0"]
+      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
+      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
       route_table_ids             = []
+      provisioning_role_name      = "example-provisioner"
+      allowed_dns_domains         = ["updates.example.invalid"]
+      entry_ipv4_cidrs            = ["192.0.2.0/24"]
+      names = {
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
+        entry_web_acl           = "example-entry-web-acl"
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
+      }
+    }
+  }
+
+  expect_failures = [var.private_network]
+}
+
+run "refuses_empty_provisioning_role_name" {
+  command = plan
+
+  variables {
+    private_network = {
+      vpc_id                      = "vpc-0123456789abcdef0"
+      subnet_ids                  = ["subnet-0123456789abcdef0"]
+      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
+      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
+      route_table_ids             = ["rtb-0123456789abcdef0"]
       provisioning_role_name      = ""
-      blocked_dns_domains         = []
+      allowed_dns_domains         = ["updates.example.invalid"]
+      entry_ipv4_cidrs            = ["192.0.2.0/24"]
+      names = {
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
+        entry_web_acl           = "example-entry-web-acl"
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
+      }
+    }
+  }
+
+  expect_failures = [var.private_network]
+}
+
+run "refuses_empty_allowed_dns_domain" {
+  command = plan
+
+  variables {
+    private_network = {
+      vpc_id                      = "vpc-0123456789abcdef0"
+      subnet_ids                  = ["subnet-0123456789abcdef0"]
+      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
+      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
+      route_table_ids             = ["rtb-0123456789abcdef0"]
+      provisioning_role_name      = "example-provisioner"
+      allowed_dns_domains         = [""]
+      entry_ipv4_cidrs            = ["192.0.2.0/24"]
+      names = {
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
+        entry_web_acl           = "example-entry-web-acl"
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
+      }
+    }
+  }
+
+  expect_failures = [var.private_network]
+}
+
+run "refuses_wildcard_allowed_dns_domain" {
+  command = plan
+
+  variables {
+    private_network = {
+      vpc_id                      = "vpc-0123456789abcdef0"
+      subnet_ids                  = ["subnet-0123456789abcdef0"]
+      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
+      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
+      route_table_ids             = ["rtb-0123456789abcdef0"]
+      provisioning_role_name      = "example-provisioner"
+      allowed_dns_domains         = ["*"]
+      entry_ipv4_cidrs            = ["192.0.2.0/24"]
+      names = {
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
+        entry_web_acl           = "example-entry-web-acl"
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
+      }
+    }
+  }
+
+  expect_failures = [var.private_network]
+}
+
+run "refuses_empty_entry_ipv4_cidrs" {
+  command = plan
+
+  variables {
+    private_network = {
+      vpc_id                      = "vpc-0123456789abcdef0"
+      subnet_ids                  = ["subnet-0123456789abcdef0"]
+      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
+      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
+      route_table_ids             = ["rtb-0123456789abcdef0"]
+      provisioning_role_name      = "example-provisioner"
+      allowed_dns_domains         = ["updates.example.invalid"]
       entry_ipv4_cidrs            = []
       names = {
-        runtime_boundary_policy = ""
-        dns_domain_list         = ""
-        dns_rule_group          = ""
-        dns_rule                = ""
-        dns_association         = ""
-        entry_ip_set            = ""
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
+        entry_web_acl           = "example-entry-web-acl"
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
+      }
+    }
+  }
+
+  expect_failures = [var.private_network]
+}
+
+run "refuses_empty_resource_name" {
+  command = plan
+
+  variables {
+    private_network = {
+      vpc_id                      = "vpc-0123456789abcdef0"
+      subnet_ids                  = ["subnet-0123456789abcdef0"]
+      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
+      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
+      route_table_ids             = ["rtb-0123456789abcdef0"]
+      provisioning_role_name      = "example-provisioner"
+      allowed_dns_domains         = ["updates.example.invalid"]
+      entry_ipv4_cidrs            = ["192.0.2.0/24"]
+      names = {
+        runtime_boundary_policy = "example-runtime-network-boundary"
+        dns_allow_domain_list   = "example-allowed-domains"
+        dns_block_domain_list   = "example-blocked-domains"
+        dns_rule_group          = "example-dns-firewall"
+        dns_allow_rule          = "example-dns-allow"
+        dns_block_rule          = "example-dns-block"
+        dns_association         = "example-dns-association"
+        entry_ip_set            = "example-entry-addresses"
         entry_web_acl           = ""
-        entry_web_acl_metric    = ""
-        entry_allow_rule        = ""
-        entry_allow_rule_metric = ""
+        entry_web_acl_metric    = "example-entry-web-acl"
+        entry_allow_rule        = "example-entry-address-allow"
+        entry_allow_rule_metric = "example-entry-address-allow"
       }
     }
   }
