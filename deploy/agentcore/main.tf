@@ -65,9 +65,12 @@ resource "aws_lambda_function" "interceptor" {
 
   environment {
     variables = {
-      HYPERSHELL_BACKEND_ID      = var.handler_contract.backend_id
-      HYPERSHELL_AUTHORITY_KEYS  = var.handler_contract.authority_keys
-      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority[0].name
+      HYPERSHELL_BACKEND_ID         = var.handler_contract.backend_id
+      HYPERSHELL_AUTHORITY_KEYS     = var.handler_contract.authority_keys
+      HYPERSHELL_AUTHORITY_TABLE    = aws_dynamodb_table.authority[0].name
+      HYPERSHELL_RUN_TOKEN_AUDIENCE = var.run_token_authorizer.tool_gateway_audience
+      HYPERSHELL_RUN_TOKEN_ISSUER   = local.run_token_issuer
+      HYPERSHELL_RUN_TOKEN_KEY_ID   = aws_kms_key.run_token[0].key_id
     }
   }
 
@@ -209,6 +212,13 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
     }
   }
 
+  authorizer_configuration {
+    custom_jwt_authorizer {
+      discovery_url    = local.run_token_discovery_url
+      allowed_audience = [var.run_token_authorizer.runtime_audience]
+    }
+  }
+
   network_configuration {
     network_mode = "PUBLIC"
   }
@@ -218,7 +228,10 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
   }
 
   request_header_configuration {
-    request_header_allowlist = ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"]
+    request_header_allowlist = [
+      "Authorization",
+      "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+    ]
   }
 }
 
@@ -230,8 +243,8 @@ resource "aws_bedrockagentcore_resource_policy" "runtime" {
 
   lifecycle {
     precondition {
-      condition     = local.governor_role_arn == aws_iam_role.execution["governor"].arn
-      error_message = "The Runtime invocation boundary may allow only the Governor role."
+      condition     = local.entry_gateway_role_arn == aws_iam_role.execution["entry_gateway"].arn
+      error_message = "The Runtime invocation boundary may allow only the entry Gateway role."
     }
   }
 }
@@ -247,8 +260,8 @@ resource "aws_bedrockagentcore_gateway" "tools" {
 
   authorizer_configuration {
     custom_jwt_authorizer {
-      discovery_url    = var.run_token_authorizer.discovery_url
-      allowed_audience = var.run_token_authorizer.allowed_audiences
+      discovery_url    = local.run_token_discovery_url
+      allowed_audience = [var.run_token_authorizer.tool_gateway_audience]
     }
   }
 
