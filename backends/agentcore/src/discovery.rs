@@ -37,7 +37,7 @@ pub trait DiscoveryScanner: Send + Sync {
 
     fn scan(
         &self,
-        expected_interceptor_arn: &str,
+        expected_interceptor_arn: Option<&str>,
     ) -> impl Future<Output = Result<AgentInventory, Self::Error>> + Send;
 }
 
@@ -351,7 +351,7 @@ impl AwsDiscoveryScanner {
 
     pub async fn scan(
         &self,
-        expected_interceptor_arn: &str,
+        expected_interceptor_arn: Option<&str>,
     ) -> Result<AgentInventory, DiscoveryError> {
         let mut runtimes = Vec::new();
         let mut policy_failure_reasons = HashMap::new();
@@ -639,7 +639,7 @@ impl DiscoveryScanner for AwsDiscoveryScanner {
 
     fn scan(
         &self,
-        expected_interceptor_arn: &str,
+        expected_interceptor_arn: Option<&str>,
     ) -> impl Future<Output = Result<AgentInventory, Self::Error>> + Send {
         AwsDiscoveryScanner::scan(self, expected_interceptor_arn)
     }
@@ -690,7 +690,7 @@ pub async fn run_discovery<S, C>(
     now: Duration,
     reported_at: &str,
     registration: &RegistrationSecret,
-    expected_interceptor_arn: &str,
+    expected_interceptor_arn: Option<&str>,
     scanner: &S,
     control: &C,
 ) -> Result<(), DiscoveryRunError>
@@ -767,13 +767,13 @@ impl fmt::Display for DiscoveryRunError {
 
 impl Error for DiscoveryRunError {}
 
-pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_arn: &str) {
+pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_arn: Option<&str>) {
     evaluate_findings_with_policy_reasons(inventory, expected_interceptor_arn, &HashMap::new());
 }
 
 fn evaluate_findings_with_policy_reasons(
     inventory: &mut AgentInventory,
-    expected_interceptor_arn: &str,
+    expected_interceptor_arn: Option<&str>,
     policy_failure_reasons: &HashMap<String, &'static str>,
 ) {
     let mut findings = Vec::new();
@@ -809,12 +809,14 @@ fn evaluate_findings_with_policy_reasons(
                 })
             })
             .collect::<Vec<_>>();
-        if !gateway.interceptors.iter().any(|interceptor| {
-            interceptor.lambda_arn == expected_interceptor_arn
-                && interceptor
-                    .interception_points
-                    .iter()
-                    .any(|point| point == "REQUEST")
+        if !expected_interceptor_arn.is_some_and(|expected_interceptor_arn| {
+            gateway.interceptors.iter().any(|interceptor| {
+                interceptor.lambda_arn == expected_interceptor_arn
+                    && interceptor
+                        .interception_points
+                        .iter()
+                        .any(|point| point == "REQUEST")
+            })
         }) {
             findings.push(finding(
                 GATEWAY_INTERCEPTOR_MISSING,
@@ -1487,7 +1489,7 @@ mod tests {
             .expect("inventory");
             let reasons = HashMap::from([(RUNTIME_ARN.to_owned(), reason)]);
 
-            evaluate_findings_with_policy_reasons(&mut inventory, "unused", &reasons);
+            evaluate_findings_with_policy_reasons(&mut inventory, None, &reasons);
 
             assert_eq!(
                 inventory.findings[0]

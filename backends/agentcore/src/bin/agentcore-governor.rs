@@ -33,7 +33,7 @@ struct RenewalDiscovery {
     control: HttpDiscoveryControl,
     schedule: Arc<Mutex<DiscoverySchedule>>,
     process_started: Instant,
-    expected_interceptor_arn: String,
+    expected_interceptor_arn: Option<String>,
 }
 
 #[tokio::main]
@@ -63,7 +63,9 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             .unwrap_or_else(|_| "60".to_owned())
             .parse::<u64>()
             .map_err(|_| io::Error::other("Discovery configuration is invalid."))?;
-        let expected_interceptor_arn = required_env(INTERCEPTOR_ARN_ENV)?;
+        let expected_interceptor_arn = env::var(INTERCEPTOR_ARN_ENV)
+            .ok()
+            .filter(|value| !value.is_empty());
         let discovery = RenewalDiscovery {
             scanner: AwsDiscoveryScanner::new(ControlClient::new(&sdk_config)),
             control: HttpDiscoveryControl::new(api_url.clone()),
@@ -138,7 +140,7 @@ async fn invoke_renew(
         discovery.process_started.elapsed(),
         &jiff::Timestamp::now().to_string(),
         &registration,
-        &discovery.expected_interceptor_arn,
+        discovery.expected_interceptor_arn.as_deref(),
         &discovery.scanner,
         &discovery.control,
     )

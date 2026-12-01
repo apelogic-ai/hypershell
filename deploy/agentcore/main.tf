@@ -3,6 +3,8 @@ data "aws_partition" "current" {}
 data "aws_caller_identity" "current" {}
 
 resource "aws_cloudwatch_log_group" "interceptor" {
+  count = var.discovery_only ? 0 : 1
+
   name = var.names.interceptor_log_group
   tags = var.tags
 }
@@ -18,6 +20,8 @@ resource "aws_cloudwatch_log_group" "governor_renewal" {
 }
 
 resource "aws_cloudwatch_log_group" "tool_target" {
+  count = var.discovery_only ? 0 : 1
+
   name = var.names.tool_log_group
   tags = var.tags
 }
@@ -26,6 +30,8 @@ resource "aws_cloudwatch_log_group" "tool_target" {
 # expires_at value. current_step is intentionally unsigned: only the Governor
 # can write it, while the signed grant still bounds every allowed step.
 resource "aws_dynamodb_table" "authority" {
+  count = var.discovery_only ? 0 : 1
+
   name         = var.names.authority_table
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "run_id"
@@ -43,6 +49,8 @@ resource "aws_dynamodb_table" "authority" {
 }
 
 resource "aws_lambda_function" "interceptor" {
+  count = var.discovery_only ? 0 : 1
+
   architectures           = ["arm64"]
   code_signing_config_arn = var.interceptor_artifact.code_signing_config_arn
   filename                = var.interceptor_artifact.filename
@@ -59,12 +67,12 @@ resource "aws_lambda_function" "interceptor" {
     variables = {
       HYPERSHELL_BACKEND_ID      = var.handler_contract.backend_id
       HYPERSHELL_AUTHORITY_KEYS  = var.handler_contract.authority_keys
-      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority.name
+      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority[0].name
     }
   }
 
   depends_on = [
-    aws_cloudwatch_log_group.interceptor,
+    aws_cloudwatch_log_group.interceptor[0],
     aws_iam_role_policy.execution["interceptor"],
   ]
 }
@@ -81,19 +89,26 @@ resource "aws_lambda_function" "governor" {
   tags             = var.tags
   timeout          = var.functions.governor.timeout
 
-  durable_config {
-    execution_timeout = var.durable_execution.execution_timeout
-    retention_period  = var.durable_execution.retention_period
+  dynamic "durable_config" {
+    for_each = var.discovery_only ? [] : [var.durable_execution]
+
+    content {
+      execution_timeout = durable_config.value.execution_timeout
+      retention_period  = durable_config.value.retention_period
+    }
   }
 
   environment {
-    variables = {
-      HYPERSHELL_RUNTIME_ARN                    = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+    variables = merge({
       HYPERSHELL_API_URL                        = var.handler_contract.api_url
-      HYPERSHELL_AUTHORITY_TABLE                = aws_dynamodb_table.authority.name
       HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
       HYPERSHELL_BACKEND_IDENTITY               = var.handler_contract.backend_identity
-    }
+      }, var.discovery_only ? {
+      HYPERSHELL_GOVERNOR_MODE = "register"
+      } : {
+      HYPERSHELL_RUNTIME_ARN     = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+      HYPERSHELL_AUTHORITY_TABLE = aws_dynamodb_table.authority[0].name
+    })
   }
 
   depends_on = [
@@ -116,13 +131,14 @@ resource "aws_lambda_function" "governor_renewal" {
   timeout          = var.functions.governor_renewal.timeout
 
   environment {
-    variables = {
+    variables = merge({
       HYPERSHELL_API_URL                        = var.handler_contract.api_url
       HYPERSHELL_DISCOVERY_INTERVAL_MINUTES     = tostring(var.discovery_interval_minutes)
       HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
       HYPERSHELL_GOVERNOR_MODE                  = "renew"
-      HYPERSHELL_INTERCEPTOR_ARN                = aws_lambda_function.interceptor.arn
-    }
+      }, var.discovery_only ? {} : {
+      HYPERSHELL_INTERCEPTOR_ARN = aws_lambda_function.interceptor[0].arn
+    })
   }
 
   depends_on = [
@@ -154,6 +170,8 @@ resource "aws_cloudwatch_event_target" "governor_renewal" {
 }
 
 resource "aws_lambda_function" "tool_target" {
+  count = var.discovery_only ? 0 : 1
+
   architectures    = [var.tool_artifact.architecture]
   filename         = var.tool_artifact.filename
   function_name    = var.names.tool_function
@@ -170,16 +188,18 @@ resource "aws_lambda_function" "tool_target" {
   }
 
   depends_on = [
-    aws_cloudwatch_log_group.tool_target,
+    aws_cloudwatch_log_group.tool_target[0],
     aws_iam_role_policy.execution["tool_target"],
   ]
 }
 
 resource "aws_bedrockagentcore_agent_runtime" "agent" {
+  count = var.discovery_only ? 0 : 1
+
   agent_runtime_name = var.names.runtime
   role_arn           = aws_iam_role.execution["runtime"].arn
   environment_variables = merge(var.runtime_environment, {
-    HYPERSHELL_GATEWAY_URL = aws_bedrockagentcore_gateway.tools.gateway_url
+    HYPERSHELL_GATEWAY_URL = aws_bedrockagentcore_gateway.tools[0].gateway_url
   })
   tags = var.tags
 
@@ -203,8 +223,10 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
 }
 
 resource "aws_bedrockagentcore_resource_policy" "runtime" {
+  count = var.discovery_only ? 0 : 1
+
   policy       = local.runtime_invocation_boundary
-  resource_arn = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_arn
+  resource_arn = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
 
   lifecycle {
     precondition {
@@ -215,6 +237,8 @@ resource "aws_bedrockagentcore_resource_policy" "runtime" {
 }
 
 resource "aws_bedrockagentcore_gateway" "tools" {
+  count = var.discovery_only ? 0 : 1
+
   authorizer_type = "CUSTOM_JWT"
   name            = var.names.gateway
   protocol_type   = "MCP"
@@ -233,7 +257,7 @@ resource "aws_bedrockagentcore_gateway" "tools" {
 
     interceptor {
       lambda {
-        arn = aws_lambda_function.interceptor.arn
+        arn = aws_lambda_function.interceptor[0].arn
       }
     }
 
@@ -254,7 +278,9 @@ resource "aws_bedrockagentcore_gateway" "tools" {
   depends_on = [aws_iam_role_policy.execution["gateway"]]
 }
 resource "aws_bedrockagentcore_gateway_target" "tools" {
-  gateway_identifier = aws_bedrockagentcore_gateway.tools.gateway_id
+  count = var.discovery_only ? 0 : 1
+
+  gateway_identifier = aws_bedrockagentcore_gateway.tools[0].gateway_id
   name               = var.names.gateway_target
 
   credential_provider_configuration {
@@ -264,7 +290,7 @@ resource "aws_bedrockagentcore_gateway_target" "tools" {
   target_configuration {
     mcp {
       lambda {
-        lambda_arn = aws_lambda_function.tool_target.arn
+        lambda_arn = aws_lambda_function.tool_target[0].arn
 
         tool_schema {
           dynamic "inline_payload" {
@@ -296,4 +322,11 @@ resource "aws_bedrockagentcore_gateway_target" "tools" {
   }
 
   depends_on = [aws_iam_role_policy.execution["gateway"]]
+
+  lifecycle {
+    precondition {
+      condition     = length(var.tools) > 0
+      error_message = "tools must contain at least one definition."
+    }
+  }
 }

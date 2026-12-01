@@ -1,6 +1,10 @@
 # Replace every placeholder before planning or applying this module.
 aws_region = "AWS_REGION"
 
+# The default full profile creates the governed Runtime, Gateway, interceptor,
+# authority table, tool target, and Governor functions.
+discovery_only = false
+
 names = {
   gateway               = "GATEWAY_NAME"
   gateway_role          = "GATEWAY_ROLE_NAME"

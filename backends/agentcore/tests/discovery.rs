@@ -65,7 +65,7 @@ fn a_failed_scan_does_not_advance_the_interval_clock() {
 fn findings_include_each_first_discovery_control_with_direct_evidence() {
     let mut inventory = inventory(false);
 
-    evaluate_findings(&mut inventory, EXPECTED_INTERCEPTOR);
+    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
 
     let findings = serde_json::to_value(&inventory.findings).expect("serialize findings");
     assert_eq!(
@@ -104,7 +104,7 @@ fn response_only_interceptor_does_not_satisfy_request_enforcement() {
     let mut inventory = inventory(true);
     inventory.gateways[0].interceptors[0].interception_points = vec!["RESPONSE".to_owned()];
 
-    evaluate_findings(&mut inventory, EXPECTED_INTERCEPTOR);
+    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
 
     assert_eq!(
         serde_json::to_value(&inventory.findings).expect("serialize findings"),
@@ -123,10 +123,35 @@ fn response_only_interceptor_does_not_satisfy_request_enforcement() {
 }
 
 #[test]
+fn absent_expected_interceptor_does_not_accept_an_unrelated_request_interceptor() {
+    let mut inventory = inventory(true);
+    inventory.gateways[0].interceptors[0].lambda_arn =
+        "arn:aws:lambda:us-west-2:aws:function:unrelated-interceptor".to_owned();
+    let gateway_arn = inventory.gateways[0].gateway_arn.clone();
+
+    evaluate_findings(&mut inventory, None);
+
+    assert_eq!(
+        serde_json::to_value(&inventory.findings).expect("serialize findings"),
+        serde_json::json!([{
+            "code": "gateway.interceptor.missing",
+            "resourceRef": gateway_arn,
+            "evidence": {
+                "expectedInterceptorArn": null,
+                "configuredInterceptors": [{
+                    "lambdaArn": "arn:aws:lambda:us-west-2:aws:function:unrelated-interceptor",
+                    "interceptionPoints": ["REQUEST"]
+                }]
+            }
+        }])
+    );
+}
+
+#[test]
 fn healthy_resources_do_not_produce_findings() {
     let mut inventory = inventory(true);
 
-    evaluate_findings(&mut inventory, EXPECTED_INTERCEPTOR);
+    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
 
     assert!(inventory.findings.is_empty());
 }
@@ -136,7 +161,7 @@ fn unrestricted_policy_finding_explains_the_missing_deny_boundary() {
     let mut inventory = inventory(true);
     inventory.runtimes[0].resource_policy.caller_restricted = false;
 
-    evaluate_findings(&mut inventory, EXPECTED_INTERCEPTOR);
+    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
 
     assert_eq!(
         serde_json::to_value(&inventory.findings).expect("serialize findings"),
@@ -287,7 +312,7 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
     );
 
     let inventory = AwsDiscoveryScanner::new(client)
-        .scan(EXPECTED_INTERCEPTOR)
+        .scan(Some(EXPECTED_INTERCEPTOR))
         .await
         .expect("scan succeeds");
 
@@ -606,7 +631,7 @@ struct FakeScanner {
 impl DiscoveryScanner for FakeScanner {
     type Error = std::io::Error;
 
-    async fn scan(&self, _: &str) -> Result<AgentInventory, Self::Error> {
+    async fn scan(&self, _: Option<&str>) -> Result<AgentInventory, Self::Error> {
         *self.calls.lock().expect("scan calls") += 1;
         if self.fails {
             Err(std::io::Error::other("provider detail"))
@@ -706,7 +731,7 @@ async fn pending_request_runs_when_not_due_and_resets_the_interval() {
         Duration::from_secs(101),
         "2026-11-30T12:00:00Z",
         &registration(),
-        EXPECTED_INTERCEPTOR,
+        Some(EXPECTED_INTERCEPTOR),
         &scanner,
         &control,
     )
@@ -743,7 +768,7 @@ async fn failed_scan_does_not_advance_the_interval_clock() {
             Duration::from_secs(10),
             "2026-11-30T12:00:00Z",
             &registration(),
-            EXPECTED_INTERCEPTOR,
+            Some(EXPECTED_INTERCEPTOR),
             &scanner,
             &control,
         )
@@ -786,7 +811,7 @@ async fn failed_report_marks_the_request_failed_without_advancing_the_interval_c
             Duration::from_secs(10),
             "2026-11-30T12:00:00Z",
             &registration(),
-            EXPECTED_INTERCEPTOR,
+            Some(EXPECTED_INTERCEPTOR),
             &scanner,
             &control,
         )
