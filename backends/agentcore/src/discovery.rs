@@ -541,7 +541,7 @@ impl AwsDiscoveryScanner {
             expected_interceptor_arn,
             &policy_failure_reasons,
         );
-        if let Some(verification) = interceptor_verification.filter(|result| !result.approved) {
+        if let Some(verification) = interceptor_verification {
             for gateway in &inventory.gateways {
                 if expected_interceptor_arn.is_some_and(|expected| {
                     gateway.interceptors.iter().any(|interceptor| {
@@ -551,13 +551,10 @@ impl AwsDiscoveryScanner {
                                 .iter()
                                 .any(|point| point == "REQUEST")
                     })
-                }) {
-                    supplemental_findings.push(finding(
-                        "upgrades",
-                        GATEWAY_INTERCEPTOR_UNAPPROVED,
-                        gateway.gateway_arn.clone(),
-                        verification.evidence.clone(),
-                    ));
+                }) && let Some(finding) =
+                    unapproved_interceptor_finding(&gateway.gateway_arn, &verification)
+                {
+                    supplemental_findings.push(finding);
                 }
             }
         }
@@ -804,13 +801,15 @@ impl AwsDiscoveryScanner {
             }
         };
         let Some(function_version) = alias.function_version() else {
-            return Ok(Some(InterceptorVerification {
-                approved: false,
-                evidence: json!({
-                    "expectedInterceptorArn": expected_interceptor_arn,
-                    "reason": "The expected alias does not resolve to a published version."
-                }),
-            }));
+            return Ok(Some(assess_interceptor_verification(
+                expected_interceptor_arn,
+                alias_name,
+                alias.alias_arn(),
+                None,
+                None,
+                None,
+                "",
+            )));
         };
         let configuration = match self
             .lambda_client
@@ -847,7 +846,7 @@ impl AwsDiscoveryScanner {
             expected_interceptor_arn,
             alias_name,
             alias.alias_arn(),
-            function_version,
+            Some(function_version),
             configuration.version(),
             configuration.signing_job_arn(),
             signing.code_signing_config_arn(),
@@ -1098,17 +1097,18 @@ fn evaluate_findings_with_policy_reasons(
                 ));
             }
             Some(policy_engine) if policy_engine.mode == "ENFORCE" => {}
-            policy_engine => {
+            Some(policy_engine) => {
                 findings.push(finding(
                     "tools",
                     GATEWAY_POLICY_ENFORCEMENT_EVIDENCE_MISSING,
                     gateway.gateway_arn.clone(),
                     json!({
-                        "observedMode": policy_engine.map(|policy| policy.mode.as_str()),
+                        "observedMode": policy_engine.mode,
                         "reason": "Gateway policy enforcement mode evidence is missing."
                     }),
                 ));
             }
+            None => {}
         }
     }
     sort_findings(&mut findings);
@@ -1578,13 +1578,14 @@ fn assess_interceptor_verification(
     expected_interceptor_arn: &str,
     alias_name: &str,
     alias_arn: Option<&str>,
-    function_version: &str,
+    function_version: Option<&str>,
     configured_version: Option<&str>,
     signing_job_arn: Option<&str>,
     code_signing_config_arn: &str,
 ) -> InterceptorVerification {
     let approved = alias_arn == Some(expected_interceptor_arn)
-        && configured_version == Some(function_version)
+        && function_version.is_some()
+        && configured_version == function_version
         && signing_job_arn.is_some()
         && !code_signing_config_arn.is_empty();
     InterceptorVerification {
@@ -1615,6 +1616,20 @@ fn unverified_interceptor(
             "reason": reason,
         }),
     }
+}
+
+fn unapproved_interceptor_finding(
+    resource_ref: &str,
+    verification: &InterceptorVerification,
+) -> Option<AgentInventoryFinding> {
+    (!verification.approved).then(|| {
+        finding(
+            "upgrades",
+            GATEWAY_INTERCEPTOR_UNAPPROVED,
+            resource_ref.to_owned(),
+            verification.evidence.clone(),
+        )
+    })
 }
 
 fn finding_topic_rank(topic: &str) -> usize {
@@ -2066,7 +2081,7 @@ mod tests {
             "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live",
             "live",
             Some("arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live"),
-            "7",
+            Some("7"),
             Some("7"),
             None,
             "arn:aws:lambda:us-west-2:123456789012:code-signing-config:csc-example",
@@ -2087,7 +2102,7 @@ mod tests {
             "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live",
             "live",
             Some("arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live"),
-            "7",
+            Some("7"),
             Some("7"),
             Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
             "",
@@ -2100,5 +2115,56 @@ mod tests {
                 "The expected alias does not resolve to a signed published version with a code-signing configuration."
             )
         );
+    }
+
+    #[test]
+    fn missing_alias_function_version_is_not_approved() {
+        let verification = assess_interceptor_verification(
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live",
+            "live",
+            Some("arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live"),
+            None,
+            None,
+            Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
+            "arn:aws:lambda:us-west-2:123456789012:code-signing-config:csc-example",
+        );
+
+        let finding = unapproved_interceptor_finding("gateway/example", &verification)
+            .expect("unapproved finding");
+        assert_eq!(finding.code, GATEWAY_INTERCEPTOR_UNAPPROVED);
+    }
+
+    #[test]
+    fn missing_alias_arn_is_not_approved() {
+        let verification = assess_interceptor_verification(
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live",
+            "live",
+            None,
+            Some("7"),
+            Some("7"),
+            Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
+            "arn:aws:lambda:us-west-2:123456789012:code-signing-config:csc-example",
+        );
+
+        let finding = unapproved_interceptor_finding("gateway/example", &verification)
+            .expect("unapproved finding");
+        assert_eq!(finding.code, GATEWAY_INTERCEPTOR_UNAPPROVED);
+    }
+
+    #[test]
+    fn missing_configured_function_version_is_not_approved() {
+        let verification = assess_interceptor_verification(
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live",
+            "live",
+            Some("arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live"),
+            Some("7"),
+            None,
+            Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
+            "arn:aws:lambda:us-west-2:123456789012:code-signing-config:csc-example",
+        );
+
+        let finding = unapproved_interceptor_finding("gateway/example", &verification)
+            .expect("unapproved finding");
+        assert_eq!(finding.code, GATEWAY_INTERCEPTOR_UNAPPROVED);
     }
 }
