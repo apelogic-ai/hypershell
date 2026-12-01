@@ -10,6 +10,8 @@ const oasdiff = process.env.OASDIFF_BIN;
 const repository = fileURLToPath(new URL("../..", import.meta.url));
 const check = process.env.STABILITY_CHECK ??
   fileURLToPath(new URL("../check-stability.sh", import.meta.url));
+const documentsCheck = process.env.CONTRACT_DOCUMENTS_CHECK ??
+  fileURLToPath(new URL("../check-contract-documents.sh", import.meta.url));
 const fixture = (name) =>
   fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 const defaultExceptions = fileURLToPath(
@@ -61,6 +63,9 @@ async function seededRunApiBreak(t) {
   await writeFile(revision, `${JSON.stringify(document, null, 2)}\n`);
 
   return {
+    baseRoot: join(root, "base"),
+    revisionRoot: join(root, "revision"),
+    stableRoot: join(root, "stable"),
     base: join(root, "base/contract/run-api/v0/openapi.json"),
     revision,
     stable: join(root, "stable/contract/run-api/v0/openapi.json"),
@@ -81,6 +86,30 @@ test(
   () => {
     const result = runCheck("openapi-stability-stable.json");
     assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  },
+);
+
+test(
+  "deleting a whole contract document fails both compatibility discovery layers",
+  { skip: !oasdiff },
+  async (t) => {
+    const seeded = await seededRunApiBreak(t);
+    await rm(join(seeded.revisionRoot, "contract/run-api"), {
+      recursive: true,
+      force: true,
+    });
+    const result = spawnSync(
+      "bash",
+      [documentsCheck, seeded.baseRoot, seeded.revisionRoot, seeded.stableRoot],
+      {
+        cwd: repository,
+        encoding: "utf8",
+        env: { ...process.env, OASDIFF_BIN: oasdiff },
+      },
+    );
+    assert.equal(result.error, undefined, String(result.error));
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /\/api\/v1\/runs/);
   },
 );
 
