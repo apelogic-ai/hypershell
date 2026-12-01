@@ -378,19 +378,13 @@ where
 fn runtime_and_caller_match(grant: &FlowGrant, runtime_arn: &str, caller_role: &str) -> bool {
     let principal = &grant.spec.signed.principal;
     let runtime_matches = principal
-        .get("agentRef")
-        .and_then(Value::as_object)
-        .and_then(|agent| agent.get("id"))
-        .and_then(Value::as_str)
-        == Some(runtime_arn);
+        .agent_ref
+        .as_ref()
+        .is_some_and(|agent| agent.id == runtime_arn);
     let caller_matches = principal
-        .get("callerPrincipals")
-        .and_then(Value::as_array)
-        .is_some_and(|principals| {
-            principals
-                .iter()
-                .any(|principal| principal.as_str() == Some(caller_role))
-        });
+        .caller_principals
+        .iter()
+        .any(|principal| principal == caller_role);
     runtime_matches && caller_matches
 }
 
