@@ -18,8 +18,8 @@ use hypershell_agentcore::{
     governor::{GovernorEffects, RuntimeInvocation},
     grant_source::FlowGrantStore,
     grant_sync::GrantSnapshotWriter,
-    interceptor::HeldRunAuthority,
-    run_status::RunState,
+    interceptor::{AuthorityStore, HeldRunAuthority},
+    run_status::{RunState, RunStatusReader},
 };
 use serde_json::json;
 
@@ -270,6 +270,52 @@ async fn held_authority_writes_safe_status_metadata_with_the_authority() {
     assert!(body["Item"].get("run_token").is_none());
 }
 
+fn stored_authority_response(state: &str) -> Response<SdkBody> {
+    Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(
+            json!({
+                "Item": {
+                    "run_id": { "S": "run-example" },
+                    "grant_digest": { "S": "sha256:digest-example" },
+                    "runtime_arn": { "S": "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/runtime-example" },
+                    "caller_principal": { "S": "arn:aws:iam::aws:role/example-caller" },
+                    "state": { "S": state },
+                    "created_at": { "N": "1800000000" },
+                    "updated_at": { "N": "1800000000" },
+                    "expires_at": { "N": "1900000000" },
+                    "allowed_tools": { "S": "[\"tool-one\"]" }
+                }
+            })
+            .to_string()
+            .into_bytes(),
+        ))
+        .expect("DynamoDB response")
+}
+
+fn authority_store(response: Response<SdkBody>) -> DynamoAuthorityStore {
+    let (http_client, _) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    DynamoAuthorityStore::new(dynamo, "authority")
+}
+
+#[tokio::test]
+async fn an_unknown_stored_state_never_reauthorizes_the_run() {
+    let tool_store = authority_store(stored_authority_response("future-state"));
+    assert!(tool_store.held_authority("run-example").await.is_err());
+
+    let status_store = authority_store(stored_authority_response("future-state"));
+    assert!(status_store.run_record("run-example").await.is_err());
+}
+
 #[tokio::test]
 async fn cancelling_authority_keeps_status_and_removes_authorizing_fields() {
     let response = Response::builder()
@@ -302,10 +348,7 @@ async fn cancelling_authority_keeps_status_and_removes_authorizing_fields() {
         serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
             .expect("DynamoDB request JSON");
     assert_eq!(body["Key"]["run_id"]["S"], "run-example");
-    assert_eq!(
-        body["ExpressionAttributeNames"]["#state"],
-        "state"
-    );
+    assert_eq!(body["ExpressionAttributeNames"]["#state"], "state");
     assert_eq!(
         body["ExpressionAttributeValues"][":caller_principal"]["S"],
         "arn:aws:iam::aws:role/example-caller"
