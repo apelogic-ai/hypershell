@@ -399,6 +399,44 @@ run "omits_private_enrollment_kms_without_a_customer_key" {
   }
 }
 
+run "keeps_cross_account_enrollment_identity_permissions_exact" {
+  command = plan
+
+  variables {
+    private_enrollment = {
+      credential_secret_arn  = "arn:aws:secretsmanager:us-east-2:210987654321:secret:governor-credential"
+      credential_kms_key_arn = "arn:aws:kms:us-east-2:210987654321:key/governor-credential"
+      tenant_id              = "tenant-one"
+      token_ttl_seconds      = 600
+    }
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement.Resource
+      if toset(statement.Action) == toset(["secretsmanager:PutSecretValue"])
+    ]) == [var.private_enrollment.credential_secret_arn]
+    error_message = "Cross-account enrollment must write only the configured credential secret ARN."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement
+      if toset(statement.Action) == toset(["kms:Encrypt", "kms:GenerateDataKey"])
+      ]) == {
+      Effect   = "Allow"
+      Action   = ["kms:GenerateDataKey", "kms:Encrypt"]
+      Resource = [var.private_enrollment.credential_kms_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+        }
+      }
+    }
+    error_message = "Cross-account enrollment must encrypt only with the configured key through regional Secrets Manager."
+  }
+}
+
 run "creates_opt_in_managed_egress" {
   command = plan
 

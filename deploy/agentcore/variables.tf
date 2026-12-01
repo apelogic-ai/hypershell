@@ -263,11 +263,24 @@ variable "handler_contract" {
 }
 
 variable "governor_credential_secret" {
-  description = "Existing Secrets Manager secret and optional customer key used by the Governor at runtime."
+  description = "Existing Secrets Manager secret, optional customer key, and optional hosted enrollment role used by the Governor."
   type = object({
-    secret_arn  = string
-    kms_key_arn = optional(string)
+    secret_arn                 = string
+    kms_key_arn                = optional(string)
+    hosted_enrollment_role_arn = optional(string)
   })
+
+  validation {
+    condition = (
+      var.governor_credential_secret.hosted_enrollment_role_arn == null ||
+      (
+        trimspace(var.governor_credential_secret.hosted_enrollment_role_arn) != "" &&
+        var.governor_credential_secret.kms_key_arn != null &&
+        trimspace(var.governor_credential_secret.kms_key_arn) != ""
+      )
+    )
+    error_message = "A hosted enrollment role requires a non-empty role ARN and a customer-managed key ARN."
+  }
 }
 
 variable "run_token_authorizer" {

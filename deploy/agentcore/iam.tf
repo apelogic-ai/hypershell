@@ -449,6 +449,23 @@ resource "aws_iam_role_policy" "execution" {
   })
 }
 
+resource "aws_secretsmanager_secret_policy" "governor_credential_enrollment" {
+  count = var.governor_credential_secret.hosted_enrollment_role_arn == null ? 0 : 1
+
+  secret_arn = var.governor_credential_secret.secret_arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        AWS = var.governor_credential_secret.hosted_enrollment_role_arn
+      }
+      Action   = ["secretsmanager:PutSecretValue"]
+      Resource = [var.governor_credential_secret.secret_arn]
+    }]
+  })
+}
+
 resource "aws_iam_role_policy" "governor_runtime" {
   count = local.create_install_runtime && var.governor_invoke_runtime ? 1 : 0
 
