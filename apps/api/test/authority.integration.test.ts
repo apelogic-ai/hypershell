@@ -303,6 +303,28 @@ test("lists only active signed FlowGrants for the authenticated backend", async 
   assertAuthoritySignature(secondBody.items[0]);
 });
 
+test("refuses FlowGrant listing when a stored signature is invalid", async () => {
+  assert.equal((await admit("/api/v1/authority/flow-grants", flowGrant())).status, 201);
+  await sql`
+    UPDATE authority_resources
+    SET document = jsonb_set(document, '{spec,signed,workflowDigest}', '"sha256:changed"')
+    WHERE kind = 'FlowGrant' AND resource_id = 'grant-1'
+  `;
+
+  assert.equal((await listFlowGrants()).status, 409);
+});
+
+test("refuses FlowGrant listing when a stored digest does not match", async () => {
+  assert.equal((await admit("/api/v1/authority/flow-grants", flowGrant())).status, 201);
+  await sql`
+    UPDATE authority_resources
+    SET signed_digest = ${`sha256:${"0".repeat(64)}`}
+    WHERE kind = 'FlowGrant' AND resource_id = 'grant-1'
+  `;
+
+  assert.equal((await listFlowGrants()).status, 409);
+});
+
 test("refuses FlowGrant listing without valid Governor credentials and session", async () => {
   const missingCredential = governorHeaders();
   delete missingCredential.authorization;
