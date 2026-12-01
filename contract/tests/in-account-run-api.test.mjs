@@ -41,7 +41,10 @@ async function responseValidator(schemaName) {
     { dereference: { circular: "ignore" } },
   );
   const ajv = new Ajv2020({ strict: false, validateFormats: false });
-  return ajv.compile(dereferenced.components.schemas[schemaName]);
+  return ajv.compile({
+    ...dereferenced,
+    $ref: `#/components/schemas/${schemaName}`,
+  });
 }
 
 function objectPaths(value, path = []) {

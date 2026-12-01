@@ -88,15 +88,40 @@
       }
     },
     "schemas": {
+      "SafeValue": {
+        "description": "A caller-response value that remains open to future scalar, array, and object shapes while recursively refusing credential-bearing and embedded model or tool-content property names.",
+        "oneOf": [
+          { "type": ["string", "number", "boolean", "null"] },
+          {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SafeValue" }
+          },
+          {
+            "type": "object",
+            "propertyNames": {
+              "not": {
+                "enum": ["runToken", "token", "accessToken", "idToken", "credential", "credentials", "secret", "content", "toolCalls", "toolInput", "toolInputs", "toolOutput", "toolOutputs", "output", "body"]
+              }
+            },
+            "additionalProperties": { "$ref": "#/components/schemas/SafeValue" }
+          }
+        ]
+      },
       "ObjectReference": {
         "$ref": "../../governor/v0/common.schema.json#/$defs/objectReference"
       },
       "ProtocolError": {
-        "$ref": "../../governor/v0/error.schema.json"
+        "allOf": [
+          { "$ref": "../../governor/v0/error.schema.json" },
+          { "$ref": "#/components/schemas/SafeValue" }
+        ]
       },
       "EntryGatewayRefusal": {
         "type": "object",
         "description": "The entry gateway returns this refusal when admission does not allow an invocation. The target is not invoked. Unknown fields are allowed.",
+        "allOf": [
+          { "$ref": "#/components/schemas/SafeValue" }
+        ],
         "required": ["code", "reason"],
         "properties": {
           "code": {
@@ -114,12 +139,17 @@
         "type": "object",
         "additionalProperties": false,
         "description": "Strict ES256 run-token claims issued by the in-account key after entry admission and delivered only to the agent runtime. The run token is never returned to the caller.",
-        "required": ["run", "authority", "iat", "exp"],
+        "required": ["run", "runtime", "authority", "iat", "exp"],
         "properties": {
           "run": {
             "type": "string",
             "minLength": 1,
             "description": "The run id, equal to the entry gateway session id."
+          },
+          "runtime": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The admitted runtime ARN bound to the run token."
           },
           "authority": {
             "type": "string",
@@ -141,6 +171,9 @@
       "RunStatus": {
         "type": "object",
         "description": "An evolvable run governance status. Consumers ignore unknown fields.",
+        "allOf": [
+          { "$ref": "#/components/schemas/SafeValue" }
+        ],
         "required": ["runId", "agentRef", "state", "createdAt", "updatedAt"],
         "properties": {
           "runId": { "type": "string", "minLength": 1 },
