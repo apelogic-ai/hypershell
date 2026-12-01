@@ -13,6 +13,7 @@ aws-config = { version = "=1.13.4", default-features = false, features = ["defau
 aws-sdk-bedrockagentcore = { version = "=1.90.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 aws-sdk-bedrockagentcorecontrol = { version = "=1.107.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 aws-sdk-dynamodb = { version = "=1.141.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
+aws-sdk-kms = { version = "=1.134.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 aws-sdk-secretsmanager = { version = "=1.130.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 aws-smithy-types = "=1.9.5"
 aws-smithy-http-client = { version = "=1.5.3", features = ["test-util"] }
@@ -23,6 +24,7 @@ base64 = "=0.23.1"
 http = "=1.5.0"
 jiff = { version = "=1.0.3", default-features = false, features = ["std"] }
 lambda_runtime = "=1.5.0"
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"

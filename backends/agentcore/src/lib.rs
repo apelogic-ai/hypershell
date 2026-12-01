@@ -1,3 +1,4 @@
+pub mod admission;
 pub mod aws;
 pub mod discovery;
 pub mod governor;

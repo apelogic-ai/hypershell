@@ -164,19 +164,20 @@ impl AuthorityStore for DynamoAuthorityStore {
             let Some(item) = output.item else {
                 return Ok(None);
             };
-            let source = item
-                .get("flow_grant")
-                .and_then(|value| value.as_s().ok())
-                .ok_or(StoreError)?;
-            let current_step = item
-                .get("current_step")
+            let grant_digest = item
+                .get("grant_digest")
                 .and_then(|value| value.as_s().ok())
                 .filter(|value| !value.is_empty())
                 .ok_or(StoreError)?;
-            let flow_grant = serde_json::from_str(source).map_err(|_| StoreError)?;
+            let allowed_tools = item
+                .get("allowed_tools")
+                .and_then(|value| value.as_s().ok())
+                .ok_or(StoreError)?;
+            let allowed_tools =
+                serde_json::from_str::<Vec<String>>(allowed_tools).map_err(|_| StoreError)?;
             Ok(Some(HeldRunAuthority {
-                flow_grant,
-                current_step: current_step.to_owned(),
+                grant_digest: grant_digest.to_owned(),
+                allowed_tools,
             }))
         }
     }

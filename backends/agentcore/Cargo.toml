@@ -11,15 +11,18 @@ aws-durable-execution-sdk = { git = "https://github.com/aws/aws-durable-executio
 aws-sdk-bedrockagentcore.workspace = true
 aws-sdk-bedrockagentcorecontrol.workspace = true
 aws-sdk-dynamodb.workspace = true
+aws-sdk-kms.workspace = true
 aws-sdk-secretsmanager.workspace = true
 aws-smithy-types.workspace = true
 aws-smithy-runtime-api.workspace = true
+aws-lc-rs.workspace = true
 axum.workspace = true
 base64.workspace = true
 http.workspace = true
 hypershell-governor-core = { path = "../core" }
 jiff.workspace = true
 lambda_runtime.workspace = true
+p256.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

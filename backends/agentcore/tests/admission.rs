@@ -12,7 +12,7 @@ use hypershell_agentcore::{
     interceptor::{AuthorityStore, HeldRunAuthority, Interceptor, StoreError},
 };
 use hypershell_governor_core::authority::{
-    AuthorityKeySet, AuthorityVerifier, BackendClock, canonicalize_json,
+    AuthorityKeySet, AuthorityVerifier, SystemClock, canonicalize_json,
 };
 use serde_json::{Value, json};
 use std::{
@@ -26,15 +26,6 @@ const RUN_TOKEN_KEY_ID: &str = "run-token-key";
 const RUNTIME_ARN: &str =
     "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
 const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/runtime-caller";
-
-#[derive(Clone, Copy)]
-struct FixedClock;
-
-impl BackendClock for FixedClock {
-    fn unix_nanoseconds(&self) -> i128 {
-        1_800_000_000_000_000_000
-    }
-}
 
 #[derive(Clone)]
 struct LocalKmsSigner {
@@ -118,7 +109,7 @@ impl RuntimeSessionStopper for RecordingStopper {
     }
 }
 
-fn authority_fixture() -> (AuthorityVerifier<FixedClock>, Value) {
+fn authority_fixture() -> (AuthorityVerifier<SystemClock>, Value) {
     let signer = Ed25519KeyPair::generate().expect("authority signing key");
     let keys = AuthorityKeySet::from_json(
         &json!({
@@ -131,7 +122,7 @@ fn authority_fixture() -> (AuthorityVerifier<FixedClock>, Value) {
         .to_string(),
     )
     .expect("authority key set");
-    let verifier = AuthorityVerifier::new(keys, FixedClock, BACKEND_ID.to_owned())
+    let verifier = AuthorityVerifier::new(keys, SystemClock, BACKEND_ID.to_owned())
         .expect("authority verifier");
     let signed = json!({
         "grantId": "grant-example",
@@ -199,7 +190,7 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
     let store = MemoryAuthorityStore::default();
     let admitter = RunAdmitter::new(
         authority_verifier,
-        FixedClock,
+        SystemClock,
         signer.clone(),
         store.clone(),
         300,
@@ -218,7 +209,7 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
             .len(),
         64
     );
-    let claims = RunTokenVerifier::new(RUN_TOKEN_KEY_ID, signer.public_key_der(), FixedClock)
+    let claims = RunTokenVerifier::new(RUN_TOKEN_KEY_ID, signer.public_key_der(), SystemClock)
         .expect("run token verifier")
         .verify(admitted.token())
         .expect("in-account key verifies token");
@@ -227,7 +218,7 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
 
     let other_key = LocalKmsSigner::new();
     assert!(
-        RunTokenVerifier::new(RUN_TOKEN_KEY_ID, other_key.public_key_der(), FixedClock)
+        RunTokenVerifier::new(RUN_TOKEN_KEY_ID, other_key.public_key_der(), SystemClock)
             .expect("other verifier")
             .verify(admitted.token())
             .is_err()
@@ -249,7 +240,7 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
     let store = MemoryAuthorityStore::default();
     let admitted = RunAdmitter::new(
         authority_verifier,
-        FixedClock,
+        SystemClock,
         signer.clone(),
         store.clone(),
         300,
