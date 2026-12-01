@@ -275,6 +275,14 @@ fn refuses_role_grant_mismatches_and_non_role_entries() {
             "grant-non-role-principal",
             "arn:aws:iam::123456789012:user/runtime-caller",
         ),
+        (
+            "grant-assumed-role-principal",
+            "arn:aws:sts::123456789012:assumed-role/runtime-caller/session-example",
+        ),
+        (
+            "grant-caller-name-in-path",
+            "arn:aws:iam::123456789012:role/runtime-caller/other-caller",
+        ),
     ] {
         let grant = fixture.grant(
             id,
@@ -288,6 +296,106 @@ fn refuses_role_grant_mismatches_and_non_role_entries() {
             .verifier
             .admit_runtime_run(&[grant], RUNTIME_ARN, ASSUMED_ROLE_ARN)
             .expect_err("mismatched or non-role authority is refused");
+
+        assert!(error.is_binding());
+    }
+}
+
+#[test]
+fn refuses_malformed_role_arns_in_grants() {
+    let fixture = Fixture::new();
+    for (id, principal) in [
+        (
+            "grant-empty-partition",
+            "arn::iam::123456789012:role/runtime-caller",
+        ),
+        ("grant-empty-account", "arn:aws:iam:::role/runtime-caller"),
+        (
+            "grant-nonempty-region",
+            "arn:aws:iam:us-west-2:123456789012:role/runtime-caller",
+        ),
+        ("grant-empty-role-name", "arn:aws:iam::123456789012:role/"),
+        (
+            "grant-empty-path-segment",
+            "arn:aws:iam::123456789012:role//runtime-caller",
+        ),
+    ] {
+        let grant = fixture.grant(
+            id,
+            1,
+            RUNTIME_ARN,
+            Some(json!([principal])),
+            "2099-01-01T00:00:00Z",
+        );
+
+        let error = fixture
+            .verifier
+            .admit_runtime_run(&[grant], RUNTIME_ARN, ASSUMED_ROLE_ARN)
+            .expect_err("malformed role authority is refused");
+
+        assert!(error.is_binding());
+    }
+}
+
+#[test]
+fn refuses_role_names_that_only_share_an_exact_name_boundary() {
+    let fixture = Fixture::new();
+    for (id, granted_role, caller_role) in [
+        (
+            "grant-admin-for-my-admin",
+            "arn:aws:iam::123456789012:role/Admin",
+            "arn:aws:sts::123456789012:assumed-role/MyAdmin/session-example",
+        ),
+        (
+            "grant-my-admin-for-admin",
+            "arn:aws:iam::123456789012:role/MyAdmin",
+            "arn:aws:sts::123456789012:assumed-role/Admin/session-example",
+        ),
+    ] {
+        let grant = fixture.grant(
+            id,
+            1,
+            RUNTIME_ARN,
+            Some(json!([granted_role])),
+            "2099-01-01T00:00:00Z",
+        );
+
+        let error = fixture
+            .verifier
+            .admit_runtime_run(&[grant], RUNTIME_ARN, caller_role)
+            .expect_err("partial role-name matches are refused");
+
+        assert!(error.is_binding());
+    }
+}
+
+#[test]
+fn refuses_assumed_roles_with_slashed_sessions() {
+    let fixture = Fixture::new();
+    for (id, granted_role, caller_role) in [
+        (
+            "grant-slashed-session",
+            ROLE_ARN,
+            "arn:aws:sts::123456789012:assumed-role/runtime-caller/session/extra",
+        ),
+        (
+            "grant-role-like-session",
+            "arn:aws:iam::123456789012:role/Admin",
+            "arn:aws:sts::123456789012:assumed-role/runtime-caller/Admin/x",
+        ),
+    ] {
+        let grant = fixture.grant(
+            id,
+            1,
+            RUNTIME_ARN,
+            Some(json!([granted_role])),
+            "2099-01-01T00:00:00Z",
+        );
+
+        let error = fixture
+            .verifier
+            .admit_runtime_run(&[grant], RUNTIME_ARN, caller_role)
+            .expect_err("assumed-role sessions containing slashes are refused");
 
         assert!(error.is_binding());
     }
