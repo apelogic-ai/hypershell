@@ -180,7 +180,7 @@ resource "aws_route53_resolver_firewall_rule_group_association" "runtime" {
   name                   = local.private_network.names.dns_association
   firewall_rule_group_id = aws_route53_resolver_firewall_rule_group.runtime[0].id
   mutation_protection    = "ENABLED"
-  priority               = 100
+  priority               = 101
   vpc_id                 = local.private_network.vpc_id
   tags                   = var.tags
 }
