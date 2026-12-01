@@ -2,7 +2,6 @@ use crate::interceptor::HeldRunAuthority;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_governor_core::authority::{AuthorityError, AuthorityVerifier, BackendClock};
-use p256::ecdsa::Signature;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{error::Error, fmt, future::Future};
@@ -156,11 +155,54 @@ where
         .encode(serde_json::to_vec(claims).map_err(|_| AdmissionError::configuration())?);
     let signing_input = format!("{header}.{payload}");
     let der_signature = signer.sign(signing_input.as_bytes()).await?;
-    let signature = Signature::from_der(&der_signature).map_err(|_| AdmissionError::signing())?;
+    let signature =
+        der_ecdsa_signature_to_jose(&der_signature).ok_or_else(AdmissionError::signing)?;
     Ok(format!(
         "{signing_input}.{}",
-        URL_SAFE_NO_PAD.encode(signature.to_bytes())
+        URL_SAFE_NO_PAD.encode(signature)
     ))
+}
+
+fn der_ecdsa_signature_to_jose(signature: &[u8]) -> Option<[u8; 64]> {
+    let (sequence, remainder) = take_der_value(signature, 0x30)?;
+    if !remainder.is_empty() {
+        return None;
+    }
+    let (r, sequence) = take_der_integer(sequence)?;
+    let (s, sequence) = take_der_integer(sequence)?;
+    if !sequence.is_empty() {
+        return None;
+    }
+    let mut fixed = [0_u8; 64];
+    fixed[32 - r.len()..32].copy_from_slice(r);
+    fixed[64 - s.len()..].copy_from_slice(s);
+    Some(fixed)
+}
+
+fn take_der_integer(input: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (mut integer, remainder) = take_der_value(input, 0x02)?;
+    if integer.is_empty() {
+        return None;
+    }
+    if integer[0] == 0 {
+        if integer.len() == 1 || integer[1] & 0x80 == 0 {
+            return None;
+        }
+        integer = &integer[1..];
+    } else if integer[0] & 0x80 != 0 {
+        return None;
+    }
+    (integer.len() <= 32).then_some((integer, remainder))
+}
+
+fn take_der_value(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let (&actual_tag, input) = input.split_first()?;
+    let (&length, input) = input.split_first()?;
+    if actual_tag != tag || length & 0x80 != 0 {
+        return None;
+    }
+    let length = usize::from(length);
+    (input.len() >= length).then(|| input.split_at(length))
 }
 
 pub struct RunTokenVerifier<C> {

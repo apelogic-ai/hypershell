@@ -1,13 +1,12 @@
 use aws_lc_rs::{
     encoding::{AsDer, PublicKeyX509Der},
     rand::SystemRandom,
-    signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair},
+    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_agentcore::interceptor::{
     AuthorityStore, HeldRunAuthority, Interceptor, StoreError,
 };
-use p256::ecdsa::Signature;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,7 +30,7 @@ fn stored(grant_digest: &str) -> HeldRunAuthority {
 }
 
 fn token_fixture() -> (Vec<u8>, String) {
-    let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).expect("test run token key");
+    let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).expect("test run token key");
     let public_key: PublicKeyX509Der = key.public_key().as_der().expect("public key DER");
     let header =
         URL_SAFE_NO_PAD.encode(json!({ "alg": "ES256", "typ": "JWT", "kid": KEY_ID }).to_string());
@@ -52,13 +51,9 @@ fn token_fixture() -> (Vec<u8>, String) {
     let der = key
         .sign(&SystemRandom::new(), signing_input.as_bytes())
         .expect("test signature");
-    let fixed = Signature::from_der(der.as_ref()).expect("JOSE signature");
     (
         public_key.as_ref().to_vec(),
-        format!(
-            "{signing_input}.{}",
-            URL_SAFE_NO_PAD.encode(fixed.to_bytes())
-        ),
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(der.as_ref())),
     )
 }
 

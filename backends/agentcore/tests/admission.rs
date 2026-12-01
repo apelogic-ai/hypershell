@@ -73,6 +73,19 @@ impl RunTokenSigner for LocalKmsSigner {
     }
 }
 
+#[derive(Clone)]
+struct InvalidDerSigner;
+
+impl RunTokenSigner for InvalidDerSigner {
+    fn key_id(&self) -> &str {
+        RUN_TOKEN_KEY_ID
+    }
+
+    async fn sign(&self, _message: &[u8]) -> Result<Vec<u8>, AdmissionError> {
+        Ok(vec![0x30, 0x00])
+    }
+}
+
 #[derive(Clone, Default)]
 struct MemoryAuthorityStore(Arc<Mutex<Option<HeldRunAuthority>>>);
 
@@ -265,6 +278,26 @@ async fn refuses_a_token_lifetime_without_the_full_call_window() {
     assert_eq!(
         result.expect_err("the token needs more than the sixty-second tail plus the call"),
         AdmissionError::configuration()
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_malformed_der_signature() {
+    let (authority_verifier, grant) = authority_fixture(FixedClock, "2099-01-01T00:00:00Z");
+    let result = RunAdmitter::new(
+        authority_verifier,
+        FixedClock,
+        InvalidDerSigner,
+        MemoryAuthorityStore::default(),
+        300,
+        120,
+    )
+    .admit("run-example", &[grant], RUNTIME_ARN, ROLE_ARN)
+    .await;
+
+    assert_eq!(
+        result.expect_err("malformed DER is refused"),
+        AdmissionError::signing()
     );
 }
 

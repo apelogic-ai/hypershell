@@ -22,7 +22,6 @@ http.workspace = true
 hypershell-governor-core = { path = "../core" }
 jiff.workspace = true
 lambda_runtime.workspace = true
-p256.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
