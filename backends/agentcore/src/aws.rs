@@ -423,6 +423,20 @@ impl RunStatusWriter for DynamoAuthorityStore {
         let table_name = self.table_name.clone();
         let run_id = run_id.to_owned();
         async move {
+            let (condition, prior_states): (&str, &[RunState]) = match state {
+                RunState::Running => (
+                    "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state = :admitted)",
+                    &[RunState::Admitted],
+                ),
+                RunState::Responded => (
+                    "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running))",
+                    &[RunState::Admitted, RunState::Running],
+                ),
+                _ => (
+                    "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running, :responded))",
+                    &[RunState::Admitted, RunState::Running, RunState::Responded],
+                ),
+            };
             let mut update = client
                 .update_item()
                 .table_name(table_name)
@@ -432,9 +446,7 @@ impl RunStatusWriter for DynamoAuthorityStore {
                 } else {
                     "SET #state = :state, updated_at = :updated_at REMOVE grant_digest, allowed_tools"
                 })
-                .condition_expression(
-                    "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running))",
-                )
+                .condition_expression(condition)
                 .expression_attribute_names("#state", "state")
                 .expression_attribute_values(
                     ":state",
@@ -443,18 +455,11 @@ impl RunStatusWriter for DynamoAuthorityStore {
                 .expression_attribute_values(
                     ":updated_at",
                     AttributeValue::N(updated_at.to_string()),
-                )
-                .expression_attribute_values(
-                    ":admitted",
-                    AttributeValue::S(RunState::Admitted.as_str().to_owned()),
-                )
-                .expression_attribute_values(
-                    ":running",
-                    AttributeValue::S(RunState::Running.as_str().to_owned()),
                 );
-            if state == RunState::Running {
-                update = update.condition_expression(
-                    "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state = :admitted)",
+            for prior_state in prior_states {
+                update = update.expression_attribute_values(
+                    format!(":{}", prior_state.as_str()),
+                    AttributeValue::S(prior_state.as_str().to_owned()),
                 );
             }
             update
@@ -569,7 +574,7 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
                     "SET #state = :cancelled, updated_at = :updated_at REMOVE grant_digest, allowed_tools",
                 )
                 .condition_expression(
-                    "caller_principal = :caller_principal AND (attribute_not_exists(#state) OR #state IN (:admitted, :running))",
+                    "caller_principal = :caller_principal AND (attribute_not_exists(#state) OR #state IN (:admitted, :running, :responded))",
                 )
                 .expression_attribute_names("#state", "state")
                 .expression_attribute_values(
@@ -591,6 +596,10 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
                 .expression_attribute_values(
                     ":running",
                     AttributeValue::S(RunState::Running.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":responded",
+                    AttributeValue::S(RunState::Responded.as_str().to_owned()),
                 )
                 .send()
                 .await

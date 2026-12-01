@@ -19,7 +19,7 @@ use hypershell_agentcore::{
     grant_source::FlowGrantStore,
     grant_sync::GrantSnapshotWriter,
     interceptor::{AuthorityStore, HeldRunAuthority},
-    run_status::{RunState, RunStatusReader},
+    run_status::{RunState, RunStatusReader, RunStatusWriter},
 };
 use serde_json::json;
 
@@ -357,11 +357,109 @@ async fn cancelling_authority_keeps_status_and_removes_authorizing_fields() {
         body["ExpressionAttributeValues"][":cancelled"]["S"],
         "cancelled"
     );
+    assert_eq!(
+        body["ExpressionAttributeValues"][":responded"]["S"],
+        "responded"
+    );
+    assert!(
+        body["ConditionExpression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains(":responded"))
+    );
     assert!(
         body["UpdateExpression"]
             .as_str()
             .is_some_and(|expression| expression.contains("REMOVE grant_digest, allowed_tools"))
     );
+}
+
+#[tokio::test]
+async fn response_state_updates_preserve_authority_and_only_real_changes_advance() {
+    for (state, expected_condition, expected_update, expected_values) in [
+        (
+            RunState::Running,
+            "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state = :admitted)",
+            "SET #state = :state, updated_at = :updated_at",
+            &[":admitted", ":state", ":updated_at"][..],
+        ),
+        (
+            RunState::Responded,
+            "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running))",
+            "SET #state = :state, updated_at = :updated_at",
+            &[":admitted", ":running", ":state", ":updated_at"][..],
+        ),
+        (
+            RunState::Completed,
+            "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running, :responded))",
+            "SET #state = :state, updated_at = :updated_at REMOVE grant_digest, allowed_tools",
+            &[
+                ":admitted",
+                ":responded",
+                ":running",
+                ":state",
+                ":updated_at",
+            ][..],
+        ),
+        (
+            RunState::Failed,
+            "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running, :responded))",
+            "SET #state = :state, updated_at = :updated_at REMOVE grant_digest, allowed_tools",
+            &[
+                ":admitted",
+                ":responded",
+                ":running",
+                ":state",
+                ":updated_at",
+            ][..],
+        ),
+    ] {
+        let response = Response::builder()
+            .status(200)
+            .header("content-type", "application/x-amz-json-1.0")
+            .body(SdkBody::from(br#"{}"#.to_vec()))
+            .expect("DynamoDB response");
+        let (http_client, request) = capture_request(Some(response));
+        let dynamo = DynamoClient::from_conf(
+            aws_sdk_dynamodb::Config::builder()
+                .region(Region::new("us-east-1"))
+                .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+                .endpoint_url("https://dynamodb.invalid")
+                .http_client(http_client)
+                .build(),
+        );
+
+        DynamoAuthorityStore::new(dynamo, "authority")
+            .transition_run("run-example", state, 1_800_000_100)
+            .await
+            .expect("run state update");
+
+        let request = request.expect_request();
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+                .expect("DynamoDB request JSON");
+        assert_eq!(body["ConditionExpression"], expected_condition);
+        assert_eq!(body["UpdateExpression"], expected_update);
+        let supplied_values = body["ExpressionAttributeValues"]
+            .as_object()
+            .expect("expression values");
+        let supplied_names = supplied_values
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            supplied_names,
+            expected_values
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        let expressions = format!("{expected_condition} {expected_update}");
+        assert!(
+            supplied_values
+                .keys()
+                .all(|placeholder| expressions.contains(placeholder))
+        );
+    }
 }
 
 #[tokio::test]

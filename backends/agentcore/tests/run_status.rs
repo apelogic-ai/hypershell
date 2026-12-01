@@ -38,6 +38,10 @@ impl MemoryRuns {
     fn state(&self) -> RunState {
         self.0.lock().expect("run lock")[RUN_ID].state
     }
+
+    fn updated_at(&self) -> i64 {
+        self.0.lock().expect("run lock")[RUN_ID].updated_at
+    }
 }
 
 impl RunStatusReader for MemoryRuns {
@@ -61,7 +65,15 @@ impl RunStatusWriter for MemoryRuns {
         let record = runs
             .get_mut(run_id)
             .ok_or_else(RunStatusError::unavailable)?;
-        if !record.state.authorizes_tools() {
+        let allowed = match state {
+            RunState::Running => record.state == RunState::Admitted,
+            RunState::Responded => {
+                matches!(record.state, RunState::Admitted | RunState::Running)
+            }
+            RunState::Completed | RunState::Failed => record.state.authorizes_tools(),
+            RunState::Admitted | RunState::Refused | RunState::Cancelled => false,
+        };
+        if !allowed {
             return Err(RunStatusError::unavailable());
         }
         record.state = state;
@@ -104,6 +116,7 @@ async fn returns_each_stored_state_and_derives_expiry() {
     for state in [
         RunState::Admitted,
         RunState::Running,
+        RunState::Responded,
         RunState::Cancelled,
         RunState::Refused,
         RunState::Completed,
@@ -120,15 +133,15 @@ async fn returns_each_stored_state_and_derives_expiry() {
         assert_run_status_matches_contract(&status.as_value());
     }
 
-    let expired = RunStatusService::new(
-        FixedClock,
-        MemoryRuns::with(record(RunState::Running, 1_800_000_099)),
-    )
-    .read(RUN_ID, CALLER_ARN)
-    .await
-    .expect("expired status remains readable");
-    assert_eq!(expired.state, "expired");
-    assert_run_status_matches_contract(&expired.as_value());
+    for state in [RunState::Running, RunState::Responded] {
+        let expired =
+            RunStatusService::new(FixedClock, MemoryRuns::with(record(state, 1_800_000_099)))
+                .read(RUN_ID, CALLER_ARN)
+                .await
+                .expect("expired status remains readable");
+        assert_eq!(expired.state, "expired");
+        assert_run_status_matches_contract(&expired.as_value());
+    }
 }
 
 #[tokio::test]
@@ -175,46 +188,103 @@ async fn stream_end_markers_make_terminal_states_without_storing_content() {
 }
 
 #[tokio::test]
-async fn missing_or_ambiguous_stream_end_markers_remain_running() {
-    for events in [
-        json!([{ "event": "message", "data": { "text": "still working" } }]),
-        json!([
-            { "event": COMPLETED_EVENT, "data": {} },
-            { "event": FAILED_EVENT, "data": {} }
-        ]),
-    ] {
-        let store = MemoryRuns::with(record(RunState::Admitted, i64::MAX));
-        RunStatusService::new(FixedClock, store.clone())
-            .record_response(stream_event(events))
-            .await
-            .expect("response batch is observed");
-        assert_eq!(store.state(), RunState::Running);
+async fn markerless_streaming_and_non_streaming_responses_record_responded() {
+    let non_streaming = json!({
+        "http": {
+            "gatewayRequest": {
+                "headers": {
+                    "x-amzn-bedrock-agentcore-runtime-session-id": RUN_ID
+                }
+            },
+            "gatewayResponse": {
+                "statusCode": 200,
+                "isStreamingResponse": false,
+                "body": "ignored"
+            }
+        }
+    });
+    for starting_state in [RunState::Admitted, RunState::Running] {
+        for event in [
+            stream_event(json!([{ "event": "message", "data": { "text": "answer" } }])),
+            non_streaming.clone(),
+        ] {
+            let store = MemoryRuns::with(record(starting_state, i64::MAX));
+            RunStatusService::new(FixedClock, store.clone())
+                .record_response(event)
+                .await
+                .expect("response end is observed");
+            assert_eq!(store.state(), RunState::Responded);
+            assert_eq!(store.updated_at(), 1_800_000_100);
+            assert!(store.state().authorizes_tools());
+        }
     }
 }
 
 #[tokio::test]
-async fn a_markerless_buffered_response_keeps_tool_authority_active() {
-    for status_code in [200, 503] {
-        let store = MemoryRuns::with(record(RunState::Admitted, i64::MAX));
+async fn responded_timestamp_changes_only_for_a_real_later_state_change() {
+    let mut responded = record(RunState::Responded, i64::MAX);
+    responded.updated_at = 1_800_000_050;
+    let store = MemoryRuns::with(responded);
+    let service = RunStatusService::new(FixedClock, store.clone());
+
+    let status = service
+        .read(RUN_ID, CALLER_ARN)
+        .await
+        .expect("responded run remains readable");
+    assert_eq!(status.updated_at, "2027-01-15T08:00:50Z");
+    assert_eq!(store.updated_at(), 1_800_000_050);
+
+    service
+        .record_response(stream_event(json!([{ "event": "message", "data": {} }])))
+        .await
+        .expect("repeated response batch is ignored");
+    assert_eq!(store.state(), RunState::Responded);
+    assert_eq!(store.updated_at(), 1_800_000_050);
+
+    service
+        .record_response(stream_event(
+            json!([{ "event": COMPLETED_EVENT, "data": {} }]),
+        ))
+        .await
+        .expect("terminal marker is recorded");
+    assert_eq!(store.state(), RunState::Completed);
+    assert_eq!(store.updated_at(), 1_800_000_100);
+    assert!(!store.state().authorizes_tools());
+}
+
+#[tokio::test]
+async fn terminal_markers_move_responded_runs_to_completed_or_failed() {
+    for (marker, expected) in [
+        (COMPLETED_EVENT, RunState::Completed),
+        (FAILED_EVENT, RunState::Failed),
+    ] {
+        let store = MemoryRuns::with(record(RunState::Responded, i64::MAX));
         RunStatusService::new(FixedClock, store.clone())
-            .record_response(json!({
-                "http": {
-                    "gatewayRequest": {
-                        "headers": {
-                            "x-amzn-bedrock-agentcore-runtime-session-id": RUN_ID
-                        }
-                    },
-                    "gatewayResponse": {
-                        "statusCode": status_code,
-                        "isStreamingResponse": false,
-                        "body": "ignored"
-                    }
-                }
-            }))
+            .record_response(stream_event(json!([{ "event": marker, "data": {} }])))
             .await
-            .expect("markerless response is observed");
-        assert_eq!(store.state(), RunState::Admitted);
-        assert!(store.state().authorizes_tools());
+            .expect("terminal marker is recorded after a response");
+
+        assert_eq!(store.state(), expected);
+        assert_eq!(store.updated_at(), 1_800_000_100);
+        assert!(!store.state().authorizes_tools());
+    }
+}
+
+#[tokio::test]
+async fn terminal_states_never_move_back_to_responded() {
+    for terminal_state in [
+        RunState::Completed,
+        RunState::Failed,
+        RunState::Refused,
+        RunState::Cancelled,
+    ] {
+        let store = MemoryRuns::with(record(terminal_state, i64::MAX));
+        RunStatusService::new(FixedClock, store.clone())
+            .record_response(stream_event(json!([{ "event": "message", "data": {} }])))
+            .await
+            .expect("terminal response observation is non-fatal");
+        assert_eq!(store.state(), terminal_state);
+        assert_eq!(store.updated_at(), 1_800_000_000);
     }
 }
 
