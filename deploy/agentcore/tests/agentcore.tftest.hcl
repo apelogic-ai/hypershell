@@ -1006,6 +1006,161 @@ run "refuses_invalid_function_memory" {
   expect_failures = [var.functions]
 }
 
+run "plans_entry_admission_and_runtime_closure" {
+  command = plan
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_gateway.entry) == 1 &&
+      aws_bedrockagentcore_gateway.entry[0].authorizer_type == "NONE" &&
+      length(aws_bedrockagentcore_gateway.entry[0].authorizer_configuration) == 0 &&
+      length(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration) == 1 &&
+      toset(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
+      aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_function.admission[0].arn &&
+      aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].input_configuration[0].pass_request_headers
+    )
+    error_message = "The full profile must create one NONE-authorized entry Gateway with only the validating admission REQUEST interceptor."
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_gateway_target.entry[0].gateway_identifier == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
+      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].endpoint == "https://bedrock-agentcore.${var.aws_region}.${data.aws_partition.current.dns_suffix}/runtimes/${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_id}" &&
+      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].protocol_type == "CUSTOM" &&
+      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].static_query_parameters == {
+        accountId = data.aws_caller_identity.current.account_id
+        qualifier = "DEFAULT"
+      } &&
+      length(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role) == 1 &&
+      toset(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration[0].allowed_request_headers) == toset([
+        "Authorization",
+        "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id",
+      ])
+    )
+    error_message = "The entry target must pass through to this Runtime while admission owns its token and session headers."
+  }
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration) == 1 &&
+      aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == var.run_token_authorizer.discovery_url &&
+      toset(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset(var.run_token_authorizer.allowed_audiences) &&
+      contains(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist, "Authorization")
+    )
+    error_message = "The Runtime must validate the in-account run token and accept admission's Authorization handoff."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_bedrockagentcore_resource_policy.runtime[0].policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      statement.Action == "bedrock-agentcore:InvokeAgentRuntime*" &&
+      statement.Principal == "*" &&
+      statement.Resource == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.execution["entry_gateway"].arn
+    ]) != null
+    error_message = "Every direct Runtime invocation must be refused unless it comes from the entry Gateway role."
+  }
+}
+
+run "plans_local_run_authority_boundaries" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_kms_key.run_token[0].customer_master_key_spec == "ECC_NIST_P256" &&
+      aws_kms_key.run_token[0].key_usage == "SIGN_VERIFY" &&
+      aws_kms_key.run_token[0].multi_region == false
+    )
+    error_message = "Run tokens must use one local single-Region P-256 signing key."
+  }
+
+  assert {
+    condition = (
+      aws_dynamodb_table.grants[0].hash_key == "runtime_arn" &&
+      aws_dynamodb_table.grants[0].range_key == "record_key" &&
+      one([for attribute in aws_dynamodb_table.grants[0].attribute : attribute if attribute.name == "runtime_arn" && attribute.type == "S"]) != null &&
+      one([for attribute in aws_dynamodb_table.grants[0].attribute : attribute if attribute.name == "record_key" && attribute.type == "S"]) != null &&
+      aws_dynamodb_table.grants[0].ttl[0].enabled &&
+      aws_dynamodb_table.grants[0].ttl[0].attribute_name == "expires_at"
+    )
+    error_message = "The local grant table must hold replaceable Runtime snapshots and expire old rows."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_KEY_ID"] == aws_kms_key.run_token[0].key_id &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_ENTRY_GATEWAY_ARN"] == aws_bedrockagentcore_gateway.entry[0].gateway_arn
+    )
+    error_message = "Admission must receive only its local grant, held-authority, signing-key, Runtime, and entry coordinates."
+  }
+
+  assert {
+    condition     = aws_lambda_function_url.cancel[0].authorization_type == "AWS_IAM"
+    error_message = "Cancellation must require native AWS IAM authentication."
+  }
+}
+
+run "grants_each_admission_action_to_only_its_role" {
+  command = plan
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["admission"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if contains(["kms:Sign", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"], action)
+      ]
+      ])) == toset([
+      "kms:Sign|${aws_kms_key.run_token[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
+    ])
+    error_message = "Admission may read current grants, hold admitted authority, and sign only with the local run-token key."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["interceptor"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if contains(["kms:GetPublicKey", "dynamodb:GetItem"], action)
+      ]
+      ])) == toset([
+      "kms:GetPublicKey|${aws_kms_key.run_token[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+    ])
+    error_message = "Tool interception may read only the run-token public key and held run authority."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["cancel"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if contains(["dynamodb:DeleteItem", "bedrock-agentcore:StopRuntimeSession"], action)
+      ]
+      ])) == toset([
+      "dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+      "bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+    ])
+    error_message = "Cancellation may only delete held authority and stop this Runtime session."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["governor"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if contains(["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:Query"], action)
+      ]
+      ])) == toset([
+      "dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
+    ])
+    error_message = "The Governor may replace local grant snapshots but may never read them during a run."
+  }
+}
+
 run "records_legacy_full_profile_state" {
   command   = apply
   state_key = "full-profile-migration"
