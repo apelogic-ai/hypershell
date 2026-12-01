@@ -48,7 +48,7 @@ test("the Governor reports an internal inventory snapshot", () => {
   );
 });
 
-test("the stable portal contract uses client credentials and an acting user per read", () => {
+test("portal tokens stay stable while agent and backend reads are internal", () => {
   const token = openApi.paths["/api/v1/auth/token"].post;
   assert.equal(token["x-hypershell-stability"], "stable");
   assert.deepEqual(token.security, [{ PortalClientCredentials: [] }]);
@@ -66,7 +66,7 @@ test("the stable portal contract uses client credentials and an acting user per 
     ["/api/v1/backends", "BackendList"],
   ]) {
     const operation = openApi.paths[path].get;
-    assert.equal(operation["x-hypershell-stability"], "stable");
+    assert.equal(operation["x-hypershell-stability"], "internal");
     assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
     assert.ok(operation.parameters.some(
       (parameter) => parameter.$ref === "#/components/parameters/ActingUser",
