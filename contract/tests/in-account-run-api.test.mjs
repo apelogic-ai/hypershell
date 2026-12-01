@@ -123,6 +123,7 @@ test("run status reports an open governance state without execution phases", () 
   for (const value of [
     "admitted",
     "running",
+    "responded",
     "completed",
     "failed",
     "refused",
@@ -132,6 +133,7 @@ test("run status reports an open governance state without execution phases", () 
   }
   assert.match(status.properties.state.description, /parked.*reserved/i);
   assert.match(status.properties.state.description, /unknown/i);
+  assert.match(status.properties.updatedAt.description, /response end.*responded/i);
   for (const executionField of ["phase", "startedAt", "finishedAt", "links", "results"]) {
     assert.equal(status.properties[executionField], undefined);
   }

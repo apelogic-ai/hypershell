@@ -9,7 +9,10 @@ use hypershell_agentcore::interceptor::{
 };
 use hypershell_agentcore::run_status::RunState;
 use serde_json::{Value, json};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 const KEY_ID: &str = "run-token-key";
 const ISSUER: &str = "https://issuer.example.invalid";
@@ -30,15 +33,28 @@ impl AuthorityStore for MemoryStore {
 }
 
 fn stored(grant_digest: &str) -> HeldRunAuthority {
+    stored_in_state(grant_digest, RunState::Admitted)
+}
+
+fn stored_in_state(grant_digest: &str, state: RunState) -> HeldRunAuthority {
     HeldRunAuthority {
         grant_digest: grant_digest.to_owned(),
         runtime_arn: RUNTIME_ARN.to_owned(),
         caller_principal: "arn:aws:iam::123456789012:role/runtime-caller".to_owned(),
-        state: RunState::Admitted,
+        state,
         created_at: 1_800_000_000,
         updated_at: 1_800_000_000,
         expires_at: i64::MAX,
         allowed_tools: vec!["allowed-tool".to_owned()],
+    }
+}
+
+#[derive(Clone)]
+struct ObservedStore(Arc<Mutex<HeldRunAuthority>>);
+
+impl AuthorityStore for ObservedStore {
+    async fn held_authority(&self, _run_id: &str) -> Result<Option<HeldRunAuthority>, StoreError> {
+        Ok(Some(self.0.lock().expect("authority lock").clone()))
     }
 }
 
@@ -135,6 +151,30 @@ async fn admits_an_allowed_tool_and_overwrites_trusted_arguments() {
         body.pointer("/params/arguments/_hypershell"),
         Some(&json!({ "runId": "run-1" }))
     );
+}
+
+#[tokio::test]
+async fn admits_a_tool_after_response_without_changing_the_response_time() {
+    let (public_key, token) = token_fixture();
+    let mut authority = stored_in_state(GRANT_DIGEST, RunState::Responded);
+    authority.updated_at = 1_800_000_050;
+    let stored = Arc::new(Mutex::new(authority));
+    let interceptor = Interceptor::new(
+        KEY_ID,
+        public_key,
+        ISSUER,
+        AUDIENCE,
+        ObservedStore(Arc::clone(&stored)),
+    )
+    .expect("valid interceptor configuration");
+
+    let output = interceptor
+        .handle(call_event(&token, "allowed-tool"))
+        .await
+        .expect("responded run still admits tools");
+
+    assert!(output.pointer("/mcp/transformedGatewayRequest").is_some());
+    assert_eq!(stored.lock().expect("authority lock").updated_at, 1_800_000_050);
 }
 
 #[tokio::test]

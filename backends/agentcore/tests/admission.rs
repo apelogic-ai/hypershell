@@ -449,6 +449,12 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
         .is_err()
     );
     assert!(stopper.0.lock().expect("stop lock").is_empty());
+    {
+        let mut held = store.0.lock().expect("authority lock");
+        let authority = held.as_mut().expect("held authority");
+        authority.state = RunState::Responded;
+        authority.updated_at = 1_800_000_050;
+    }
     cancel_run(
         &store,
         &stopper,
