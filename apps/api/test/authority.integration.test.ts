@@ -17,6 +17,7 @@ import {
   authorityDigest,
   createApiApplication,
   hashSecret,
+  signAuthorityPayload,
   type ApiApplication,
 } from "../src/api.ts";
 
@@ -148,6 +149,12 @@ async function renew(body: unknown, backend = backends.first) {
   });
 }
 
+async function listFlowGrants(
+  headers: Record<string, string> = governorHeaders(),
+): Promise<Response> {
+  return fetch(`${baseUrl}/api/v1/governor/authority/flow-grants`, { headers });
+}
+
 function assertAuthoritySignature(resource: any): void {
   assert.equal(resource.spec.signature.algorithm, "Ed25519");
   assert.equal(resource.spec.signature.keyId, authorityKeyId);
@@ -248,6 +255,101 @@ test("admits and signs each authority resource", async () => {
 test("refuses authority admission without the configured bearer", async () => {
   const result = await admit("/api/v1/authority/flow-grants", flowGrant(), { token: "wrong" });
   assert.equal(result.status, 401);
+});
+
+test("lists only active signed FlowGrants for the authenticated backend", async () => {
+  const activeSigned = flowGrant({ grantId: "grant-active" });
+  const expiredOriginal = flowGrant({ grantId: "grant-expired" });
+  const otherSigned = flowGrant({
+    grantId: "grant-other",
+    backendRef: { id: backends.second.id },
+  });
+  const active: any = await (
+    await admit("/api/v1/authority/flow-grants", activeSigned)
+  ).json();
+  const expired: any = await (
+    await admit("/api/v1/authority/flow-grants", expiredOriginal)
+  ).json();
+  const other: any = await (
+    await admit("/api/v1/authority/flow-grants", otherSigned)
+  ).json();
+  const expiredSigned = { ...expiredOriginal, notAfter: "2020-01-01T00:00:00Z" };
+  const expiredDocument = {
+    ...expired,
+    spec: {
+      signed: expiredSigned,
+      signature: signAuthorityPayload(expiredSigned, privateKey, authorityKeyId),
+    },
+  };
+  await sql`
+    UPDATE authority_resources
+    SET signed_digest = ${authorityDigest(expiredSigned)},
+        document = ${sql.json(expiredDocument)}
+    WHERE kind = 'FlowGrant' AND resource_id = ${expired.metadata.id}
+  `;
+
+  const firstResponse = await listFlowGrants(governorHeaders(backends.first));
+  assert.equal(firstResponse.status, 200);
+  const firstBody: any = await firstResponse.json();
+  assert.deepEqual(firstBody.items.map((grant: any) => grant.metadata.id), ["grant-active"]);
+  assert.deepEqual(firstBody.items[0], active);
+  assertAuthoritySignature(firstBody.items[0]);
+
+  const secondResponse = await listFlowGrants(governorHeaders(backends.second));
+  assert.equal(secondResponse.status, 200);
+  const secondBody: any = await secondResponse.json();
+  assert.deepEqual(secondBody.items.map((grant: any) => grant.metadata.id), ["grant-other"]);
+  assert.deepEqual(secondBody.items[0], other);
+  assertAuthoritySignature(secondBody.items[0]);
+});
+
+test("refuses FlowGrant listing when a stored signature is invalid", async () => {
+  assert.equal((await admit("/api/v1/authority/flow-grants", flowGrant())).status, 201);
+  await sql`
+    UPDATE authority_resources
+    SET document = jsonb_set(document, '{spec,signed,workflowDigest}', '"sha256:changed"')
+    WHERE kind = 'FlowGrant' AND resource_id = 'grant-1'
+  `;
+
+  assert.equal((await listFlowGrants()).status, 409);
+});
+
+test("refuses FlowGrant listing when a stored digest does not match", async () => {
+  assert.equal((await admit("/api/v1/authority/flow-grants", flowGrant())).status, 201);
+  await sql`
+    UPDATE authority_resources
+    SET signed_digest = ${`sha256:${"0".repeat(64)}`}
+    WHERE kind = 'FlowGrant' AND resource_id = 'grant-1'
+  `;
+
+  assert.equal((await listFlowGrants()).status, 409);
+});
+
+test("refuses FlowGrant listing without valid Governor credentials and session", async () => {
+  const missingCredential = governorHeaders();
+  delete missingCredential.authorization;
+  assert.equal((await listFlowGrants(missingCredential)).status, 401);
+
+  const missingSession = governorHeaders();
+  delete missingSession["x-governor-session"];
+  assert.equal((await listFlowGrants(missingSession)).status, 400);
+
+  const missingLeaseGeneration = governorHeaders();
+  delete missingLeaseGeneration["x-governor-lease-generation"];
+  assert.equal((await listFlowGrants(missingLeaseGeneration)).status, 400);
+
+  assert.equal((await listFlowGrants({
+    ...governorHeaders(),
+    "x-governor-session": "session-other",
+  })).status, 409);
+  assert.equal((await listFlowGrants({
+    ...governorHeaders(),
+    "x-governor-lease-generation": "999",
+  })).status, 409);
+  assert.equal((await listFlowGrants({
+    ...governorHeaders(),
+    authorization: "Bearer gov_backend_1.wrong-secret",
+  })).status, 401);
 });
 
 test("replays an identical admission and refuses changed content", async () => {

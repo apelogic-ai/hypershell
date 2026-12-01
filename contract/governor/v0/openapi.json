@@ -782,6 +782,37 @@
         }
       }
     },
+    "/api/v1/governor/authority/flow-grants": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "List active FlowGrants for this Backend",
+        "description": "Returns active signed FlowGrants bound to the authenticated Backend. Grants for another Backend are never returned.",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The authenticated Backend's active signed FlowGrants.",
+            "headers": {
+              "Cache-Control": { "$ref": "#/components/headers/CacheControl" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FlowGrantList" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/authority/flow-grants": {
       "post": {
         "x-hypershell-stability": "internal",
@@ -1145,6 +1176,17 @@
       "DiscoveryRequest": { "$ref": "./discovery-request.schema.json" },
       "BackendContractError": { "$ref": "./error.schema.json" },
       "FlowGrant": { "$ref": "./flow-grant.schema.json" },
+      "FlowGrantList": {
+        "type": "object",
+        "description": "An evolvable list of active signed FlowGrants for one authenticated Backend.",
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/FlowGrant" }
+          }
+        }
+      },
       "InventoryReport": { "$ref": "./inventory-report.schema.json" },
       "PolicySnapshot": { "$ref": "./policy-snapshot.schema.json" },
       "RunEvent": {
