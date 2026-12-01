@@ -115,6 +115,7 @@ test("run status reports an open governance state without execution phases", () 
   );
 
   const status = openApi.components.schemas.RunStatus;
+  assert.match(status.properties.state.description, /expired/);
   assert.notEqual(status.additionalProperties, false);
   assert.deepEqual(status.required, ["runId", "agentRef", "state", "createdAt", "updatedAt"]);
   assert.equal(status.properties.state.type, "string");

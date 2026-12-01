@@ -7,6 +7,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_agentcore::interceptor::{
     AuthorityStore, HeldRunAuthority, Interceptor, StoreError,
 };
+use hypershell_agentcore::run_status::RunState;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -33,6 +34,9 @@ fn stored(grant_digest: &str) -> HeldRunAuthority {
         grant_digest: grant_digest.to_owned(),
         runtime_arn: RUNTIME_ARN.to_owned(),
         caller_principal: "arn:aws:iam::123456789012:role/runtime-caller".to_owned(),
+        state: RunState::Admitted,
+        created_at: 1_800_000_000,
+        updated_at: 1_800_000_000,
         expires_at: i64::MAX,
         allowed_tools: vec!["allowed-tool".to_owned()],
     }
@@ -244,6 +248,9 @@ async fn refuses_a_token_for_another_runtime() {
             grant_digest: GRANT_DIGEST.to_owned(),
             runtime_arn: OTHER_RUNTIME_ARN.to_owned(),
             caller_principal: "arn:aws:iam::123456789012:role/runtime-caller".to_owned(),
+            state: RunState::Admitted,
+            created_at: 1_800_000_000,
+            updated_at: 1_800_000_000,
             expires_at: i64::MAX,
             allowed_tools: vec!["allowed-tool".to_owned()],
         })),
@@ -256,6 +263,23 @@ async fn refuses_a_token_for_another_runtime() {
         .expect("fails closed");
 
     assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+}
+
+#[tokio::test]
+async fn refuses_tools_after_a_terminal_state_is_recorded() {
+    for state in [RunState::Completed, RunState::Failed] {
+        let (public_key, token) = token_fixture();
+        let mut authority = stored(GRANT_DIGEST);
+        authority.state = state;
+        let interceptor = interceptor(public_key, MemoryStore(Some(authority)));
+
+        let output = interceptor
+            .handle(call_event(&token, "allowed-tool"))
+            .await
+            .expect("terminal run fails closed");
+
+        assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+    }
 }
 
 #[tokio::test]

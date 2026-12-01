@@ -1,4 +1,5 @@
 use crate::interceptor::HeldRunAuthority;
+use crate::run_status::RunState;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_governor_core::authority::{
@@ -142,6 +143,11 @@ where
                     runtime_arn: runtime_arn.to_owned(),
                     caller_principal: normalize_iam_principal(caller_principal)
                         .ok_or_else(AdmissionError::authority_refused)?,
+                    state: RunState::Admitted,
+                    created_at: i64::try_from(issued_at)
+                        .map_err(|_| AdmissionError::configuration())?,
+                    updated_at: i64::try_from(issued_at)
+                        .map_err(|_| AdmissionError::configuration())?,
                     expires_at: claims.exp,
                     allowed_tools: authority.allowed_tools().to_vec(),
                 },

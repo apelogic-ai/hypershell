@@ -4,6 +4,9 @@ use crate::{
     grant_source::{FlowGrantStore, GrantReadError, GrantSnapshot},
     grant_sync::GrantSnapshotWriter,
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
+    run_status::{
+        RefusedRunWriter, RunRecord, RunState, RunStatusError, RunStatusReader, RunStatusWriter,
+    },
     startup::{
         CredentialSource, LeaseClient, LeaseRenewalError, RegistrationSecret,
         RegistrationSecretWriter,
@@ -11,6 +14,11 @@ use crate::{
 };
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcore::operation::invoke_agent_runtime::InvokeAgentRuntimeError;
+use aws_sdk_bedrockagentcorecontrol::Client as ControlClient;
+use aws_sdk_bedrockagentcorecontrol::types::{
+    GatewayInterceptionPoint, GatewayInterceptorConfiguration, InterceptorConfiguration,
+    ResponseInterceptionMode, ResponseStreamingConfiguration,
+};
 use aws_sdk_dynamodb::{
     Client as DynamoClient,
     operation::transact_write_items::TransactWriteItemsError,
@@ -30,6 +38,112 @@ use serde_json::Value;
 use std::future::Future;
 
 pub const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
+
+pub fn streaming_interceptor_configurations(
+    current: &[GatewayInterceptorConfiguration],
+    response_interceptor_arn: &str,
+) -> Result<Vec<GatewayInterceptorConfiguration>, GatewayUpdateError> {
+    let mut matched = 0;
+    let mut updated = Vec::with_capacity(current.len());
+    for configuration in current {
+        let is_expected = matches!(
+            configuration.interceptor(),
+            Some(InterceptorConfiguration::Lambda(lambda))
+                if lambda.arn() == response_interceptor_arn
+        );
+        if !is_expected {
+            updated.push(configuration.clone());
+            continue;
+        }
+        matched += 1;
+        updated.push(
+            GatewayInterceptorConfiguration::builder()
+                .set_interceptor(configuration.interceptor().cloned())
+                .set_interception_points(Some(vec![
+                    GatewayInterceptionPoint::Request,
+                    GatewayInterceptionPoint::Response,
+                ]))
+                .set_input_configuration(configuration.input_configuration().cloned())
+                .response_interception_mode(ResponseInterceptionMode::Stream)
+                .response_streaming_configuration(
+                    ResponseStreamingConfiguration::builder()
+                        .max_events_per_invocation(10)
+                        .build(),
+                )
+                .build()
+                .map_err(|_| GatewayUpdateError)?,
+        );
+    }
+    if matched != 1 {
+        return Err(GatewayUpdateError);
+    }
+    Ok(updated)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GatewayUpdateError;
+
+impl std::fmt::Display for GatewayUpdateError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("The entry Gateway response interceptor could not be configured.")
+    }
+}
+
+impl std::error::Error for GatewayUpdateError {}
+
+#[derive(Clone)]
+pub struct EntryGatewayUpdater {
+    client: ControlClient,
+}
+
+impl EntryGatewayUpdater {
+    #[must_use]
+    pub fn new(client: ControlClient) -> Self {
+        Self { client }
+    }
+
+    pub async fn enable_streaming_responses(
+        &self,
+        gateway_id: &str,
+        interceptor_arn: &str,
+    ) -> Result<(), GatewayUpdateError> {
+        let gateway = self
+            .client
+            .get_gateway()
+            .gateway_identifier(gateway_id)
+            .send()
+            .await
+            .map_err(|_| GatewayUpdateError)?;
+        let interceptors = streaming_interceptor_configurations(
+            gateway.interceptor_configurations(),
+            interceptor_arn,
+        )?;
+        if gateway.interceptor_configurations() == interceptors {
+            return Ok(());
+        }
+        self.client
+            .update_gateway()
+            .gateway_identifier(gateway.gateway_id())
+            .name(gateway.name())
+            .set_description(gateway.description().map(str::to_owned))
+            .set_role_arn(gateway.role_arn().map(str::to_owned))
+            .protocol_type(gateway.protocol_type().clone())
+            .set_protocol_configuration(gateway.protocol_configuration().cloned())
+            .authorizer_type(gateway.authorizer_type().clone())
+            .set_authorizer_configuration(gateway.authorizer_configuration().cloned())
+            .set_kms_key_arn(gateway.kms_key_arn().map(str::to_owned))
+            .set_custom_transform_configuration(gateway.custom_transform_configuration().cloned())
+            .set_interceptor_configurations(Some(interceptors))
+            .set_policy_engine_configuration(gateway.policy_engine_configuration().cloned())
+            .set_exception_level(gateway.exception_level().cloned())
+            .set_waf_configuration(gateway.waf_configuration().cloned())
+            .set_domain_override(gateway.domain_override().cloned())
+            .send()
+            .await
+            .map_err(|_| GatewayUpdateError)?;
+        Ok(())
+    }
+}
 
 #[derive(Clone)]
 pub struct SecretsManagerCredentialSource(pub SecretsClient);
@@ -190,6 +304,27 @@ impl AuthorityStore for DynamoAuthorityStore {
                 .and_then(|value| value.as_s().ok())
                 .filter(|value| !value.is_empty())
                 .ok_or(StoreError)?;
+            let state = match item.get("state") {
+                None => RunState::Admitted,
+                Some(value) => value
+                    .as_s()
+                    .ok()
+                    .and_then(|value| RunState::from_stored(value))
+                    .ok_or(StoreError)?,
+            };
+            if !state.authorizes_tools() {
+                return Ok(None);
+            }
+            let created_at = item
+                .get("created_at")
+                .and_then(|value| value.as_n().ok())
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or_default();
+            let updated_at = item
+                .get("updated_at")
+                .and_then(|value| value.as_n().ok())
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(created_at);
             let expires_at = item
                 .get("expires_at")
                 .and_then(|value| value.as_n().ok())
@@ -205,9 +340,161 @@ impl AuthorityStore for DynamoAuthorityStore {
                 grant_digest: grant_digest.to_owned(),
                 runtime_arn: runtime_arn.to_owned(),
                 caller_principal: caller_principal.to_owned(),
+                state,
+                created_at,
+                updated_at,
                 expires_at,
                 allowed_tools,
             }))
+        }
+    }
+}
+
+impl RunStatusReader for DynamoAuthorityStore {
+    fn run_record(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<RunRecord>, RunStatusError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            let output = client
+                .get_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| RunStatusError::unavailable())?;
+            let Some(item) = output.item else {
+                return Ok(None);
+            };
+            let string = |name: &str| {
+                item.get(name)
+                    .and_then(|value| value.as_s().ok())
+                    .filter(|value| !value.is_empty())
+                    .map(String::as_str)
+            };
+            let number = |name: &str| {
+                item.get(name)
+                    .and_then(|value| value.as_n().ok())
+                    .and_then(|value| value.parse::<i64>().ok())
+            };
+            let record = RunRecord {
+                agent_ref: string("runtime_arn")
+                    .ok_or_else(RunStatusError::unavailable)?
+                    .to_owned(),
+                caller_principal: string("caller_principal")
+                    .ok_or_else(RunStatusError::unavailable)?
+                    .to_owned(),
+                state: match item.get("state") {
+                    None => RunState::Admitted,
+                    Some(value) => value
+                        .as_s()
+                        .ok()
+                        .and_then(|value| RunState::from_stored(value))
+                        .ok_or_else(RunStatusError::unavailable)?,
+                },
+                created_at: number("created_at").ok_or_else(RunStatusError::unavailable)?,
+                updated_at: number("updated_at").ok_or_else(RunStatusError::unavailable)?,
+                expires_at: number("expires_at"),
+            };
+            Ok(Some(record))
+        }
+    }
+}
+
+impl RunStatusWriter for DynamoAuthorityStore {
+    fn transition_run(
+        &self,
+        run_id: &str,
+        state: RunState,
+        updated_at: i64,
+    ) -> impl Future<Output = Result<(), RunStatusError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            let mut update = client
+                .update_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .update_expression(if state.authorizes_tools() {
+                    "SET #state = :state, updated_at = :updated_at"
+                } else {
+                    "SET #state = :state, updated_at = :updated_at REMOVE grant_digest, allowed_tools"
+                })
+                .condition_expression(
+                    "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running))",
+                )
+                .expression_attribute_names("#state", "state")
+                .expression_attribute_values(
+                    ":state",
+                    AttributeValue::S(state.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":updated_at",
+                    AttributeValue::N(updated_at.to_string()),
+                )
+                .expression_attribute_values(
+                    ":admitted",
+                    AttributeValue::S(RunState::Admitted.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":running",
+                    AttributeValue::S(RunState::Running.as_str().to_owned()),
+                );
+            if state == RunState::Running {
+                update = update.condition_expression(
+                    "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state = :admitted)",
+                );
+            }
+            update
+                .send()
+                .await
+                .map_err(|_| RunStatusError::unavailable())?;
+            Ok(())
+        }
+    }
+}
+
+impl RefusedRunWriter for DynamoAuthorityStore {
+    fn record_refused(
+        &self,
+        run_id: &str,
+        record: RunRecord,
+    ) -> impl Future<Output = Result<(), RunStatusError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            client
+                .put_item()
+                .table_name(table_name)
+                .item("run_id", AttributeValue::S(run_id))
+                .item("runtime_arn", AttributeValue::S(record.agent_ref))
+                .item(
+                    "caller_principal",
+                    AttributeValue::S(record.caller_principal),
+                )
+                .item(
+                    "state",
+                    AttributeValue::S(RunState::Refused.as_str().to_owned()),
+                )
+                .item(
+                    "created_at",
+                    AttributeValue::N(record.created_at.to_string()),
+                )
+                .item(
+                    "updated_at",
+                    AttributeValue::N(record.updated_at.to_string()),
+                )
+                .condition_expression("attribute_not_exists(run_id)")
+                .send()
+                .await
+                .map_err(|_| RunStatusError::unavailable())?;
+            Ok(())
         }
     }
 }
@@ -230,6 +517,18 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
                 .table_name(table_name)
                 .item("run_id", AttributeValue::S(run_id))
                 .item("expires_at", AttributeValue::N(expires_at.to_string()))
+                .item(
+                    "state",
+                    AttributeValue::S(authority.state.as_str().to_owned()),
+                )
+                .item(
+                    "created_at",
+                    AttributeValue::N(authority.created_at.to_string()),
+                )
+                .item(
+                    "updated_at",
+                    AttributeValue::N(authority.updated_at.to_string()),
+                )
                 .item("grant_digest", AttributeValue::S(authority.grant_digest))
                 .item("runtime_arn", AttributeValue::S(authority.runtime_arn))
                 .item(
@@ -254,14 +553,37 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
         let run_id = run_id.to_owned();
         let caller_principal = caller_principal.to_owned();
         async move {
+            let updated_at = jiff::Timestamp::now().as_second();
             client
-                .delete_item()
+                .update_item()
                 .table_name(table_name)
                 .key("run_id", AttributeValue::S(run_id))
-                .condition_expression("caller_principal = :caller_principal")
+                .update_expression(
+                    "SET #state = :cancelled, updated_at = :updated_at REMOVE grant_digest, allowed_tools",
+                )
+                .condition_expression(
+                    "caller_principal = :caller_principal AND (attribute_not_exists(#state) OR #state IN (:admitted, :running))",
+                )
+                .expression_attribute_names("#state", "state")
                 .expression_attribute_values(
                     ":caller_principal",
                     AttributeValue::S(caller_principal),
+                )
+                .expression_attribute_values(
+                    ":cancelled",
+                    AttributeValue::S(RunState::Cancelled.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":updated_at",
+                    AttributeValue::N(updated_at.to_string()),
+                )
+                .expression_attribute_values(
+                    ":admitted",
+                    AttributeValue::S(RunState::Admitted.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":running",
+                    AttributeValue::S(RunState::Running.as_str().to_owned()),
                 )
                 .send()
                 .await

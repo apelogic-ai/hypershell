@@ -10,6 +10,7 @@ use hypershell_agentcore::{
         RuntimeSessionStopper, cancel_run,
     },
     interceptor::{AuthorityStore, HeldRunAuthority, Interceptor, StoreError},
+    run_status::RunState,
 };
 use hypershell_governor_core::authority::{
     AuthorityKeySet, AuthorityVerifier, BackendClock, SystemClock, canonicalize_json,
@@ -94,7 +95,12 @@ struct MemoryAuthorityStore(Arc<Mutex<Option<HeldRunAuthority>>>);
 
 impl AuthorityStore for MemoryAuthorityStore {
     async fn held_authority(&self, _run_id: &str) -> Result<Option<HeldRunAuthority>, StoreError> {
-        Ok(self.0.lock().expect("authority lock").clone())
+        Ok(self
+            .0
+            .lock()
+            .expect("authority lock")
+            .clone()
+            .filter(|authority| authority.state.authorizes_tools()))
     }
 }
 
@@ -121,7 +127,8 @@ impl HeldAuthorityWriter for MemoryAuthorityStore {
         {
             return Err(AdmissionError::storage());
         }
-        *held = None;
+        let authority = held.as_mut().expect("checked held authority");
+        authority.state = RunState::Cancelled;
         Ok(())
     }
 }
@@ -291,6 +298,9 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
     assert_eq!(held.grant_digest, admitted.grant_digest());
     assert_eq!(held.runtime_arn, RUNTIME_ARN);
     assert_eq!(held.caller_principal, ROLE_ARN);
+    assert_eq!(held.state, RunState::Admitted);
+    assert_eq!(held.created_at, 1_800_000_000);
+    assert_eq!(held.updated_at, 1_800_000_000);
     assert!(held.expires_at > 0);
     assert_eq!(held.allowed_tools, ["allowed-tool"]);
 
@@ -455,6 +465,16 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
         .await
         .expect("refusal response");
     assert!(refused.pointer("/mcp/transformedGatewayResponse").is_some());
+    assert_eq!(
+        store
+            .0
+            .lock()
+            .expect("authority lock")
+            .as_ref()
+            .expect("cancelled status row remains")
+            .state,
+        RunState::Cancelled
+    );
     assert_eq!(
         *stopper.0.lock().expect("stop lock"),
         vec![(

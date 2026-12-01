@@ -161,6 +161,7 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
       HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
       HYPERSHELL_ADMISSION_INTERCEPTOR_ARN        = aws_lambda_alias.admission[0].arn
+      HYPERSHELL_ENTRY_GATEWAY_ID                 = aws_bedrockagentcore_gateway.entry[0].gateway_id
       HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_alias.interceptor[0].arn
       HYPERSHELL_RUNTIME_ARNS                     = jsonencode(local.governed_runtime_arns)
     })
@@ -169,6 +170,7 @@ resource "aws_lambda_function" "governor_renewal" {
   depends_on = [
     aws_cloudwatch_log_group.governor_renewal,
     aws_iam_role_policy.execution["governor_renewal"],
+    aws_iam_role_policy.governor_renewal_entry_gateway,
   ]
 }
 

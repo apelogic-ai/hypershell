@@ -13,16 +13,60 @@ use hypershell_agentcore::{
     admission::{HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
     aws::{
         AwsGovernorConfig, AwsGovernorEffects, AwsRuntimeSessionStopper, DynamoAuthorityStore,
-        DynamoGrantStore, KmsRunTokenSigner,
+        DynamoGrantStore, KmsRunTokenSigner, streaming_interceptor_configurations,
     },
     governor::{GovernorEffects, RuntimeInvocation},
     grant_source::FlowGrantStore,
     grant_sync::GrantSnapshotWriter,
-    interceptor::HeldRunAuthority,
+    interceptor::{AuthorityStore, HeldRunAuthority},
+    run_status::{RunState, RunStatusReader},
 };
 use serde_json::json;
 
+use aws_sdk_bedrockagentcorecontrol::types::{
+    GatewayInterceptionPoint, GatewayInterceptorConfiguration, InterceptorConfiguration,
+    LambdaInterceptorConfiguration, ResponseInterceptionMode,
+};
+
 const EXPECTED_RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
+
+#[test]
+fn entry_response_interception_is_atomic_and_streaming() {
+    let interceptor_arn = "arn:aws:lambda:us-east-1:123456789012:function:entry:live";
+    let request_only = GatewayInterceptorConfiguration::builder()
+        .interceptor(InterceptorConfiguration::Lambda(
+            LambdaInterceptorConfiguration::builder()
+                .arn(interceptor_arn)
+                .build()
+                .expect("Lambda interceptor"),
+        ))
+        .interception_points(GatewayInterceptionPoint::Request)
+        .build()
+        .expect("request interceptor");
+
+    let updated = streaming_interceptor_configurations(&[request_only], interceptor_arn)
+        .expect("STREAM response configuration");
+
+    assert_eq!(updated.len(), 1);
+    assert_eq!(
+        updated[0].interception_points(),
+        [
+            GatewayInterceptionPoint::Request,
+            GatewayInterceptionPoint::Response
+        ]
+    );
+    assert_eq!(
+        updated[0].response_interception_mode(),
+        Some(&ResponseInterceptionMode::Stream)
+    );
+    assert_eq!(
+        updated[0]
+            .response_streaming_configuration()
+            .expect("streaming batch configuration")
+            .max_events_per_invocation(),
+        Some(10)
+    );
+}
 
 fn effects(response: Option<Response<SdkBody>>) -> (AwsGovernorEffects, CaptureRequestReceiver) {
     let (http_client, request) = capture_request(response);
@@ -167,7 +211,7 @@ async fn kms_signer_requests_raw_es256_and_returns_the_der_signature() {
 }
 
 #[tokio::test]
-async fn held_authority_writes_only_digest_tools_and_expiry() {
+async fn held_authority_writes_safe_status_metadata_with_the_authority() {
     let response = Response::builder()
         .status(200)
         .header("content-type", "application/x-amz-json-1.0")
@@ -192,6 +236,9 @@ async fn held_authority_writes_only_digest_tools_and_expiry() {
                 runtime_arn: "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/runtime-example"
                     .to_owned(),
                 caller_principal: "arn:aws:iam::aws:role/example-caller".to_owned(),
+                state: RunState::Admitted,
+                created_at: 1_800_000_000,
+                updated_at: 1_800_000_000,
                 expires_at: 1_900_000_000,
                 allowed_tools: vec!["tool-one".to_owned()],
             },
@@ -216,12 +263,61 @@ async fn held_authority_writes_only_digest_tools_and_expiry() {
         "arn:aws:iam::aws:role/example-caller"
     );
     assert_eq!(body["Item"]["expires_at"]["N"], "1900000000");
+    assert_eq!(body["Item"]["state"]["S"], "admitted");
+    assert_eq!(body["Item"]["created_at"]["N"], "1800000000");
+    assert_eq!(body["Item"]["updated_at"]["N"], "1800000000");
     assert!(body["Item"].get("flow_grant").is_none());
     assert!(body["Item"].get("run_token").is_none());
 }
 
+fn stored_authority_response(state: &str) -> Response<SdkBody> {
+    Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(
+            json!({
+                "Item": {
+                    "run_id": { "S": "run-example" },
+                    "grant_digest": { "S": "sha256:digest-example" },
+                    "runtime_arn": { "S": "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/runtime-example" },
+                    "caller_principal": { "S": "arn:aws:iam::aws:role/example-caller" },
+                    "state": { "S": state },
+                    "created_at": { "N": "1800000000" },
+                    "updated_at": { "N": "1800000000" },
+                    "expires_at": { "N": "1900000000" },
+                    "allowed_tools": { "S": "[\"tool-one\"]" }
+                }
+            })
+            .to_string()
+            .into_bytes(),
+        ))
+        .expect("DynamoDB response")
+}
+
+fn authority_store(response: Response<SdkBody>) -> DynamoAuthorityStore {
+    let (http_client, _) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    DynamoAuthorityStore::new(dynamo, "authority")
+}
+
 #[tokio::test]
-async fn cancelling_authority_deletes_the_run_key() {
+async fn an_unknown_stored_state_never_reauthorizes_the_run() {
+    let tool_store = authority_store(stored_authority_response("future-state"));
+    assert!(tool_store.held_authority("run-example").await.is_err());
+
+    let status_store = authority_store(stored_authority_response("future-state"));
+    assert!(status_store.run_record("run-example").await.is_err());
+}
+
+#[tokio::test]
+async fn cancelling_authority_keeps_status_and_removes_authorizing_fields() {
     let response = Response::builder()
         .status(200)
         .header("content-type", "application/x-amz-json-1.0")
@@ -241,24 +337,30 @@ async fn cancelling_authority_deletes_the_run_key() {
     store
         .delete_authority("run-example", "arn:aws:iam::aws:role/example-caller")
         .await
-        .expect("authority deletion");
+        .expect("authority cancellation");
 
     let request = request.expect_request();
     assert_eq!(
         request.headers().get("x-amz-target"),
-        Some("DynamoDB_20120810.DeleteItem")
+        Some("DynamoDB_20120810.UpdateItem")
     );
     let body: serde_json::Value =
         serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
             .expect("DynamoDB request JSON");
     assert_eq!(body["Key"]["run_id"]["S"], "run-example");
-    assert_eq!(
-        body["ConditionExpression"],
-        "caller_principal = :caller_principal"
-    );
+    assert_eq!(body["ExpressionAttributeNames"]["#state"], "state");
     assert_eq!(
         body["ExpressionAttributeValues"][":caller_principal"]["S"],
         "arn:aws:iam::aws:role/example-caller"
+    );
+    assert_eq!(
+        body["ExpressionAttributeValues"][":cancelled"]["S"],
+        "cancelled"
+    );
+    assert!(
+        body["UpdateExpression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("REMOVE grant_digest, allowed_tools"))
     );
 }
 
