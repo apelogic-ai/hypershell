@@ -5,6 +5,7 @@ import test from "node:test";
 import { prepareStabilitySpec } from "../prepare-stability-spec.mjs";
 
 const canonicalDocument = new URL("../governor/v0/openapi.json", import.meta.url);
+const runApiDocument = new URL("../run-api/v0/openapi.json", import.meta.url);
 
 async function canonical() {
   return JSON.parse(await readFile(canonicalDocument, "utf8"));
@@ -13,6 +14,24 @@ async function canonical() {
 test("every canonical operation has a valid stability mark", async () => {
   const document = await canonical();
   assert.doesNotThrow(() => prepareStabilitySpec(document));
+});
+
+test("only in-account run status and cancellation are stable", async () => {
+  const stable = [];
+  for (const documentUrl of [canonicalDocument, runApiDocument]) {
+    const document = JSON.parse(await readFile(documentUrl, "utf8"));
+    for (const [path, pathItem] of Object.entries(document.paths)) {
+      for (const [method, operation] of Object.entries(pathItem)) {
+        if (operation["x-hypershell-stability"] === "stable") {
+          stable.push(`${method.toUpperCase()} ${path}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(stable.sort(), [
+    "GET /api/v1/runs/{run_id}",
+    "POST /api/v1/runs/{run_id}/cancel",
+  ]);
 });
 
 test("missing and unknown stability marks are rejected", () => {
