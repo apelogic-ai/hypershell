@@ -28,8 +28,6 @@ const RUNTIME_AUDIENCE: &str = "runtime-audience";
 const TOOL_AUDIENCE: &str = "tool-gateway-audience";
 const RUNTIME_ARN: &str =
     "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
-const OTHER_RUNTIME_ARN: &str =
-    "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/other-runtime";
 const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/runtime-caller";
 
 #[derive(Clone, Copy)]
@@ -247,7 +245,6 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
     let claims = RunTokenVerifier::new(
         RUN_TOKEN_KEY_ID,
         signer.public_key_der(),
-        RUNTIME_ARN,
         RUN_TOKEN_ISSUER,
         TOOL_AUDIENCE,
         FixedClock,
@@ -266,7 +263,6 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
         RunTokenVerifier::new(
             RUN_TOKEN_KEY_ID,
             other_key.public_key_der(),
-            RUNTIME_ARN,
             RUN_TOKEN_ISSUER,
             TOOL_AUDIENCE,
             FixedClock,
@@ -275,26 +271,13 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
         .verify(admitted.token())
         .is_err()
     );
-    assert!(
-        RunTokenVerifier::new(
-            RUN_TOKEN_KEY_ID,
-            signer.public_key_der(),
-            OTHER_RUNTIME_ARN,
-            RUN_TOKEN_ISSUER,
-            TOOL_AUDIENCE,
-            FixedClock,
-        )
-        .expect("other runtime verifier")
-        .verify(admitted.token())
-        .is_err()
-    );
-
     let held = store
         .held_authority("run-example")
         .await
         .expect("store read")
         .expect("held authority");
     assert_eq!(held.grant_digest, admitted.grant_digest());
+    assert_eq!(held.runtime_arn, RUNTIME_ARN);
     assert_eq!(held.allowed_tools, ["allowed-tool"]);
 }
 
@@ -363,7 +346,6 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
     let interceptor = Interceptor::new(
         RUN_TOKEN_KEY_ID,
         signer.public_key_der(),
-        RUNTIME_ARN,
         RUN_TOKEN_ISSUER,
         TOOL_AUDIENCE,
         store.clone(),

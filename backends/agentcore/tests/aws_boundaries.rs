@@ -13,8 +13,8 @@ use hypershell_agentcore::{
         AwsGovernorConfig, AwsGovernorEffects, AwsRuntimeSessionStopper, DynamoAuthorityStore,
         DynamoGrantStore, KmsRunTokenSigner,
     },
-    grant_source::FlowGrantStore,
     governor::{GovernorEffects, RuntimeInvocation},
+    grant_source::FlowGrantStore,
     interceptor::HeldRunAuthority,
 };
 use serde_json::json;
@@ -186,6 +186,8 @@ async fn held_authority_writes_only_digest_tools_and_expiry() {
             "run-example",
             HeldRunAuthority {
                 grant_digest: "sha256:digest-example".to_owned(),
+                runtime_arn: "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/runtime-example"
+                    .to_owned(),
                 allowed_tools: vec!["tool-one".to_owned()],
             },
             1_900_000_000,
@@ -199,6 +201,10 @@ async fn held_authority_writes_only_digest_tools_and_expiry() {
             .expect("DynamoDB request JSON");
     assert_eq!(body["Item"]["run_id"]["S"], "run-example");
     assert_eq!(body["Item"]["grant_digest"]["S"], "sha256:digest-example");
+    assert_eq!(
+        body["Item"]["runtime_arn"]["S"],
+        "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/runtime-example"
+    );
     assert_eq!(body["Item"]["allowed_tools"]["S"], r#"["tool-one"]"#);
     assert_eq!(body["Item"]["expires_at"]["N"], "1900000000");
     assert!(body["Item"].get("flow_grant").is_none());

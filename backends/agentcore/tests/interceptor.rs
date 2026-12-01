@@ -31,6 +31,7 @@ impl AuthorityStore for MemoryStore {
 fn stored(grant_digest: &str) -> HeldRunAuthority {
     HeldRunAuthority {
         grant_digest: grant_digest.to_owned(),
+        runtime_arn: RUNTIME_ARN.to_owned(),
         allowed_tools: vec!["allowed-tool".to_owned()],
     }
 }
@@ -69,7 +70,7 @@ fn token_with_claims(mut claims: Value) -> (Vec<u8>, String) {
 }
 
 fn interceptor(public_key: Vec<u8>, store: MemoryStore) -> Interceptor<MemoryStore> {
-    Interceptor::new(KEY_ID, public_key, RUNTIME_ARN, ISSUER, AUDIENCE, store)
+    Interceptor::new(KEY_ID, public_key, ISSUER, AUDIENCE, store)
         .expect("valid interceptor configuration")
 }
 
@@ -235,10 +236,13 @@ async fn refuses_a_token_for_another_runtime() {
     let interceptor = Interceptor::new(
         KEY_ID,
         public_key,
-        OTHER_RUNTIME_ARN,
         ISSUER,
         AUDIENCE,
-        MemoryStore(Some(stored(GRANT_DIGEST))),
+        MemoryStore(Some(HeldRunAuthority {
+            grant_digest: GRANT_DIGEST.to_owned(),
+            runtime_arn: OTHER_RUNTIME_ARN.to_owned(),
+            allowed_tools: vec!["allowed-tool".to_owned()],
+        })),
     )
     .expect("other runtime interceptor");
 

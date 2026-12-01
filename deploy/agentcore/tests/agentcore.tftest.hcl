@@ -632,14 +632,13 @@ run "wires_held_authority" {
 
   assert {
     condition = (
-      length(aws_lambda_function.interceptor[0].environment[0].variables) == 7 &&
+      length(aws_lambda_function.interceptor[0].environment[0].variables) == 6 &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == var.handler_contract.authority_keys &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_BACKEND_ID"] == var.handler_contract.backend_id &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_AUDIENCE"] == var.run_token_authorizer.tool_gateway_audience &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_ISSUER"] == local.run_token_issuer &&
-      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_KEY_ID"] == aws_kms_key.run_token[0].key_id &&
-      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_KEY_ID"] == aws_kms_key.run_token[0].key_id
     )
     error_message = "The interceptor must receive only its approved authority inputs."
   }
@@ -1336,7 +1335,7 @@ run "plans_local_run_authority_boundaries" {
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_KEY_ID"] == aws_kms_key.run_token[0].key_id &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
-      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_ENTRY_GATEWAY_ARN"] == aws_bedrockagentcore_gateway.entry[0].gateway_arn
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_ENTRY_GATEWAY_ARN_PREFIX"] == "arn:${data.aws_partition.current.partition}:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:gateway/"
     )
     error_message = "Admission must receive only its local grant, held-authority, signing-key, Runtime, and entry coordinates."
   }
