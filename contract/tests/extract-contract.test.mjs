@@ -25,21 +25,28 @@ async function fixtureRepository(t) {
   git(repository, "commit", "--quiet", "-m", "initial fixture");
   git(repository, "tag", "no-contract");
 
-  const contract = join(repository, "contract/governor/v0");
-  await mkdir(contract, { recursive: true });
-  await writeFile(join(contract, "openapi.json"), '{"openapi":"3.1.0"}\n');
-  await writeFile(join(contract, "only-at-tag.schema.json"), '{"type":"object"}\n');
+  const governorContract = join(repository, "contract/governor/v0");
+  const runApiContract = join(repository, "contract/run-api/v0");
+  await mkdir(governorContract, { recursive: true });
+  await mkdir(runApiContract, { recursive: true });
+  await writeFile(join(governorContract, "openapi.json"), '{"openapi":"3.1.0"}\n');
+  await writeFile(
+    join(governorContract, "only-at-tag.schema.json"),
+    '{"type":"object"}\n',
+  );
+  await writeFile(join(runApiContract, "openapi.json"), '{"openapi":"3.1.0"}\n');
+  await writeFile(join(runApiContract, "breaking-exceptions.txt"), "# none\n");
   git(repository, "add", "contract");
   git(repository, "commit", "--quiet", "-m", "add contract fixture");
   git(repository, "tag", "contract-v0.1.0");
 
-  await unlink(join(contract, "only-at-tag.schema.json"));
+  await unlink(join(governorContract, "only-at-tag.schema.json"));
   git(repository, "add", "--all");
   git(repository, "commit", "--quiet", "-m", "remove schema from head");
   return repository;
 }
 
-test("contract extraction reads every schema from the selected tag", async (t) => {
+test("contract extraction reads every document from the selected tag", async (t) => {
   const repository = await fixtureRepository(t);
   const output = join(repository, "extracted");
   const result = spawnSync("bash", [extract, "contract-v0.1.0", output], {
@@ -54,6 +61,20 @@ test("contract extraction reads every schema from the selected tag", async (t) =
     ),
     '{"type":"object"}\n',
   );
+  assert.equal(
+    await readFile(
+      join(output, "contract/run-api/v0/openapi.json"),
+      "utf8",
+    ),
+    '{"openapi":"3.1.0"}\n',
+  );
+  assert.equal(
+    await readFile(
+      join(output, "contract/run-api/v0/breaking-exceptions.txt"),
+      "utf8",
+    ),
+    "# none\n",
+  );
 });
 
 test("contract extraction clearly refuses a ref without OpenAPI", async (t) => {
@@ -66,6 +87,6 @@ test("contract extraction clearly refuses a ref without OpenAPI", async (t) => {
   assert.notEqual(result.status, 0, result.stdout + result.stderr);
   assert.match(
     result.stdout + result.stderr,
-    /contract\/governor\/v0\/openapi\.json is missing at no-contract/,
+    /no versioned OpenAPI contract documents were found at no-contract/i,
   );
 });

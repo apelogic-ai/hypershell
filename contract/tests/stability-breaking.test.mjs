@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -9,14 +12,13 @@ const check = process.env.STABILITY_CHECK ??
   fileURLToPath(new URL("../check-stability.sh", import.meta.url));
 const fixture = (name) =>
   fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
+const defaultExceptions = fileURLToPath(
+  new URL("../run-api/v0/breaking-exceptions.txt", import.meta.url),
+);
 
-function runCheck(
-  base,
-  revision = "openapi-stability-removed.json",
-  stableBase,
-) {
-  const arguments_ = [check, fixture(base), fixture(revision)];
-  if (stableBase) arguments_.push(fixture(stableBase));
+function runCheckPaths(base, revision, stableBase, exceptions = defaultExceptions) {
+  const arguments_ = [check, base, revision, exceptions];
+  if (stableBase) arguments_.push(stableBase);
   return spawnSync(
     "bash",
     arguments_,
@@ -26,6 +28,44 @@ function runCheck(
       env: { ...process.env, OASDIFF_BIN: oasdiff },
     },
   );
+}
+
+function runCheck(
+  base,
+  revision = "openapi-stability-removed.json",
+  stableBase,
+) {
+  return runCheckPaths(
+    fixture(base),
+    fixture(revision),
+    stableBase ? fixture(stableBase) : undefined,
+  );
+}
+
+async function seededRunApiBreak(t) {
+  const root = await mkdtemp(join(tmpdir(), "run-api-stability-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const governorSource = fileURLToPath(new URL("../governor/v0", import.meta.url));
+  const runApiSource = fileURLToPath(new URL("../run-api/v0", import.meta.url));
+
+  for (const version of ["base", "revision", "stable"]) {
+    const contractRoot = join(root, version, "contract");
+    await mkdir(contractRoot, { recursive: true });
+    await cp(governorSource, join(contractRoot, "governor/v0"), { recursive: true });
+    await cp(runApiSource, join(contractRoot, "run-api/v0"), { recursive: true });
+  }
+
+  const revision = join(root, "revision/contract/run-api/v0/openapi.json");
+  const document = JSON.parse(await readFile(revision, "utf8"));
+  delete document.paths["/api/v1/runs/{run_id}"];
+  await writeFile(revision, `${JSON.stringify(document, null, 2)}\n`);
+
+  return {
+    base: join(root, "base/contract/run-api/v0/openapi.json"),
+    revision,
+    stable: join(root, "stable/contract/run-api/v0/openapi.json"),
+    exceptions: join(root, "revision/contract/run-api/v0/breaking-exceptions.txt"),
+  };
 }
 
 function assertBreakingRule(result, rule) {
@@ -41,6 +81,22 @@ test(
   () => {
     const result = runCheck("openapi-stability-stable.json");
     assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  },
+);
+
+test(
+  "removing a stable run-api operation fails the compatibility check",
+  { skip: !oasdiff },
+  async (t) => {
+    const seeded = await seededRunApiBreak(t);
+    const result = runCheckPaths(
+      seeded.base,
+      seeded.revision,
+      seeded.stable,
+      seeded.exceptions,
+    );
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /\/api\/v1\/runs\/\{run_id\}/);
   },
 );
 
