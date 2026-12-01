@@ -1,0 +1,292 @@
+use aws_lc_rs::{
+    encoding::{AsDer, PublicKeyX509Der},
+    rand::SystemRandom,
+    signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair},
+};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use hypershell_agentcore::{
+    admission::{
+        AdmissionError, HeldAuthorityWriter, RunAdmitter, RunTokenSigner, RunTokenVerifier,
+        RuntimeSessionStopper, cancel_run,
+    },
+    interceptor::{AuthorityStore, HeldRunAuthority, Interceptor, StoreError},
+};
+use hypershell_governor_core::authority::{
+    AuthorityKeySet, AuthorityVerifier, BackendClock, canonicalize_json,
+};
+use serde_json::{Value, json};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+};
+
+const BACKEND_ID: &str = "backend-example";
+const AUTHORITY_KEY_ID: &str = "authority-key";
+const RUN_TOKEN_KEY_ID: &str = "run-token-key";
+const RUNTIME_ARN: &str =
+    "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
+const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/runtime-caller";
+
+#[derive(Clone, Copy)]
+struct FixedClock;
+
+impl BackendClock for FixedClock {
+    fn unix_nanoseconds(&self) -> i128 {
+        1_800_000_000_000_000_000
+    }
+}
+
+#[derive(Clone)]
+struct LocalKmsSigner {
+    key: Arc<EcdsaKeyPair>,
+}
+
+impl LocalKmsSigner {
+    fn new() -> Self {
+        Self {
+            key: Arc::new(
+                EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING)
+                    .expect("local KMS signing key"),
+            ),
+        }
+    }
+
+    fn public_key_der(&self) -> Vec<u8> {
+        let key: PublicKeyX509Der = self.key.public_key().as_der().expect("public key DER");
+        key.as_ref().to_vec()
+    }
+}
+
+impl RunTokenSigner for LocalKmsSigner {
+    fn key_id(&self) -> &str {
+        RUN_TOKEN_KEY_ID
+    }
+
+    fn sign(&self, message: &[u8]) -> impl Future<Output = Result<Vec<u8>, AdmissionError>> + Send {
+        let key = Arc::clone(&self.key);
+        let message = message.to_vec();
+        async move {
+            key.sign(&SystemRandom::new(), &message)
+                .map(|signature| signature.as_ref().to_vec())
+                .map_err(|_| AdmissionError::signing())
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct MemoryAuthorityStore(Arc<Mutex<Option<HeldRunAuthority>>>);
+
+impl AuthorityStore for MemoryAuthorityStore {
+    async fn held_authority(&self, _run_id: &str) -> Result<Option<HeldRunAuthority>, StoreError> {
+        Ok(self.0.lock().expect("authority lock").clone())
+    }
+}
+
+impl HeldAuthorityWriter for MemoryAuthorityStore {
+    async fn hold_authority(
+        &self,
+        _run_id: &str,
+        authority: HeldRunAuthority,
+        _expires_at: i64,
+    ) -> Result<(), AdmissionError> {
+        *self.0.lock().expect("authority lock") = Some(authority);
+        Ok(())
+    }
+
+    async fn delete_authority(&self, _run_id: &str) -> Result<(), AdmissionError> {
+        *self.0.lock().expect("authority lock") = None;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct RecordingStopper(Arc<Mutex<Vec<(String, String, Option<String>)>>>);
+
+impl RuntimeSessionStopper for RecordingStopper {
+    async fn stop_session(
+        &self,
+        runtime_arn: &str,
+        run_id: &str,
+        qualifier: Option<&str>,
+    ) -> Result<(), AdmissionError> {
+        self.0.lock().expect("stop lock").push((
+            runtime_arn.to_owned(),
+            run_id.to_owned(),
+            qualifier.map(str::to_owned),
+        ));
+        Ok(())
+    }
+}
+
+fn authority_fixture() -> (AuthorityVerifier<FixedClock>, Value) {
+    let signer = Ed25519KeyPair::generate().expect("authority signing key");
+    let keys = AuthorityKeySet::from_json(
+        &json!({
+            AUTHORITY_KEY_ID: {
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "x": URL_SAFE_NO_PAD.encode(signer.public_key().as_ref()),
+            }
+        })
+        .to_string(),
+    )
+    .expect("authority key set");
+    let verifier = AuthorityVerifier::new(keys, FixedClock, BACKEND_ID.to_owned())
+        .expect("authority verifier");
+    let signed = json!({
+        "grantId": "grant-example",
+        "backendRef": { "id": BACKEND_ID },
+        "workflowDigest": "sha256:workflow",
+        "principal": {
+            "agentRef": { "id": RUNTIME_ARN },
+            "callerPrincipals": [ROLE_ARN]
+        },
+        "toolsByStep": { "step-example": ["allowed-tool"] },
+        "loopBounds": {},
+        "spendCap": { "amount": "1.00", "currency": "USD" },
+        "policySequence": 1,
+        "notAfter": "2099-01-01T00:00:00Z",
+    });
+    let canonical = canonicalize_json(&signed).expect("canonical grant");
+    let signature = URL_SAFE_NO_PAD.encode(signer.sign(canonical.as_bytes()).as_ref());
+    let grant = json!({
+        "apiVersion": "v0",
+        "kind": "FlowGrant",
+        "metadata": {
+            "id": "grant-example",
+            "generation": 1,
+            "resourceVersion": "version-example"
+        },
+        "spec": {
+            "signed": signed,
+            "signature": {
+                "algorithm": "Ed25519",
+                "keyId": AUTHORITY_KEY_ID,
+                "value": signature
+            }
+        },
+        "status": { "observedGeneration": 0, "conditions": [] }
+    });
+    (verifier, grant)
+}
+
+fn call_event(token: &str) -> Value {
+    json!({
+        "mcp": {
+            "gatewayRequest": {
+                "headers": { "Authorization": format!("Bearer {token}") },
+                "body": {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "allowed-tool",
+                        "arguments": {
+                            "text": "hello",
+                            "_hypershell": { "runId": "forged-run" }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn mints_a_jose_es256_token_from_a_der_signature() {
+    let (authority_verifier, grant) = authority_fixture();
+    let signer = LocalKmsSigner::new();
+    let store = MemoryAuthorityStore::default();
+    let admitter = RunAdmitter::new(
+        authority_verifier,
+        FixedClock,
+        signer.clone(),
+        store.clone(),
+        300,
+    );
+
+    let admitted = admitter
+        .admit("run-example", &[grant], RUNTIME_ARN, ROLE_ARN)
+        .await
+        .expect("run is admitted");
+
+    let signature = admitted.token().rsplit('.').next().expect("JWT signature");
+    assert_eq!(
+        URL_SAFE_NO_PAD
+            .decode(signature)
+            .expect("JOSE signature")
+            .len(),
+        64
+    );
+    let claims = RunTokenVerifier::new(RUN_TOKEN_KEY_ID, signer.public_key_der(), FixedClock)
+        .expect("run token verifier")
+        .verify(admitted.token())
+        .expect("in-account key verifies token");
+    assert_eq!(claims.run_id(), "run-example");
+    assert_eq!(claims.grant_digest(), admitted.grant_digest());
+
+    let other_key = LocalKmsSigner::new();
+    assert!(
+        RunTokenVerifier::new(RUN_TOKEN_KEY_ID, other_key.public_key_der(), FixedClock)
+            .expect("other verifier")
+            .verify(admitted.token())
+            .is_err()
+    );
+
+    let held = store
+        .held_authority("run-example")
+        .await
+        .expect("store read")
+        .expect("held authority");
+    assert_eq!(held.grant_digest, admitted.grant_digest());
+    assert_eq!(held.allowed_tools, ["allowed-tool"]);
+}
+
+#[tokio::test]
+async fn cancelling_removes_authority_before_stopping_the_session() {
+    let (authority_verifier, grant) = authority_fixture();
+    let signer = LocalKmsSigner::new();
+    let store = MemoryAuthorityStore::default();
+    let admitted = RunAdmitter::new(
+        authority_verifier,
+        FixedClock,
+        signer.clone(),
+        store.clone(),
+        300,
+    )
+    .admit("run-example", &[grant], RUNTIME_ARN, ROLE_ARN)
+    .await
+    .expect("run is admitted");
+    let interceptor = Interceptor::new(RUN_TOKEN_KEY_ID, signer.public_key_der(), store.clone())
+        .expect("interceptor");
+    let allowed = interceptor
+        .handle(call_event(admitted.token()))
+        .await
+        .expect("allowed tool call");
+    assert!(allowed.pointer("/mcp/transformedGatewayRequest").is_some());
+
+    let stopper = RecordingStopper::default();
+    cancel_run(
+        &store,
+        &stopper,
+        "run-example",
+        RUNTIME_ARN,
+        Some("endpoint-example"),
+    )
+    .await
+    .expect("run is cancelled");
+
+    let refused = interceptor
+        .handle(call_event(admitted.token()))
+        .await
+        .expect("refusal response");
+    assert!(refused.pointer("/mcp/transformedGatewayResponse").is_some());
+    assert_eq!(
+        *stopper.0.lock().expect("stop lock"),
+        vec![(
+            RUNTIME_ARN.to_owned(),
+            "run-example".to_owned(),
+            Some("endpoint-example".to_owned())
+        )]
+    );
+}
