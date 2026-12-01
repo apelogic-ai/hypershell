@@ -1838,7 +1838,9 @@ export interface components {
             name: string;
         };
         finding: {
-            /** @description Known codes are gateway.interceptor.missing, gateway.authorizer.none, runtime.resource-policy.unrestricted, and gateway.policy-engine.missing; consumers must handle unknown codes. */
+            /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
+            topic: string;
+            /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, gateway.policy-enforcement.log-only, and policy.enforcement.log-only; consumers must handle unknown codes. */
             code: string;
             resourceRef: string;
             evidence: {
@@ -1911,7 +1913,9 @@ export interface components {
                     name: string;
                 };
                 finding: {
-                    /** @description Known codes are gateway.interceptor.missing, gateway.authorizer.none, runtime.resource-policy.unrestricted, and gateway.policy-engine.missing; consumers must handle unknown codes. */
+                    /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
+                    topic: string;
+                    /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, gateway.policy-enforcement.log-only, and policy.enforcement.log-only; consumers must handle unknown codes. */
                     code: string;
                     resourceRef: string;
                     evidence: {

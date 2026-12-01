@@ -13,11 +13,13 @@ pub struct AgentInventory {
 #[doc = "`AgentInventoryFinding`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryFinding {
-    #[doc = "Known codes are gateway.interceptor.missing, gateway.authorizer.none, runtime.resource-policy.unrestricted, and gateway.policy-engine.missing; consumers must handle unknown codes."]
+    #[doc = "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, gateway.policy-enforcement.log-only, and policy.enforcement.log-only; consumers must handle unknown codes."]
     pub code: std::string::String,
     pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[serde(rename = "resourceRef")]
     pub resource_ref: std::string::String,
+    #[doc = "Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics."]
+    pub topic: std::string::String,
 }
 #[doc = "`AgentInventoryGateway`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

@@ -1,5 +1,9 @@
 use crate::startup::RegistrationSecret;
-use aws_sdk_bedrockagentcorecontrol::{Client as ControlClient, types::InterceptorConfiguration};
+use aws_sdk_bedrockagentcorecontrol::{
+    Client as ControlClient,
+    types::{InterceptorConfiguration, TargetConfiguration},
+};
+use aws_sdk_lambda::Client as LambdaClient;
 use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
     AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget, AgentInventoryPolicyEngine,
@@ -11,10 +15,12 @@ use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, error::Error, fmt, future::Future, time::Duration};
 
-pub const GATEWAY_INTERCEPTOR_MISSING: &str = "gateway.interceptor.missing";
+pub const GATEWAY_INTERCEPTOR_UNAPPROVED: &str = "gateway.interceptor.unapproved";
 pub const GATEWAY_AUTHORIZER_NONE: &str = "gateway.authorizer.none";
 pub const RUNTIME_RESOURCE_POLICY_UNRESTRICTED: &str = "runtime.resource-policy.unrestricted";
-pub const GATEWAY_POLICY_ENGINE_MISSING: &str = "gateway.policy-engine.missing";
+pub const RUNTIME_NETWORK_PUBLIC: &str = "runtime.network.public";
+pub const GATEWAY_POLICY_ENFORCEMENT_LOG_ONLY: &str = "gateway.policy-enforcement.log-only";
+pub const POLICY_ENFORCEMENT_LOG_ONLY: &str = "policy.enforcement.log-only";
 
 const POLICY_MISSING: &str = "The resource policy is missing.";
 const POLICY_UNPARSEABLE: &str = "The resource policy could not be evaluated unambiguously.";
@@ -26,6 +32,10 @@ const POLICY_WRONG_RESOURCE: &str = "The caller deny does not cover this runtime
 const POLICY_UNBOUNDED_EXCEPTION: &str = "The caller deny uses an unbounded principal exception.";
 const POLICY_DENY_NOT_ACTION: &str =
     "The caller deny uses NotAction, which does not prove an invocation boundary.";
+const POLICY_WRONG_ENTRY_ROLE: &str =
+    "The caller deny does not name the entry gateway role as its only exception.";
+const POLICY_ENTRY_ROLE_UNKNOWN: &str =
+    "An entry gateway role targeting this runtime could not be identified.";
 
 struct ResourcePolicyAssessment {
     summary: AgentInventoryResourcePolicySummary,
@@ -74,6 +84,17 @@ pub trait DiscoveryControl: Send + Sync {
 #[derive(Clone)]
 pub struct AwsDiscoveryScanner {
     client: ControlClient,
+    lambda_client: LambdaClient,
+}
+
+struct GatewayTargets {
+    inventory: Vec<AgentInventoryGatewayTarget>,
+    runtime_arns: Vec<String>,
+}
+
+struct InterceptorVerification {
+    approved: bool,
+    evidence: Value,
 }
 
 #[derive(Clone)]
@@ -330,8 +351,11 @@ impl DiscoveryControl for HttpDiscoveryControl {
 
 impl AwsDiscoveryScanner {
     #[must_use]
-    pub fn new(client: ControlClient) -> Self {
-        Self { client }
+    pub fn new(client: ControlClient, lambda_client: LambdaClient) -> Self {
+        Self {
+            client,
+            lambda_client,
+        }
     }
 
     #[must_use]
@@ -339,13 +363,18 @@ impl AwsDiscoveryScanner {
         &[
             "bedrock-agentcore:GetAgentRuntime",
             "bedrock-agentcore:GetGateway",
+            "bedrock-agentcore:GetGatewayTarget",
             "bedrock-agentcore:GetResourcePolicy",
             "bedrock-agentcore:ListAgentRuntimeEndpoints",
             "bedrock-agentcore:ListAgentRuntimes",
             "bedrock-agentcore:ListGatewayTargets",
             "bedrock-agentcore:ListGateways",
             "bedrock-agentcore:ListPolicyEngines",
+            "bedrock-agentcore:ListPolicies",
             "bedrock-agentcore:ListWorkloadIdentities",
+            "lambda:GetAlias",
+            "lambda:GetFunctionCodeSigningConfig",
+            "lambda:GetFunctionConfiguration",
         ]
     }
 
@@ -354,7 +383,8 @@ impl AwsDiscoveryScanner {
         expected_interceptor_arn: Option<&str>,
     ) -> Result<AgentInventory, DiscoveryError> {
         let mut runtimes = Vec::new();
-        let mut policy_failure_reasons = HashMap::new();
+        let mut runtime_policies = HashMap::new();
+        let mut supplemental_findings = Vec::new();
         for runtime in self.list_runtimes().await? {
             let details = self
                 .client
@@ -367,10 +397,16 @@ impl AwsDiscoveryScanner {
             let endpoints = self
                 .list_runtime_endpoints(runtime.agent_runtime_id())
                 .await?;
-            let resource_policy = self.resource_policy(runtime.agent_runtime_arn()).await?;
-            if let Some(reason) = resource_policy.failure_reason {
-                policy_failure_reasons.insert(runtime.agent_runtime_arn().to_owned(), reason);
-            }
+            let resource_policy = self
+                .resource_policy_document(runtime.agent_runtime_arn())
+                .await?;
+            let assessment =
+                assess_resource_policy(resource_policy.as_deref(), runtime.agent_runtime_arn());
+            runtime_policies.insert(runtime.agent_runtime_arn().to_owned(), resource_policy);
+            supplemental_findings.extend(public_network_finding(
+                runtime.agent_runtime_arn(),
+                details.network_configuration(),
+            ));
             runtimes.push(AgentInventoryRuntime {
                 agent_runtime_arn: runtime.agent_runtime_arn().to_owned(),
                 agent_runtime_id: runtime.agent_runtime_id().to_owned(),
@@ -378,14 +414,18 @@ impl AwsDiscoveryScanner {
                 agent_runtime_version: runtime.agent_runtime_version().to_owned(),
                 status: runtime.status().as_str().to_owned(),
                 endpoints,
-                resource_policy: resource_policy.summary,
+                resource_policy: assessment.summary,
                 workload_identity_arn: details
                     .workload_identity_details()
                     .map(|identity| identity.workload_identity_arn().to_owned()),
             });
         }
 
+        let interceptor_verification = self
+            .verify_expected_interceptor(expected_interceptor_arn)
+            .await?;
         let mut gateways = Vec::new();
+        let mut runtime_entry_roles: HashMap<String, Vec<String>> = HashMap::new();
         for gateway in self.list_gateways().await? {
             let details = self
                 .client
@@ -412,14 +452,33 @@ impl AwsDiscoveryScanner {
                         lambda_arn: lambda.arn().to_owned(),
                     })
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            let has_expected_request_interceptor =
+                expected_interceptor_arn.is_some_and(|expected| {
+                    parse_lambda_alias_arn(expected).is_some()
+                        && interceptors.iter().any(|interceptor| {
+                            interceptor.lambda_arn == expected
+                                && interceptor
+                                    .interception_points
+                                    .iter()
+                                    .any(|point| point == "REQUEST")
+                        })
+                });
+            if has_expected_request_interceptor && let Some(role_arn) = details.role_arn() {
+                for runtime_arn in &targets.runtime_arns {
+                    let roles = runtime_entry_roles.entry(runtime_arn.clone()).or_default();
+                    if !roles.iter().any(|role| role == role_arn) {
+                        roles.push(role_arn.to_owned());
+                    }
+                }
+            }
             gateways.push(AgentInventoryGateway {
                 gateway_arn: details.gateway_arn().to_owned(),
                 gateway_id: details.gateway_id().to_owned(),
                 name: details.name().to_owned(),
                 status: details.status().as_str().to_owned(),
                 authorizer_type: details.authorizer_type().as_str().to_owned(),
-                targets,
+                targets: targets.inventory,
                 interceptors,
                 policy_engine: details.policy_engine_configuration().map(|policy| {
                     AgentInventoryGatewayPolicyEngine {
@@ -433,10 +492,43 @@ impl AwsDiscoveryScanner {
             });
         }
 
+        let mut policy_failure_reasons = HashMap::new();
+        for runtime in &mut runtimes {
+            let entry_roles = runtime_entry_roles
+                .get(&runtime.agent_runtime_arn)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let assessment = if let [entry_role] = entry_roles {
+                assess_resource_policy_for_entry(
+                    runtime_policies
+                        .get(&runtime.agent_runtime_arn)
+                        .and_then(Option::as_deref),
+                    &runtime.agent_runtime_arn,
+                    Some(entry_role),
+                )
+            } else {
+                let mut assessment = assess_resource_policy(
+                    runtime_policies
+                        .get(&runtime.agent_runtime_arn)
+                        .and_then(Option::as_deref),
+                    &runtime.agent_runtime_arn,
+                );
+                assessment.summary.caller_restricted = false;
+                assessment.failure_reason = Some(POLICY_ENTRY_ROLE_UNKNOWN);
+                assessment
+            };
+            runtime.resource_policy = assessment.summary;
+            if let Some(reason) = assessment.failure_reason {
+                policy_failure_reasons.insert(runtime.agent_runtime_arn.clone(), reason);
+            }
+        }
+
+        let policy_engines = self.list_policy_engines().await?;
+        supplemental_findings.extend(self.list_policy_findings(&policy_engines).await?);
         let mut inventory = AgentInventory {
             runtimes,
             gateways,
-            policy_engines: self.list_policy_engines().await?,
+            policy_engines,
             workload_identities: self.list_workload_identities().await?,
             findings: Vec::new(),
         };
@@ -445,6 +537,28 @@ impl AwsDiscoveryScanner {
             expected_interceptor_arn,
             &policy_failure_reasons,
         );
+        if let Some(verification) = interceptor_verification.filter(|result| !result.approved) {
+            for gateway in &inventory.gateways {
+                if expected_interceptor_arn.is_some_and(|expected| {
+                    gateway.interceptors.iter().any(|interceptor| {
+                        interceptor.lambda_arn == expected
+                            && interceptor
+                                .interception_points
+                                .iter()
+                                .any(|point| point == "REQUEST")
+                    })
+                }) {
+                    supplemental_findings.push(finding(
+                        "upgrades",
+                        GATEWAY_INTERCEPTOR_UNAPPROVED,
+                        gateway.gateway_arn.clone(),
+                        verification.evidence.clone(),
+                    ));
+                }
+            }
+        }
+        inventory.findings.extend(supplemental_findings);
+        sort_findings(&mut inventory.findings);
         Ok(inventory)
     }
 
@@ -501,10 +615,10 @@ impl AwsDiscoveryScanner {
         }
     }
 
-    async fn resource_policy(
+    async fn resource_policy_document(
         &self,
         runtime_arn: &str,
-    ) -> Result<ResourcePolicyAssessment, DiscoveryError> {
+    ) -> Result<Option<String>, DiscoveryError> {
         match self
             .client
             .get_resource_policy()
@@ -512,13 +626,13 @@ impl AwsDiscoveryScanner {
             .send()
             .await
         {
-            Ok(output) => Ok(assess_resource_policy(output.policy(), runtime_arn)),
+            Ok(output) => Ok(output.policy().map(str::to_owned)),
             Err(error)
                 if error
                     .as_service_error()
                     .is_some_and(|error| error.is_resource_not_found_exception()) =>
             {
-                Ok(assess_resource_policy(None, runtime_arn))
+                Ok(None)
             }
             Err(_) => Err(DiscoveryError),
         }
@@ -548,7 +662,7 @@ impl AwsDiscoveryScanner {
     async fn list_gateway_targets(
         &self,
         gateway_id: &str,
-    ) -> Result<Vec<AgentInventoryGatewayTarget>, DiscoveryError> {
+    ) -> Result<GatewayTargets, DiscoveryError> {
         let mut items = Vec::new();
         let mut next_token = None;
         loop {
@@ -573,9 +687,29 @@ impl AwsDiscoveryScanner {
             }));
             next_token = output.next_token().map(str::to_owned);
             if next_token.is_none() {
-                return Ok(items);
+                break;
             }
         }
+        let mut runtime_arns = Vec::new();
+        for target in &items {
+            let details = self
+                .client
+                .get_gateway_target()
+                .gateway_identifier(gateway_id)
+                .target_id(&target.target_id)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            if let Some(TargetConfiguration::Http(configuration)) = details.target_configuration()
+                && let Ok(runtime) = configuration.as_agentcore_runtime()
+            {
+                runtime_arns.push(runtime.arn().to_owned());
+            }
+        }
+        Ok(GatewayTargets {
+            inventory: items,
+            runtime_arns,
+        })
     }
 
     async fn list_policy_engines(&self) -> Result<Vec<AgentInventoryPolicyEngine>, DiscoveryError> {
@@ -605,6 +739,112 @@ impl AwsDiscoveryScanner {
                 return Ok(items);
             }
         }
+    }
+
+    async fn list_policy_findings(
+        &self,
+        policy_engines: &[AgentInventoryPolicyEngine],
+    ) -> Result<Vec<AgentInventoryFinding>, DiscoveryError> {
+        let mut findings = Vec::new();
+        for policy_engine in policy_engines {
+            let mut next_token = None;
+            loop {
+                let output = self
+                    .client
+                    .list_policies()
+                    .policy_engine_id(&policy_engine.policy_engine_id)
+                    .set_next_token(next_token)
+                    .send()
+                    .await
+                    .map_err(|_| DiscoveryError)?;
+                findings.extend(output.policies().iter().filter_map(|policy| {
+                    log_only_policy_finding(policy.policy_arn(), policy.enforcement_mode().as_str())
+                }));
+                next_token = output.next_token().map(str::to_owned);
+                if next_token.is_none() {
+                    break;
+                }
+            }
+        }
+        Ok(findings)
+    }
+
+    async fn verify_expected_interceptor(
+        &self,
+        expected_interceptor_arn: Option<&str>,
+    ) -> Result<Option<InterceptorVerification>, DiscoveryError> {
+        let Some(expected_interceptor_arn) = expected_interceptor_arn else {
+            return Ok(None);
+        };
+        let Some((function_name, alias_name)) = parse_lambda_alias_arn(expected_interceptor_arn)
+        else {
+            return Ok(None);
+        };
+        let alias = match self
+            .lambda_client
+            .get_alias()
+            .function_name(function_name)
+            .name(alias_name)
+            .send()
+            .await
+        {
+            Ok(alias) => alias,
+            Err(_) => {
+                return Ok(Some(unverified_interceptor(
+                    expected_interceptor_arn,
+                    "The expected alias could not be verified.",
+                )));
+            }
+        };
+        let Some(function_version) = alias.function_version() else {
+            return Ok(Some(InterceptorVerification {
+                approved: false,
+                evidence: json!({
+                    "expectedInterceptorArn": expected_interceptor_arn,
+                    "reason": "The expected alias does not resolve to a published version."
+                }),
+            }));
+        };
+        let configuration = match self
+            .lambda_client
+            .get_function_configuration()
+            .function_name(function_name)
+            .qualifier(function_version)
+            .send()
+            .await
+        {
+            Ok(configuration) => configuration,
+            Err(_) => {
+                return Ok(Some(unverified_interceptor(
+                    expected_interceptor_arn,
+                    "The alias target configuration could not be verified.",
+                )));
+            }
+        };
+        let signing = match self
+            .lambda_client
+            .get_function_code_signing_config()
+            .function_name(function_name)
+            .send()
+            .await
+        {
+            Ok(signing) => signing,
+            Err(_) => {
+                return Ok(Some(unverified_interceptor(
+                    expected_interceptor_arn,
+                    "The code-signing configuration could not be verified.",
+                )));
+            }
+        };
+        Ok(Some(assess_interceptor_verification(
+            expected_interceptor_arn,
+            alias_name,
+            alias.alias_arn(),
+            function_version,
+            configuration.version(),
+            configuration.signing_job_arn(),
+            signing.code_signing_config_arn(),
+        )))
     }
 
     async fn list_workload_identities(
@@ -788,6 +1028,7 @@ fn evaluate_findings_with_policy_reasons(
                     POLICY_MISSING
                 });
             findings.push(finding(
+                "runtime",
                 RUNTIME_RESOURCE_POLICY_UNRESTRICTED,
                 runtime.agent_runtime_arn.clone(),
                 json!({
@@ -810,16 +1051,18 @@ fn evaluate_findings_with_policy_reasons(
             })
             .collect::<Vec<_>>();
         if !expected_interceptor_arn.is_some_and(|expected_interceptor_arn| {
-            gateway.interceptors.iter().any(|interceptor| {
-                interceptor.lambda_arn == expected_interceptor_arn
-                    && interceptor
-                        .interception_points
-                        .iter()
-                        .any(|point| point == "REQUEST")
-            })
+            parse_lambda_alias_arn(expected_interceptor_arn).is_some()
+                && gateway.interceptors.iter().any(|interceptor| {
+                    interceptor.lambda_arn == expected_interceptor_arn
+                        && interceptor
+                            .interception_points
+                            .iter()
+                            .any(|point| point == "REQUEST")
+                })
         }) {
             findings.push(finding(
-                GATEWAY_INTERCEPTOR_MISSING,
+                "upgrades",
+                GATEWAY_INTERCEPTOR_UNAPPROVED,
                 gateway.gateway_arn.clone(),
                 json!({
                     "expectedInterceptorArn": expected_interceptor_arn,
@@ -829,23 +1072,41 @@ fn evaluate_findings_with_policy_reasons(
         }
         if gateway.authorizer_type == "NONE" {
             findings.push(finding(
+                "entry",
                 GATEWAY_AUTHORIZER_NONE,
                 gateway.gateway_arn.clone(),
                 json!({ "authorizerType": gateway.authorizer_type }),
             ));
         }
-        if gateway.policy_engine.is_none() {
+        if let Some(policy_engine) = gateway
+            .policy_engine
+            .as_ref()
+            .filter(|policy| policy.mode == "LOG_ONLY")
+        {
             findings.push(finding(
-                GATEWAY_POLICY_ENGINE_MISSING,
+                "tools",
+                GATEWAY_POLICY_ENFORCEMENT_LOG_ONLY,
                 gateway.gateway_arn.clone(),
-                json!({ "policyEnginePresent": false }),
+                json!({
+                    "policyEngineArn": policy_engine.arn,
+                    "mode": policy_engine.mode,
+                }),
             ));
         }
     }
+    sort_findings(&mut findings);
     inventory.findings = findings;
 }
 
 fn assess_resource_policy(policy: Option<&str>, runtime_arn: &str) -> ResourcePolicyAssessment {
+    assess_resource_policy_for_entry(policy, runtime_arn, None)
+}
+
+fn assess_resource_policy_for_entry(
+    policy: Option<&str>,
+    runtime_arn: &str,
+    expected_entry_role_arn: Option<&str>,
+) -> ResourcePolicyAssessment {
     let Some(policy) = policy.filter(|policy| !policy.is_empty()) else {
         return ResourcePolicyAssessment {
             summary: AgentInventoryResourcePolicySummary {
@@ -889,6 +1150,7 @@ fn assess_resource_policy(policy: Option<&str>, runtime_arn: &str) -> ResourcePo
     }
     let mut wrong_resource = false;
     let mut unbounded_exception = false;
+    let mut wrong_entry_role = false;
     for statement in deny_candidates {
         if !statement_resource_covers_runtime(statement, runtime_arn) {
             wrong_resource = true;
@@ -901,6 +1163,14 @@ fn assess_resource_policy(policy: Option<&str>, runtime_arn: &str) -> ResourcePo
             unbounded_exception = true;
             continue;
         }
+        if expected_entry_role_arn.is_some_and(|expected| {
+            !statement.get("Condition").is_some_and(|condition| {
+                condition_is_exact_entry_role_exception(condition, expected)
+            })
+        }) {
+            wrong_entry_role = true;
+            continue;
+        }
         return ResourcePolicyAssessment {
             summary: AgentInventoryResourcePolicySummary {
                 present: true,
@@ -909,13 +1179,37 @@ fn assess_resource_policy(policy: Option<&str>, runtime_arn: &str) -> ResourcePo
             failure_reason: None,
         };
     }
-    if unbounded_exception {
+    if wrong_entry_role {
+        failed_policy_assessment(POLICY_WRONG_ENTRY_ROLE)
+    } else if unbounded_exception {
         failed_policy_assessment(POLICY_UNBOUNDED_EXCEPTION)
     } else if wrong_resource {
         failed_policy_assessment(POLICY_WRONG_RESOURCE)
     } else {
         failed_policy_assessment(POLICY_NO_DENY)
     }
+}
+
+fn condition_is_exact_entry_role_exception(condition: &Value, expected: &str) -> bool {
+    let Some(operators) = condition.as_object() else {
+        return false;
+    };
+    operators.len() == 1
+        && operators.iter().all(|(operator, clauses)| {
+            matches!(
+                operator.to_ascii_lowercase().as_str(),
+                "arnnotequals" | "stringnotequals"
+            ) && clauses.as_object().is_some_and(|clauses| {
+                clauses.len() == 1
+                    && clauses.iter().all(|(key, values)| {
+                        key.eq_ignore_ascii_case("aws:PrincipalArn")
+                            && (values == expected
+                                || values.as_array().is_some_and(|values| {
+                                    values.len() == 1 && values[0] == expected
+                                }))
+                    })
+            })
+        })
 }
 
 fn failed_policy_assessment(reason: &'static str) -> ResourcePolicyAssessment {
@@ -1199,8 +1493,122 @@ fn wildcard_matches(pattern: &str, value: &str) -> bool {
     pattern_index == pattern.len()
 }
 
-fn finding(code: &'static str, resource_ref: String, evidence: Value) -> AgentInventoryFinding {
+fn public_network_finding(
+    runtime_arn: &str,
+    network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
+) -> Option<AgentInventoryFinding> {
+    let mode = network?.network_mode().as_str();
+    (mode == "PUBLIC").then(|| {
+        finding(
+            "network",
+            RUNTIME_NETWORK_PUBLIC,
+            runtime_arn.to_owned(),
+            json!({ "networkMode": mode }),
+        )
+    })
+}
+
+fn log_only_policy_finding(
+    policy_arn: &str,
+    enforcement_mode: &str,
+) -> Option<AgentInventoryFinding> {
+    (enforcement_mode == "LOG_ONLY").then(|| {
+        finding(
+            "tools",
+            POLICY_ENFORCEMENT_LOG_ONLY,
+            policy_arn.to_owned(),
+            json!({ "enforcementMode": enforcement_mode }),
+        )
+    })
+}
+
+fn parse_lambda_alias_arn(arn: &str) -> Option<(&str, &str)> {
+    let parts = arn.split(':').collect::<Vec<_>>();
+    if parts.len() != 8
+        || parts[0] != "arn"
+        || parts[2] != "lambda"
+        || parts[5] != "function"
+        || parts[6].is_empty()
+        || parts[7].is_empty()
+        || parts[7] == "$LATEST"
+        || parts[7].bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((parts[6], parts[7]))
+}
+
+fn assess_interceptor_verification(
+    expected_interceptor_arn: &str,
+    alias_name: &str,
+    alias_arn: Option<&str>,
+    function_version: &str,
+    configured_version: Option<&str>,
+    signing_job_arn: Option<&str>,
+    code_signing_config_arn: &str,
+) -> InterceptorVerification {
+    let approved = alias_arn == Some(expected_interceptor_arn)
+        && configured_version == Some(function_version)
+        && signing_job_arn.is_some()
+        && !code_signing_config_arn.is_empty();
+    InterceptorVerification {
+        approved,
+        evidence: json!({
+            "expectedInterceptorArn": expected_interceptor_arn,
+            "aliasArn": alias_arn,
+            "alias": alias_name,
+            "functionVersion": function_version,
+            "configuredVersion": configured_version,
+            "signingJobArn": signing_job_arn,
+            "codeSigningConfigArn": code_signing_config_arn,
+            "reason": (!approved).then_some(
+                "The expected alias does not resolve to a signed published version with a code-signing configuration."
+            )
+        }),
+    }
+}
+
+fn unverified_interceptor(
+    expected_interceptor_arn: &str,
+    reason: &'static str,
+) -> InterceptorVerification {
+    InterceptorVerification {
+        approved: false,
+        evidence: json!({
+            "expectedInterceptorArn": expected_interceptor_arn,
+            "reason": reason,
+        }),
+    }
+}
+
+fn finding_topic_rank(topic: &str) -> usize {
+    match topic {
+        "entry" => 0,
+        "runtime" => 1,
+        "network" => 2,
+        "tools" => 3,
+        "upgrades" => 4,
+        _ => 5,
+    }
+}
+
+fn sort_findings(findings: &mut [AgentInventoryFinding]) {
+    findings.sort_by(|left, right| {
+        finding_topic_rank(&left.topic)
+            .cmp(&finding_topic_rank(&right.topic))
+            .then_with(|| left.code.cmp(&right.code))
+            .then_with(|| left.resource_ref.cmp(&right.resource_ref))
+    });
+}
+
+fn finding(
+    topic: &'static str,
+    code: &'static str,
+    resource_ref: String,
+    evidence: Value,
+) -> AgentInventoryFinding {
     AgentInventoryFinding {
+        topic: topic.to_owned(),
         code: code.to_owned(),
         resource_ref,
         evidence: evidence.as_object().cloned().unwrap_or_else(Map::new),
@@ -1499,5 +1907,113 @@ mod tests {
                 Some(reason)
             );
         }
+    }
+
+    #[test]
+    fn caller_boundary_must_name_the_entry_gateway_role_exactly() {
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                "Principal": "*",
+                "Resource": RUNTIME_ARN,
+                "Condition": {
+                    "ArnNotEquals": {
+                        "aws:PrincipalArn": "arn:aws:iam::123456789012:role/different"
+                    }
+                }
+            }]
+        });
+
+        let assessment = assess_resource_policy_for_entry(
+            Some(&policy.to_string()),
+            RUNTIME_ARN,
+            Some("arn:aws:iam::123456789012:role/entry"),
+        );
+
+        assert!(!assessment.summary.caller_restricted);
+        assert_eq!(assessment.failure_reason, Some(POLICY_WRONG_ENTRY_ROLE));
+    }
+
+    #[test]
+    fn public_runtime_network_produces_network_topic_evidence() {
+        let network = aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration::builder()
+            .network_mode(aws_sdk_bedrockagentcorecontrol::types::NetworkMode::Public)
+            .build()
+            .expect("network configuration");
+
+        let finding = public_network_finding(RUNTIME_ARN, Some(&network)).expect("finding");
+
+        assert_eq!(finding.topic, "network");
+        assert_eq!(finding.code, RUNTIME_NETWORK_PUBLIC);
+        assert_eq!(finding.resource_ref, RUNTIME_ARN);
+        assert_eq!(finding.evidence.get("networkMode"), Some(&json!("PUBLIC")));
+    }
+
+    #[test]
+    fn vpc_runtime_network_does_not_produce_a_public_finding() {
+        let network = aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration::builder()
+            .network_mode(aws_sdk_bedrockagentcorecontrol::types::NetworkMode::Vpc)
+            .network_mode_config(
+                aws_sdk_bedrockagentcorecontrol::types::VpcConfig::builder()
+                    .security_groups("sg-example")
+                    .subnets("subnet-example")
+                    .build()
+                    .expect("vpc configuration"),
+            )
+            .build()
+            .expect("network configuration");
+
+        assert!(public_network_finding(RUNTIME_ARN, Some(&network)).is_none());
+    }
+
+    #[test]
+    fn log_only_policy_produces_tools_topic_evidence() {
+        let finding = log_only_policy_finding(
+            "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy/example",
+            "LOG_ONLY",
+        )
+        .expect("finding");
+
+        assert_eq!(finding.topic, "tools");
+        assert_eq!(finding.code, POLICY_ENFORCEMENT_LOG_ONLY);
+    }
+
+    #[test]
+    fn interceptor_expectation_must_be_an_alias_arn() {
+        assert!(
+            parse_lambda_alias_arn(
+                "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor"
+            )
+            .is_none()
+        );
+        assert_eq!(
+            parse_lambda_alias_arn(
+                "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live"
+            ),
+            Some(("governor-interceptor", "live"))
+        );
+    }
+
+    #[test]
+    fn unsigned_interceptor_version_is_not_approved() {
+        let verification = assess_interceptor_verification(
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live",
+            "live",
+            Some("arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live"),
+            "7",
+            Some("7"),
+            None,
+            "arn:aws:lambda:us-west-2:123456789012:code-signing-config:csc-example",
+        );
+
+        assert!(!verification.approved);
+        assert_eq!(
+            verification.evidence.get("reason").and_then(Value::as_str),
+            Some(
+                "The expected alias does not resolve to a signed published version with a code-signing configuration."
+            )
+        );
     }
 }

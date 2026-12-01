@@ -5,6 +5,7 @@
   "workloadIdentities": [],
   "findings": [
     {
+      "topic": "runtime",
       "resourceRef": "runtime/example-runtime",
       "evidence": {}
     }

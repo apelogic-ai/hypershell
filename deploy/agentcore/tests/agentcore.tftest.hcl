@@ -784,13 +784,18 @@ run "grants_only_the_discovery_reads_used_by_the_scanner" {
       toset(statement.Action) == toset([
         "bedrock-agentcore:GetAgentRuntime",
         "bedrock-agentcore:GetGateway",
+        "bedrock-agentcore:GetGatewayTarget",
         "bedrock-agentcore:GetResourcePolicy",
         "bedrock-agentcore:ListAgentRuntimeEndpoints",
         "bedrock-agentcore:ListAgentRuntimes",
         "bedrock-agentcore:ListGatewayTargets",
         "bedrock-agentcore:ListGateways",
         "bedrock-agentcore:ListPolicyEngines",
+        "bedrock-agentcore:ListPolicies",
         "bedrock-agentcore:ListWorkloadIdentities",
+        "lambda:GetAlias",
+        "lambda:GetFunctionCodeSigningConfig",
+        "lambda:GetFunctionConfiguration",
       ]) &&
       statement.Resource == ["*"]
     ]) != null
