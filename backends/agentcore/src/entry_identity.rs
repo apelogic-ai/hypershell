@@ -72,7 +72,6 @@ impl StsIdentityClient for ReqwestStsIdentityClient {
 
 pub struct IamIdentityVerifier<C, S> {
     expected_host: String,
-    expected_gateway_arn: String,
     clock: C,
     sts: S,
 }
@@ -83,24 +82,21 @@ where
     S: StsIdentityClient,
 {
     #[must_use]
-    pub fn new(
-        region: &str,
-        dns_suffix: &str,
-        expected_gateway_arn: impl Into<String>,
-        clock: C,
-        sts: S,
-    ) -> Self {
+    pub fn new(region: &str, dns_suffix: &str, clock: C, sts: S) -> Self {
         Self {
             expected_host: format!("sts.{region}.{dns_suffix}"),
-            expected_gateway_arn: expected_gateway_arn.into(),
             clock,
             sts,
         }
     }
 
-    pub async fn verify(&self, headers: &HeaderMap) -> Result<String, IdentityError> {
+    pub async fn verify(
+        &self,
+        headers: &HeaderMap,
+        expected_gateway_arn: &str,
+    ) -> Result<String, IdentityError> {
         let entry_binding = header(headers, ENTRY_BINDING_HEADER)?;
-        if entry_binding != self.expected_gateway_arn {
+        if expected_gateway_arn.is_empty() || entry_binding != expected_gateway_arn {
             return Err(IdentityError::refused());
         }
         let url = Url::parse(header(headers, IDENTITY_REQUEST_HEADER)?)

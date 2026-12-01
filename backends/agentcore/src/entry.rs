@@ -18,6 +18,7 @@ pub trait CallerIdentity: Send + Sync {
     fn caller_principal(
         &self,
         headers: &HeaderMap,
+        gateway_arn: &str,
     ) -> impl Future<Output = Result<String, EntryError>> + Send;
 }
 
@@ -30,9 +31,10 @@ where
     fn caller_principal(
         &self,
         headers: &HeaderMap,
+        gateway_arn: &str,
     ) -> impl Future<Output = Result<String, EntryError>> + Send {
         async move {
-            self.verify(headers)
+            self.verify(headers, gateway_arn)
                 .await
                 .map_err(|_| EntryError::refused())
         }
@@ -120,15 +122,20 @@ where
         }
     }
 
-    pub async fn handle(&self, event: Value, run_id: &str) -> Value {
-        match self.admit(event, run_id).await {
+    pub async fn handle(&self, event: Value, run_id: &str, gateway_arn: &str) -> Value {
+        match self.admit(event, run_id, gateway_arn).await {
             Ok(output) => output,
             Err(_) => refusal(),
         }
     }
 
-    async fn admit(&self, event: Value, run_id: &str) -> Result<Value, EntryError> {
-        if run_id.is_empty() || self.runtime_arn.is_empty() {
+    async fn admit(
+        &self,
+        event: Value,
+        run_id: &str,
+        gateway_arn: &str,
+    ) -> Result<Value, EntryError> {
+        if run_id.is_empty() || self.runtime_arn.is_empty() || gateway_arn.is_empty() {
             return Err(EntryError::refused());
         }
         let request = event
@@ -145,7 +152,10 @@ where
             .and_then(Value::as_object)
             .ok_or_else(EntryError::refused)?;
         let headers = http_headers(original_headers)?;
-        let caller_principal = self.identity.caller_principal(&headers).await?;
+        let caller_principal = self
+            .identity
+            .caller_principal(&headers, gateway_arn)
+            .await?;
         let grants = self.grants.active_grants(&self.runtime_arn).await?;
         let run_token = self
             .admitter
