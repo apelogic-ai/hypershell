@@ -178,6 +178,61 @@ where
         })
     }
 
+    pub fn admit_runtime_run(
+        &self,
+        flow_grants: &[Value],
+        runtime_arn: &str,
+        caller_principal: &str,
+    ) -> Result<AdmittedRuntimeAuthority, AuthorityError> {
+        let caller_role = iam_role_arn(caller_principal).ok_or_else(AuthorityError::binding)?;
+        let mut selected: Option<(u64, String, HeldAuthority, Vec<String>)> = None;
+        let mut matching_expired = false;
+
+        for received in flow_grants {
+            let Ok(resource) = serde_json::from_value::<FlowGrant>(received.clone()) else {
+                continue;
+            };
+            if !runtime_and_caller_match(&resource, runtime_arn, &caller_role) {
+                continue;
+            }
+            let Some(allowed_tools) = one_allowed_tool_list(&resource) else {
+                continue;
+            };
+            let held = match self.verify_flow_grant(received) {
+                Ok(held) => held,
+                Err(error) if error.is_expired() => {
+                    matching_expired = true;
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            let sequence = resource.spec.signed.policy_sequence.get();
+            let grant_id = resource.spec.signed.grant_id;
+            let replaces_selected = selected
+                .as_ref()
+                .is_none_or(|current| (sequence, grant_id.as_str()) > (current.0, &current.1));
+            if replaces_selected {
+                selected = Some((sequence, grant_id, held, allowed_tools));
+            }
+        }
+
+        selected
+            .map(
+                |(_, grant_id, flow_grant, allowed_tools)| AdmittedRuntimeAuthority {
+                    grant_id,
+                    flow_grant,
+                    allowed_tools,
+                },
+            )
+            .ok_or_else(|| {
+                if matching_expired {
+                    AuthorityError::expired()
+                } else {
+                    AuthorityError::binding()
+                }
+            })
+    }
+
     pub fn apply_renewal(
         &self,
         received: &Value,
@@ -320,6 +375,72 @@ where
     }
 }
 
+fn runtime_and_caller_match(grant: &FlowGrant, runtime_arn: &str, caller_role: &str) -> bool {
+    let principal = &grant.spec.signed.principal;
+    let runtime_matches = principal
+        .get("agentRef")
+        .and_then(Value::as_object)
+        .and_then(|agent| agent.get("id"))
+        .and_then(Value::as_str)
+        == Some(runtime_arn);
+    let caller_matches = principal
+        .get("callerPrincipals")
+        .and_then(Value::as_array)
+        .is_some_and(|principals| {
+            principals
+                .iter()
+                .any(|principal| principal.as_str() == Some(caller_role))
+        });
+    runtime_matches && caller_matches
+}
+
+fn one_allowed_tool_list(grant: &FlowGrant) -> Option<Vec<String>> {
+    let mut values = grant.spec.signed.tools_by_step.values();
+    let tools = values.next()?.as_array()?;
+    if values.next().is_some() {
+        return None;
+    }
+    tools
+        .iter()
+        .map(|tool| {
+            tool.as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn iam_role_arn(principal: &str) -> Option<String> {
+    let mut parts = principal.splitn(6, ':');
+    if parts.next()? != "arn" {
+        return None;
+    }
+    let partition = parts.next()?;
+    let service = parts.next()?;
+    if !parts.next()?.is_empty() {
+        return None;
+    }
+    let account = parts.next()?;
+    let resource = parts.next()?;
+    if partition.is_empty() || account.is_empty() {
+        return None;
+    }
+    match service {
+        "iam" if resource.starts_with("role/") && resource.len() > "role/".len() => {
+            Some(principal.to_owned())
+        }
+        "sts" => {
+            let assumed = resource.strip_prefix("assumed-role/")?;
+            let (role, session) = assumed.rsplit_once('/')?;
+            if role.is_empty() || session.is_empty() {
+                return None;
+            }
+            Some(format!("arn:{partition}:iam::{account}:role/{role}"))
+        }
+        _ => None,
+    }
+}
+
 fn find_authority(
     held: &[HeldAuthority],
     kind: AuthorityKind,
@@ -439,6 +560,35 @@ enum AuthorityKind {
 pub struct AdmittedRunAuthority {
     flow_grant: HeldAuthority,
     budget_lease: HeldAuthority,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdmittedRuntimeAuthority {
+    grant_id: String,
+    flow_grant: HeldAuthority,
+    allowed_tools: Vec<String>,
+}
+
+impl AdmittedRuntimeAuthority {
+    #[must_use]
+    pub fn grant_id(&self) -> &str {
+        &self.grant_id
+    }
+
+    #[must_use]
+    pub fn grant_digest(&self) -> &str {
+        self.flow_grant.digest()
+    }
+
+    #[must_use]
+    pub fn not_after(&self) -> i128 {
+        self.flow_grant.not_after()
+    }
+
+    #[must_use]
+    pub fn allowed_tools(&self) -> &[String] {
+        &self.allowed_tools
+    }
 }
 
 impl AdmittedRunAuthority {
