@@ -226,11 +226,6 @@ locals {
           },
           {
             Effect   = "Allow"
-            Action   = ["dynamodb:PutItem"]
-            Resource = [one(aws_dynamodb_table.grants[*].arn)]
-          },
-          {
-            Effect   = "Allow"
             Action   = ["secretsmanager:GetSecretValue"]
             Resource = [var.governor_credential_secret.secret_arn]
           },
@@ -265,6 +260,17 @@ locals {
             Resource = ["*"]
           },
         ],
+        var.discovery_only ? [] : [{
+          Effect = "Allow"
+          Action = [
+            "dynamodb:DeleteItem",
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:Query",
+            "dynamodb:TransactWriteItems",
+          ]
+          Resource = [one(aws_dynamodb_table.grants[*].arn)]
+        }],
         var.governor_credential_secret.kms_key_arn == null ? [] : [{
           Effect   = "Allow"
           Action   = ["kms:Decrypt"]

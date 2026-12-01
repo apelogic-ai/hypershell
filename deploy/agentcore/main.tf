@@ -141,7 +141,10 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
       HYPERSHELL_GOVERNOR_MODE                  = "renew"
       }, var.discovery_only ? {} : {
-      HYPERSHELL_INTERCEPTOR_ARN = aws_lambda_function.interceptor[0].arn
+      HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
+      HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
+      HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_function.interceptor[0].arn
+      HYPERSHELL_RUNTIME_ARN                      = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
     })
   }
 
@@ -149,6 +152,16 @@ resource "aws_lambda_function" "governor_renewal" {
     aws_cloudwatch_log_group.governor_renewal,
     aws_iam_role_policy.execution["governor_renewal"],
   ]
+}
+
+resource "aws_lambda_invocation" "initial_grant_sync" {
+  count = var.discovery_only ? 0 : 1
+
+  function_name   = aws_lambda_function.governor_renewal.function_name
+  input           = jsonencode({})
+  lifecycle_scope = "CREATE_ONLY"
+
+  depends_on = [aws_iam_role_policy.execution["governor_renewal"]]
 }
 
 resource "aws_cloudwatch_event_rule" "governor_renewal" {

@@ -5,7 +5,7 @@ use hypershell_agentcore::{
         RuntimeRunAdmission,
     },
     grant_source::{FlowGrantStore, FreshGrantSource, GrantReadError, GrantSnapshot},
-    grant_sync::{FlowGrantClient, GrantSnapshotWriter, sync_flow_grants},
+    grant_sync::{FlowGrantClient, GrantSnapshotWriter, HttpFlowGrantClient, sync_flow_grants},
     interceptor::HeldRunAuthority,
     startup::RegistrationSecret,
 };
@@ -14,7 +14,13 @@ use serde_json::{Value, json};
 use std::{
     convert::Infallible,
     future::Future,
-    sync::{Arc, atomic::{AtomicI64, Ordering}},
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+    thread,
 };
 use tokio::sync::Mutex;
 
@@ -101,7 +107,9 @@ impl CallerIdentity for StubIdentity {
         _headers: &HeaderMap,
         _gateway_arn: &str,
     ) -> impl Future<Output = Result<String, EntryError>> + Send {
-        std::future::ready(Ok("arn:aws:iam::111122223333:role/example-caller".to_owned()))
+        std::future::ready(Ok(
+            "arn:aws:iam::111122223333:role/example-caller".to_owned()
+        ))
     }
 }
 
@@ -201,16 +209,9 @@ async fn sync_controls_which_grants_can_admit_a_run() {
     })])));
     let store = MemoryStore::default();
 
-    sync_flow_grants(
-        &clock,
-        &registration(),
-        RUNTIME_ARN,
-        60,
-        &client,
-        &store,
-    )
-    .await
-    .expect("initial grant sync");
+    sync_flow_grants(&clock, &registration(), RUNTIME_ARN, 60, &client, &store)
+        .await
+        .expect("initial grant sync");
     assert!(admitted(clock.clone(), store.clone()).await);
 
     clock.set(1_060);
@@ -218,15 +219,50 @@ async fn sync_controls_which_grants_can_admit_a_run() {
 
     clock.set(1_061);
     client.0.lock().await.clear();
-    sync_flow_grants(
-        &clock,
-        &registration(),
-        RUNTIME_ARN,
-        60,
-        &client,
-        &store,
-    )
-    .await
-    .expect("replacement grant sync");
+    sync_flow_grants(&clock, &registration(), RUNTIME_ARN, 60, &client, &store)
+        .await
+        .expect("replacement grant sync");
     assert!(!admitted(clock, store).await);
+}
+
+#[tokio::test]
+async fn http_client_reads_the_backend_scoped_active_grant_operation() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+    let address = listener.local_addr().expect("listener address");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("grant request");
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut buffer).expect("read grant request");
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let body = r#"{"items":[{"kind":"FlowGrant","metadata":{"id":"grant-example"}}]}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("grant response");
+        String::from_utf8(request).expect("request text")
+    });
+
+    let grants = HttpFlowGrantClient::new(format!("http://{address}"))
+        .active_flow_grants(&registration())
+        .await
+        .expect("active grants");
+    let request = server.join().expect("server exits").to_ascii_lowercase();
+
+    assert_eq!(
+        grants[0].pointer("/metadata/id"),
+        Some(&json!("grant-example"))
+    );
+    assert!(request.starts_with("get /api/v1/governor/authority/flow-grants http/1.1"));
+    assert!(request.contains("authorization: bearer credential"));
+    assert!(request.contains("x-governor-session: session"));
+    assert!(request.contains("x-governor-lease-generation: 1"));
+    assert!(request.contains("x-request-id: backend-example-flow-grant-sync"));
 }

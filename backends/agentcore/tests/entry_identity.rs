@@ -166,12 +166,10 @@ async fn refuses_a_presigned_request_valid_for_more_than_sixty_seconds_without_c
 
 #[tokio::test]
 async fn refuses_an_sts_host_suffix_trick_without_calling_sts() {
-    assert_refused_without_sts(
-        presigned_url().replace(
-            "sts.us-east-2.amazonaws.com",
-            "sts.us-east-2.amazonaws.com.example",
-        ),
-    )
+    assert_refused_without_sts(presigned_url().replace(
+        "sts.us-east-2.amazonaws.com",
+        "sts.us-east-2.amazonaws.com.example",
+    ))
     .await;
 }
 

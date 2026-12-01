@@ -63,7 +63,14 @@ Lambda configuration.
 A second non-durable function uses the same ZIP with
 `HYPERSHELL_GOVERNOR_MODE=renew`. Its scheduled invocation reads the stored
 registration and calls the heartbeat endpoint. A fenced session is surfaced as
-a failed invocation and is not retried inside the handler.
+a failed invocation and is not retried inside the handler. Full-profile renewal
+also requires `HYPERSHELL_GRANT_TABLE`, `HYPERSHELL_RUNTIME_ARN`, and
+`HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS`. It reads the active FlowGrants
+for this backend, stages a complete local snapshot, conditionally swaps the
+current marker in one DynamoDB transaction, and then removes older snapshots.
+The full profile invokes renewal once when it is first created and then on the
+configured renewal schedule. Admission refuses a missing or stale snapshot;
+the deployment keeps snapshots fresh for twice the renewal interval.
 
 ## Governed-loop exit artifacts
 
@@ -114,14 +121,15 @@ The in-account admission path hands these exact SDK actions to its deployment:
 The roles also need their normal log-write access. The later Terraform wiring
 must assert each action and resource scope independently.
 
-The existing Governor role needs `secretsmanager:GetSecretValue` on the
-registration secret, `dynamodb:PutItem` on the authority table,
-`bedrock-agentcore:InvokeAgentRuntime` on the configured Runtime,
-`lambda:CheckpointDurableExecution`, `lambda:GetDurableExecutionState`, and log
-write access. The bootstrap role additionally needs
+The durable Governor role needs `secretsmanager:GetSecretValue` on the
+registration secret, `bedrock-agentcore:InvokeAgentRuntime` on the configured
+Runtime, `lambda:CheckpointDurableExecution`,
+`lambda:GetDurableExecutionState`, and log write access. The renewal Governor
+role may get, query, put, transactionally replace, and delete snapshot rows in
+the grant table only. The bootstrap role additionally needs
 `secretsmanager:PutSecretValue` on that one secret. The Governor API call uses
 its in-memory session credential over HTTPS and requires no additional IAM
-action. No other role needs authority-table or registration-secret access.
+action. No other role may write the grant table.
 
 ## Packaging
 

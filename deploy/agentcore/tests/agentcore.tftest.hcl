@@ -717,6 +717,7 @@ run "enforces_sensitive_role_permissions" {
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
                 "dynamodb:Query",
+                "dynamodb:TransactWriteItems",
                 "kms:Decrypt",
                 "kms:GenerateDataKey",
                 "kms:GetPublicKey",
@@ -750,7 +751,6 @@ run "enforces_sensitive_role_permissions" {
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
           ]
           governor = concat([
-            "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
@@ -758,6 +758,11 @@ run "enforces_sensitive_role_permissions" {
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
           ])
           governor_renewal = concat([
+            "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
@@ -860,6 +865,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
                 "dynamodb:Query",
+                "dynamodb:TransactWriteItems",
                 "kms:Decrypt",
                 "kms:GenerateDataKey",
                 "kms:GetPublicKey",
@@ -894,12 +900,16 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
           ]
           governor = [
-            "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
           governor_renewal = [
+            "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
           interceptor = [
@@ -953,8 +963,8 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      aws_lambda_invocation.initial_grant_sync.function_name == aws_lambda_function.governor_renewal.function_name &&
-      aws_lambda_invocation.initial_grant_sync.lifecycle_scope == "CREATE_ONLY"
+      aws_lambda_invocation.initial_grant_sync[0].function_name == aws_lambda_function.governor_renewal.function_name &&
+      aws_lambda_invocation.initial_grant_sync[0].lifecycle_scope == "CREATE_ONLY"
     )
     error_message = "The renewal Governor must populate the first local grant snapshot when the full profile starts."
   }
@@ -1298,7 +1308,7 @@ run "publishes_the_in_account_run_token_issuer" {
       statement.Principal == "*" &&
       statement.Action == "s3:GetObject" &&
       statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
-      statement.Condition.StringNotEquals["AWS:SourceArn"] == aws_cloudfront_distribution.run_token_issuer[0].arn
+      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn
     ]) != null
     error_message = "Issuer objects must refuse every direct reader except this CloudFront distribution."
   }
@@ -1310,7 +1320,7 @@ run "publishes_the_in_account_run_token_issuer" {
       statement.Principal == "*" &&
       statement.Action == "s3:ListBucket" &&
       statement.Resource == aws_s3_bucket.run_token_issuer[0].arn &&
-      statement.Condition.StringNotEquals["AWS:SourceArn"] == aws_cloudfront_distribution.run_token_issuer[0].arn
+      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn
     ]) != null
     error_message = "The issuer bucket must refuse every direct listing except this CloudFront distribution."
   }
@@ -1320,9 +1330,9 @@ run "publishes_the_in_account_run_token_issuer" {
       for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
       if statement.Effect == "Deny" &&
       statement.Principal == "*" &&
-      toset(statement.Action) == toset(["s3:DeleteObject", "s3:PutObject"]) &&
+      try(toset(statement.Action), toset([statement.Action])) == toset(["s3:DeleteObject", "s3:PutObject"]) &&
       statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
-      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == data.aws_iam_session_context.current.issuer_arn
+      try(statement.Condition.ArnNotEquals["aws:PrincipalArn"], "") == data.aws_iam_session_context.current.issuer_arn
     ]) != null
     error_message = "Only the deployment identity may replace issuer objects."
   }

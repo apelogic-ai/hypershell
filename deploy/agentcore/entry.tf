@@ -117,6 +117,28 @@ resource "aws_s3_bucket_policy" "run_token_issuer" {
       {
         Effect    = "Deny"
         Principal = "*"
+        Action    = "s3:GetObject"
+        Resource  = "${aws_s3_bucket.run_token_issuer[0].arn}/*"
+        Condition = {
+          StringNotEquals = {
+            "AWS:SourceArn" = aws_cloudfront_distribution.run_token_issuer[0].arn
+          }
+        }
+      },
+      {
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:ListBucket"
+        Resource  = aws_s3_bucket.run_token_issuer[0].arn
+        Condition = {
+          StringNotEquals = {
+            "AWS:SourceArn" = aws_cloudfront_distribution.run_token_issuer[0].arn
+          }
+        }
+      },
+      {
+        Effect    = "Deny"
+        Principal = "*"
         Action    = ["s3:DeleteObject", "s3:PutObject"]
         Resource  = "${aws_s3_bucket.run_token_issuer[0].arn}/*"
         Condition = {
