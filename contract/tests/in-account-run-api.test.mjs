@@ -4,6 +4,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import SwaggerParser from "@apidevtools/swagger-parser";
+import Ajv2020 from "ajv/dist/2020.js";
 import { prepareStabilitySpec } from "../prepare-stability-spec.mjs";
 import { validateOpenApi } from "../validate-openapi.mjs";
 
@@ -15,6 +16,14 @@ const operations = [
   ["get", "/api/v1/runs/{run_id}"],
   ["get", "/api/v1/runs/{run_id}/results"],
 ];
+
+async function responseValidator(schemaName) {
+  const dereferenced = await SwaggerParser.dereference(
+    fileURLToPath(new URL("openapi.json", contract)),
+  );
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  return ajv.compile(dereferenced.components.schemas[schemaName]);
+}
 
 test("the in-account run API OpenAPI document is valid and fully stability-marked", async () => {
   await assert.doesNotReject(validateOpenApi(new URL("openapi.json", contract)));
@@ -121,6 +130,15 @@ test("no caller response schema contains a token field", async () => {
   }
 });
 
+test("run status refuses caller-visible credential fields while accepting future fields", async () => {
+  const validate = await responseValidator("RunStatus");
+  const status = JSON.parse(await readFile(new URL("examples/run-status.valid.json", contract), "utf8"));
+  assert.equal(validate({ ...status, futureField: "accepted" }), true);
+  for (const name of ["runToken", "accessToken"]) {
+    assert.equal(validate({ ...status, [name]: "secret" }), false, name);
+  }
+});
+
 test("results expose references without tool content or run-summary details", () => {
   const operation = openApi.paths["/api/v1/runs/{run_id}/results"].get;
   assert.equal(
@@ -139,6 +157,22 @@ test("results expose references without tool content or run-summary details", ()
   for (const forbidden of ["content", "events", "output", "payload", "toolCalls"]) {
     assert.equal(reference.properties[forbidden], undefined);
     assert.equal(results.properties[forbidden], undefined);
+  }
+});
+
+test("result references refuse embedded tool content while accepting future fields", async () => {
+  const validate = await responseValidator("RunResults");
+  const results = JSON.parse(
+    await readFile(new URL("examples/run-results.valid.json", contract), "utf8"),
+  );
+  assert.equal(validate({ ...results, futureField: "accepted" }), true);
+  for (const [name, value] of [
+    ["content", "secret"],
+    ["toolCalls", []],
+  ]) {
+    const leaked = structuredClone(results);
+    leaked.items[0][name] = value;
+    assert.equal(validate(leaked), false, name);
   }
 });
 
