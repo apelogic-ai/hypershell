@@ -1,6 +1,7 @@
 pub mod admission;
 pub mod aws;
 pub mod discovery;
+pub mod entry_identity;
 pub mod governor;
 pub mod interceptor;
 pub mod probe;

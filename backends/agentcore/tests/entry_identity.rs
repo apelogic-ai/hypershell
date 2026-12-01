@@ -8,10 +8,8 @@ use reqwest::Url;
 use std::{future::Future, sync::Arc};
 use tokio::sync::Mutex;
 
-const ENTRY_GATEWAY_ARN: &str =
-    "arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/example";
-const CALLER_ARN: &str =
-    "arn:aws:sts::111122223333:assumed-role/example-caller/example-session";
+const ENTRY_GATEWAY_ARN: &str = "arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/example";
+const CALLER_ARN: &str = "arn:aws:sts::111122223333:assumed-role/example-caller/example-session";
 
 #[derive(Clone)]
 struct FixedClock(Timestamp);
@@ -54,21 +52,14 @@ impl StsIdentityClient for StubSts {
         let requests = Arc::clone(&self.requests);
         let entry_binding = entry_binding.to_owned();
         async move {
-            requests
-                .lock()
-                .await
-                .push((url.to_string(), entry_binding));
+            requests.lock().await.push((url.to_string(), entry_binding));
             result
         }
     }
 }
 
 fn clock() -> FixedClock {
-    FixedClock(
-        "2026-12-01T04:22:30Z"
-            .parse()
-            .expect("fixed timestamp"),
-    )
+    FixedClock("2026-12-01T04:22:30Z".parse().expect("fixed timestamp"))
 }
 
 fn presigned_url() -> String {
@@ -127,10 +118,7 @@ async fn verifies_a_short_lived_request_bound_to_this_entry_gateway() {
 
 #[tokio::test]
 async fn refuses_a_request_for_the_wrong_sts_host() {
-    let url = presigned_url().replace(
-        "sts.us-east-2.amazonaws.com",
-        "sts.us-west-2.amazonaws.com",
-    );
+    let url = presigned_url().replace("sts.us-east-2.amazonaws.com", "sts.us-west-2.amazonaws.com");
     assert!(
         verifier(StubSts::succeeds())
             .verify(&headers(&url, Some(ENTRY_GATEWAY_ARN)))
