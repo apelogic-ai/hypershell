@@ -135,6 +135,7 @@ where
                 run_id,
                 HeldRunAuthority {
                     grant_digest: authority.grant_digest().to_owned(),
+                    runtime_arn: runtime_arn.to_owned(),
                     allowed_tools: authority.allowed_tools().to_vec(),
                 },
                 claims.exp,
@@ -322,7 +323,6 @@ mod signature_tests {
 pub struct RunTokenVerifier<C> {
     key_id: String,
     public_key_der: Vec<u8>,
-    expected_runtime: String,
     expected_issuer: String,
     expected_audience: String,
     clock: C,
@@ -335,19 +335,16 @@ where
     pub fn new(
         key_id: impl Into<String>,
         public_key_der: impl Into<Vec<u8>>,
-        expected_runtime: impl Into<String>,
         expected_issuer: impl Into<String>,
         expected_audience: impl Into<String>,
         clock: C,
     ) -> Result<Self, AdmissionError> {
         let key_id = key_id.into();
         let public_key_der = public_key_der.into();
-        let expected_runtime = expected_runtime.into();
         let expected_issuer = expected_issuer.into();
         let expected_audience = expected_audience.into();
         if key_id.is_empty()
             || public_key_der.is_empty()
-            || expected_runtime.is_empty()
             || expected_issuer.is_empty()
             || expected_audience.is_empty()
         {
@@ -356,7 +353,6 @@ where
         Ok(Self {
             key_id,
             public_key_der,
-            expected_runtime,
             expected_issuer,
             expected_audience,
             clock,
@@ -388,7 +384,7 @@ where
             .map_err(|_| AdmissionError::token())?;
         let now = self.clock.unix_nanoseconds().div_euclid(NANOS_PER_SECOND);
         if claims.run.is_empty()
-            || claims.runtime != self.expected_runtime
+            || claims.runtime.is_empty()
             || claims.authority.is_empty()
             || claims.iss != self.expected_issuer
             || !claims

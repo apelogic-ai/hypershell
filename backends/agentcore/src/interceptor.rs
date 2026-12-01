@@ -15,6 +15,7 @@ pub trait AuthorityStore: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct HeldRunAuthority {
     pub grant_digest: String,
+    pub runtime_arn: String,
     pub allowed_tools: Vec<String>,
 }
 
@@ -62,7 +63,6 @@ where
     pub fn new(
         key_id: impl Into<String>,
         public_key_der: impl Into<Vec<u8>>,
-        expected_runtime: impl Into<String>,
         expected_issuer: impl Into<String>,
         expected_audience: impl Into<String>,
         store: S,
@@ -70,7 +70,6 @@ where
         let verifier = RunTokenVerifier::new(
             key_id,
             public_key_der,
-            expected_runtime,
             expected_issuer,
             expected_audience,
             SystemClock,
@@ -93,7 +92,9 @@ where
             Ok(Some(held)) => held,
             Ok(None) | Err(_) => return Ok(deny(request_id)),
         };
-        if held.grant_digest != claims.grant_digest() {
+        if held.grant_digest != claims.grant_digest()
+            || held.runtime_arn != claims.runtime_arn()
+        {
             return Ok(deny(request_id));
         }
         let Some(body) = body else {

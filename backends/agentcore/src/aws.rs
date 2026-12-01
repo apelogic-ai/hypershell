@@ -175,6 +175,11 @@ impl AuthorityStore for DynamoAuthorityStore {
                 .and_then(|value| value.as_s().ok())
                 .filter(|value| !value.is_empty())
                 .ok_or(StoreError)?;
+            let runtime_arn = item
+                .get("runtime_arn")
+                .and_then(|value| value.as_s().ok())
+                .filter(|value| !value.is_empty())
+                .ok_or(StoreError)?;
             let allowed_tools = item
                 .get("allowed_tools")
                 .and_then(|value| value.as_s().ok())
@@ -183,6 +188,7 @@ impl AuthorityStore for DynamoAuthorityStore {
                 serde_json::from_str::<Vec<String>>(allowed_tools).map_err(|_| StoreError)?;
             Ok(Some(HeldRunAuthority {
                 grant_digest: grant_digest.to_owned(),
+                runtime_arn: runtime_arn.to_owned(),
                 allowed_tools,
             }))
         }
@@ -208,6 +214,7 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
                 .item("run_id", AttributeValue::S(run_id))
                 .item("expires_at", AttributeValue::N(expires_at.to_string()))
                 .item("grant_digest", AttributeValue::S(authority.grant_digest))
+                .item("runtime_arn", AttributeValue::S(authority.runtime_arn))
                 .item("allowed_tools", AttributeValue::S(allowed_tools))
                 .send()
                 .await
