@@ -23,6 +23,9 @@ use std::{
 const BACKEND_ID: &str = "backend-example";
 const AUTHORITY_KEY_ID: &str = "authority-key";
 const RUN_TOKEN_KEY_ID: &str = "run-token-key";
+const RUN_TOKEN_ISSUER: &str = "https://issuer.example.invalid";
+const RUNTIME_AUDIENCE: &str = "runtime-audience";
+const TOOL_AUDIENCE: &str = "tool-gateway-audience";
 const RUNTIME_ARN: &str =
     "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
 const OTHER_RUNTIME_ARN: &str =
@@ -222,6 +225,8 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
         FixedClock,
         signer.clone(),
         store.clone(),
+        RUN_TOKEN_ISSUER,
+        [RUNTIME_AUDIENCE, TOOL_AUDIENCE],
         300,
         120,
     );
@@ -243,6 +248,8 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
         RUN_TOKEN_KEY_ID,
         signer.public_key_der(),
         RUNTIME_ARN,
+        RUN_TOKEN_ISSUER,
+        TOOL_AUDIENCE,
         FixedClock,
     )
     .expect("run token verifier")
@@ -251,6 +258,8 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
     assert_eq!(claims.run_id(), "run-example");
     assert_eq!(claims.grant_digest(), admitted.grant_digest());
     assert_eq!(claims.runtime_arn(), RUNTIME_ARN);
+    assert_eq!(claims.issuer(), RUN_TOKEN_ISSUER);
+    assert_eq!(claims.audiences(), [RUNTIME_AUDIENCE, TOOL_AUDIENCE]);
 
     let other_key = LocalKmsSigner::new();
     assert!(
@@ -258,6 +267,8 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
             RUN_TOKEN_KEY_ID,
             other_key.public_key_der(),
             RUNTIME_ARN,
+            RUN_TOKEN_ISSUER,
+            TOOL_AUDIENCE,
             FixedClock,
         )
         .expect("other verifier")
@@ -269,6 +280,8 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
             RUN_TOKEN_KEY_ID,
             signer.public_key_der(),
             OTHER_RUNTIME_ARN,
+            RUN_TOKEN_ISSUER,
+            TOOL_AUDIENCE,
             FixedClock,
         )
         .expect("other runtime verifier")
@@ -293,6 +306,8 @@ async fn refuses_a_token_lifetime_without_the_full_call_window() {
         FixedClock,
         LocalKmsSigner::new(),
         MemoryAuthorityStore::default(),
+        RUN_TOKEN_ISSUER,
+        [RUNTIME_AUDIENCE, TOOL_AUDIENCE],
         300,
         60,
     )
@@ -313,6 +328,8 @@ async fn refuses_a_malformed_der_signature() {
         FixedClock,
         InvalidDerSigner,
         MemoryAuthorityStore::default(),
+        RUN_TOKEN_ISSUER,
+        [RUNTIME_AUDIENCE, TOOL_AUDIENCE],
         300,
         120,
     )
@@ -335,6 +352,8 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
         SystemClock,
         signer.clone(),
         store.clone(),
+        RUN_TOKEN_ISSUER,
+        [RUNTIME_AUDIENCE, TOOL_AUDIENCE],
         300,
         120,
     )
@@ -345,6 +364,8 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
         RUN_TOKEN_KEY_ID,
         signer.public_key_der(),
         RUNTIME_ARN,
+        RUN_TOKEN_ISSUER,
+        TOOL_AUDIENCE,
         store.clone(),
     )
     .expect("interceptor");
