@@ -364,6 +364,9 @@ run "attaches_an_optional_runtime_authorizer_for_external_governance" {
   command = plan
 
   variables {
+    runtime_environment = {
+      HYPERSHELL_GATEWAY_URL = "https://gateway.example.invalid"
+    }
     runtime_authorizer = {
       discovery_url = "https://issuer.example.invalid/.well-known/openid-configuration"
       audience      = "example-runtime"
@@ -378,6 +381,11 @@ run "attaches_an_optional_runtime_authorizer_for_external_governance" {
       contains(aws_bedrockagentcore_agent_runtime.agent.request_header_configuration[0].request_header_allowlist, "Authorization")
     )
     error_message = "The kit owner must be able to apply the governed Runtime JWT handoff without transferring Runtime ownership."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables == var.runtime_environment
+    error_message = "The kit owner must preserve caller-supplied Runtime environment settings."
   }
 }
 

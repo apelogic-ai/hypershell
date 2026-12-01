@@ -33,6 +33,9 @@ run "adds_the_external_closure_without_changing_runtime_ownership" {
   command = plan
 
   variables {
+    runtime_environment = {
+      HYPERSHELL_GATEWAY_URL = "https://gateway.example.invalid"
+    }
     governance = {
       entry_gateway_role_arn = "arn:aws:iam::123456789012:role/example-entry"
       jwt_authorizer = {
