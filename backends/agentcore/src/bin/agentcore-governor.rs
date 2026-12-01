@@ -10,7 +10,10 @@ use hypershell_agentcore::{
         AwsGovernorConfig, AwsGovernorEffects, DynamoGrantStore, HttpLeaseClient,
         SecretsManagerCredentialSource,
     },
-    discovery::{AwsDiscoveryScanner, DiscoverySchedule, HttpDiscoveryControl, run_discovery},
+    discovery::{
+        AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, HttpDiscoveryControl,
+        run_discovery,
+    },
     governor::{RunInput, execute_durably},
     grant_sync::{HttpFlowGrantClient, sync_flow_grants},
     startup::{
@@ -31,6 +34,7 @@ const BACKEND_IDENTITY_ENV: &str = "HYPERSHELL_BACKEND_IDENTITY";
 const MODE_ENV: &str = "HYPERSHELL_GOVERNOR_MODE";
 const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
 const INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_INTERCEPTOR_ARN";
+const ADMISSION_INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_ADMISSION_INTERCEPTOR_ARN";
 const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const GRANT_SNAPSHOT_VALID_FOR_ENV: &str = "HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS";
 
@@ -40,7 +44,7 @@ struct RenewalDiscovery {
     control: HttpDiscoveryControl,
     schedule: Arc<Mutex<DiscoverySchedule>>,
     process_started: Instant,
-    expected_interceptor_arn: Option<String>,
+    expected_interceptors: ExpectedInterceptors,
     grant_sync: Option<RenewalGrantSync>,
 }
 
@@ -79,9 +83,16 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             .unwrap_or_else(|_| "60".to_owned())
             .parse::<u64>()
             .map_err(|_| io::Error::other("Discovery configuration is invalid."))?;
-        let expected_interceptor_arn = env::var(INTERCEPTOR_ARN_ENV)
+        let expected_tool_interceptor_arn = env::var(INTERCEPTOR_ARN_ENV)
             .ok()
             .filter(|value| !value.is_empty());
+        let expected_admission_interceptor_arn = env::var(ADMISSION_INTERCEPTOR_ARN_ENV)
+            .ok()
+            .filter(|value| !value.is_empty());
+        let expected_interceptors = ExpectedInterceptors::new(
+            expected_tool_interceptor_arn.as_deref(),
+            expected_admission_interceptor_arn.as_deref(),
+        );
         let grant_sync = renewal_grant_sync(&api_url, DynamoClient::new(&sdk_config))?;
         let discovery = RenewalDiscovery {
             scanner: AwsDiscoveryScanner::new(
@@ -91,7 +102,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             control: HttpDiscoveryControl::new(api_url.clone()),
             schedule: Arc::new(Mutex::new(DiscoverySchedule::new(interval_minutes))),
             process_started: Instant::now(),
-            expected_interceptor_arn,
+            expected_interceptors,
             grant_sync,
         };
         return lambda_runtime::run(service_fn(move |_: LambdaEvent<Value>| {
@@ -172,7 +183,7 @@ async fn invoke_renew(
         discovery.process_started.elapsed(),
         &jiff::Timestamp::now().to_string(),
         &registration,
-        discovery.expected_interceptor_arn.as_deref(),
+        &discovery.expected_interceptors,
         &discovery.scanner,
         &discovery.control,
     )

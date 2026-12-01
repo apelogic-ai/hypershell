@@ -61,6 +61,30 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_lambda_alias.interceptor
+    values = {
+      arn              = "arn:aws:lambda:us-east-2:aws:function:example-interceptor:stable"
+      function_name    = "example-interceptor"
+      function_version = "1"
+      id               = "arn:aws:lambda:us-east-2:aws:function:example-interceptor:stable"
+      invoke_arn       = "arn:aws:apigateway:us-east-2:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-2:aws:function:example-interceptor:stable/invocations"
+      name             = "stable"
+    }
+  }
+
+  override_resource {
+    target = aws_lambda_alias.admission
+    values = {
+      arn              = "arn:aws:lambda:us-east-2:aws:function:example-admission:stable"
+      function_name    = "example-admission"
+      function_version = "1"
+      id               = "arn:aws:lambda:us-east-2:aws:function:example-admission:stable"
+      invoke_arn       = "arn:aws:apigateway:us-east-2:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-2:aws:function:example-admission:stable/invocations"
+      name             = "stable"
+    }
+  }
+
+  override_resource {
     target = aws_iam_role.execution
     values = {
       arn = "arn:aws:iam::aws:role/example-governor-role"
@@ -323,10 +347,14 @@ variables {
     runtime_role               = "example-runtime-role"
     runtime_policy             = "example-runtime-policy"
     interceptor_function       = "example-interceptor"
+    interceptor_alias          = "stable"
     interceptor_role           = "example-interceptor-role"
     interceptor_policy         = "example-interceptor-policy"
+    interceptor_updater_role   = "example-interceptor-updater-role"
+    interceptor_updater_policy = "example-interceptor-updater-policy"
     interceptor_log_group      = "/aws/lambda/example-interceptor"
     admission_function         = "example-admission"
+    admission_alias            = "stable"
     admission_role             = "example-admission-role"
     admission_policy           = "example-admission-policy"
     admission_log_group        = "/aws/lambda/example-admission"
@@ -533,6 +561,120 @@ run "plans_smallest_agentcore_path" {
   }
 }
 
+run "plans_signed_interceptor_alias_boundary" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_lambda_function.interceptor[0].publish &&
+      aws_lambda_function.interceptor[0].code_signing_config_arn == var.interceptor_artifact.code_signing_config_arn &&
+      try(length(aws_lambda_function.interceptor[0].layers), 0) == 0 &&
+      aws_lambda_alias.interceptor[0].function_name == aws_lambda_function.interceptor[0].function_name &&
+      aws_lambda_alias.interceptor[0].function_version == aws_lambda_function.interceptor[0].version &&
+      aws_lambda_alias.interceptor[0].function_version != "$LATEST"
+    )
+    error_message = "The stable interceptor alias must select a published code-signed function version without unsigned layers."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.admission[0].publish &&
+      aws_lambda_function.admission[0].code_signing_config_arn == var.interceptor_artifact.code_signing_config_arn &&
+      try(length(aws_lambda_function.admission[0].layers), 0) == 0 &&
+      aws_lambda_alias.admission[0].function_name == aws_lambda_function.admission[0].function_name &&
+      aws_lambda_alias.admission[0].function_version == aws_lambda_function.admission[0].version &&
+      aws_lambda_alias.admission[0].function_version != "$LATEST"
+    )
+    error_message = "The stable admission alias must select a published code-signed function version without unsigned layers."
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.interceptor[0].arn &&
+      aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interceptor[0].lambda[0].arn != aws_lambda_function.interceptor[0].arn
+    )
+    error_message = "The Gateway must refuse an unqualified interceptor and use only the stable alias ARN."
+  }
+
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.admission[0].arn &&
+      aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn != aws_lambda_function.admission[0].arn
+    )
+    error_message = "The entry Gateway must refuse an unqualified admission interceptor and use only its stable alias ARN."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["entry_gateway"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if action == "lambda:InvokeFunction"
+      ]
+      ])) == toset([
+      "lambda:InvokeFunction|${aws_lambda_alias.admission[0].arn}",
+    ])
+    error_message = "The entry Gateway role may invoke the admission alias, never the unqualified function."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["gateway"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if action == "lambda:InvokeFunction"
+      ]
+      ])) == toset([
+      "lambda:InvokeFunction|${aws_lambda_alias.interceptor[0].arn}",
+      "lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
+    ])
+    error_message = "The Gateway role may invoke the interceptor alias, never the unqualified function."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.interceptor_updater[0].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${statement.Effect}|${action}|${resource}"]
+      ]
+      ])) == toset([
+      "Allow|lambda:UpdateAlias|${aws_lambda_alias.interceptor[0].arn}",
+      "Allow|lambda:UpdateAlias|${aws_lambda_alias.admission[0].arn}",
+      "Deny|lambda:CreateAlias|${aws_lambda_function.interceptor[0].arn}",
+      "Deny|lambda:CreateAlias|${aws_lambda_function.admission[0].arn}",
+    ])
+    error_message = "The updater may move only the intended alias and must be explicitly denied alias creation."
+  }
+}
+
+run "plans_alias_rollback_without_gateway_reconfiguration" {
+  command = plan
+
+  variables {
+    admission_alias_version   = "1"
+    interceptor_alias_version = "1"
+  }
+
+  assert {
+    condition = (
+      aws_lambda_alias.interceptor[0].function_version == "1" &&
+      aws_lambda_alias.admission[0].function_version == "1" &&
+      aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.interceptor[0].arn &&
+      aws_bedrockagentcore_gateway.tools[0].protocol_type == "MCP" &&
+      aws_bedrockagentcore_gateway.tools[0].authorizer_type == "CUSTOM_JWT" &&
+      aws_bedrockagentcore_gateway.tools[0].role_arn == aws_iam_role.execution["gateway"].arn &&
+      aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].input_configuration[0].pass_request_headers &&
+      toset(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
+      aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.admission[0].arn &&
+      aws_bedrockagentcore_gateway.entry[0].protocol_type == "MCP" &&
+      aws_bedrockagentcore_gateway.entry[0].authorizer_type == "NONE" &&
+      aws_bedrockagentcore_gateway.entry[0].role_arn == aws_iam_role.execution["entry_gateway"].arn &&
+      aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].input_configuration[0].pass_request_headers &&
+      toset(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
+      length(aws_bedrockagentcore_gateway.entry[0].policy_engine_configuration) == 0
+    )
+    error_message = "Rolling either alias back must retain both Gateways' complete existing configuration."
+  }
+}
+
 run "plans_only_registration_and_discovery_resources" {
   command = plan
 
@@ -734,11 +876,11 @@ run "enforces_sensitive_role_permissions" {
             ]
           ]])) == toset({
           gateway = [
-            "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor[0].arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_alias.interceptor[0].arn}",
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
           ]
           entry_gateway = [
-            "Allow|lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_alias.admission[0].arn}",
           ]
           admission = [
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
@@ -804,7 +946,8 @@ run "enforces_sensitive_role_permissions" {
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"entry_gateway_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"cancel_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
-      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 4
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"interceptor_updater\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 5
     )
     error_message = "All module roles and inline policies must come from the inventoried base table and one tested Runtime grant."
   }
@@ -883,11 +1026,11 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           ])) == toset({
           gateway = [
-            "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor[0].arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_alias.interceptor[0].arn}",
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
           ]
           entry_gateway = [
-            "Allow|lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
+            "Allow|lambda:InvokeFunction|${aws_lambda_alias.admission[0].arn}",
           ]
           admission = [
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
@@ -948,12 +1091,13 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 8 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 9 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_DISCOVERY_INTERVAL_MINUTES"] == "60" &&
-      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_function.interceptor[0].arn &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_alias.interceptor[0].arn &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ADMISSION_INTERCEPTOR_ARN"] == aws_lambda_alias.admission[0].arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS"] == "600"
@@ -1062,6 +1206,26 @@ run "refuses_unsigned_interceptor" {
   }
 
   expect_failures = [var.interceptor_artifact]
+}
+
+run "refuses_unpublished_interceptor_alias_version" {
+  command = plan
+
+  variables {
+    interceptor_alias_version = "$LATEST"
+  }
+
+  expect_failures = [var.interceptor_alias_version]
+}
+
+run "refuses_unpublished_admission_alias_version" {
+  command = plan
+
+  variables {
+    admission_alias_version = "$LATEST"
+  }
+
+  expect_failures = [var.admission_alias_version]
 }
 
 run "refuses_invalid_policy_mode" {
@@ -1237,7 +1401,7 @@ run "plans_entry_admission_and_runtime_closure" {
       length(aws_bedrockagentcore_gateway.entry[0].authorizer_configuration) == 0 &&
       length(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration) == 1 &&
       toset(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
-      aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_function.admission[0].arn &&
+      aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.admission[0].arn &&
       aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].input_configuration[0].pass_request_headers
     )
     error_message = "The full profile must create one NONE-authorized entry Gateway with only the validating admission REQUEST interceptor."
@@ -1427,7 +1591,7 @@ run "grants_each_admission_action_to_only_its_role" {
         if action == "lambda:InvokeFunction"
       ]
       ])) == toset([
-      "lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
+      "lambda:InvokeFunction|${aws_lambda_alias.admission[0].arn}",
       ]) && toset(flatten([
         for statement in jsondecode(aws_iam_role_policy.entry_gateway_runtime[0].policy).Statement : [
           for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
@@ -1529,5 +1693,23 @@ run "preserves_legacy_full_profile_resources" {
       aws_bedrockagentcore_gateway_target.tools[0].target_id == run.records_legacy_full_profile_state.moved_resource_ids.gateway_target
     )
     error_message = "The default full profile must preserve every resource whose address became conditional."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.interceptor[0].publish &&
+      aws_lambda_alias.interceptor[0].function_version == aws_lambda_function.interceptor[0].version &&
+      aws_bedrockagentcore_gateway.tools[0].name == var.names.gateway &&
+      aws_bedrockagentcore_gateway.tools[0].protocol_type == "MCP" &&
+      aws_bedrockagentcore_gateway.tools[0].role_arn == aws_iam_role.execution["gateway"].arn &&
+      aws_bedrockagentcore_gateway.tools[0].authorizer_type == "CUSTOM_JWT" &&
+      aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == local.run_token_discovery_url &&
+      toset(aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset([var.run_token_authorizer.tool_gateway_audience]) &&
+      toset(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
+      aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.interceptor[0].arn &&
+      aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].input_configuration[0].pass_request_headers &&
+      length(aws_bedrockagentcore_gateway.tools[0].policy_engine_configuration) == 0
+    )
+    error_message = "The one-time alias switch must carry the complete existing Gateway configuration and preserve the Gateway resource."
   }
 }

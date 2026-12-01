@@ -57,6 +57,7 @@ resource "aws_lambda_function" "interceptor" {
   function_name           = var.names.interceptor_function
   handler                 = var.interceptor_artifact.handler
   memory_size             = var.functions.interceptor.memory_mb
+  publish                 = true
   role                    = aws_iam_role.execution["interceptor"].arn
   runtime                 = var.interceptor_artifact.runtime
   source_code_hash        = var.interceptor_artifact.source_code_hash
@@ -79,6 +80,21 @@ resource "aws_lambda_function" "interceptor" {
     aws_cloudwatch_log_group.interceptor[0],
     aws_iam_role_policy.execution["interceptor"],
   ]
+}
+
+resource "aws_lambda_alias" "interceptor" {
+  count = var.discovery_only ? 0 : 1
+
+  function_name    = aws_lambda_function.interceptor[0].function_name
+  function_version = coalesce(var.interceptor_alias_version, aws_lambda_function.interceptor[0].version)
+  name             = var.names.interceptor_alias
+
+  lifecycle {
+    precondition {
+      condition     = coalesce(var.interceptor_alias_version, aws_lambda_function.interceptor[0].version) != "$LATEST"
+      error_message = "The interceptor alias must select a published function version."
+    }
+  }
 }
 
 resource "aws_lambda_function" "governor" {
@@ -143,7 +159,8 @@ resource "aws_lambda_function" "governor_renewal" {
       }, var.discovery_only ? {} : {
       HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
       HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
-      HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_function.interceptor[0].arn
+      HYPERSHELL_ADMISSION_INTERCEPTOR_ARN        = aws_lambda_alias.admission[0].arn
+      HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_alias.interceptor[0].arn
       HYPERSHELL_RUNTIME_ARN                      = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
     })
   }
@@ -284,7 +301,7 @@ resource "aws_bedrockagentcore_gateway" "tools" {
 
     interceptor {
       lambda {
-        arn = aws_lambda_function.interceptor[0].arn
+        arn = aws_lambda_alias.interceptor[0].arn
       }
     }
 

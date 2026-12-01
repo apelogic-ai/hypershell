@@ -6,7 +6,9 @@ use aws_sdk_lambda::Client as LambdaClient;
 use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
 use aws_smithy_types::body::SdkBody;
 use http::{Request, Response};
-use hypershell_agentcore::discovery::{AwsDiscoveryScanner, DiscoverySchedule, evaluate_findings};
+use hypershell_agentcore::discovery::{
+    AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, evaluate_findings,
+};
 use hypershell_agentcore::{
     discovery::{
         DiscoveryControl, DiscoveryFailure, DiscoveryScanner, HttpDiscoveryControl, run_discovery,
@@ -15,7 +17,8 @@ use hypershell_agentcore::{
 };
 use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
-    AgentInventoryGatewayPolicyEngine, AgentInventoryResourcePolicySummary, AgentInventoryRuntime,
+    AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget,
+    AgentInventoryResourcePolicySummary, AgentInventoryRuntime,
 };
 use std::{
     io::{Read, Write},
@@ -25,8 +28,17 @@ use std::{
     time::Duration,
 };
 
-const EXPECTED_INTERCEPTOR: &str =
+const EXPECTED_TOOL_INTERCEPTOR: &str =
     "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live";
+const EXPECTED_ADMISSION_INTERCEPTOR: &str =
+    "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live";
+
+fn expected_interceptors() -> ExpectedInterceptors {
+    ExpectedInterceptors::new(
+        Some(EXPECTED_TOOL_INTERCEPTOR),
+        Some(EXPECTED_ADMISSION_INTERCEPTOR),
+    )
+}
 
 #[test]
 fn interval_is_due_only_after_the_configured_time() {
@@ -66,7 +78,7 @@ fn a_failed_scan_does_not_advance_the_interval_clock() {
 fn findings_include_each_first_discovery_control_with_direct_evidence() {
     let mut inventory = inventory(false);
 
-    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
+    evaluate_findings(&mut inventory, &expected_interceptors());
 
     let findings = serde_json::to_value(&inventory.findings).expect("serialize findings");
     assert_eq!(
@@ -92,7 +104,7 @@ fn findings_include_each_first_discovery_control_with_direct_evidence() {
                 "topic": "upgrades",
                 "code": "gateway.interceptor.unapproved",
                 "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
-                "evidence": { "expectedInterceptorArn": EXPECTED_INTERCEPTOR, "configuredInterceptors": [] }
+                "evidence": { "expectedInterceptorArn": EXPECTED_TOOL_INTERCEPTOR, "configuredInterceptors": [] }
             }
         ])
     );
@@ -103,7 +115,7 @@ fn response_only_interceptor_does_not_satisfy_request_enforcement() {
     let mut inventory = inventory(true);
     inventory.gateways[0].interceptors[0].interception_points = vec!["RESPONSE".to_owned()];
 
-    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
+    evaluate_findings(&mut inventory, &expected_interceptors());
 
     assert_eq!(
         serde_json::to_value(&inventory.findings).expect("serialize findings"),
@@ -112,9 +124,9 @@ fn response_only_interceptor_does_not_satisfy_request_enforcement() {
             "code": "gateway.interceptor.unapproved",
             "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
             "evidence": {
-                "expectedInterceptorArn": EXPECTED_INTERCEPTOR,
+                "expectedInterceptorArn": EXPECTED_TOOL_INTERCEPTOR,
                 "configuredInterceptors": [{
-                    "lambdaArn": EXPECTED_INTERCEPTOR,
+                    "lambdaArn": EXPECTED_TOOL_INTERCEPTOR,
                     "interceptionPoints": ["RESPONSE"]
                 }]
             }
@@ -129,7 +141,7 @@ fn absent_expected_interceptor_does_not_accept_an_unrelated_request_interceptor(
         "arn:aws:lambda:us-west-2:aws:function:unrelated-interceptor".to_owned();
     let gateway_arn = inventory.gateways[0].gateway_arn.clone();
 
-    evaluate_findings(&mut inventory, None);
+    evaluate_findings(&mut inventory, &ExpectedInterceptors::default());
 
     assert_eq!(
         serde_json::to_value(&inventory.findings).expect("serialize findings"),
@@ -154,7 +166,10 @@ fn unqualified_function_arn_is_not_an_approved_interceptor_alias() {
     let unqualified = "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor";
     inventory.gateways[0].interceptors[0].lambda_arn = unqualified.to_owned();
 
-    evaluate_findings(&mut inventory, Some(unqualified));
+    evaluate_findings(
+        &mut inventory,
+        &ExpectedInterceptors::new(Some(unqualified), Some(EXPECTED_ADMISSION_INTERCEPTOR)),
+    );
 
     assert_eq!(inventory.findings.len(), 1);
     assert_eq!(inventory.findings[0].topic, "upgrades");
@@ -165,7 +180,7 @@ fn unqualified_function_arn_is_not_an_approved_interceptor_alias() {
 fn healthy_resources_do_not_produce_findings() {
     let mut inventory = inventory(true);
 
-    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
+    evaluate_findings(&mut inventory, &expected_interceptors());
 
     assert!(inventory.findings.is_empty());
 }
@@ -175,7 +190,7 @@ fn unrestricted_policy_finding_explains_the_missing_deny_boundary() {
     let mut inventory = inventory(true);
     inventory.runtimes[0].resource_policy.caller_restricted = false;
 
-    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
+    evaluate_findings(&mut inventory, &expected_interceptors());
 
     assert_eq!(
         serde_json::to_value(&inventory.findings).expect("serialize findings"),
@@ -201,7 +216,7 @@ fn log_only_gateway_is_grouped_under_tools() {
         .expect("policy engine")
         .mode = "LOG_ONLY".to_owned();
 
-    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
+    evaluate_findings(&mut inventory, &expected_interceptors());
 
     assert_eq!(
         serde_json::to_value(&inventory.findings).expect("serialize findings"),
@@ -222,7 +237,7 @@ fn no_gateway_policy_engine_with_approved_interceptor_is_healthy() {
     let mut inventory = inventory(true);
     inventory.gateways[0].policy_engine = None;
 
-    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
+    evaluate_findings(&mut inventory, &expected_interceptors());
 
     assert!(inventory.findings.is_empty());
 }
@@ -236,7 +251,7 @@ fn attached_gateway_policy_engine_with_unknown_mode_is_not_healthy() {
         .expect("policy engine")
         .mode = "FUTURE_MODE".to_owned();
 
-    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
+    evaluate_findings(&mut inventory, &expected_interceptors());
 
     assert_eq!(inventory.findings.len(), 1);
     assert_eq!(inventory.findings[0].topic, "tools");
@@ -248,6 +263,75 @@ fn attached_gateway_policy_engine_with_unknown_mode_is_not_healthy() {
         inventory.findings[0].evidence.get("observedMode"),
         Some(&serde_json::json!("FUTURE_MODE"))
     );
+}
+
+#[test]
+fn swapped_gateway_interceptor_roles_are_unapproved() {
+    let mut inventory = inventory(true);
+    let mut entry = inventory.gateways[0].clone();
+    entry.gateway_arn = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/entry".to_owned();
+    entry.gateway_id = "entry".to_owned();
+    entry.name = "entry-gateway".to_owned();
+    entry.targets[0].target_type = "AGENTCORE_RUNTIME".to_owned();
+    entry.interceptors[0].lambda_arn = EXPECTED_TOOL_INTERCEPTOR.to_owned();
+    inventory.gateways[0].interceptors[0].lambda_arn = EXPECTED_ADMISSION_INTERCEPTOR.to_owned();
+    inventory.gateways.push(entry);
+
+    evaluate_findings(&mut inventory, &expected_interceptors());
+
+    let unapproved = inventory
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "gateway.interceptor.unapproved")
+        .collect::<Vec<_>>();
+    assert_eq!(unapproved.len(), 2);
+    let expected = unapproved
+        .iter()
+        .map(|finding| {
+            finding.evidence["expectedInterceptorArn"]
+                .as_str()
+                .expect("expected interceptor ARN")
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(
+        expected,
+        std::collections::HashSet::from([
+            EXPECTED_TOOL_INTERCEPTOR,
+            EXPECTED_ADMISSION_INTERCEPTOR,
+        ])
+    );
+}
+
+#[test]
+fn unknown_gateway_interceptor_alias_is_unapproved() {
+    let mut inventory = inventory(true);
+    inventory.gateways[0].interceptors[0].lambda_arn =
+        "arn:aws:lambda:us-west-2:123456789012:function:unknown:live".to_owned();
+
+    evaluate_findings(&mut inventory, &expected_interceptors());
+
+    assert_eq!(inventory.findings.len(), 1);
+    assert_eq!(inventory.findings[0].code, "gateway.interceptor.unapproved");
+    assert_eq!(
+        inventory.findings[0].evidence["expectedInterceptorArn"],
+        EXPECTED_TOOL_INTERCEPTOR
+    );
+}
+
+#[test]
+fn healthy_tool_and_entry_gateways_do_not_produce_interceptor_findings() {
+    let mut inventory = inventory(true);
+    let mut entry = inventory.gateways[0].clone();
+    entry.gateway_arn = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/entry".to_owned();
+    entry.gateway_id = "entry".to_owned();
+    entry.name = "entry-gateway".to_owned();
+    entry.targets[0].target_type = "AGENTCORE_RUNTIME".to_owned();
+    entry.interceptors[0].lambda_arn = EXPECTED_ADMISSION_INTERCEPTOR.to_owned();
+    inventory.gateways.push(entry);
+
+    evaluate_findings(&mut inventory, &expected_interceptors());
+
+    assert!(inventory.findings.is_empty());
 }
 
 fn inventory(healthy: bool) -> AgentInventory {
@@ -273,11 +357,16 @@ fn inventory(healthy: bool) -> AgentInventory {
             name: "example-gateway".to_owned(),
             status: "READY".to_owned(),
             authorizer_type: if healthy { "CUSTOM_JWT" } else { "NONE" }.to_owned(),
-            targets: vec![],
+            targets: vec![AgentInventoryGatewayTarget {
+                target_id: "example-target".to_owned(),
+                name: "example-target".to_owned(),
+                status: "READY".to_owned(),
+                target_type: "LAMBDA".to_owned(),
+            }],
             interceptors: if healthy {
                 vec![AgentInventoryGatewayInterceptor {
                     interception_points: vec!["REQUEST".to_owned()],
-                    lambda_arn: EXPECTED_INTERCEPTOR.to_owned(),
+                    lambda_arn: EXPECTED_TOOL_INTERCEPTOR.to_owned(),
                 }]
             } else {
                 vec![]
@@ -355,6 +444,13 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
             "",
             fixture("target.json"),
         ),
+        event("GET", "/gateways/tools", "", fixture("gateway-tools.json")),
+        event(
+            "GET",
+            "/gateways/tools/targets",
+            "",
+            fixture("targets-empty.json"),
+        ),
         event(
             "GET",
             "/policy-engines",
@@ -417,6 +513,21 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
             "/2020-06-30/functions/governor-interceptor/code-signing-config",
             fixture("lambda-code-signing.json"),
         ),
+        lambda_event(
+            "GET",
+            "/2015-03-31/functions/governor-admission/aliases/live",
+            fixture("lambda-admission-alias.json"),
+        ),
+        lambda_event(
+            "GET",
+            "/2015-03-31/functions/governor-admission/configuration?Qualifier=8",
+            fixture("lambda-admission-configuration.json"),
+        ),
+        lambda_event(
+            "GET",
+            "/2020-06-30/functions/governor-admission/code-signing-config",
+            fixture("lambda-code-signing.json"),
+        ),
     ];
     let lambda_http = StaticReplayClient::new(lambda_events);
     let lambda_client = LambdaClient::from_conf(
@@ -429,7 +540,7 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
     );
 
     let inventory = AwsDiscoveryScanner::new(client, lambda_client)
-        .scan(Some(EXPECTED_INTERCEPTOR))
+        .scan(&expected_interceptors())
         .await
         .expect("scan succeeds");
 
@@ -438,7 +549,7 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
     assert_eq!(inventory.runtimes[0].endpoints.len(), 1);
     assert!(inventory.runtimes[0].resource_policy.present);
     assert!(inventory.runtimes[0].resource_policy.caller_restricted);
-    assert_eq!(inventory.gateways.len(), 1);
+    assert_eq!(inventory.gateways.len(), 2);
     assert_eq!(inventory.gateways[0].targets.len(), 1);
     assert_eq!(inventory.gateways[0].interceptors.len(), 1);
     assert_eq!(inventory.policy_engines.len(), 1);
@@ -477,13 +588,28 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
                 }],
                 "interceptors": [{
                     "interceptionPoints": ["REQUEST"],
-                    "lambdaArn": EXPECTED_INTERCEPTOR
+                    "lambdaArn": EXPECTED_ADMISSION_INTERCEPTOR
                 }],
                 "policyEngine": {
                     "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
                     "mode": "ENFORCE"
                 },
                 "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/gateway"
+            }, {
+                "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/tools",
+                "gatewayId": "tools",
+                "name": "tools-gateway",
+                "status": "READY",
+                "authorizerType": "CUSTOM_JWT",
+                "targets": [],
+                "interceptors": [{
+                    "interceptionPoints": ["REQUEST"],
+                    "lambdaArn": EXPECTED_TOOL_INTERCEPTOR
+                }],
+                "policyEngine": {
+                    "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
+                    "mode": "ENFORCE"
+                }
             }],
             "policyEngines": [{
                 "policyEngineArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
@@ -523,16 +649,24 @@ fn fixture(name: &str) -> &'static str {
         "gateways-1.json" => include_str!("fixtures/discovery/gateways-1.json"),
         "gateways-2.json" => include_str!("fixtures/discovery/gateways-2.json"),
         "gateway.json" => include_str!("fixtures/discovery/gateway.json"),
+        "gateway-tools.json" => include_str!("fixtures/discovery/gateway-tools.json"),
         "targets-1.json" => include_str!("fixtures/discovery/targets-1.json"),
         "targets-2.json" => include_str!("fixtures/discovery/targets-2.json"),
         "target.json" => include_str!("fixtures/discovery/target.json"),
+        "targets-empty.json" => include_str!("fixtures/discovery/targets-empty.json"),
         "policy-engines-1.json" => include_str!("fixtures/discovery/policy-engines-1.json"),
         "policy-engines-2.json" => include_str!("fixtures/discovery/policy-engines-2.json"),
         "policies-1.json" => include_str!("fixtures/discovery/policies-1.json"),
         "policies-2.json" => include_str!("fixtures/discovery/policies-2.json"),
         "lambda-alias.json" => include_str!("fixtures/discovery/lambda-alias.json"),
+        "lambda-admission-alias.json" => {
+            include_str!("fixtures/discovery/lambda-admission-alias.json")
+        }
         "lambda-configuration.json" => {
             include_str!("fixtures/discovery/lambda-configuration.json")
+        }
+        "lambda-admission-configuration.json" => {
+            include_str!("fixtures/discovery/lambda-admission-configuration.json")
         }
         "lambda-code-signing.json" => {
             include_str!("fixtures/discovery/lambda-code-signing.json")
@@ -774,7 +908,7 @@ struct FakeScanner {
 impl DiscoveryScanner for FakeScanner {
     type Error = std::io::Error;
 
-    async fn scan(&self, _: Option<&str>) -> Result<AgentInventory, Self::Error> {
+    async fn scan(&self, _: &ExpectedInterceptors) -> Result<AgentInventory, Self::Error> {
         *self.calls.lock().expect("scan calls") += 1;
         if self.fails {
             Err(std::io::Error::other("provider detail"))
@@ -874,7 +1008,7 @@ async fn pending_request_runs_when_not_due_and_resets_the_interval() {
         Duration::from_secs(101),
         "2026-11-30T12:00:00Z",
         &registration(),
-        Some(EXPECTED_INTERCEPTOR),
+        &expected_interceptors(),
         &scanner,
         &control,
     )
@@ -911,7 +1045,7 @@ async fn failed_scan_does_not_advance_the_interval_clock() {
             Duration::from_secs(10),
             "2026-11-30T12:00:00Z",
             &registration(),
-            Some(EXPECTED_INTERCEPTOR),
+            &expected_interceptors(),
             &scanner,
             &control,
         )
@@ -954,7 +1088,7 @@ async fn failed_report_marks_the_request_failed_without_advancing_the_interval_c
             Duration::from_secs(10),
             "2026-11-30T12:00:00Z",
             &registration(),
-            Some(EXPECTED_INTERCEPTOR),
+            &expected_interceptors(),
             &scanner,
             &control,
         )
