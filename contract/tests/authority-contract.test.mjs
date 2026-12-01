@@ -59,6 +59,8 @@ test("the entry gateway FlowGrant example has valid signed principal authority",
   assert.ok(
     document.spec.signed.principal.callerPrincipals.every((value) => value.startsWith("arn:")),
   );
+  assert.ok(document.spec.signed.principal.callerPrincipals.length > 0);
+  assert.equal(Object.keys(document.spec.signed.toolsByStep).length, 1);
   assert.doesNotThrow(() => validateAuthorityResource(document, {
     now: new Date("2026-11-10T00:00:00Z"),
     backendId: "backend-1",

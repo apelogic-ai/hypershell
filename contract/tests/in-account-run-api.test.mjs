@@ -15,6 +15,25 @@ const operations = [
   ["get", "/api/v1/runs/{run_id}"],
   ["post", "/api/v1/runs/{run_id}/cancel"],
 ];
+const credentialFields = [
+  "runToken",
+  "token",
+  "accessToken",
+  "idToken",
+  "credential",
+  "credentials",
+  "secret",
+];
+const toolContentFields = [
+  "content",
+  "toolCalls",
+  "toolInput",
+  "toolInputs",
+  "toolOutput",
+  "toolOutputs",
+  "output",
+  "body",
+];
 
 async function responseValidator(schemaName) {
   const dereferenced = await SwaggerParser.dereference(
@@ -23,6 +42,25 @@ async function responseValidator(schemaName) {
   );
   const ajv = new Ajv2020({ strict: false, validateFormats: false });
   return ajv.compile(dereferenced.components.schemas[schemaName]);
+}
+
+function objectPaths(value, path = []) {
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) => objectPaths(item, [...path, index]));
+  }
+  if (value === null || typeof value !== "object") return [];
+  return [
+    ...Object.entries(value).flatMap(([name, child]) => objectPaths(child, [...path, name])),
+    path,
+  ];
+}
+
+function addFieldAtPath(document, path, name, value = "injected") {
+  const changed = structuredClone(document);
+  let target = changed;
+  for (const segment of path) target = target[segment];
+  target[name] = value;
+  return changed;
 }
 
 test("the in-account run API OpenAPI document is valid and fully stability-marked", async () => {
@@ -120,11 +158,75 @@ test("entry refusal reason codes are open and do not invoke the target", async (
   assert.equal(validate({ ...example, code: "future_refusal" }), true);
 });
 
+test("caller responses recursively refuse credentials and tool or model content", async () => {
+  const status = JSON.parse(
+    await readFile(new URL("examples/run-status.valid.json", contract), "utf8"),
+  );
+  status.error = {
+    code: "backend_unavailable",
+    reason: "The backend is temporarily unavailable.",
+    retryable: true,
+    details: { retryAfter: "later" },
+  };
+  const refusal = JSON.parse(
+    await readFile(new URL("examples/entry-refusal.valid.json", contract), "utf8"),
+  );
+  const error = {
+    code: "resource_not_found",
+    reason: "The requested run was not found.",
+    details: { resource: "run-example" },
+  };
+
+  for (const [schemaName, document] of [
+    ["RunStatus", status],
+    ["EntryGatewayRefusal", refusal],
+    ["ProtocolError", error],
+  ]) {
+    const validate = await responseValidator(schemaName);
+    assert.equal(validate(document), true, `${schemaName}: ${JSON.stringify(validate.errors)}`);
+    for (const path of objectPaths(document)) {
+      assert.equal(
+        validate(addFieldAtPath(document, path, "futureField")),
+        true,
+        `${schemaName}.${path.join(".")}.futureField: ${JSON.stringify(validate.errors)}`,
+      );
+      for (const name of [...credentialFields, ...toolContentFields]) {
+        assert.equal(
+          validate(addFieldAtPath(document, path, name)),
+          false,
+          `${schemaName}.${path.join(".")}.${name}`,
+        );
+        assert.equal(
+          validate(addFieldAtPath(document, path, "futureObject", { [name]: "injected" })),
+          false,
+          `${schemaName}.${path.join(".")}.futureObject.${name}`,
+        );
+        assert.equal(
+          validate(
+            addFieldAtPath(document, path, "futureObject", {
+              nested: { [name]: "injected" },
+            }),
+          ),
+          false,
+          `${schemaName}.${path.join(".")}.futureObject.nested.${name}`,
+        );
+        assert.equal(
+          validate(addFieldAtPath(document, path, "futureArray", [{ [name]: "injected" }])),
+          false,
+          `${schemaName}.${path.join(".")}.futureArray.0.${name}`,
+        );
+      }
+    }
+  }
+});
+
 test("run-token claims are issued by the in-account key and never returned to the caller", () => {
   const claims = openApi.components.schemas.RunTokenClaims;
   assert.equal(claims.additionalProperties, false);
-  assert.deepEqual(claims.required, ["run", "authority", "iat", "exp"]);
+  assert.deepEqual(claims.required, ["run", "runtime", "authority", "iat", "exp"]);
   assert.equal(claims.properties.run.type, "string");
+  assert.equal(claims.properties.runtime.type, "string");
+  assert.match(claims.properties.runtime.description, /runtime ARN/i);
   assert.equal(claims.properties.authority.type, "string");
   assert.equal(claims.properties.authority.pattern, "^sha256:[0-9a-f]{64}$");
   assert.equal(claims.properties.iat.type, "integer");
