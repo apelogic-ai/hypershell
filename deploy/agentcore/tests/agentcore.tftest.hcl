@@ -12,6 +12,31 @@ mock_provider "aws" {
     target = data.aws_caller_identity.current
     values = {
       account_id = "aws"
+      arn        = "arn:aws:iam::aws:role/example-deployer"
+      user_id    = "example-deployer"
+    }
+  }
+
+  override_data {
+    target = data.aws_kms_public_key.run_token
+    values = {
+      customer_master_key_spec = "ECC_NIST_P256"
+      key_usage                = "SIGN_VERIFY"
+      public_key_pem           = <<-PEM
+        -----BEGIN PUBLIC KEY-----
+        MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+z/bG7iz1GjWb9VCTcIhSHpFm532nI+UpnhCflE0yxhyZWfV+J0s6lB7zvndvQDoBjsuwjPyAwOjocs5Wl0Yfw==
+        -----END PUBLIC KEY-----
+      PEM
+      signing_algorithms       = ["ECDSA_SHA_256"]
+    }
+  }
+
+  override_data {
+    target = data.aws_iam_session_context.current
+    values = {
+      issuer_arn  = "arn:aws:iam::aws:role/example-deployer"
+      issuer_id   = "example-deployer"
+      issuer_name = "example-deployer"
     }
   }
 
@@ -52,6 +77,20 @@ mock_provider "aws" {
       name_prefix                 = null
       region                      = "us-east-2"
       tags_all                    = {}
+    }
+  }
+
+  override_resource {
+    target = aws_cloudwatch_log_group.admission
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/admission"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudwatch_log_group.cancel
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/cancel"
     }
   }
 
@@ -109,6 +148,80 @@ mock_provider "aws" {
       stream_view_type = ""
       tags_all         = {}
       write_capacity   = 0
+    }
+  }
+
+  override_resource {
+    target = aws_dynamodb_table.grants
+    values = {
+      arn  = "arn:aws:dynamodb:us-east-2:aws:table/example-grants"
+      id   = "example-grants"
+      name = "example-grants"
+    }
+  }
+
+  override_resource {
+    target = aws_kms_key.run_token
+    values = {
+      arn    = "arn:aws:kms:us-east-2:aws:key/run-token-key"
+      key_id = "run-token-key"
+    }
+  }
+
+  override_resource {
+    target = aws_s3_bucket.run_token_issuer
+    values = {
+      arn                         = "arn:aws:s3:::example-run-token-issuer"
+      bucket                      = "example-run-token-issuer"
+      bucket_regional_domain_name = "example-run-token-issuer.s3.us-east-2.amazonaws.com"
+      id                          = "example-run-token-issuer"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudfront_distribution.run_token_issuer
+    values = {
+      arn         = "arn:aws:cloudfront::aws:distribution/example-run-token-issuer"
+      domain_name = "issuer.example.invalid"
+      id          = "example-run-token-issuer"
+    }
+  }
+
+  override_resource {
+    target = aws_cloudfront_origin_access_control.run_token_issuer
+    values = {
+      id = "example-origin-access-control"
+    }
+  }
+
+  override_resource {
+    target = aws_lambda_function.admission
+    values = {
+      arn = "arn:aws:lambda:us-east-2:aws:function:example-admission"
+      id  = "example-admission"
+    }
+  }
+
+  override_resource {
+    target = aws_lambda_function.cancel
+    values = {
+      arn = "arn:aws:lambda:us-east-2:aws:function:example-cancel"
+      id  = "example-cancel"
+    }
+  }
+
+  override_resource {
+    target = aws_bedrockagentcore_gateway.entry
+    values = {
+      gateway_arn = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/example-entry"
+      gateway_id  = "entry-gateway-example"
+    }
+  }
+
+  override_resource {
+    target = aws_bedrockagentcore_gateway_target.entry
+    values = {
+      target_id = "entry-target-example"
     }
   }
 
@@ -176,6 +289,20 @@ mock_provider "aws" {
 
 }
 
+mock_provider "external" {
+  override_during = plan
+
+  override_data {
+    target = data.external.run_token_jwk
+    values = {
+      result = {
+        x = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        y = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
+      }
+    }
+  }
+}
+
 variables {
   aws_region = "us-east-2"
 
@@ -184,7 +311,14 @@ variables {
     gateway_role               = "example-gateway-role"
     gateway_policy             = "example-gateway-policy"
     gateway_target             = "example-tool-target"
+    entry_gateway              = "example-entry-gateway"
+    entry_gateway_role         = "example-entry-gateway-role"
+    entry_gateway_policy       = "example-entry-gateway-policy"
+    entry_gateway_target       = "example-entry-target"
     authority_table            = "example-authority"
+    grant_table                = "example-grants"
+    run_token_issuer_bucket    = "example-run-token-issuer"
+    run_token_issuer_oac       = "example-run-token-issuer-oac"
     runtime                    = "example_runtime"
     runtime_role               = "example-runtime-role"
     runtime_policy             = "example-runtime-policy"
@@ -192,6 +326,14 @@ variables {
     interceptor_role           = "example-interceptor-role"
     interceptor_policy         = "example-interceptor-policy"
     interceptor_log_group      = "/aws/lambda/example-interceptor"
+    admission_function         = "example-admission"
+    admission_role             = "example-admission-role"
+    admission_policy           = "example-admission-policy"
+    admission_log_group        = "/aws/lambda/example-admission"
+    cancel_function            = "example-cancel"
+    cancel_role                = "example-cancel-role"
+    cancel_policy              = "example-cancel-policy"
+    cancel_log_group           = "/aws/lambda/example-cancel"
     governor_function          = "example-governor"
     governor_role              = "example-governor-role"
     governor_policy            = "example-governor-policy"
@@ -257,8 +399,13 @@ variables {
   }
 
   run_token_authorizer = {
-    discovery_url     = "https://issuer.example.invalid/.well-known/openid-configuration"
-    allowed_audiences = ["example-audience"]
+    runtime_audience      = "runtime-audience"
+    tool_gateway_audience = "tool-gateway-audience"
+  }
+
+  run_token_lifetime = {
+    valid_for_seconds = 300
+    longest_call      = 120
   }
 
   tools = [
@@ -338,7 +485,7 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
-    condition     = aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == var.run_token_authorizer.discovery_url && toset(aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset(var.run_token_authorizer.allowed_audiences)
+    condition     = aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == local.run_token_discovery_url && toset(aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset([var.run_token_authorizer.tool_gateway_audience])
     error_message = "The Gateway JWT authorizer must use the configured discovery URL and audiences."
   }
 
@@ -420,15 +567,28 @@ run "plans_only_registration_and_discovery_resources" {
   assert {
     condition = (
       length(aws_cloudwatch_log_group.interceptor) == 0 &&
+      length(aws_cloudwatch_log_group.admission) == 0 &&
+      length(aws_cloudwatch_log_group.cancel) == 0 &&
       length(aws_cloudwatch_log_group.tool_target) == 0 &&
       length(aws_dynamodb_table.authority) == 0 &&
+      length(aws_dynamodb_table.grants) == 0 &&
       length(aws_lambda_function.interceptor) == 0 &&
+      length(aws_lambda_function.admission) == 0 &&
+      length(aws_lambda_function.cancel) == 0 &&
       length(aws_lambda_function.tool_target) == 0 &&
+      length(aws_lambda_function_url.cancel) == 0 &&
+      length(aws_kms_key.run_token) == 0 &&
+      length(aws_s3_bucket.run_token_issuer) == 0 &&
+      length(aws_cloudfront_distribution.run_token_issuer) == 0 &&
       length(aws_bedrockagentcore_agent_runtime.agent) == 0 &&
       length(aws_bedrockagentcore_resource_policy.runtime) == 0 &&
+      length(aws_bedrockagentcore_gateway.entry) == 0 &&
       length(aws_bedrockagentcore_gateway.tools) == 0 &&
+      length(aws_bedrockagentcore_gateway_target.entry) == 0 &&
       length(aws_bedrockagentcore_gateway_target.tools) == 0 &&
-      length(aws_iam_role_policy.governor_runtime) == 0
+      length(aws_iam_role_policy.governor_runtime) == 0 &&
+      length(aws_iam_role_policy.entry_gateway_runtime) == 0 &&
+      length(aws_iam_role_policy.cancel_runtime) == 0
     )
     error_message = "Discovery-only installs must omit every governed Runtime, Gateway, interceptor, authority-table, and tool-target resource."
   }
@@ -507,10 +667,14 @@ run "wires_held_authority" {
 
   assert {
     condition = (
-      length(aws_lambda_function.interceptor[0].environment[0].variables) == 3 &&
+      length(aws_lambda_function.interceptor[0].environment[0].variables) == 7 &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_INTERCEPTOR_MODE"] == "tool" &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == var.handler_contract.authority_keys &&
       aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
-      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_BACKEND_ID"] == var.handler_contract.backend_id
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_BACKEND_ID"] == var.handler_contract.backend_id &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_AUDIENCE"] == var.run_token_authorizer.tool_gateway_audience &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_ISSUER"] == local.run_token_issuer &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_KEY_ID"] == aws_kms_key.run_token[0].key_id
     )
     error_message = "The interceptor must receive only its approved authority inputs."
   }
@@ -547,11 +711,17 @@ run "enforces_sensitive_role_permissions" {
             for action_pattern in statement.Action : [
               for sensitive_action in [
                 "bedrock-agentcore:InvokeAgentRuntime",
+                "bedrock-agentcore:StopRuntimeSession",
                 "bedrock-agentcore:UpdateGateway",
+                "dynamodb:DeleteItem",
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
+                "dynamodb:Query",
+                "dynamodb:TransactWriteItems",
                 "kms:Decrypt",
                 "kms:GenerateDataKey",
+                "kms:GetPublicKey",
+                "kms:Sign",
                 "lambda:CheckpointDurableExecution",
                 "lambda:GetDurableExecutionState",
                 "lambda:InvokeFunction",
@@ -567,8 +737,20 @@ run "enforces_sensitive_role_permissions" {
             "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor[0].arn}",
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
           ]
-          governor = concat([
+          entry_gateway = [
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
+          ]
+          admission = [
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|kms:Sign|${aws_kms_key.run_token[0].arn}",
+          ]
+          cancel = [
+            "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+          ]
+          governor = concat([
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
@@ -576,11 +758,19 @@ run "enforces_sensitive_role_permissions" {
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
           ])
           governor_renewal = concat([
+            "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
           ])
-          interceptor = ["Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}"]
+          interceptor = [
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|kms:GetPublicKey|${aws_kms_key.run_token[0].arn}",
+          ]
           runtime     = []
           tool_target = []
         }[role])
@@ -612,7 +802,9 @@ run "enforces_sensitive_role_permissions" {
       length(regexall("resource\\s+\"aws_iam_role\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
-      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 2
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"entry_gateway_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"cancel_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 4
     )
     error_message = "All module roles and inline policies must come from the inventoried base table and one tested Runtime grant."
   }
@@ -633,9 +825,9 @@ run "denies_direct_runtime_invocation" {
       statement.Action == "bedrock-agentcore:InvokeAgentRuntime*" &&
       statement.Principal == "*" &&
       statement.Resource == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
-      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.execution["governor"].arn
+      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.execution["entry_gateway"].arn
     ]) != null
-    error_message = "The Runtime must deny every invocation action unless the principal is the Governor role."
+    error_message = "The Runtime must deny every invocation action unless the principal is the entry Gateway role."
   }
 }
 
@@ -667,11 +859,17 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             for action_pattern in statement.Action : [
               for sensitive_action in [
                 "bedrock-agentcore:InvokeAgentRuntime",
+                "bedrock-agentcore:StopRuntimeSession",
                 "bedrock-agentcore:UpdateGateway",
+                "dynamodb:DeleteItem",
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
+                "dynamodb:Query",
+                "dynamodb:TransactWriteItems",
                 "kms:Decrypt",
                 "kms:GenerateDataKey",
+                "kms:GetPublicKey",
+                "kms:Sign",
                 "lambda:CheckpointDurableExecution",
                 "lambda:GetDurableExecutionState",
                 "lambda:InvokeFunction",
@@ -688,16 +886,36 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             "Allow|lambda:InvokeFunction|${aws_lambda_function.interceptor[0].arn}",
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
           ]
-          governor = [
+          entry_gateway = [
+            "Allow|lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
+          ]
+          admission = [
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|kms:Sign|${aws_kms_key.run_token[0].arn}",
+          ]
+          cancel = [
+            "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+          ]
+          governor = [
             "Allow|lambda:CheckpointDurableExecution|${local.governor_qualified_arn}",
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
           governor_renewal = [
+            "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
-          interceptor = ["Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}"]
+          interceptor = [
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|kms:GetPublicKey|${aws_kms_key.run_token[0].arn}",
+          ]
           runtime     = []
           tool_target = []
         }[role])
@@ -730,14 +948,25 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 5 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 8 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_DISCOVERY_INTERVAL_MINUTES"] == "60" &&
-      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_function.interceptor[0].arn
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_function.interceptor[0].arn &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS"] == "600"
     )
-    error_message = "The renewal function must receive only its renewal and discovery coordinates."
+    error_message = "The renewal function must receive only its renewal, discovery, and local grant-sync coordinates."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_invocation.initial_grant_sync[0].function_name == aws_lambda_function.governor_renewal.function_name &&
+      aws_lambda_invocation.initial_grant_sync[0].lifecycle_scope == "CREATE_ONLY"
+    )
+    error_message = "The renewal Governor must populate the first local grant snapshot when the full profile starts."
   }
 
   assert {
@@ -856,19 +1085,6 @@ run "refuses_empty_tool_list" {
   }
 
   expect_failures = [aws_bedrockagentcore_gateway_target.tools[0]]
-}
-
-run "refuses_non_governor_runtime_invoker" {
-  command = plan
-
-  override_data {
-    target = data.aws_caller_identity.current
-    values = {
-      account_id = "different"
-    }
-  }
-
-  expect_failures = [aws_bedrockagentcore_resource_policy.runtime[0]]
 }
 
 run "refuses_duplicate_tool_names" {
@@ -1009,6 +1225,282 @@ run "refuses_invalid_function_memory" {
   }
 
   expect_failures = [var.functions]
+}
+
+run "plans_entry_admission_and_runtime_closure" {
+  command = plan
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_gateway.entry) == 1 &&
+      aws_bedrockagentcore_gateway.entry[0].authorizer_type == "NONE" &&
+      length(aws_bedrockagentcore_gateway.entry[0].authorizer_configuration) == 0 &&
+      length(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration) == 1 &&
+      toset(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
+      aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_function.admission[0].arn &&
+      aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].input_configuration[0].pass_request_headers
+    )
+    error_message = "The full profile must create one NONE-authorized entry Gateway with only the validating admission REQUEST interceptor."
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_gateway_target.entry[0].gateway_identifier == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
+      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].endpoint == "https://bedrock-agentcore.${var.aws_region}.${data.aws_partition.current.dns_suffix}/runtimes/${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_id}" &&
+      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].protocol_type == "CUSTOM" &&
+      jsonencode(aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].static_query_parameters) == jsonencode({
+        accountId = data.aws_caller_identity.current.account_id
+        qualifier = "DEFAULT"
+      }) &&
+      length(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role) == 1 &&
+      length(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration) == 0
+    )
+    error_message = "The entry target must pass through to this Runtime without allowing callers to supply admission-owned headers."
+  }
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration) == 1 &&
+      aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == local.run_token_discovery_url &&
+      toset(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset([var.run_token_authorizer.runtime_audience]) &&
+      contains(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist, "Authorization")
+    )
+    error_message = "The Runtime must validate the in-account run token and accept admission's Authorization handoff."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_bedrockagentcore_resource_policy.runtime[0].policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      statement.Action == "bedrock-agentcore:InvokeAgentRuntime*" &&
+      statement.Principal == "*" &&
+      statement.Resource == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      statement.Condition.ArnNotEquals["aws:PrincipalArn"] == aws_iam_role.execution["entry_gateway"].arn
+    ]) != null
+    error_message = "Every direct Runtime invocation must be refused unless it comes from the entry Gateway role."
+  }
+}
+
+run "publishes_the_in_account_run_token_issuer" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_s3_bucket_public_access_block.run_token_issuer[0].block_public_acls &&
+      aws_s3_bucket_public_access_block.run_token_issuer[0].block_public_policy &&
+      aws_s3_bucket_public_access_block.run_token_issuer[0].ignore_public_acls &&
+      aws_s3_bucket_public_access_block.run_token_issuer[0].restrict_public_buckets
+    )
+    error_message = "The run-token issuer bucket must refuse every public access path."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Allow" &&
+      statement.Principal.Service == "cloudfront.amazonaws.com" &&
+      statement.Action == "s3:GetObject" &&
+      statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
+      statement.Condition.StringEquals["AWS:SourceArn"] == aws_cloudfront_distribution.run_token_issuer[0].arn
+    ]) != null
+    error_message = "Only this CloudFront distribution may read issuer objects."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      statement.Principal == "*" &&
+      statement.Action == "s3:GetObject" &&
+      statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
+      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn
+    ]) != null
+    error_message = "Issuer objects must refuse every direct reader except this CloudFront distribution."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      statement.Principal == "*" &&
+      statement.Action == "s3:ListBucket" &&
+      statement.Resource == aws_s3_bucket.run_token_issuer[0].arn &&
+      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn
+    ]) != null
+    error_message = "The issuer bucket must refuse every direct listing except this CloudFront distribution."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      statement.Principal == "*" &&
+      try(toset(statement.Action), toset([statement.Action])) == toset(["s3:DeleteObject", "s3:PutObject"]) &&
+      statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
+      try(statement.Condition.ArnNotEquals["aws:PrincipalArn"], "") == data.aws_iam_session_context.current.issuer_arn
+    ]) != null
+    error_message = "Only the deployment identity may replace issuer objects."
+  }
+
+  assert {
+    condition = (
+      one(aws_cloudfront_distribution.run_token_issuer[0].origin).domain_name == aws_s3_bucket.run_token_issuer[0].bucket_regional_domain_name &&
+      one(aws_cloudfront_distribution.run_token_issuer[0].origin).origin_access_control_id == aws_cloudfront_origin_access_control.run_token_issuer[0].id &&
+      aws_cloudfront_distribution.run_token_issuer[0].default_cache_behavior[0].viewer_protocol_policy == "https-only"
+    )
+    error_message = "The in-account issuer must be served only through signed HTTPS CloudFront reads."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_s3_object.run_token_discovery[0].content).issuer == local.run_token_issuer &&
+      jsondecode(aws_s3_object.run_token_discovery[0].content).jwks_uri == "${local.run_token_issuer}/.well-known/jwks.json"
+    )
+    error_message = "The discovery document must name this in-account issuer and its JWKS."
+  }
+
+  assert {
+    condition = (
+      local.run_token_jwk_metadata == {
+        alg = "ES256"
+        crv = "P-256"
+        kty = "EC"
+        use = "sig"
+      } &&
+      aws_s3_object.run_token_jwks[0].key == ".well-known/jwks.json" &&
+      aws_s3_object.run_token_jwks[0].content_type == "application/json"
+    )
+    error_message = "The published JWKS must contain exactly the local KMS P-256 signing key."
+  }
+}
+
+run "plans_local_run_authority_boundaries" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_kms_key.run_token[0].customer_master_key_spec == "ECC_NIST_P256" &&
+      aws_kms_key.run_token[0].key_usage == "SIGN_VERIFY" &&
+      aws_kms_key.run_token[0].multi_region == false
+    )
+    error_message = "Run tokens must use one local single-Region P-256 signing key."
+  }
+
+  assert {
+    condition = (
+      aws_dynamodb_table.grants[0].hash_key == "runtime_arn" &&
+      aws_dynamodb_table.grants[0].range_key == "record_key" &&
+      one([for attribute in aws_dynamodb_table.grants[0].attribute : attribute if attribute.name == "runtime_arn" && attribute.type == "S"]) != null &&
+      one([for attribute in aws_dynamodb_table.grants[0].attribute : attribute if attribute.name == "record_key" && attribute.type == "S"]) != null &&
+      aws_dynamodb_table.grants[0].ttl[0].enabled &&
+      aws_dynamodb_table.grants[0].ttl[0].attribute_name == "expires_at"
+    )
+    error_message = "The local grant table must hold replaceable Runtime snapshots and expire old rows."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_KEY_ID"] == aws_kms_key.run_token[0].key_id &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_STS_DNS_SUFFIX"] == data.aws_partition.current.dns_suffix &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS"] == "300" &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_LONGEST_CALL_SECONDS"] == "120"
+    )
+    error_message = "Admission must receive only its local grant, held-authority, signing-key, Runtime, and entry coordinates."
+  }
+
+  assert {
+    condition     = aws_lambda_function_url.cancel[0].authorization_type == "AWS_IAM"
+    error_message = "Cancellation must require native AWS IAM authentication."
+  }
+}
+
+run "grants_each_admission_action_to_only_its_role" {
+  command = plan
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["entry_gateway"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if action == "lambda:InvokeFunction"
+      ]
+      ])) == toset([
+      "lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
+      ]) && toset(flatten([
+        for statement in jsondecode(aws_iam_role_policy.entry_gateway_runtime[0].policy).Statement : [
+          for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        ]
+      ])) == toset([
+      "bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+      "bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
+    ])
+    error_message = "The entry Gateway may invoke only admission and this Runtime."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["admission"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if contains(["kms:Sign", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"], action)
+      ]
+      ])) == toset([
+      "kms:Sign|${aws_kms_key.run_token[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+      "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:PutItem|${aws_dynamodb_table.authority[0].arn}",
+    ])
+    error_message = "Admission may read current grants, hold admitted authority, and sign only with the local run-token key."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["interceptor"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if contains(["kms:GetPublicKey", "dynamodb:GetItem"], action)
+      ]
+      ])) == toset([
+      "kms:GetPublicKey|${aws_kms_key.run_token[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+    ])
+    error_message = "Tool interception may read only the run-token public key and held run authority."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["cancel"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if action == "dynamodb:DeleteItem"
+      ]
+      ])) == toset([
+      "dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+      ]) && toset(flatten([
+        for statement in jsondecode(aws_iam_role_policy.cancel_runtime[0].policy).Statement : [
+          for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        ]
+      ])) == toset([
+      "bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+    ])
+    error_message = "Cancellation may only delete held authority and stop this Runtime session."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if startswith(action, "dynamodb:")
+      ]
+      ])) == toset([
+      "dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
+    ])
+    error_message = "Only the renewal Governor may atomically replace and clean local grant snapshots in the grant table."
+  }
 }
 
 run "records_legacy_full_profile_state" {

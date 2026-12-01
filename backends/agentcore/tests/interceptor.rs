@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const KEY_ID: &str = "run-token-key";
+const ISSUER: &str = "https://issuer.example.invalid";
+const AUDIENCE: &str = "tool-gateway-audience";
 const GRANT_DIGEST: &str = "sha256:grant-example";
 const RUNTIME_ARN: &str =
     "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
@@ -29,11 +31,24 @@ impl AuthorityStore for MemoryStore {
 fn stored(grant_digest: &str) -> HeldRunAuthority {
     HeldRunAuthority {
         grant_digest: grant_digest.to_owned(),
+        runtime_arn: RUNTIME_ARN.to_owned(),
+        caller_principal: "arn:aws:iam::123456789012:role/runtime-caller".to_owned(),
+        expires_at: i64::MAX,
         allowed_tools: vec!["allowed-tool".to_owned()],
     }
 }
 
 fn token_fixture() -> (Vec<u8>, String) {
+    token_with_claims(json!({
+        "run": "run-1",
+        "runtime": RUNTIME_ARN,
+        "authority": GRANT_DIGEST,
+        "iss": ISSUER,
+        "aud": ["runtime-audience", AUDIENCE],
+    }))
+}
+
+fn token_with_claims(mut claims: Value) -> (Vec<u8>, String) {
     let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).expect("test run token key");
     let public_key: PublicKeyX509Der = key.public_key().as_der().expect("public key DER");
     let header =
@@ -42,16 +57,10 @@ fn token_fixture() -> (Vec<u8>, String) {
         .duration_since(UNIX_EPOCH)
         .expect("system clock")
         .as_secs();
-    let payload = URL_SAFE_NO_PAD.encode(
-        json!({
-            "run": "run-1",
-            "runtime": RUNTIME_ARN,
-            "authority": GRANT_DIGEST,
-            "iat": now,
-            "exp": now + 300
-        })
-        .to_string(),
-    );
+    let claims = claims.as_object_mut().expect("claims object");
+    claims.insert("iat".to_owned(), json!(now));
+    claims.insert("exp".to_owned(), json!(now + 300));
+    let payload = URL_SAFE_NO_PAD.encode(Value::Object(claims.clone()).to_string());
     let signing_input = format!("{header}.{payload}");
     let der = key
         .sign(&SystemRandom::new(), signing_input.as_bytes())
@@ -63,7 +72,7 @@ fn token_fixture() -> (Vec<u8>, String) {
 }
 
 fn interceptor(public_key: Vec<u8>, store: MemoryStore) -> Interceptor<MemoryStore> {
-    Interceptor::new(KEY_ID, public_key, RUNTIME_ARN, store)
+    Interceptor::new(KEY_ID, public_key, ISSUER, AUDIENCE, store)
         .expect("valid interceptor configuration")
 }
 
@@ -229,10 +238,73 @@ async fn refuses_a_token_for_another_runtime() {
     let interceptor = Interceptor::new(
         KEY_ID,
         public_key,
-        OTHER_RUNTIME_ARN,
-        MemoryStore(Some(stored(GRANT_DIGEST))),
+        ISSUER,
+        AUDIENCE,
+        MemoryStore(Some(HeldRunAuthority {
+            grant_digest: GRANT_DIGEST.to_owned(),
+            runtime_arn: OTHER_RUNTIME_ARN.to_owned(),
+            caller_principal: "arn:aws:iam::123456789012:role/runtime-caller".to_owned(),
+            expires_at: i64::MAX,
+            allowed_tools: vec!["allowed-tool".to_owned()],
+        })),
     )
     .expect("other runtime interceptor");
+
+    let output = interceptor
+        .handle(call_event(&token, "allowed-tool"))
+        .await
+        .expect("fails closed");
+
+    assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+}
+
+#[tokio::test]
+async fn refuses_a_token_from_another_issuer() {
+    let (public_key, token) = token_with_claims(json!({
+        "run": "run-1",
+        "runtime": RUNTIME_ARN,
+        "authority": GRANT_DIGEST,
+        "iss": "https://other-issuer.example.invalid",
+        "aud": [AUDIENCE],
+    }));
+    let interceptor = interceptor(public_key, MemoryStore(Some(stored(GRANT_DIGEST))));
+
+    let output = interceptor
+        .handle(call_event(&token, "allowed-tool"))
+        .await
+        .expect("fails closed");
+
+    assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+}
+
+#[tokio::test]
+async fn refuses_a_token_for_another_audience() {
+    let (public_key, token) = token_with_claims(json!({
+        "run": "run-1",
+        "runtime": RUNTIME_ARN,
+        "authority": GRANT_DIGEST,
+        "iss": ISSUER,
+        "aud": ["other-audience"],
+    }));
+    let interceptor = interceptor(public_key, MemoryStore(Some(stored(GRANT_DIGEST))));
+
+    let output = interceptor
+        .handle(call_event(&token, "allowed-tool"))
+        .await
+        .expect("fails closed");
+
+    assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+}
+
+#[tokio::test]
+async fn refuses_a_token_without_an_audience() {
+    let (public_key, token) = token_with_claims(json!({
+        "run": "run-1",
+        "runtime": RUNTIME_ARN,
+        "authority": GRANT_DIGEST,
+        "iss": ISSUER,
+    }));
+    let interceptor = interceptor(public_key, MemoryStore(Some(stored(GRANT_DIGEST))));
 
     let output = interceptor
         .handle(call_event(&token, "allowed-tool"))

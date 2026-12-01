@@ -56,6 +56,21 @@ locals {
       policy_name        = var.names.gateway_policy
       assume_role_policy = local.gateway_assume_role_policy
     }
+    entry_gateway = {
+      role_name          = var.names.entry_gateway_role
+      policy_name        = var.names.entry_gateway_policy
+      assume_role_policy = local.gateway_assume_role_policy
+    }
+    admission = {
+      role_name          = var.names.admission_role
+      policy_name        = var.names.admission_policy
+      assume_role_policy = local.lambda_assume_role_policy
+    }
+    cancel = {
+      role_name          = var.names.cancel_role
+      policy_name        = var.names.cancel_policy
+      assume_role_policy = local.lambda_assume_role_policy
+    }
     governor = {
       role_name          = var.names.governor_role
       policy_name        = var.names.governor_policy
@@ -90,6 +105,8 @@ locals {
 
   governor_qualified_arn   = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.governor_function}:*"
   governor_role_arn        = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${var.names.governor_role}"
+  entry_gateway_role_arn   = var.discovery_only ? "" : aws_iam_role.execution["entry_gateway"].arn
+  admission_function_arn   = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.admission_function}"
   interceptor_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.interceptor_function}"
   tool_function_arn        = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.tool_function}"
   runtime_log_group_arn    = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${var.names.runtime}-*"
@@ -103,7 +120,7 @@ locals {
       Resource  = one(aws_bedrockagentcore_agent_runtime.agent[*].agent_runtime_arn)
       Condition = {
         ArnNotEquals = {
-          "aws:PrincipalArn" = local.governor_role_arn
+          "aws:PrincipalArn" = local.entry_gateway_role_arn
         }
       }
     }]
@@ -119,6 +136,51 @@ resource "aws_iam_role" "execution" {
 
 locals {
   execution_role_policies = {
+    admission = {
+      statements = [
+        {
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = var.discovery_only ? [] : ["${one(aws_cloudwatch_log_group.admission[*].arn)}:*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["kms:Sign"]
+          Resource = var.discovery_only ? [] : [one(aws_kms_key.run_token[*].arn)]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+          Resource = var.discovery_only ? [] : [one(aws_dynamodb_table.grants[*].arn)]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["dynamodb:PutItem"]
+          Resource = var.discovery_only ? [] : [one(aws_dynamodb_table.authority[*].arn)]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem"]
+          Resource = var.discovery_only ? [] : [one(aws_dynamodb_table.authority[*].arn)]
+        },
+      ]
+    }
+
+    cancel = {
+      statements = [
+        {
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = var.discovery_only ? [] : ["${one(aws_cloudwatch_log_group.cancel[*].arn)}:*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["dynamodb:DeleteItem"]
+          Resource = var.discovery_only ? [] : [one(aws_dynamodb_table.authority[*].arn)]
+        },
+      ]
+    }
+
     interceptor = {
       statements = [
         {
@@ -130,6 +192,11 @@ locals {
           Effect   = "Allow"
           Action   = ["dynamodb:GetItem"]
           Resource = [one(aws_dynamodb_table.authority[*].arn)]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["kms:GetPublicKey"]
+          Resource = var.discovery_only ? [] : [one(aws_kms_key.run_token[*].arn)]
         },
       ]
     }
@@ -156,11 +223,6 @@ locals {
               "lambda:GetDurableExecutionState",
             ]
             Resource = [local.governor_qualified_arn]
-          },
-          {
-            Effect   = "Allow"
-            Action   = ["dynamodb:PutItem"]
-            Resource = [one(aws_dynamodb_table.authority[*].arn)]
           },
           {
             Effect   = "Allow"
@@ -198,6 +260,17 @@ locals {
             Resource = ["*"]
           },
         ],
+        var.discovery_only ? [] : [{
+          Effect = "Allow"
+          Action = [
+            "dynamodb:DeleteItem",
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:Query",
+            "dynamodb:TransactWriteItems",
+          ]
+          Resource = [one(aws_dynamodb_table.grants[*].arn)]
+        }],
         var.governor_credential_secret.kms_key_arn == null ? [] : [{
           Effect   = "Allow"
           Action   = ["kms:Decrypt"]
@@ -281,6 +354,14 @@ locals {
         ]
       }]
     }
+
+    entry_gateway = {
+      statements = [{
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = var.discovery_only ? [] : [local.admission_function_arn]
+      }]
+    }
   }
 }
 
@@ -309,6 +390,39 @@ resource "aws_iam_role_policy" "governor_runtime" {
         aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn,
         "${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
       ]
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "entry_gateway_runtime" {
+  count = var.discovery_only ? 0 : 1
+
+  name = "${var.names.entry_gateway_policy}-runtime"
+  role = aws_iam_role.execution["entry_gateway"].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = ["bedrock-agentcore:InvokeAgentRuntime*"]
+      Resource = [
+        aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn,
+        "${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
+      ]
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "cancel_runtime" {
+  count = var.discovery_only ? 0 : 1
+
+  name = "${var.names.cancel_policy}-runtime"
+  role = aws_iam_role.execution["cancel"].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["bedrock-agentcore:StopRuntimeSession"]
+      Resource = [aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn]
     }]
   })
 }

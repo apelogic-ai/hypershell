@@ -1,7 +1,11 @@
 pub mod admission;
 pub mod aws;
 pub mod discovery;
+pub mod entry;
+pub mod entry_identity;
 pub mod governor;
+pub mod grant_source;
+pub mod grant_sync;
 pub mod interceptor;
 pub mod probe;
 pub mod startup;

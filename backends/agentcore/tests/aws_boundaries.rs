@@ -4,16 +4,20 @@ use aws_sdk_bedrockagentcore::{
 };
 use aws_sdk_dynamodb::Client as DynamoClient;
 use aws_sdk_kms::Client as KmsClient;
-use aws_smithy_http_client::test_util::{CaptureRequestReceiver, capture_request};
+use aws_smithy_http_client::test_util::{
+    CaptureRequestReceiver, ReplayEvent, StaticReplayClient, capture_request,
+};
 use aws_smithy_types::body::SdkBody;
-use http::Response;
+use http::{Request, Response};
 use hypershell_agentcore::{
     admission::{HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
     aws::{
         AwsGovernorConfig, AwsGovernorEffects, AwsRuntimeSessionStopper, DynamoAuthorityStore,
-        KmsRunTokenSigner,
+        DynamoGrantStore, KmsRunTokenSigner,
     },
     governor::{GovernorEffects, RuntimeInvocation},
+    grant_source::FlowGrantStore,
+    grant_sync::GrantSnapshotWriter,
     interceptor::HeldRunAuthority,
 };
 use serde_json::json;
@@ -185,6 +189,10 @@ async fn held_authority_writes_only_digest_tools_and_expiry() {
             "run-example",
             HeldRunAuthority {
                 grant_digest: "sha256:digest-example".to_owned(),
+                runtime_arn: "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/runtime-example"
+                    .to_owned(),
+                caller_principal: "arn:aws:iam::aws:role/example-caller".to_owned(),
+                expires_at: 1_900_000_000,
                 allowed_tools: vec!["tool-one".to_owned()],
             },
             1_900_000_000,
@@ -198,7 +206,15 @@ async fn held_authority_writes_only_digest_tools_and_expiry() {
             .expect("DynamoDB request JSON");
     assert_eq!(body["Item"]["run_id"]["S"], "run-example");
     assert_eq!(body["Item"]["grant_digest"]["S"], "sha256:digest-example");
+    assert_eq!(
+        body["Item"]["runtime_arn"]["S"],
+        "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/runtime-example"
+    );
     assert_eq!(body["Item"]["allowed_tools"]["S"], r#"["tool-one"]"#);
+    assert_eq!(
+        body["Item"]["caller_principal"]["S"],
+        "arn:aws:iam::aws:role/example-caller"
+    );
     assert_eq!(body["Item"]["expires_at"]["N"], "1900000000");
     assert!(body["Item"].get("flow_grant").is_none());
     assert!(body["Item"].get("run_token").is_none());
@@ -223,7 +239,7 @@ async fn cancelling_authority_deletes_the_run_key() {
     let store = DynamoAuthorityStore::new(dynamo, "authority");
 
     store
-        .delete_authority("run-example")
+        .delete_authority("run-example", "arn:aws:iam::aws:role/example-caller")
         .await
         .expect("authority deletion");
 
@@ -236,6 +252,290 @@ async fn cancelling_authority_deletes_the_run_key() {
         serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
             .expect("DynamoDB request JSON");
     assert_eq!(body["Key"]["run_id"]["S"], "run-example");
+    assert_eq!(
+        body["ConditionExpression"],
+        "caller_principal = :caller_principal"
+    );
+    assert_eq!(
+        body["ExpressionAttributeValues"][":caller_principal"]["S"],
+        "arn:aws:iam::aws:role/example-caller"
+    );
+}
+
+#[tokio::test]
+async fn local_grant_reads_start_from_the_current_runtime_snapshot() {
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(br#"{}"#.to_vec()))
+        .expect("DynamoDB response");
+    let (http_client, request) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let store = DynamoGrantStore::new(dynamo, "grants");
+
+    assert!(
+        store
+            .snapshot("arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example")
+            .await
+            .expect("missing current snapshot")
+            .is_none()
+    );
+
+    let request = request.expect_request();
+    assert_eq!(
+        request.headers().get("x-amz-target"),
+        Some("DynamoDB_20120810.GetItem")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+            .expect("DynamoDB request JSON");
+    assert_eq!(body["TableName"], "grants");
+    assert_eq!(
+        body["Key"]["runtime_arn"]["S"],
+        "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example"
+    );
+    assert_eq!(body["Key"]["record_key"]["S"], "current");
+    assert!(body["ConsistentRead"].as_bool().unwrap_or(false));
+}
+
+#[tokio::test]
+async fn older_cleanup_preserves_a_newer_published_snapshot() {
+    let runtime_arn = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example";
+    let events = [
+        dynamo_event("{}"),
+        dynamo_event("{}"),
+        dynamo_event(
+            &json!({
+                "Item": {
+                    "runtime_arn": { "S": runtime_arn },
+                    "record_key": { "S": "current" },
+                    "snapshot_id": { "S": "newer" },
+                    "snapshot_sequence": { "N": "200" },
+                    "synced_at": { "N": "1900000001" },
+                    "valid_for_seconds": { "N": "600" }
+                }
+            })
+            .to_string(),
+        ),
+        dynamo_event(
+            &json!({
+                "Items": [
+                    {
+                        "runtime_arn": { "S": runtime_arn },
+                        "record_key": { "S": "snapshot/older/grant/00000000000000000000" },
+                        "snapshot_sequence": { "N": "100" }
+                    },
+                    {
+                        "runtime_arn": { "S": runtime_arn },
+                        "record_key": { "S": "snapshot/newer/grant/00000000000000000000" },
+                        "snapshot_sequence": { "N": "200" }
+                    }
+                ],
+                "Count": 2,
+                "ScannedCount": 2
+            })
+            .to_string(),
+        ),
+        dynamo_event("{}"),
+        dynamo_event(
+            &json!({
+                "Item": {
+                    "runtime_arn": { "S": runtime_arn },
+                    "record_key": { "S": "current" },
+                    "snapshot_id": { "S": "newer" },
+                    "snapshot_sequence": { "N": "200" },
+                    "synced_at": { "N": "1900000001" },
+                    "valid_for_seconds": { "N": "600" }
+                }
+            })
+            .to_string(),
+        ),
+        dynamo_event(
+            &json!({
+                "Items": [{
+                    "runtime_arn": { "S": runtime_arn },
+                    "record_key": { "S": "snapshot/newer/grant/00000000000000000000" },
+                    "snapshot_sequence": { "N": "200" },
+                    "flow_grant": { "S": json!({
+                        "kind": "FlowGrant",
+                        "metadata": { "id": "newer-grant" }
+                    }).to_string() }
+                }],
+                "Count": 1,
+                "ScannedCount": 1
+            })
+            .to_string(),
+        ),
+    ];
+    let http = StaticReplayClient::new(events.into());
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+    let store = DynamoGrantStore::new(dynamo, "grants");
+
+    store
+        .replace_snapshot(
+            runtime_arn,
+            "older",
+            100,
+            1_900_000_000,
+            600,
+            &[json!({ "kind": "FlowGrant", "metadata": { "id": "grant-example" } })],
+        )
+        .await
+        .expect("snapshot replacement");
+
+    let snapshot = store
+        .snapshot(runtime_arn)
+        .await
+        .expect("newer snapshot read")
+        .expect("newer snapshot remains current");
+    assert_eq!(
+        snapshot.grants[0].pointer("/metadata/id"),
+        Some(&json!("newer-grant"))
+    );
+
+    let requests = http.actual_requests().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 7);
+    assert_eq!(dynamo_target(requests[0]), "DynamoDB_20120810.PutItem");
+    assert_eq!(
+        dynamo_target(requests[1]),
+        "DynamoDB_20120810.TransactWriteItems"
+    );
+    assert_eq!(dynamo_target(requests[2]), "DynamoDB_20120810.GetItem");
+    assert_eq!(dynamo_target(requests[3]), "DynamoDB_20120810.Query");
+    assert_eq!(dynamo_target(requests[4]), "DynamoDB_20120810.DeleteItem");
+    assert_eq!(dynamo_target(requests[5]), "DynamoDB_20120810.GetItem");
+    assert_eq!(dynamo_target(requests[6]), "DynamoDB_20120810.Query");
+
+    let staged = dynamo_body(requests[0]);
+    assert_eq!(
+        staged["Item"]["record_key"]["S"],
+        "snapshot/older/grant/00000000000000000000"
+    );
+    assert_eq!(staged["Item"]["snapshot_sequence"]["N"], "100");
+    assert_eq!(
+        staged["Item"]["flow_grant"]["S"],
+        json!({
+            "kind": "FlowGrant",
+            "metadata": { "id": "grant-example" }
+        })
+        .to_string()
+    );
+
+    let transaction = dynamo_body(requests[1]);
+    let marker = &transaction["TransactItems"][0]["Put"];
+    assert_eq!(
+        marker["ConditionExpression"],
+        "attribute_not_exists(#snapshot_sequence) OR #snapshot_sequence < :new_sequence"
+    );
+    assert_eq!(
+        marker["ExpressionAttributeValues"][":new_sequence"]["N"],
+        "100"
+    );
+    assert_eq!(marker["Item"]["record_key"]["S"], "current");
+    assert_eq!(marker["Item"]["snapshot_id"]["S"], "older");
+    assert_eq!(marker["Item"]["snapshot_sequence"]["N"], "100");
+    assert_eq!(marker["Item"]["synced_at"]["N"], "1900000000");
+    assert_eq!(marker["Item"]["valid_for_seconds"]["N"], "600");
+
+    let deleted = dynamo_body(requests[4]);
+    assert_eq!(
+        deleted["Key"]["record_key"]["S"],
+        "snapshot/older/grant/00000000000000000000"
+    );
+}
+
+#[tokio::test]
+async fn older_snapshot_publish_is_refused_and_cleans_only_its_staged_rows() {
+    let runtime_arn = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example";
+    let events = [
+        dynamo_event("{}"),
+        dynamo_event_status(
+            400,
+            r#"{"__type":"com.amazonaws.dynamodb.v20120810#TransactionCanceledException","CancellationReasons":[{"Code":"ConditionalCheckFailed"}],"Message":"The snapshot was superseded."}"#,
+        ),
+        dynamo_event("{}"),
+    ];
+    let http = StaticReplayClient::new(events.into());
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+
+    let result = DynamoGrantStore::new(dynamo, "grants")
+        .replace_snapshot(
+            runtime_arn,
+            "older",
+            100,
+            1_900_000_000,
+            600,
+            &[json!({ "kind": "FlowGrant" })],
+        )
+        .await;
+
+    assert!(result.is_err());
+    let requests = http.actual_requests().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(dynamo_target(requests[0]), "DynamoDB_20120810.PutItem");
+    assert_eq!(
+        dynamo_target(requests[1]),
+        "DynamoDB_20120810.TransactWriteItems"
+    );
+    assert_eq!(dynamo_target(requests[2]), "DynamoDB_20120810.DeleteItem");
+    assert_eq!(
+        dynamo_body(requests[2])["Key"]["record_key"]["S"],
+        "snapshot/older/grant/00000000000000000000"
+    );
+}
+
+fn dynamo_event(body: &str) -> ReplayEvent {
+    dynamo_event_status(200, body)
+}
+
+fn dynamo_event_status(status: u16, body: &str) -> ReplayEvent {
+    ReplayEvent::new(
+        Request::builder()
+            .method("POST")
+            .uri("https://dynamodb.invalid/")
+            .body(SdkBody::empty())
+            .expect("request"),
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/x-amz-json-1.0")
+            .body(SdkBody::from(body.as_bytes().to_vec()))
+            .expect("response"),
+    )
+}
+
+fn dynamo_target(request: &aws_smithy_runtime_api::client::orchestrator::HttpRequest) -> &str {
+    request
+        .headers()
+        .get("x-amz-target")
+        .expect("DynamoDB target")
+}
+
+fn dynamo_body(
+    request: &aws_smithy_runtime_api::client::orchestrator::HttpRequest,
+) -> serde_json::Value {
+    serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+        .expect("DynamoDB request JSON")
 }
 
 #[tokio::test]

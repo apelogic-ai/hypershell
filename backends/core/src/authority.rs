@@ -184,7 +184,8 @@ where
         runtime_arn: &str,
         caller_principal: &str,
     ) -> Result<AdmittedRuntimeAuthority, AuthorityError> {
-        let caller_role = iam_role_arn(caller_principal).ok_or_else(AuthorityError::binding)?;
+        let caller_role =
+            normalize_iam_principal(caller_principal).ok_or_else(AuthorityError::binding)?;
         let mut selected: Option<(u64, String, HeldAuthority, Vec<String>)> = None;
         let mut matching_expired = false;
 
@@ -404,7 +405,8 @@ fn one_allowed_tool_list(grant: &FlowGrant) -> Option<Vec<String>> {
         .collect()
 }
 
-fn iam_role_arn(principal: &str) -> Option<String> {
+#[must_use]
+pub fn normalize_iam_principal(principal: &str) -> Option<String> {
     let mut parts = principal.splitn(6, ':');
     if parts.next()? != "arn" {
         return None;

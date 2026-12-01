@@ -6,15 +6,19 @@ use aws_sdk_lambda::Client as LambdaClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
     AgentCoreDriver,
-    aws::{AwsGovernorConfig, AwsGovernorEffects, HttpLeaseClient, SecretsManagerCredentialSource},
+    aws::{
+        AwsGovernorConfig, AwsGovernorEffects, DynamoGrantStore, HttpLeaseClient,
+        SecretsManagerCredentialSource,
+    },
     discovery::{AwsDiscoveryScanner, DiscoverySchedule, HttpDiscoveryControl, run_discovery},
     governor::{RunInput, execute_durably},
+    grant_sync::{HttpFlowGrantClient, sync_flow_grants},
     startup::{
         RegistrationInvocationResult, RegistrationSecret, StartupConfig, StartupMode,
         load_registration_credential, register_handler, renew_registration,
     },
 };
-use hypershell_governor_core::HttpControlPlane;
+use hypershell_governor_core::{HttpControlPlane, authority::SystemClock};
 use lambda_runtime::{LambdaEvent, service_fn};
 use serde_json::Value;
 use std::{env, io, sync::Arc, time::Instant};
@@ -27,6 +31,8 @@ const BACKEND_IDENTITY_ENV: &str = "HYPERSHELL_BACKEND_IDENTITY";
 const MODE_ENV: &str = "HYPERSHELL_GOVERNOR_MODE";
 const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
 const INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_INTERCEPTOR_ARN";
+const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
+const GRANT_SNAPSHOT_VALID_FOR_ENV: &str = "HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS";
 
 #[derive(Clone)]
 struct RenewalDiscovery {
@@ -35,6 +41,15 @@ struct RenewalDiscovery {
     schedule: Arc<Mutex<DiscoverySchedule>>,
     process_started: Instant,
     expected_interceptor_arn: Option<String>,
+    grant_sync: Option<RenewalGrantSync>,
+}
+
+#[derive(Clone)]
+struct RenewalGrantSync {
+    client: HttpFlowGrantClient,
+    store: DynamoGrantStore,
+    runtime_arn: String,
+    valid_for_seconds: u64,
 }
 
 #[tokio::main]
@@ -67,6 +82,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
         let expected_interceptor_arn = env::var(INTERCEPTOR_ARN_ENV)
             .ok()
             .filter(|value| !value.is_empty());
+        let grant_sync = renewal_grant_sync(&api_url, DynamoClient::new(&sdk_config))?;
         let discovery = RenewalDiscovery {
             scanner: AwsDiscoveryScanner::new(
                 ControlClient::new(&sdk_config),
@@ -76,6 +92,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             schedule: Arc::new(Mutex::new(DiscoverySchedule::new(interval_minutes))),
             process_started: Instant::now(),
             expected_interceptor_arn,
+            grant_sync,
         };
         return lambda_runtime::run(service_fn(move |_: LambdaEvent<Value>| {
             invoke_renew(
@@ -138,6 +155,17 @@ async fn invoke_renew(
         eprintln!("{error}");
         return Err(error.into());
     }
+    if let Some(sync) = &discovery.grant_sync {
+        sync_flow_grants(
+            &SystemClock,
+            &registration,
+            &sync.runtime_arn,
+            sync.valid_for_seconds,
+            &sync.client,
+            &sync.store,
+        )
+        .await?;
+    }
     let mut schedule = discovery.schedule.lock().await;
     run_discovery(
         &mut schedule,
@@ -150,6 +178,38 @@ async fn invoke_renew(
     )
     .await?;
     Ok(())
+}
+
+fn renewal_grant_sync(
+    api_url: &str,
+    dynamo: DynamoClient,
+) -> Result<Option<RenewalGrantSync>, io::Error> {
+    let table = env::var(GRANT_TABLE_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let runtime_arn = env::var(RUNTIME_ARN_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let valid_for_seconds = env::var(GRANT_SNAPSHOT_VALID_FOR_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    match (table, runtime_arn, valid_for_seconds) {
+        (None, None, None) => Ok(None),
+        (Some(table), Some(runtime_arn), Some(valid_for_seconds)) => {
+            let valid_for_seconds = valid_for_seconds
+                .parse::<u64>()
+                .ok()
+                .filter(|value| *value > 0)
+                .ok_or_else(|| io::Error::other("Grant sync configuration is invalid."))?;
+            Ok(Some(RenewalGrantSync {
+                client: HttpFlowGrantClient::new(api_url),
+                store: DynamoGrantStore::new(dynamo, table),
+                runtime_arn,
+                valid_for_seconds,
+            }))
+        }
+        _ => Err(io::Error::other("Grant sync configuration is invalid.")),
+    }
 }
 
 fn required_env(name: &str) -> Result<String, io::Error> {
