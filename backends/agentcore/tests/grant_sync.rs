@@ -12,6 +12,7 @@ use hypershell_agentcore::{
 use hypershell_governor_core::authority::BackendClock;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     convert::Infallible,
     future::Future,
     io::{Read, Write},
@@ -193,7 +194,8 @@ fn request() -> Value {
         "http": {
             "gatewayRequest": {
                 "headers": { "content-type": "application/json" },
-                "body": "e30="
+                "body": "e30=",
+                "path": "/runtime-example/invocations"
             }
         }
     })
@@ -201,7 +203,7 @@ fn request() -> Value {
 
 async fn admitted(clock: MutableClock, store: MemoryStore) -> bool {
     EntryAdmission::new(
-        RUNTIME_ARN,
+        HashMap::from([("runtime-example".to_owned(), RUNTIME_ARN.to_owned())]),
         StubIdentity,
         FreshGrantSource::new(clock, store),
         NoHeldRun,

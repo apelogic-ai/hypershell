@@ -1099,7 +1099,7 @@ run "schedules_lease_renewal" {
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_alias.interceptor[0].arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ADMISSION_INTERCEPTOR_ARN"] == aws_lambda_alias.admission[0].arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
-      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"]) == [aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn] &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS"] == "600"
     )
     error_message = "The renewal function must receive only its renewal, discovery, and local grant-sync coordinates."
@@ -1445,6 +1445,91 @@ run "plans_entry_admission_and_runtime_closure" {
   }
 }
 
+run "governs_two_existing_runtimes_without_creating_one" {
+  command = plan
+
+  variables {
+    runtime                 = null
+    governor_invoke_runtime = false
+    governed_runtimes = [
+      {
+        arn = "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"
+      },
+      {
+        arn           = "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"
+        endpoint_name = "LIVE"
+      },
+    ]
+  }
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_agent_runtime.agent) == 0 &&
+      length(aws_bedrockagentcore_resource_policy.runtime) == 0 &&
+      length(aws_bedrockagentcore_gateway_target.entry) == 0
+    )
+    error_message = "The install-owned Runtime and its target must be absent unless its optional artifact is supplied."
+  }
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_gateway_target.governed) == 2 &&
+      endswith(
+        aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].endpoint,
+        "/runtimes/first",
+      ) &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "DEFAULT" &&
+      endswith(
+        aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].endpoint,
+        "/runtimes/second",
+      ) &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "LIVE"
+    )
+    error_message = "Each governed Runtime must receive one passthrough entry target with its selected endpoint."
+  }
+
+  assert {
+    condition = (
+      toset(values(jsondecode(aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_GOVERNED_RUNTIMES"]))) == toset([
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
+      ]) &&
+      toset(jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"])) == toset([
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
+      ]) &&
+      !contains(keys(aws_lambda_function.admission[0].environment[0].variables), "HYPERSHELL_RUNTIME_ARN") &&
+      !contains(keys(aws_lambda_function.governor.environment[0].variables), "HYPERSHELL_RUNTIME_ARN") &&
+      !contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_RUNTIME_ARN") &&
+      !contains(keys(aws_lambda_function.cancel[0].environment[0].variables), "HYPERSHELL_RUNTIME_ARN")
+    )
+    error_message = "Admission and grant renewal must receive only the declared governed Runtime set when no install-owned Runtime exists."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.entry_gateway_runtime[0].policy).Statement : statement.Resource
+      ])) == toset([
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first/runtime-endpoint/*",
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
+      "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second/runtime-endpoint/*",
+    ])
+    error_message = "The entry Gateway may invoke every and only declared governed Runtime."
+  }
+
+  assert {
+    condition = output.runtime_closure_configuration == {
+      entry_gateway_role_arn = aws_iam_role.execution["entry_gateway"].arn
+      jwt_authorizer = {
+        discovery_url = local.run_token_discovery_url
+        audience      = var.run_token_authorizer.runtime_audience
+      }
+    }
+    error_message = "The full install must expose exactly the values a Runtime owner needs to apply the separate closure module."
+  }
+}
+
 run "publishes_the_in_account_run_token_issuer" {
   command = plan
 
@@ -1567,7 +1652,9 @@ run "plans_local_run_authority_boundaries" {
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_KEY_ID"] == aws_kms_key.run_token[0].key_id &&
-      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      jsondecode(aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_GOVERNED_RUNTIMES"]) == {
+        (var.names.entry_gateway_target) = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+      } &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_STS_DNS_SUFFIX"] == data.aws_partition.current.dns_suffix &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS"] == "300" &&
       aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_LONGEST_CALL_SECONDS"] == "120"
