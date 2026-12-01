@@ -17,6 +17,8 @@ class SliceOneProofTests(unittest.TestCase):
         *,
         fail_backend_destroy=False,
         fail_closure_apply=False,
+        fail_flow_grant=False,
+        fail_log_fetch=False,
         expected_backend_id=None,
         expected_runtime_arn=None,
         full_backend_id="PLACEHOLDER_BACKEND_ID",
@@ -43,6 +45,9 @@ case "$*" in
     ;;
 esac
 case "$*" in
+  *"show -json"*"api.tfstate") echo '{"values":{"root_module":{"resources":[{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-api"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-enrollment"}}]}}}' ;;
+  *"show -json"*"kit.tfstate") echo '{"values":{"root_module":{"child_modules":[{"resources":[{"type":"aws_bedrockagentcore_agent_runtime","values":{"agent_runtime_name":"proof_runtime"}}]}]}}}' ;;
+  *"show -json"*"agentcore.tfstate") echo '{"values":{"root_module":{"resources":[{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-governor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-renewal"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-interceptor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-admission"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-cancel"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-tool"}}]}}}' ;;
   *" output "*" -raw function_url") echo 'https://api.example.invalid' ;;
   *" output "*" -raw private_enrollment_function_name") echo 'enrollment' ;;
   *" output "*" -raw runtime_arn") echo 'arn:example:runtime' ;;
@@ -76,6 +81,11 @@ fi
 set -eu
 printf 'aws %s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
+  *"logs describe-log-groups"*) echo '{"logGroups":[{"logGroupName":"/aws/bedrock-agentcore/runtimes/proof_runtime-1/DEFAULT"}]}' ;;
+  *"logs filter-log-events"*)
+    [ "${FAIL_LOG_FETCH-0}" != 1 ] || exit 43
+    echo '{"events":[]}'
+    ;;
   *"dynamodb scan"*) echo '{"Items":[{"run_id":{"S":"run-1"}}]}' ;;
   *"01-enrollment.json") echo '{"success":true}' >"${!#}" ;;
   *"03-registration.json") echo '{"backendId":"backend-produced"}' >"${!#}" ;;
@@ -97,6 +107,7 @@ case "$*" in
   *"/api/v1/agents/agent") echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","resourcePolicy":{"callerRestricted":true}}],"findings":[{}]}' ;;
   *"/api/v1/agents") echo '{"items":[{"agentRuntimeArn":"arn:example:runtime","agentRuntimeId":"agent"}]}' ;;
   *"/api/v1/authority/flow-grants")
+    [ "${FAIL_FLOW_GRANT-0}" != 1 ] || exit 44
     for argument in "$@"; do
       case "$argument" in @*) printf 'flow-grant %s\\n' "$(cat "${argument#@}")" >>"$STUB_LOG" ;; esac
     done
@@ -222,12 +233,47 @@ fi
                         "CLOSURE_ATTEMPT": str(closure_attempt),
                         "FAIL_BACKEND_DESTROY": "1" if fail_backend_destroy else "0",
                         "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
+                        "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
+                        "FAIL_LOG_FETCH": "1" if fail_log_fetch else "0",
                     },
                     text=True,
                     capture_output=True,
                     check=False,
                 )
             return result, log.read_text(encoding="utf-8") if log.exists() else ""
+
+    def test_failure_logs_are_fetched_before_destroy(self):
+        result, commands = self.run_stubbed_live_proof(fail_flow_grant=True)
+
+        self.assertNotEqual(result.returncode, 0)
+        first_destroy = commands.index(" destroy ")
+        for log_group in (
+            "/aws/lambda/proof-api",
+            "/aws/lambda/proof-enrollment",
+            "/aws/lambda/proof-governor",
+            "/aws/lambda/proof-renewal",
+            "/aws/lambda/proof-interceptor",
+            "/aws/lambda/proof-admission",
+            "/aws/lambda/proof-cancel",
+            "/aws/lambda/proof-tool",
+            "/aws/bedrock-agentcore/runtimes/proof_runtime-1/DEFAULT",
+        ):
+            fetch = commands.index(f"logs filter-log-events --log-group-name {log_group}")
+            self.assertLess(fetch, first_destroy)
+
+    def test_log_fetch_failure_never_blocks_teardown(self):
+        result, commands = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            fail_log_fetch=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("logs filter-log-events", commands)
+        backend = commands.index("agentcore destroy")
+        kit = commands.index("live-proof/kit destroy")
+        api = commands.index("deploy/api destroy")
+        self.assertLess(backend, kit)
+        self.assertLess(kit, api)
 
     def test_produced_backend_and_runtime_bind_the_full_profile_and_grant(self):
         result, commands = self.run_stubbed_live_proof()

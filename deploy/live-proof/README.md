@@ -105,6 +105,15 @@ The live helper also requires Python `botocore`, the AWS CLI, Terraform,
 when it is no longer needed. Never add evidence to a commit, pull request,
 issue, or comment.
 
+If a phase fails, the helper uses the still-present Terraform states to find
+the run's CloudWatch log groups before teardown. It also looks up the kit
+Runtime log group under that Runtime's narrow name prefix. The previous 40
+minutes are saved as numbered `failure-log-*.json` files with a local manifest.
+Collection is best effort: lookup or read errors are recorded locally and never
+delay reverse-order teardown. Only the services' own redacted log output is
+read; the helper does not print environment values, configuration, credentials,
+or secret files.
+
 ## Order and teardown
 
 The install order is API → plain kit → discovery backend → full backend →
