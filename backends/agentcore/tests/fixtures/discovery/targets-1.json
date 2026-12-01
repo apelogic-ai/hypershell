@@ -6,7 +6,7 @@
       "status": "READY",
       "createdAt": "2026-11-30T11:00:00Z",
       "updatedAt": "2026-11-30T12:00:00Z",
-      "targetType": "LAMBDA"
+      "targetType": "AGENTCORE_RUNTIME"
     }
   ],
   "nextToken": "targets-2"

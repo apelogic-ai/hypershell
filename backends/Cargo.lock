@@ -1504,6 +1504,7 @@ dependencies = [
  "aws-sdk-bedrockagentcorecontrol",
  "aws-sdk-dynamodb",
  "aws-sdk-kms",
+ "aws-sdk-lambda",
  "aws-sdk-secretsmanager",
  "aws-smithy-http-client",
  "aws-smithy-runtime-api",

@@ -64,7 +64,8 @@ durable_execution = {
 runtime = {
   container_uri      = "RUNTIME_CONTAINER_URI"
   ecr_repository_arn = "RUNTIME_ECR_REPOSITORY_ARN"
-  model_arns         = ["MODEL_ARN"]
+  # Direct model access bypasses the gateway.
+  model_arns = []
 }
 
 governor_invoke_runtime = GOVERNOR_INVOKES_RUNTIME

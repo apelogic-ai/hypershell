@@ -50,24 +50,22 @@
   ],
   "findings": [
     {
-      "code": "gateway.interceptor.missing",
-      "resourceRef": "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway",
-      "evidence": { "interceptorCount": 0 }
-    },
-    {
+      "topic": "entry",
       "code": "gateway.authorizer.none",
       "resourceRef": "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway",
       "evidence": { "authorizerType": "NONE" }
     },
     {
+      "topic": "runtime",
       "code": "runtime.resource-policy.unrestricted",
       "resourceRef": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime",
       "evidence": { "present": true, "callerRestricted": false }
     },
     {
-      "code": "gateway.policy-engine.missing",
+      "topic": "upgrades",
+      "code": "gateway.interceptor.unapproved",
       "resourceRef": "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway",
-      "evidence": { "policyEnginePresent": false }
+      "evidence": { "configuredInterceptors": [] }
     }
   ]
 }

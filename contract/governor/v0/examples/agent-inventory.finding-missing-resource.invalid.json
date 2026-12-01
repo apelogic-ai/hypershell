@@ -5,7 +5,8 @@
   "workloadIdentities": [],
   "findings": [
     {
-      "code": "gateway.interceptor.missing",
+      "topic": "upgrades",
+      "code": "gateway.interceptor.unapproved",
       "evidence": {}
     }
   ]
