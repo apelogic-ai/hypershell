@@ -18,7 +18,20 @@ mock_provider "aws" {
   override_resource {
     target = aws_lambda_function.interceptor
     values = {
-      arn = "arn:aws:lambda:us-east-2:aws:function:example-interceptor"
+      arn                           = "arn:aws:lambda:us-east-2:aws:function:example-interceptor"
+      code_sha256                   = "example-code-hash"
+      id                            = "example-interceptor"
+      invoke_arn                    = "arn:aws:lambda:us-east-2:aws:function:example-interceptor"
+      last_modified                 = "2026-11-30T00:00:00Z"
+      qualified_arn                 = "arn:aws:lambda:us-east-2:aws:function:example-interceptor:1"
+      qualified_invoke_arn          = "arn:aws:lambda:us-east-2:aws:function:example-interceptor:1"
+      region                        = "us-east-2"
+      response_streaming_invoke_arn = "arn:aws:lambda:us-east-2:aws:function:example-interceptor"
+      signing_job_arn               = ""
+      signing_profile_version_arn   = ""
+      source_code_size              = 0
+      tags_all                      = {}
+      version                       = "1"
     }
   }
 
@@ -32,7 +45,13 @@ mock_provider "aws" {
   override_resource {
     target = aws_cloudwatch_log_group.interceptor
     values = {
-      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/interceptor"
+      arn                         = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/interceptor"
+      deletion_protection_enabled = false
+      id                          = "example-interceptor-log-group"
+      log_group_class             = "STANDARD"
+      name_prefix                 = null
+      region                      = "us-east-2"
+      tags_all                    = {}
     }
   }
 
@@ -67,41 +86,94 @@ mock_provider "aws" {
   override_resource {
     target = aws_cloudwatch_log_group.tool_target
     values = {
-      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/tool-target"
+      arn                         = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/tool-target"
+      deletion_protection_enabled = false
+      id                          = "example-tool-log-group"
+      log_group_class             = "STANDARD"
+      name_prefix                 = null
+      region                      = "us-east-2"
+      tags_all                    = {}
     }
   }
 
   override_resource {
     target = aws_dynamodb_table.authority
     values = {
-      arn  = "arn:aws:dynamodb:us-east-2:aws:table/example-authority"
-      name = "example-authority"
+      arn              = "arn:aws:dynamodb:us-east-2:aws:table/example-authority"
+      id               = "example-authority"
+      name             = "example-authority"
+      read_capacity    = 0
+      region           = "us-east-2"
+      stream_arn       = ""
+      stream_label     = ""
+      stream_view_type = ""
+      tags_all         = {}
+      write_capacity   = 0
     }
   }
 
   override_resource {
     target = aws_lambda_function.tool_target
     values = {
-      arn = "arn:aws:lambda:us-east-2:aws:function:example-tool-function"
+      arn                           = "arn:aws:lambda:us-east-2:aws:function:example-tool-function"
+      code_sha256                   = "example-code-hash"
+      id                            = "example-tool-function"
+      invoke_arn                    = "arn:aws:lambda:us-east-2:aws:function:example-tool-function"
+      last_modified                 = "2026-11-30T00:00:00Z"
+      qualified_arn                 = "arn:aws:lambda:us-east-2:aws:function:example-tool-function:1"
+      qualified_invoke_arn          = "arn:aws:lambda:us-east-2:aws:function:example-tool-function:1"
+      region                        = "us-east-2"
+      response_streaming_invoke_arn = "arn:aws:lambda:us-east-2:aws:function:example-tool-function"
+      signing_job_arn               = ""
+      signing_profile_version_arn   = ""
+      source_code_size              = 0
+      tags_all                      = {}
+      version                       = "1"
     }
   }
 
   override_resource {
     target = aws_bedrockagentcore_agent_runtime.agent
     values = {
-      agent_runtime_arn = "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/example"
-      agent_runtime_id  = "runtime-example"
+      agent_runtime_arn         = "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/example"
+      agent_runtime_id          = "runtime-example"
+      agent_runtime_version     = "1"
+      lifecycle_configuration   = []
+      platform_version          = "1"
+      region                    = "us-east-2"
+      tags_all                  = {}
+      workload_identity_details = []
     }
   }
 
   override_resource {
     target = aws_bedrockagentcore_gateway.tools
     values = {
-      gateway_arn = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/example"
-      gateway_id  = "gateway-example"
-      gateway_url = "https://gateway.example.invalid"
+      gateway_arn               = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/example"
+      gateway_id                = "gateway-example"
+      gateway_url               = "https://gateway.example.invalid"
+      protocol_type             = "MCP"
+      region                    = "us-east-2"
+      tags_all                  = {}
+      workload_identity_details = []
     }
   }
+
+  override_resource {
+    target = aws_bedrockagentcore_resource_policy.runtime
+    values = {
+      region = "us-east-2"
+    }
+  }
+
+  override_resource {
+    target = aws_bedrockagentcore_gateway_target.tools
+    values = {
+      region    = "us-east-2"
+      target_id = "target-example"
+    }
+  }
+
 }
 
 variables {
@@ -932,4 +1004,33 @@ run "refuses_invalid_function_memory" {
   }
 
   expect_failures = [var.functions]
+}
+
+run "records_legacy_full_profile_state" {
+  command   = apply
+  state_key = "full-profile-migration"
+
+  module {
+    source = "./tests/fixtures/legacy-full-profile"
+  }
+}
+
+run "preserves_legacy_full_profile_resources" {
+  command   = plan
+  state_key = "full-profile-migration"
+
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.interceptor[0].id == run.records_legacy_full_profile_state.moved_resource_ids.interceptor_log_group &&
+      aws_cloudwatch_log_group.tool_target[0].id == run.records_legacy_full_profile_state.moved_resource_ids.tool_log_group &&
+      aws_dynamodb_table.authority[0].id == run.records_legacy_full_profile_state.moved_resource_ids.authority_table &&
+      aws_lambda_function.interceptor[0].id == run.records_legacy_full_profile_state.moved_resource_ids.interceptor_function &&
+      aws_lambda_function.tool_target[0].id == run.records_legacy_full_profile_state.moved_resource_ids.tool_function &&
+      aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_id == run.records_legacy_full_profile_state.moved_resource_ids.runtime &&
+      aws_bedrockagentcore_resource_policy.runtime[0].resource_arn == run.records_legacy_full_profile_state.moved_resource_ids.runtime_policy &&
+      aws_bedrockagentcore_gateway.tools[0].gateway_id == run.records_legacy_full_profile_state.moved_resource_ids.gateway &&
+      aws_bedrockagentcore_gateway_target.tools[0].target_id == run.records_legacy_full_profile_state.moved_resource_ids.gateway_target
+    )
+    error_message = "The default full profile must preserve every resource whose address became conditional."
+  }
 }

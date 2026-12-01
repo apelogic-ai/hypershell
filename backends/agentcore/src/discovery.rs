@@ -1489,7 +1489,7 @@ mod tests {
             .expect("inventory");
             let reasons = HashMap::from([(RUNTIME_ARN.to_owned(), reason)]);
 
-            evaluate_findings_with_policy_reasons(&mut inventory, "unused", &reasons);
+            evaluate_findings_with_policy_reasons(&mut inventory, None, &reasons);
 
             assert_eq!(
                 inventory.findings[0]
