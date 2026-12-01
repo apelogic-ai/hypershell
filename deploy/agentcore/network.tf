@@ -7,13 +7,15 @@ variable "private_network" {
     endpoint_security_group_ids = set(string)
     route_table_ids             = set(string)
     provisioning_role_name      = string
-    blocked_dns_domains         = set(string)
+    allowed_dns_domains         = optional(set(string), [])
     entry_ipv4_cidrs            = set(string)
     names = object({
       runtime_boundary_policy = string
-      dns_domain_list         = string
+      dns_allow_domain_list   = string
+      dns_block_domain_list   = string
       dns_rule_group          = string
-      dns_rule                = string
+      dns_allow_rule          = string
+      dns_block_rule          = string
       dns_association         = string
       entry_ip_set            = string
       entry_web_acl           = string
@@ -33,11 +35,17 @@ variable "private_network" {
       length(var.private_network.endpoint_security_group_ids) > 0 &&
       length(var.private_network.route_table_ids) > 0 &&
       trimspace(var.private_network.provisioning_role_name) != "" &&
-      length(var.private_network.blocked_dns_domains) > 0 &&
+      alltrue([
+        for domain in var.private_network.allowed_dns_domains :
+        !contains(
+          toset(["", "*", "amazonaws.com", "*.amazonaws.com"]),
+          trimsuffix(lower(trimspace(domain)), "."),
+        )
+      ]) &&
       length(var.private_network.entry_ipv4_cidrs) > 0 &&
       alltrue([for name in values(var.private_network.names) : trimspace(name) != ""])
     )
-    error_message = "private_network must include a VPC, non-empty subnet, security-group, route-table, DNS, and entry-address sets, a provisioning role, and every resource name."
+    error_message = "private_network must include a VPC, non-empty subnet, security-group, route-table, and entry-address sets, a provisioning role, valid extra DNS domains, and every resource name."
   }
 }
 
@@ -50,13 +58,15 @@ locals {
     endpoint_security_group_ids = toset([])
     route_table_ids             = toset([])
     provisioning_role_name      = ""
-    blocked_dns_domains         = toset([])
+    allowed_dns_domains         = toset([])
     entry_ipv4_cidrs            = toset([])
     names = {
       runtime_boundary_policy = ""
-      dns_domain_list         = ""
+      dns_allow_domain_list   = ""
+      dns_block_domain_list   = ""
       dns_rule_group          = ""
-      dns_rule                = ""
+      dns_allow_rule          = ""
+      dns_block_rule          = ""
       dns_association         = ""
       entry_ip_set            = ""
       entry_web_acl           = ""
@@ -74,6 +84,19 @@ locals {
     # The agent Runtime calls its configured AgentCore tool Gateway through this endpoint.
     gateway = "com.amazonaws.${var.aws_region}.bedrock-agentcore.gateway"
   }
+
+  required_runtime_dns_domains = toset([
+    "api.ecr.${var.aws_region}.amazonaws.com",
+    "*.dkr.ecr.${var.aws_region}.amazonaws.com",
+    "s3.${var.aws_region}.amazonaws.com",
+    "*.s3.${var.aws_region}.amazonaws.com",
+    "*.gateway.bedrock-agentcore.${var.aws_region}.amazonaws.com",
+  ])
+
+  allowed_runtime_dns_domains = setunion(
+    local.required_runtime_dns_domains,
+    local.private_network.allowed_dns_domains,
+  )
 }
 
 resource "aws_iam_role_policy" "runtime_network_boundary" {
@@ -110,11 +133,19 @@ resource "aws_iam_role_policy" "runtime_network_boundary" {
   })
 }
 
-resource "aws_route53_resolver_firewall_domain_list" "runtime" {
+resource "aws_route53_resolver_firewall_domain_list" "runtime_allowed" {
   count = local.private_network_enabled ? 1 : 0
 
-  name    = local.private_network.names.dns_domain_list
-  domains = local.private_network.blocked_dns_domains
+  name    = local.private_network.names.dns_allow_domain_list
+  domains = local.allowed_runtime_dns_domains
+  tags    = var.tags
+}
+
+resource "aws_route53_resolver_firewall_domain_list" "runtime_blocked" {
+  count = local.private_network_enabled ? 1 : 0
+
+  name    = local.private_network.names.dns_block_domain_list
+  domains = ["*"]
   tags    = var.tags
 }
 
@@ -125,15 +156,25 @@ resource "aws_route53_resolver_firewall_rule_group" "runtime" {
   tags = var.tags
 }
 
-resource "aws_route53_resolver_firewall_rule" "runtime" {
+resource "aws_route53_resolver_firewall_rule" "runtime_allowed" {
   count = local.private_network_enabled ? 1 : 0
 
-  name                    = local.private_network.names.dns_rule
-  action                  = "BLOCK"
-  block_response          = "NXDOMAIN"
-  firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.runtime[0].id
+  name                    = local.private_network.names.dns_allow_rule
+  action                  = "ALLOW"
+  firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.runtime_allowed[0].id
   firewall_rule_group_id  = aws_route53_resolver_firewall_rule_group.runtime[0].id
   priority                = 100
+}
+
+resource "aws_route53_resolver_firewall_rule" "runtime_blocked" {
+  count = local.private_network_enabled ? 1 : 0
+
+  name                    = local.private_network.names.dns_block_rule
+  action                  = "BLOCK"
+  block_response          = "NXDOMAIN"
+  firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.runtime_blocked[0].id
+  firewall_rule_group_id  = aws_route53_resolver_firewall_rule_group.runtime[0].id
+  priority                = 200
 }
 
 resource "aws_route53_resolver_firewall_rule_group_association" "runtime" {
