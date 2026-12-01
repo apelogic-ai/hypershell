@@ -1,3 +1,4 @@
+import json
 import os
 import pathlib
 import re
@@ -11,7 +12,17 @@ SCRIPT = ROOT / "deploy" / "live-proof" / "slice-1.sh"
 
 
 class SliceOneProofTests(unittest.TestCase):
-    def run_stubbed_live_proof(self, *, fail_backend_destroy=False, fail_closure_apply=False):
+    def run_stubbed_live_proof(
+        self,
+        *,
+        fail_backend_destroy=False,
+        fail_closure_apply=False,
+        expected_backend_id=None,
+        expected_runtime_arn=None,
+        full_backend_id="PLACEHOLDER_BACKEND_ID",
+        grant_backend_id="PLACEHOLDER_BACKEND_ID",
+        grant_runtime_arn="PLACEHOLDER_RUNTIME_ARN",
+    ):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
             bin_dir = root / "bin"
@@ -24,6 +35,13 @@ class SliceOneProofTests(unittest.TestCase):
                 """#!/bin/sh
 set -eu
 printf 'terraform governance=%s %s\\n' "${TF_VAR_governance-unset}" "$*" >>"$STUB_LOG"
+case "$*" in
+  *"agentcore apply"*"/full.tfvars.json"*)
+    for argument in "$@"; do
+      case "$argument" in -var-file=*) printf 'full-tfvars %s\\n' "$(cat "${argument#-var-file=}")" >>"$STUB_LOG" ;; esac
+    done
+    ;;
+esac
 case "$*" in
   *" output "*" -raw function_url") echo 'https://api.example.invalid' ;;
   *" output "*" -raw private_enrollment_function_name") echo 'enrollment' ;;
@@ -60,7 +78,7 @@ printf 'aws %s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
   *"dynamodb scan"*) echo '{"Items":[{"run_id":{"S":"run-1"}}]}' ;;
   *"01-enrollment.json") echo '{"success":true}' >"${!#}" ;;
-  *"03-registration.json") echo '{"backendId":"backend"}' >"${!#}" ;;
+  *"03-registration.json") echo '{"backendId":"backend-produced"}' >"${!#}" ;;
   *"lambda invoke"*) echo '{}' >"${!#}" ;;
 esac
 """,
@@ -78,7 +96,12 @@ case "$*" in
   *"/api/v1/backends") echo '{"items":[]}' ;;
   *"/api/v1/agents/agent") echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","resourcePolicy":{"callerRestricted":true}}],"findings":[{}]}' ;;
   *"/api/v1/agents") echo '{"items":[{"agentRuntimeArn":"arn:example:runtime","agentRuntimeId":"agent"}]}' ;;
-  *"/api/v1/authority/flow-grants") echo '{}' ;;
+  *"/api/v1/authority/flow-grants")
+    for argument in "$@"; do
+      case "$argument" in @*) printf 'flow-grant %s\\n' "$(cat "${argument#@}")" >>"$STUB_LOG" ;; esac
+    done
+    echo '{}'
+    ;;
 esac
 """,
                 encoding="utf-8",
@@ -119,11 +142,18 @@ fi
             for name, content in {
                 "api.tfvars.json": "{}",
                 "discovery.tfvars.json": '{"handler_contract":{}}',
-                "full.tfvars.json": '{"handler_contract":{}}',
+                "full.tfvars.json": json.dumps(
+                    {"handler_contract": {"backend_id": full_backend_id}}
+                ),
                 "kit.tfvars.json": "{}",
                 "portal-secret": "secret",
                 "admission-bearer": "bearer",
-                "flow-grant.json": "{}",
+                "flow-grant.json": json.dumps(
+                    {
+                        "backendRef": {"id": grant_backend_id},
+                        "principal": {"agentRef": {"id": grant_runtime_arn}},
+                    }
+                ),
                 "entry-request.json": "{}",
             }.items():
                 path = root / name
@@ -136,7 +166,16 @@ fi
                     [
                         "AWS_REGION=us-east-1",
                         "ACTING_USER=user",
-                        "BACKEND_ID=backend",
+                        *(
+                            [f"BACKEND_ID={expected_backend_id}"]
+                            if expected_backend_id is not None
+                            else []
+                        ),
+                        *(
+                            [f"KIT_RUNTIME_ARN={expected_runtime_arn}"]
+                            if expected_runtime_arn is not None
+                            else []
+                        ),
                         "PORTAL_CLIENT_ID=client",
                         "GOVERNED_ENDPOINT_NAME=governed",
                         "PROBE_TOOL=probe",
@@ -152,7 +191,7 @@ fi
                                 ("KIT_TFVARS", "kit.tfvars.json"),
                                 ("PORTAL_CLIENT_SECRET_FILE", "portal-secret"),
                                 ("ADMISSION_BEARER_FILE", "admission-bearer"),
-                                ("FLOW_GRANT_FILE", "flow-grant.json"),
+                                ("FLOW_GRANT_TEMPLATE", "flow-grant.json"),
                                 ("ENTRY_REQUEST_FILE", "entry-request.json"),
                             )
                         ),
@@ -188,7 +227,36 @@ fi
                     capture_output=True,
                     check=False,
                 )
-            return result, log.read_text(encoding="utf-8")
+            return result, log.read_text(encoding="utf-8") if log.exists() else ""
+
+    def test_produced_backend_and_runtime_bind_the_full_profile_and_grant(self):
+        result, commands = self.run_stubbed_live_proof()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        compact = re.sub(r"\s+", "", commands)
+        self.assertIn(
+            'full-tfvars{"handler_contract":{"backend_id":"backend-produced"',
+            compact,
+        )
+        self.assertIn(
+            'flow-grant{"backendRef":{"id":"backend-produced"}', compact
+        )
+        self.assertIn('"agentRef":{"id":"arn:example:runtime"}', compact)
+
+    def test_conflicting_prefilled_backend_or_runtime_is_refused(self):
+        cases = (
+            ({"expected_backend_id": "backend-other"}, "backend ID"),
+            ({"expected_runtime_arn": "arn:example:other"}, "Runtime ARN"),
+            ({"full_backend_id": "backend-other"}, "backend ID"),
+            ({"grant_backend_id": "backend-other"}, "backend ID"),
+            ({"grant_runtime_arn": "arn:example:other"}, "Runtime ARN"),
+        )
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                result, commands = self.run_stubbed_live_proof(**arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("/api/v1/authority/flow-grants", commands)
 
     def test_dry_run_prints_the_complete_proof_without_calling_external_tools(self):
         with tempfile.TemporaryDirectory() as temporary:

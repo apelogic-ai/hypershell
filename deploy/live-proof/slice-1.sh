@@ -70,11 +70,11 @@ esac
 # shellcheck disable=SC1090
 source "$config_file"
 
-required_values=(AWS_REGION ACTING_USER BACKEND_ID PORTAL_CLIENT_ID GOVERNED_ENDPOINT_NAME PROBE_TOOL ALLOWED_TOOL REFUSED_TOOL CANCEL_AFTER_SECONDS)
+required_values=(AWS_REGION ACTING_USER PORTAL_CLIENT_ID GOVERNED_ENDPOINT_NAME PROBE_TOOL ALLOWED_TOOL REFUSED_TOOL CANCEL_AFTER_SECONDS)
 for name in "${required_values[@]}"; do
   [[ -n "${!name-}" && "${!name}" != PLACEHOLDER* ]] || { echo "Missing $name in the local config." >&2; exit 2; }
 done
-required_files=(API_TFVARS DISCOVERY_TFVARS FULL_TFVARS KIT_TFVARS PORTAL_CLIENT_SECRET_FILE ADMISSION_BEARER_FILE FLOW_GRANT_FILE ENTRY_REQUEST_FILE)
+required_files=(API_TFVARS DISCOVERY_TFVARS FULL_TFVARS KIT_TFVARS PORTAL_CLIENT_SECRET_FILE ADMISSION_BEARER_FILE FLOW_GRANT_TEMPLATE ENTRY_REQUEST_FILE)
 for name in "${required_files[@]}"; do
   [[ -f "${!name-}" ]] || { echo "Missing file for $name." >&2; exit 2; }
 done
@@ -96,6 +96,7 @@ backend_applied=false
 backend_destroy_tfvars=""
 discovery_tfvars="$evidence_dir/discovery.tfvars.json"
 full_tfvars="$evidence_dir/full.tfvars.json"
+flow_grant_request="$evidence_dir/flow-grant.request.json"
 governed_runtimes_json='[]'
 runtime_environment_json="$(jq -cn --arg allowed "$ALLOWED_TOOL" --arg refused "$REFUSED_TOOL" '{
   HYPERSHELL_GATEWAY_URL: "https://gateway.example.invalid",
@@ -153,9 +154,8 @@ evidence "${labels[0]}" "$evidence_dir/01-api.txt"
   aws "${aws_args[@]}" lambda invoke --function-name "$enrollment_function" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/01-enrollment.json"
   jq -e '.success == true' "$evidence_dir/01-enrollment.json" >/dev/null
   jq -e --arg url "$API_URL" 'select(type == "object" and (.handler_contract | type == "object")) | .handler_contract.api_url = $url' "$DISCOVERY_TFVARS" >"$discovery_tfvars"
-  jq -e --arg url "$API_URL" 'select(type == "object" and (.handler_contract | type == "object")) | .handler_contract.api_url = $url' "$FULL_TFVARS" >"$full_tfvars"
-  backend_destroy_tfvars="$discovery_tfvars"
 } >"$evidence_dir/01-api.txt" 2>&1
+backend_destroy_tfvars="$discovery_tfvars"
 
 evidence "${labels[1]}" "$evidence_dir/02-kit.txt"
 {
@@ -164,6 +164,10 @@ evidence "${labels[1]}" "$evidence_dir/02-kit.txt"
   TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"
   runtime_arn="$(TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" output -state="$kit_state" -raw runtime_arn)"
 } >"$evidence_dir/02-kit.txt" 2>&1
+if [[ -n "${KIT_RUNTIME_ARN-}" && "$KIT_RUNTIME_ARN" != "$runtime_arn" ]]; then
+  echo "The configured Runtime ARN disagrees with the Runtime ARN produced by the kit." >&2
+  exit 1
+fi
 
 evidence "${labels[2]}" "$evidence_dir/03-discovery.txt"
 {
@@ -173,9 +177,46 @@ evidence "${labels[2]}" "$evidence_dir/03-discovery.txt"
   GOVERNOR_FUNCTION="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw governor_function_name)"
   GOVERNOR_RENEWAL_FUNCTION="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw governor_renewal_function_name)"
   aws "${aws_args[@]}" lambda invoke --function-name "$GOVERNOR_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/03-registration.json"
-  jq -e --arg backend "$BACKEND_ID" '.backendId == $backend' "$evidence_dir/03-registration.json" >/dev/null
   aws "${aws_args[@]}" lambda invoke --function-name "$GOVERNOR_RENEWAL_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/03-discovery.json"
 } >"$evidence_dir/03-discovery.txt" 2>&1
+produced_backend_id="$(jq -er '.backendId | select(type == "string" and length > 0)' "$evidence_dir/03-registration.json")"
+if [[ -n "${BACKEND_ID-}" && "$BACKEND_ID" != "$produced_backend_id" ]]; then
+  echo "The configured backend ID disagrees with the backend ID produced by registration." >&2
+  exit 1
+fi
+BACKEND_ID="$produced_backend_id"
+
+jq -e --arg url "$API_URL" --arg backend "$BACKEND_ID" '
+  def unbound:
+    . == null or . == "" or (type == "string" and startswith("PLACEHOLDER_"));
+  select(type == "object" and (.handler_contract | type == "object")) |
+  if (.handler_contract.backend_id | unbound) or .handler_contract.backend_id == $backend then
+    .handler_contract.api_url = $url |
+    .handler_contract.backend_id = $backend
+  else
+    error("The full tfvars backend ID disagrees with the backend ID produced by registration.")
+  end
+' "$FULL_TFVARS" >"$full_tfvars"
+
+jq -e --arg backend "$BACKEND_ID" --arg runtime "$runtime_arn" '
+  def unbound:
+    . == null or . == "" or (type == "string" and startswith("PLACEHOLDER_"));
+  select(
+    type == "object" and
+    (.backendRef | type == "object") and
+    (.principal | type == "object") and
+    (.principal.agentRef | type == "object")
+  ) |
+  if ((.backendRef.id | unbound) or .backendRef.id == $backend) and
+     ((.principal.agentRef.id | unbound) or .principal.agentRef.id == $runtime) then
+    .backendRef.id = $backend |
+    .principal.agentRef.id = $runtime
+  elif ((.backendRef.id | unbound) | not) and .backendRef.id != $backend then
+    error("The FlowGrant backend ID disagrees with the backend ID produced by registration.")
+  else
+    error("The FlowGrant Runtime ARN disagrees with the Runtime ARN produced by the kit.")
+  end
+' "$FLOW_GRANT_TEMPLATE" >"$flow_grant_request"
 
 portal_basic="$(python3 - "$PORTAL_CLIENT_ID" "$PORTAL_CLIENT_SECRET_FILE" <<'PY'
 import base64
@@ -225,7 +266,7 @@ evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
 
 evidence "${labels[6]}" "$evidence_dir/07-grant.json"
 admission_token="$(<"$ADMISSION_BEARER_FILE")"
-curl --fail-with-body --silent --show-error -X POST -H "Authorization: Bearer $admission_token" -H 'Content-Type: application/json' -H "Idempotency-Key: slice-1-$BACKEND_ID" --data-binary "@$FLOW_GRANT_FILE" "${API_URL%/}/api/v1/authority/flow-grants" >"$evidence_dir/07-grant.json"
+curl --fail-with-body --silent --show-error -X POST -H "Authorization: Bearer $admission_token" -H 'Content-Type: application/json' -H "Idempotency-Key: slice-1-$BACKEND_ID" --data-binary "@$flow_grant_request" "${API_URL%/}/api/v1/authority/flow-grants" >"$evidence_dir/07-grant.json"
 aws "${aws_args[@]}" lambda invoke --function-name "$GOVERNOR_RENEWAL_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/07-sync.json" >"$evidence_dir/07-sync.txt"
 
 identity_url="$(python3 "$script_dir/aws_http.py" presign-identity --region "$AWS_REGION" --entry-arn "$ENTRY_GATEWAY_ARN")"

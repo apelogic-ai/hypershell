@@ -57,15 +57,24 @@ ownership.
 The discovery and full backend tfvars are JSON tfvars objects and address the same
 `deploy/agentcore` state. The discovery file sets the discovery-only profile.
 The full file sets the full profile with no install-owned Runtime; the harness
-injects the freshly deployed API URL into each local copy and passes the kit
-Runtime ARN through `governed_runtimes`. Governor, entry Gateway, and
-cancellation coordinates come from the resulting Terraform outputs rather than
-prefilled placeholders.
+injects the freshly deployed API URL and registered backend ID into its local
+copies, and passes the kit Runtime ARN through `governed_runtimes`. The full
+template may omit `handler_contract.backend_id` or use
+`PLACEHOLDER_BACKEND_ID`; a different concrete value is refused. Governor,
+entry Gateway, and cancellation coordinates come from the resulting Terraform
+outputs rather than prefilled values.
 
-The FlowGrant request is the unsigned `spec.signed` shape from
+The FlowGrant template is the unsigned `spec.signed` shape from
 `contract/governor/v0/flow-grant.schema.json`. It must bind the discovered
 backend, the kit Runtime ARN in `principal.agentRef.id`, the exact caller role,
-the named tool and step, and an expiry later than the proof.
+the named tool and step, and an expiry later than the proof. Use
+`PLACEHOLDER_BACKEND_ID` and `PLACEHOLDER_RUNTIME_ARN` for the two produced
+values. The harness renders an evidence-local request after registration and
+the kit apply; a different concrete binding is refused.
+
+`BACKEND_ID` and `KIT_RUNTIME_ARN` in the local environment are optional
+assertions. Leave them empty for a fresh proof. If either is set, the harness
+requires it to equal the value produced during that run.
 
 The entry request enables the test agent's repeating-call mode:
 
@@ -152,7 +161,7 @@ optional boundary.
 - `aws_dynamodb_table.grants`, `aws_cloudwatch_log_group.admission`, `aws_cloudwatch_log_group.cancel`
 - `aws_lambda_function.admission`, `aws_lambda_alias.admission`, `aws_lambda_function.cancel`, `aws_lambda_function_url.cancel`
 - `aws_bedrockagentcore_gateway.entry`, `aws_bedrockagentcore_gateway_target.governed`
-- `aws_iam_role_policy.entry_gateway_runtime`, `aws_iam_role_policy.cancel_runtime`
+- `aws_iam_role_policy.entry_gateway_runtime`, `aws_iam_role_policy.cancel_runtime`, `aws_iam_role_policy.governor_renewal_entry_gateway`
 - `aws_route53_resolver_firewall_domain_list.runtime_allowed`, `aws_route53_resolver_firewall_domain_list.runtime_blocked`
 - `aws_route53_resolver_firewall_rule_group.runtime`, `aws_route53_resolver_firewall_rule.runtime_allowed`, `aws_route53_resolver_firewall_rule.runtime_blocked`, `aws_route53_resolver_firewall_rule_group_association.runtime`
 - `aws_iam_role_policy.runtime_network_boundary`, `aws_vpc_endpoint.runtime_interface`, `aws_vpc_endpoint.runtime_s3`
