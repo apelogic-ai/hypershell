@@ -49,6 +49,16 @@ output "runtime_closure_configuration" {
   }
 }
 
+output "governed_runtime_targets" {
+  description = "Caller-visible entry target name and invocation path for each governed Runtime ARN."
+  value = var.discovery_only ? {} : {
+    for target_name, runtime_arn in local.admission_runtime_targets : runtime_arn => {
+      target_name     = target_name
+      invocation_path = "/${target_name}/invocations"
+    }
+  }
+}
+
 output "governor_function_arn" {
   description = "ARN of the durable Governor Lambda."
   value       = aws_lambda_function.governor.arn
