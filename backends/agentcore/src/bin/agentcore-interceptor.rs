@@ -11,19 +11,23 @@ use std::{env, io, sync::Arc};
 
 const AUTHORITY_TABLE_ENV: &str = "HYPERSHELL_AUTHORITY_TABLE";
 const RUN_TOKEN_KEY_ID_ENV: &str = "HYPERSHELL_RUN_TOKEN_KEY_ID";
+const RUN_TOKEN_ISSUER_ENV: &str = "HYPERSHELL_RUN_TOKEN_ISSUER";
+const RUN_TOKEN_AUDIENCE_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCE";
 const RUNTIME_ARN_ENV: &str = "HYPERSHELL_RUNTIME_ARN";
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     lambda_runtime::tracing::init_default_subscriber();
     let key_id = required_env(RUN_TOKEN_KEY_ID_ENV)?;
+    let issuer = required_env(RUN_TOKEN_ISSUER_ENV)?;
+    let audience = required_env(RUN_TOKEN_AUDIENCE_ENV)?;
     let runtime_arn = required_env(RUNTIME_ARN_ENV)?;
     let table_name = required_env(AUTHORITY_TABLE_ENV)?;
     let sdk_config = aws_config::load_defaults(BehaviorVersion::latest()).await;
     let store = DynamoAuthorityStore::new(DynamoClient::new(&sdk_config), table_name);
     let public_key = load_public_key(&KmsClient::new(&sdk_config), &key_id).await?;
     let interceptor = Arc::new(
-        Interceptor::new(key_id, public_key, runtime_arn, store)
+        Interceptor::new(key_id, public_key, runtime_arn, issuer, audience, store)
             .map_err(|_| io::Error::other("The interceptor configuration is invalid."))?,
     );
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {

@@ -63,10 +63,19 @@ where
         key_id: impl Into<String>,
         public_key_der: impl Into<Vec<u8>>,
         expected_runtime: impl Into<String>,
+        expected_issuer: impl Into<String>,
+        expected_audience: impl Into<String>,
         store: S,
     ) -> Result<Self, InterceptorError> {
-        let verifier = RunTokenVerifier::new(key_id, public_key_der, expected_runtime, SystemClock)
-            .map_err(|_| InterceptorError::configuration())?;
+        let verifier = RunTokenVerifier::new(
+            key_id,
+            public_key_der,
+            expected_runtime,
+            expected_issuer,
+            expected_audience,
+            SystemClock,
+        )
+        .map_err(|_| InterceptorError::configuration())?;
         Ok(Self { verifier, store })
     }
 

@@ -51,6 +51,8 @@ pub struct RunAdmitter<C, S, W> {
     clock: C,
     signer: S,
     store: W,
+    issuer: String,
+    audiences: Vec<String>,
     token_ttl_seconds: u64,
     longest_call_seconds: u64,
 }
@@ -67,6 +69,8 @@ where
         clock: C,
         signer: S,
         store: W,
+        issuer: impl Into<String>,
+        audiences: impl IntoIterator<Item = impl Into<String>>,
         token_ttl_seconds: u64,
         longest_call_seconds: u64,
     ) -> Self {
@@ -75,6 +79,8 @@ where
             clock,
             signer,
             store,
+            issuer: issuer.into(),
+            audiences: audiences.into_iter().map(Into::into).collect(),
             token_ttl_seconds,
             longest_call_seconds,
         }
@@ -91,7 +97,12 @@ where
             .longest_call_seconds
             .checked_add(TOKEN_EXPIRY_TAIL_SECONDS)
             .ok_or_else(AdmissionError::configuration)?;
-        if run_id.is_empty() || self.token_ttl_seconds <= required_lifetime {
+        if run_id.is_empty()
+            || self.issuer.is_empty()
+            || self.audiences.is_empty()
+            || self.audiences.iter().any(String::is_empty)
+            || self.token_ttl_seconds <= required_lifetime
+        {
             return Err(AdmissionError::configuration());
         }
         let authority = self
@@ -113,6 +124,8 @@ where
             run: run_id.to_owned(),
             runtime: runtime_arn.to_owned(),
             authority: authority.grant_digest().to_owned(),
+            iss: self.issuer.clone(),
+            aud: self.audiences.clone(),
             iat: i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
             exp: i64::try_from(expires_at).map_err(|_| AdmissionError::configuration())?,
         };
@@ -310,6 +323,8 @@ pub struct RunTokenVerifier<C> {
     key_id: String,
     public_key_der: Vec<u8>,
     expected_runtime: String,
+    expected_issuer: String,
+    expected_audience: String,
     clock: C,
 }
 
@@ -321,18 +336,29 @@ where
         key_id: impl Into<String>,
         public_key_der: impl Into<Vec<u8>>,
         expected_runtime: impl Into<String>,
+        expected_issuer: impl Into<String>,
+        expected_audience: impl Into<String>,
         clock: C,
     ) -> Result<Self, AdmissionError> {
         let key_id = key_id.into();
         let public_key_der = public_key_der.into();
         let expected_runtime = expected_runtime.into();
-        if key_id.is_empty() || public_key_der.is_empty() || expected_runtime.is_empty() {
+        let expected_issuer = expected_issuer.into();
+        let expected_audience = expected_audience.into();
+        if key_id.is_empty()
+            || public_key_der.is_empty()
+            || expected_runtime.is_empty()
+            || expected_issuer.is_empty()
+            || expected_audience.is_empty()
+        {
             return Err(AdmissionError::configuration());
         }
         Ok(Self {
             key_id,
             public_key_der,
             expected_runtime,
+            expected_issuer,
+            expected_audience,
             clock,
         })
     }
@@ -364,6 +390,11 @@ where
         if claims.run.is_empty()
             || claims.runtime != self.expected_runtime
             || claims.authority.is_empty()
+            || claims.iss != self.expected_issuer
+            || !claims
+                .aud
+                .iter()
+                .any(|audience| audience == &self.expected_audience)
             || i128::from(claims.iat) > now
             || i128::from(claims.exp) <= now
             || claims.exp <= claims.iat
@@ -405,6 +436,8 @@ pub struct RunTokenClaims {
     run: String,
     runtime: String,
     authority: String,
+    iss: String,
+    aud: Vec<String>,
     iat: i64,
     exp: i64,
 }
@@ -423,6 +456,16 @@ impl RunTokenClaims {
     #[must_use]
     pub fn grant_digest(&self) -> &str {
         &self.authority
+    }
+
+    #[must_use]
+    pub fn issuer(&self) -> &str {
+        &self.iss
+    }
+
+    #[must_use]
+    pub fn audiences(&self) -> &[String] {
+        &self.aud
     }
 }
 
