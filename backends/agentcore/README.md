@@ -67,7 +67,9 @@ a failed invocation and is not retried inside the handler. Full-profile renewal
 also requires `HYPERSHELL_GRANT_TABLE`, `HYPERSHELL_RUNTIME_ARN`, and
 `HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS`. It reads the active FlowGrants
 for this backend, stages a complete local snapshot, conditionally swaps the
-current marker in one DynamoDB transaction, and then removes older snapshots.
+current marker forward in one DynamoDB transaction, and then removes only
+snapshots older than the marker it re-reads. Overlapping renewals therefore
+cannot publish an older snapshot or remove a newer one.
 The full profile invokes renewal once when it is first created and then on the
 configured renewal schedule. Admission refuses a missing or stale snapshot;
 the deployment keeps snapshots fresh for twice the renewal interval.

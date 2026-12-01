@@ -13,6 +13,7 @@ use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcore::operation::invoke_agent_runtime::InvokeAgentRuntimeError;
 use aws_sdk_dynamodb::{
     Client as DynamoClient,
+    operation::transact_write_items::TransactWriteItemsError,
     types::{AttributeValue, Put, TransactWriteItem},
 };
 use aws_sdk_kms::{
@@ -359,6 +360,7 @@ impl GrantSnapshotWriter for DynamoGrantStore {
         &self,
         runtime_arn: &str,
         snapshot_id: &str,
+        snapshot_sequence: i128,
         synced_at: i64,
         valid_for_seconds: u64,
         grants: &[Value],
@@ -369,37 +371,26 @@ impl GrantSnapshotWriter for DynamoGrantStore {
         let snapshot_id = snapshot_id.to_owned();
         let grants = grants.to_vec();
         async move {
-            let current = client
-                .get_item()
-                .table_name(&table_name)
-                .key("runtime_arn", AttributeValue::S(runtime_arn.clone()))
-                .key("record_key", AttributeValue::S("current".to_owned()))
-                .consistent_read(true)
-                .send()
-                .await
-                .map_err(|_| GrantReadError::unavailable())?;
-            let previous_snapshot = current
-                .item
-                .as_ref()
-                .map(|item| required_string(item, "snapshot_id").map(str::to_owned))
-                .transpose()?;
-
             let snapshot_prefix = format!("snapshot/{snapshot_id}/grant/");
+            let mut staged_keys = Vec::with_capacity(grants.len());
             for (index, grant) in grants.iter().enumerate() {
                 let flow_grant =
                     serde_json::to_string(grant).map_err(|_| GrantReadError::unavailable())?;
+                let record_key = format!("{snapshot_prefix}{index:020}");
                 client
                     .put_item()
                     .table_name(&table_name)
                     .item("runtime_arn", AttributeValue::S(runtime_arn.clone()))
+                    .item("record_key", AttributeValue::S(record_key.clone()))
                     .item(
-                        "record_key",
-                        AttributeValue::S(format!("{snapshot_prefix}{index:020}")),
+                        "snapshot_sequence",
+                        AttributeValue::N(snapshot_sequence.to_string()),
                     )
                     .item("flow_grant", AttributeValue::S(flow_grant))
                     .send()
                     .await
                     .map_err(|_| GrantReadError::unavailable())?;
+                staged_keys.push(record_key);
             }
 
             let marker = std::collections::HashMap::from([
@@ -416,6 +407,10 @@ impl GrantSnapshotWriter for DynamoGrantStore {
                     AttributeValue::S(snapshot_id.clone()),
                 ),
                 (
+                    "snapshot_sequence".to_owned(),
+                    AttributeValue::N(snapshot_sequence.to_string()),
+                ),
+                (
                     "synced_at".to_owned(),
                     AttributeValue::N(synced_at.to_string()),
                 ),
@@ -424,26 +419,51 @@ impl GrantSnapshotWriter for DynamoGrantStore {
                     AttributeValue::N(valid_for_seconds.to_string()),
                 ),
             ]);
-            let mut put = Put::builder()
+            let put = Put::builder()
                 .table_name(&table_name)
                 .set_item(Some(marker))
-                .expression_attribute_names("#snapshot_id", "snapshot_id");
-            put = if let Some(previous_snapshot) = previous_snapshot {
-                put.condition_expression("#snapshot_id = :previous_snapshot")
-                    .expression_attribute_values(
-                        ":previous_snapshot",
-                        AttributeValue::S(previous_snapshot),
-                    )
-            } else {
-                put.condition_expression("attribute_not_exists(#snapshot_id)")
-            };
+                .condition_expression(
+                    "attribute_not_exists(#snapshot_sequence) OR #snapshot_sequence < :new_sequence",
+                )
+                .expression_attribute_names("#snapshot_sequence", "snapshot_sequence")
+                .expression_attribute_values(
+                    ":new_sequence",
+                    AttributeValue::N(snapshot_sequence.to_string()),
+                );
             let put = put.build().map_err(|_| GrantReadError::unavailable())?;
-            client
+            let published = client
                 .transact_write_items()
                 .transact_items(TransactWriteItem::builder().put(put).build())
                 .send()
+                .await;
+            if let Err(error) = published {
+                if transaction_condition_failed(&error) {
+                    for record_key in staged_keys {
+                        client
+                            .delete_item()
+                            .table_name(&table_name)
+                            .key("runtime_arn", AttributeValue::S(runtime_arn.clone()))
+                            .key("record_key", AttributeValue::S(record_key))
+                            .send()
+                            .await
+                            .map_err(|_| GrantReadError::unavailable())?;
+                    }
+                }
+                return Err(GrantReadError::unavailable());
+            }
+
+            let current = client
+                .get_item()
+                .table_name(&table_name)
+                .key("runtime_arn", AttributeValue::S(runtime_arn.clone()))
+                .key("record_key", AttributeValue::S("current".to_owned()))
+                .consistent_read(true)
+                .send()
                 .await
-                .map_err(|_| GrantReadError::unavailable())?;
+                .map_err(|_| GrantReadError::unavailable())?
+                .item
+                .ok_or_else(GrantReadError::unavailable)?;
+            let current_sequence = required_number::<i128>(&current, "snapshot_sequence")?;
 
             let mut start_key = None;
             loop {
@@ -463,9 +483,11 @@ impl GrantSnapshotWriter for DynamoGrantStore {
                     .map_err(|_| GrantReadError::unavailable())?;
                 for item in page.items() {
                     let record_key = required_string(item, "record_key")?;
-                    if record_key.starts_with("snapshot/")
-                        && !record_key.starts_with(&snapshot_prefix)
-                    {
+                    if record_key.starts_with("snapshot/") {
+                        let row_sequence = required_number::<i128>(item, "snapshot_sequence")?;
+                        if row_sequence >= current_sequence {
+                            continue;
+                        }
                         client
                             .delete_item()
                             .table_name(&table_name)
@@ -484,6 +506,17 @@ impl GrantSnapshotWriter for DynamoGrantStore {
             Ok(())
         }
     }
+}
+
+fn transaction_condition_failed(error: &SdkError<TransactWriteItemsError, HttpResponse>) -> bool {
+    matches!(
+        error.as_service_error(),
+        Some(TransactWriteItemsError::TransactionCanceledException(cancelled))
+            if cancelled
+                .cancellation_reasons()
+                .iter()
+                .any(|reason| reason.code() == Some("ConditionalCheckFailed"))
+    )
 }
 
 fn required_string<'a>(

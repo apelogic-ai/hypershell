@@ -1,9 +1,10 @@
 use crate::startup::RegistrationSecret;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use hypershell_governor_core::authority::BackendClock;
 use reqwest::{Client as HttpClient, Url};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{error::Error, fmt, future::Future};
+use std::{error::Error, fmt, fmt::Write as _, future::Future};
 
 pub trait FlowGrantClient: Send + Sync {
     type Error: Error + Send + Sync + 'static;
@@ -21,6 +22,7 @@ pub trait GrantSnapshotWriter: Send + Sync {
         &self,
         runtime_arn: &str,
         snapshot_id: &str,
+        snapshot_sequence: i128,
         synced_at: i64,
         valid_for_seconds: u64,
         grants: &[Value],
@@ -45,9 +47,7 @@ where
         return Err(GrantSyncError);
     }
     let synced_at = i64::try_from(now.div_euclid(1_000_000_000)).map_err(|_| GrantSyncError)?;
-    let snapshot_id = u128::try_from(now)
-        .map(|value| format!("{value:032x}"))
-        .map_err(|_| GrantSyncError)?;
+    let snapshot_id = snapshot_id(now)?;
     let grants = client
         .active_flow_grants(registration)
         .await
@@ -56,12 +56,26 @@ where
         .replace_snapshot(
             runtime_arn,
             &snapshot_id,
+            now,
             synced_at,
             valid_for_seconds,
             &grants,
         )
         .await
         .map_err(|_| GrantSyncError)
+}
+
+fn snapshot_id(sequence: i128) -> Result<String, GrantSyncError> {
+    let sequence = u128::try_from(sequence).map_err(|_| GrantSyncError)?;
+    let mut suffix = [0_u8; 16];
+    SystemRandom::new()
+        .fill(&mut suffix)
+        .map_err(|_| GrantSyncError)?;
+    let mut id = format!("{sequence:032x}-");
+    for byte in suffix {
+        write!(id, "{byte:02x}").map_err(|_| GrantSyncError)?;
+    }
+    Ok(id)
 }
 
 #[derive(Clone)]
