@@ -289,6 +289,20 @@ mock_provider "aws" {
 
 }
 
+mock_provider "external" {
+  override_during = plan
+
+  override_data {
+    target = data.external.run_token_jwk
+    values = {
+      result = {
+        x = "-z_bG7iz1GjWb9VCTcIhSHpFm532nI-UpnhCflE0yw"
+        y = "hyZWfV-J0s6lB7zvndvQDoBjsuwjPyAwOjocs5Wl0Yc"
+      }
+    }
+  }
+}
+
 variables {
   aws_region = "us-east-2"
 
@@ -1200,10 +1214,10 @@ run "plans_entry_admission_and_runtime_closure" {
       aws_bedrockagentcore_gateway_target.entry[0].gateway_identifier == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
       aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].endpoint == "https://bedrock-agentcore.${var.aws_region}.${data.aws_partition.current.dns_suffix}/runtimes/${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_id}" &&
       aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].protocol_type == "CUSTOM" &&
-      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].static_query_parameters == {
+      jsonencode(aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].static_query_parameters) == jsonencode({
         accountId = data.aws_caller_identity.current.account_id
         qualifier = "DEFAULT"
-      } &&
+      }) &&
       length(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role) == 1 &&
       length(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration) == 0
     )
@@ -1272,8 +1286,8 @@ run "publishes_the_in_account_run_token_issuer" {
 
   assert {
     condition = (
-      aws_cloudfront_distribution.run_token_issuer[0].origin[0].domain_name == aws_s3_bucket.run_token_issuer[0].bucket_regional_domain_name &&
-      aws_cloudfront_distribution.run_token_issuer[0].origin[0].origin_access_control_id == aws_cloudfront_origin_access_control.run_token_issuer[0].id &&
+      one(aws_cloudfront_distribution.run_token_issuer[0].origin).domain_name == aws_s3_bucket.run_token_issuer[0].bucket_regional_domain_name &&
+      one(aws_cloudfront_distribution.run_token_issuer[0].origin).origin_access_control_id == aws_cloudfront_origin_access_control.run_token_issuer[0].id &&
       aws_cloudfront_distribution.run_token_issuer[0].default_cache_behavior[0].viewer_protocol_policy == "https-only"
     )
     error_message = "The in-account issuer must be served only through signed HTTPS CloudFront reads."
