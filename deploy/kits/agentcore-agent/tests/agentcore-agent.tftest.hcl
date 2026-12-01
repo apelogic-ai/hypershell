@@ -471,3 +471,48 @@ run "refuses_an_invalid_policy_engine_mode" {
 
   expect_failures = [var.gateway]
 }
+
+run "refuses_a_hyphenated_name_prefix" {
+  command = plan
+
+  variables {
+    name_prefix = "invalid-name"
+  }
+
+  expect_failures = [var.name_prefix]
+}
+
+run "refuses_a_name_prefix_that_overflows_the_endpoint_name" {
+  command = plan
+
+  variables {
+    name_prefix = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+
+  expect_failures = [var.name_prefix]
+}
+
+run "accepts_an_underscore_in_a_valid_name_prefix" {
+  command = plan
+
+  variables {
+    name_prefix = "valid_name"
+    gateway = {
+      targets = {
+        tools = {
+          endpoint = "https://tools.example.invalid/mcp"
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_agent_runtime.agent.agent_runtime_name == "valid_name_runtime" &&
+      aws_bedrockagentcore_agent_runtime_endpoint.agent.name == "valid_name_endpoint" &&
+      aws_bedrockagentcore_gateway.agent[0].name == "valid-name-gateway" &&
+      aws_bedrockagentcore_gateway_target.mcp_server["tools"].name == "valid-name-tools"
+    )
+    error_message = "Each AgentCore resource must receive a name that is valid for its own API."
+  }
+}

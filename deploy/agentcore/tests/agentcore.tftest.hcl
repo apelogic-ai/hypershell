@@ -1908,3 +1908,58 @@ run "preserves_legacy_full_profile_resources" {
     error_message = "The one-time alias switch must carry the complete existing Gateway configuration and preserve the Gateway resource."
   }
 }
+
+run "refuses_an_invalid_install_owned_runtime_name" {
+  command = plan
+
+  variables {
+    names = {
+      gateway                    = "example-gateway"
+      gateway_role               = "example-gateway-role"
+      gateway_policy             = "example-gateway-policy"
+      gateway_target             = "example-tool-target"
+      entry_gateway              = "example-entry-gateway"
+      entry_gateway_role         = "example-entry-gateway-role"
+      entry_gateway_policy       = "example-entry-gateway-policy"
+      entry_gateway_target       = "example-entry-target"
+      authority_table            = "example-authority"
+      grant_table                = "example-grants"
+      run_token_issuer_bucket    = "example-run-token-issuer"
+      run_token_issuer_oac       = "example-run-token-issuer-oac"
+      runtime                    = "invalid-runtime"
+      runtime_role               = "example-runtime-role"
+      runtime_policy             = "example-runtime-policy"
+      interceptor_function       = "example-interceptor"
+      interceptor_alias          = "stable"
+      interceptor_role           = "example-interceptor-role"
+      interceptor_policy         = "example-interceptor-policy"
+      interceptor_updater_role   = "example-interceptor-updater-role"
+      interceptor_updater_policy = "example-interceptor-updater-policy"
+      interceptor_log_group      = "/aws/lambda/example-interceptor"
+      admission_function         = "example-admission"
+      admission_alias            = "stable"
+      admission_role             = "example-admission-role"
+      admission_policy           = "example-admission-policy"
+      admission_log_group        = "/aws/lambda/example-admission"
+      cancel_function            = "example-cancel"
+      cancel_role                = "example-cancel-role"
+      cancel_policy              = "example-cancel-policy"
+      cancel_log_group           = "/aws/lambda/example-cancel"
+      governor_function          = "example-governor"
+      governor_role              = "example-governor-role"
+      governor_policy            = "example-governor-policy"
+      governor_log_group         = "/aws/lambda/example-governor"
+      governor_renewal_function  = "example-governor-renewal"
+      governor_renewal_role      = "example-governor-renewal-role"
+      governor_renewal_policy    = "example-governor-renewal-policy"
+      governor_renewal_log_group = "/aws/lambda/example-governor-renewal"
+      governor_renewal_schedule  = "example-governor-renewal"
+      tool_function              = "example-tool-function"
+      tool_role                  = "example-tool-role"
+      tool_policy                = "example-tool-policy"
+      tool_log_group             = "/aws/lambda/example-tool-function"
+    }
+  }
+
+  expect_failures = [var.names]
+}

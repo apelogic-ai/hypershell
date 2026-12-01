@@ -11,9 +11,10 @@ locals {
   image_repository_name      = split(":", split("@", local.image_repository_reference)[0])[0]
   image_repository_arn       = "arn:${data.aws_partition.current.partition}:ecr:${local.image_registry_parts[3]}:${local.image_registry_parts[0]}:repository/${local.image_repository_name}"
 
-  runtime_name  = "${var.name_prefix}_runtime"
-  endpoint_name = "${var.name_prefix}_endpoint"
-  gateway_name  = "${var.name_prefix}-gateway"
+  runtime_name        = "${var.name_prefix}_runtime"
+  endpoint_name       = "${var.name_prefix}_endpoint"
+  gateway_name_prefix = replace(var.name_prefix, "_", "-")
+  gateway_name        = "${local.gateway_name_prefix}-gateway"
 
   runtime_assume_role_policy = jsonencode({
     Version = "2012-10-17"

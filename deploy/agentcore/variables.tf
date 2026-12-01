@@ -58,6 +58,13 @@ variable "names" {
     tool_log_group             = optional(string)
   })
 
+  validation {
+    condition = (
+      var.names.runtime == null ||
+      can(regex("^[A-Za-z][A-Za-z0-9_]{0,47}$", var.names.runtime))
+    )
+    error_message = "names.runtime must begin with a letter, contain only letters, digits, or underscores, and have at most 48 characters."
+  }
 }
 
 variable "admission_alias_version" {

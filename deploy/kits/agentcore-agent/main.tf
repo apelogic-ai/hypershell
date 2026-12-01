@@ -107,7 +107,7 @@ resource "aws_bedrockagentcore_gateway_target" "mcp_server" {
   for_each = var.gateway == null ? {} : var.gateway.targets
 
   gateway_identifier = aws_bedrockagentcore_gateway.agent[0].gateway_id
-  name               = "${var.name_prefix}-${each.key}"
+  name               = "${local.gateway_name_prefix}-${each.key}"
 
   target_configuration {
     mcp {
