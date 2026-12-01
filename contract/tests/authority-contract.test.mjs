@@ -22,6 +22,9 @@ const vectorPublicKeys = JSON.parse(
 const schema = async (name) => JSON.parse(
   await readFile(new URL(`../governor/v0/${name}.schema.json`, import.meta.url), "utf8"),
 );
+const openApi = JSON.parse(
+  await readFile(new URL("../governor/v0/openapi.json", import.meta.url), "utf8"),
+);
 const validation = {
   now: new Date("2026-11-10T00:00:00Z"),
   publicKeys: { "authority-key-1": publicKey },
@@ -37,6 +40,31 @@ test("authority canonicalization matches the RFC 8785 sample", () => {
     canonicalizeAuthority(value),
     "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}",
   );
+});
+
+test("the Governor lists only its active signed FlowGrants", () => {
+  const operation = openApi.paths["/api/v1/governor/authority/flow-grants"].get;
+  assert.equal(operation["x-hypershell-stability"], "internal");
+  assert.ok(
+    operation.parameters.some(
+      (parameter) => parameter.$ref === "#/components/parameters/XRequestId",
+    ),
+  );
+  assert.deepEqual(operation.security, [{
+    GovernorCredential: [],
+    GovernorSession: [],
+    GovernorLeaseGeneration: [],
+  }]);
+  assert.equal(
+    operation.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/FlowGrantList",
+  );
+
+  const response = openApi.components.schemas.FlowGrantList;
+  assert.notEqual(response.additionalProperties, false);
+  assert.deepEqual(response.required, ["items"]);
+  assert.equal(response.properties.items.type, "array");
+  assert.equal(response.properties.items.items.$ref, "#/components/schemas/FlowGrant");
 });
 
 test("FlowGrant documents entry runtime and caller principal authority", async () => {
