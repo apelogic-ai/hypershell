@@ -37,10 +37,7 @@ variable "private_network" {
       trimspace(var.private_network.provisioning_role_name) != "" &&
       alltrue([
         for domain in var.private_network.allowed_dns_domains :
-        !contains(
-          toset(["", "*", "amazonaws.com", "*.amazonaws.com"]),
-          trimsuffix(lower(trimspace(domain)), "."),
-        )
+        trimspace(domain) != "" && !strcontains(domain, "*")
       ]) &&
       length(var.private_network.entry_ipv4_cidrs) > 0 &&
       alltrue([for name in values(var.private_network.names) : trimspace(name) != ""])
