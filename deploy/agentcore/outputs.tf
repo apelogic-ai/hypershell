@@ -64,6 +64,36 @@ output "governor_function_arn" {
   value       = aws_lambda_function.governor.arn
 }
 
+output "governor_function_name" {
+  description = "Name of the durable Governor Lambda."
+  value       = aws_lambda_function.governor.function_name
+}
+
+output "governor_renewal_function_name" {
+  description = "Name of the Governor renewal Lambda."
+  value       = aws_lambda_function.governor_renewal.function_name
+}
+
+output "entry_gateway_arn" {
+  description = "ARN of the governed entry Gateway."
+  value       = one(aws_bedrockagentcore_gateway.entry[*].gateway_arn)
+}
+
+output "entry_gateway_url" {
+  description = "Invocation URL of the governed entry Gateway."
+  value       = one(aws_bedrockagentcore_gateway.entry[*].gateway_url)
+}
+
+output "cancel_function_url" {
+  description = "IAM-authorized cancellation function URL."
+  value       = one(aws_lambda_function_url.cancel[*].function_url)
+}
+
+output "authority_table_name" {
+  description = "Name of the table holding active governed run authority."
+  value       = one(aws_dynamodb_table.authority[*].name)
+}
+
 output "tool_function_arn" {
   description = "ARN of the minimal Lambda tool target."
   value       = one(aws_lambda_function.tool_target[*].arn)

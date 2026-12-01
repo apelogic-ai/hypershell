@@ -19,6 +19,31 @@ variable "container_image_uri" {
   }
 }
 
+variable "runtime_authorizer" {
+  description = "Optional JWT settings supplied by an external governance layer for this kit-owned Runtime."
+  type = object({
+    discovery_url = string
+    audience      = string
+  })
+  default  = null
+  nullable = true
+
+  validation {
+    condition = var.runtime_authorizer == null || (
+      can(regex("^https://", var.runtime_authorizer.discovery_url)) &&
+      trimspace(var.runtime_authorizer.audience) != ""
+    )
+    error_message = "runtime_authorizer requires an HTTPS discovery URL and non-empty audience."
+  }
+}
+
+variable "runtime_environment" {
+  description = "Environment variables supplied to the kit-owned Runtime."
+  type        = map(string)
+  default     = {}
+  sensitive   = true
+}
+
 variable "network" {
   description = "Runtime network mode and the VPC coordinates required when mode is VPC."
   type = object({

@@ -1,8 +1,8 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::{HeaderMap, HeaderValue};
 use hypershell_agentcore::probe::{
-    GatewayClient, GatewayReply, Probe, ProbeConfig, ProbeError, ProbeInput, ReqwestGateway,
-    run_token_from_headers,
+    GatewayClient, GatewayReply, Probe, ProbeConfig, ProbeDelay, ProbeError, ProbeInput,
+    ReqwestGateway, run_token_from_headers,
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,17 +18,38 @@ struct FakeGateway {
     allowed_is_error: bool,
     refused_reaches_target: bool,
     refused_message: Option<&'static str>,
+    refuse_allowed_from_call: Option<usize>,
 }
 
 impl GatewayClient for FakeGateway {
     async fn send(&self, token: &str, request: Value) -> Result<GatewayReply, ProbeError> {
-        self.calls
-            .lock()
-            .expect("calls")
-            .push((token.to_owned(), request.clone()));
+        let allowed_call_number = {
+            let mut calls = self.calls.lock().expect("calls");
+            calls.push((token.to_owned(), request.clone()));
+            calls
+                .iter()
+                .filter(|(_, call)| {
+                    call.pointer("/params/name").and_then(Value::as_str)
+                        == Some("configured-target___allowed")
+                })
+                .count()
+        };
         let method = request.get("method").and_then(Value::as_str);
         let tool = request.pointer("/params/name").and_then(Value::as_str);
-        let body = if tool == Some("configured-target___refused") && self.refused_reaches_target {
+        let body = if tool == Some("configured-target___allowed")
+            && self
+                .refuse_allowed_from_call
+                .is_some_and(|first| allowed_call_number >= first)
+        {
+            json!({
+                "jsonrpc": "2.0",
+                "id": request.get("id"),
+                "error": {
+                    "code": -32001,
+                    "message": "This tool call is not authorized."
+                }
+            })
+        } else if tool == Some("configured-target___refused") && self.refused_reaches_target {
             json!({
                 "jsonrpc": "2.0",
                 "id": 3,
@@ -74,6 +95,17 @@ impl GatewayClient for FakeGateway {
     }
 }
 
+#[derive(Clone, Default)]
+struct ImmediateDelay {
+    sleeps: Arc<Mutex<Vec<u64>>>,
+}
+
+impl ProbeDelay for ImmediateDelay {
+    async fn sleep(&self, seconds: u64) {
+        self.sleeps.lock().expect("sleeps").push(seconds);
+    }
+}
+
 fn token() -> String {
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
     let payload =
@@ -101,6 +133,78 @@ fn input() -> ProbeInput {
         "stepName": "Configured step"
     }))
     .expect("valid probe input")
+}
+
+fn repeating_input() -> ProbeInput {
+    serde_json::from_value(json!({
+        "attemptId": "attempt-1",
+        "policySnapshotRef": { "id": "policy-1" },
+        "stepId": "configured-step",
+        "stepName": "Configured step",
+        "repeatedCall": {
+            "toolName": "configured-target___allowed",
+            "intervalSeconds": 2,
+            "durationSeconds": 5
+        }
+    }))
+    .expect("valid repeating probe input")
+}
+
+#[tokio::test]
+async fn repeats_one_named_tool_and_returns_each_allowed_or_refused_result() {
+    let gateway = FakeGateway {
+        refuse_allowed_from_call: Some(3),
+        ..FakeGateway::default()
+    };
+    let observed = gateway.calls.clone();
+    let delay = ImmediateDelay::default();
+    let sleeps = delay.sleeps.clone();
+    let probe = Probe::with_delay(
+        ProbeConfig::new(
+            "https://gateway.example.invalid",
+            "configured-target___allowed",
+            "configured-target___refused",
+        )
+        .expect("valid probe configuration"),
+        gateway,
+        delay,
+    );
+
+    let result = probe
+        .run(&token(), repeating_input())
+        .await
+        .expect("repeating probe completes");
+
+    let calls = observed.lock().expect("calls");
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|(_, call)| {
+        call.pointer("/params/name") == Some(&json!("configured-target___allowed"))
+    }));
+    assert_eq!(*sleeps.lock().expect("sleeps"), vec![2, 2]);
+    assert_eq!(
+        result.pointer("/calls/0"),
+        Some(&json!({
+            "sequence": 1,
+            "toolName": "configured-target___allowed",
+            "decision": "allowed"
+        }))
+    );
+    assert_eq!(result.pointer("/calls/1/decision"), Some(&json!("allowed")));
+    assert_eq!(result.pointer("/calls/2/decision"), Some(&json!("refused")));
+}
+
+#[tokio::test]
+async fn refuses_a_zero_repeating_interval_before_calling_the_gateway() {
+    let gateway = FakeGateway::default();
+    let observed = gateway.calls.clone();
+    let mut value = serde_json::to_value(repeating_input()).expect("probe input JSON");
+    value["repeatedCall"]["intervalSeconds"] = json!(0);
+    let input = serde_json::from_value(value).expect("input shape");
+
+    let result = probe(gateway).run(&token(), input).await;
+
+    assert_eq!(result, Err(ProbeError::Input));
+    assert!(observed.lock().expect("calls").is_empty());
 }
 
 #[tokio::test]

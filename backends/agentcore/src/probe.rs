@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::{env, error::Error, fmt, future::Future};
+use std::{env, error::Error, fmt, future::Future, time::Duration};
 
 use crate::interceptor::DENIED_MESSAGE;
 
@@ -68,13 +68,23 @@ impl ProbeConfig {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeInput {
     pub attempt_id: String,
     pub policy_snapshot_ref: ObjectReference,
     pub step_id: String,
     pub step_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeated_call: Option<RepeatedCall>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepeatedCall {
+    pub tool_name: String,
+    pub interval_seconds: u64,
+    pub duration_seconds: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -94,6 +104,19 @@ pub trait GatewayClient: Clone + Send + Sync {
         token: &str,
         request: Value,
     ) -> impl Future<Output = Result<GatewayReply, ProbeError>> + Send;
+}
+
+pub trait ProbeDelay: Clone + Send + Sync {
+    fn sleep(&self, seconds: u64) -> impl Future<Output = ()> + Send;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TokioDelay;
+
+impl ProbeDelay for TokioDelay {
+    async fn sleep(&self, seconds: u64) {
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+    }
 }
 
 #[derive(Clone)]
@@ -158,18 +181,38 @@ fn parse_gateway_body(source: &str) -> Option<Value> {
 }
 
 #[derive(Clone)]
-pub struct Probe<G> {
+pub struct Probe<G, D = TokioDelay> {
     config: ProbeConfig,
     gateway: G,
+    delay: D,
 }
 
-impl<G> Probe<G>
+impl<G> Probe<G, TokioDelay>
 where
     G: GatewayClient,
 {
     #[must_use]
     pub fn new(config: ProbeConfig, gateway: G) -> Self {
-        Self { config, gateway }
+        Self {
+            config,
+            gateway,
+            delay: TokioDelay,
+        }
+    }
+}
+
+impl<G, D> Probe<G, D>
+where
+    G: GatewayClient,
+    D: ProbeDelay,
+{
+    #[must_use]
+    pub fn with_delay(config: ProbeConfig, gateway: G, delay: D) -> Self {
+        Self {
+            config,
+            gateway,
+            delay,
+        }
     }
 
     pub async fn run(&self, run_token: &str, input: ProbeInput) -> Result<Value, ProbeError> {
@@ -180,6 +223,11 @@ where
             || input.step_name.is_empty()
         {
             return Err(ProbeError::Input);
+        }
+        if let Some(repeated) = &input.repeated_call {
+            return self
+                .repeat_call(run_token, &claims, &input.attempt_id, repeated)
+                .await;
         }
         let discovery = self
             .gateway
@@ -241,6 +289,59 @@ where
                     &input.policy_snapshot_ref,
                 ),
             ]
+        }))
+    }
+
+    async fn repeat_call(
+        &self,
+        run_token: &str,
+        claims: &RunClaims,
+        attempt_id: &str,
+        repeated: &RepeatedCall,
+    ) -> Result<Value, ProbeError> {
+        if repeated.tool_name.is_empty()
+            || repeated.interval_seconds == 0
+            || repeated.duration_seconds == 0
+        {
+            return Err(ProbeError::Input);
+        }
+        let call_count = 1 + (repeated.duration_seconds - 1) / repeated.interval_seconds;
+        let mut calls = Vec::new();
+        for sequence in 1..=call_count {
+            let reply = self
+                .gateway
+                .send(
+                    run_token,
+                    rpc_request(
+                        sequence,
+                        "tools/call",
+                        json!({
+                            "name": repeated.tool_name,
+                            "arguments": {}
+                        }),
+                    ),
+                )
+                .await?;
+            let decision = if target_evidence(&reply, &repeated.tool_name, &claims.run_id).is_some()
+            {
+                "allowed"
+            } else if call_was_refused(&reply) {
+                "refused"
+            } else {
+                return Err(ProbeError::UnexpectedOutcome);
+            };
+            calls.push(json!({
+                "sequence": sequence,
+                "toolName": repeated.tool_name,
+                "decision": decision,
+            }));
+            if sequence < call_count {
+                self.delay.sleep(repeated.interval_seconds).await;
+            }
+        }
+        Ok(json!({
+            "attemptId": attempt_id,
+            "calls": calls,
         }))
     }
 }

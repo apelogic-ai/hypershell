@@ -1,0 +1,317 @@
+import os
+import pathlib
+import re
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "deploy" / "live-proof" / "slice-1.sh"
+
+
+class SliceOneProofTests(unittest.TestCase):
+    def run_stubbed_live_proof(self, *, fail_backend_destroy=False, fail_closure_apply=False):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            log = root / "commands.log"
+            closure_attempt = root / "closure-attempt"
+
+            terraform = bin_dir / "terraform"
+            terraform.write_text(
+                """#!/bin/sh
+set -eu
+printf 'terraform governance=%s %s\\n' "${TF_VAR_governance-unset}" "$*" >>"$STUB_LOG"
+case "$*" in
+  *" output "*" -raw function_url") echo 'https://api.example.invalid' ;;
+  *" output "*" -raw private_enrollment_function_name") echo 'enrollment' ;;
+  *" output "*" -raw runtime_arn") echo 'arn:example:runtime' ;;
+  *" output "*" -raw governor_function_name") echo 'governor' ;;
+  *" output "*" -raw governor_renewal_function_name") echo 'renewal' ;;
+  *" output "*" -json runtime_closure_configuration") echo '{}' ;;
+  *" output "*" -raw gateway_url") echo 'https://tools.example.invalid' ;;
+  *" output "*" -raw entry_gateway_arn") echo 'arn:example:gateway' ;;
+  *" output "*" -raw entry_gateway_url") echo 'https://entry.example.invalid' ;;
+  *" output "*" -raw cancel_function_url") echo 'https://cancel.example.invalid' ;;
+  *" output "*" -raw authority_table_name") echo 'authority' ;;
+  *" output "*" -json governed_runtime_targets") echo '{"arn:example:runtime":{"invocation_path":"/invoke"}}' ;;
+esac
+if [ "${FAIL_CLOSURE_APPLY-0}" = 1 ] && [ "${TF_VAR_governance-unset}" = '{}' ] && echo "$*" | grep -q ' apply '; then
+  if [ ! -e "$CLOSURE_ATTEMPT" ]; then
+    : >"$CLOSURE_ATTEMPT"
+    exit 41
+  fi
+fi
+if [ "${FAIL_BACKEND_DESTROY-0}" = 1 ] && echo "$*" | grep -q 'agentcore destroy'; then
+  exit 42
+fi
+""",
+                encoding="utf-8",
+            )
+            terraform.chmod(0o755)
+
+            aws = bin_dir / "aws"
+            aws.write_text(
+                """#!/bin/sh
+set -eu
+printf 'aws %s\\n' "$*" >>"$STUB_LOG"
+case "$*" in
+  *"dynamodb scan"*) echo '{"Items":[{"run_id":{"S":"run-1"}}]}' ;;
+  *"01-enrollment.json") echo '{"success":true}' >"${!#}" ;;
+  *"03-registration.json") echo '{"backendId":"backend"}' >"${!#}" ;;
+  *"lambda invoke"*) echo '{}' >"${!#}" ;;
+esac
+""",
+                encoding="utf-8",
+            )
+            aws.chmod(0o755)
+
+            curl = bin_dir / "curl"
+            curl.write_text(
+                """#!/bin/sh
+set -eu
+printf 'curl %s\\n' "$*" >>"$STUB_LOG"
+case "$*" in
+  *"/api/v1/auth/token"*) echo '{"access_token":"token"}' ;;
+  *"/api/v1/backends") echo '{"items":[]}' ;;
+  *"/api/v1/agents/agent") echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","resourcePolicy":{"callerRestricted":true}}],"findings":[{}]}' ;;
+  *"/api/v1/agents") echo '{"items":[{"agentRuntimeArn":"arn:example:runtime","agentRuntimeId":"agent"}]}' ;;
+  *"/api/v1/authority/flow-grants") echo '{}' ;;
+esac
+""",
+                encoding="utf-8",
+            )
+            curl.chmod(0o755)
+
+            python = bin_dir / "python3"
+            python.write_text(
+                """#!/bin/sh
+set -eu
+printf 'python3 %s\\n' "$*" >>"$STUB_LOG"
+if [ "${1-}" = - ]; then
+  echo 'Y2xpZW50OnNlY3JldA=='
+elif [ "${2-}" = presign-identity ]; then
+  echo 'https://identity.example.invalid'
+elif [ "${2-}" = request ]; then
+  output=''
+  headers=''
+  previous=''
+  for argument in "$@"; do
+    [ "$previous" != --output ] || output="$argument"
+    [ "$previous" != --headers-file ] || headers="$argument"
+    previous="$argument"
+  done
+  if echo "$*" | grep -q '/cancel'; then
+    printf '%s' '{"state":"cancelled"}' >"$output"
+  else
+    printf '%s' '{"x-amzn-bedrock-agentcore-runtime-session-id":["run-1"]}' >"$headers"
+    printf '%s' '{"result":{"calls":[{"toolName":"probe","decision":"allowed"},{"toolName":"probe","decision":"refused"}]}}' >"$output"
+  fi
+fi
+""",
+                encoding="utf-8",
+            )
+            python.chmod(0o755)
+
+            files = {}
+            for name, content in {
+                "api.tfvars.json": "{}",
+                "discovery.tfvars.json": '{"handler_contract":{}}',
+                "full.tfvars.json": '{"handler_contract":{}}',
+                "kit.tfvars.json": "{}",
+                "portal-secret": "secret",
+                "admission-bearer": "bearer",
+                "flow-grant.json": "{}",
+                "entry-request.json": "{}",
+            }.items():
+                path = root / name
+                path.write_text(content, encoding="utf-8")
+                files[name] = path
+
+            config = root / "live-proof.env"
+            config.write_text(
+                "\n".join(
+                    [
+                        "AWS_REGION=us-east-1",
+                        "ACTING_USER=user",
+                        "BACKEND_ID=backend",
+                        "PORTAL_CLIENT_ID=client",
+                        "GOVERNED_ENDPOINT_NAME=governed",
+                        "PROBE_TOOL=probe",
+                        "ALLOWED_TOOL=allowed",
+                        "REFUSED_TOOL=refused",
+                        "CANCEL_AFTER_SECONDS=1",
+                        *(
+                            f"{variable}='{files[filename]}'"
+                            for variable, filename in (
+                                ("API_TFVARS", "api.tfvars.json"),
+                                ("DISCOVERY_TFVARS", "discovery.tfvars.json"),
+                                ("FULL_TFVARS", "full.tfvars.json"),
+                                ("KIT_TFVARS", "kit.tfvars.json"),
+                                ("PORTAL_CLIENT_SECRET_FILE", "portal-secret"),
+                                ("ADMISSION_BEARER_FILE", "admission-bearer"),
+                                ("FLOW_GRANT_FILE", "flow-grant.json"),
+                                ("ENTRY_REQUEST_FILE", "entry-request.json"),
+                            )
+                        ),
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            evidence_root = ROOT / ".evidence"
+            evidence_root.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=evidence_root) as evidence:
+                result = subprocess.run(
+                    [
+                        "bash",
+                        str(SCRIPT),
+                        "--execute",
+                        "--approve-aws-writes",
+                        "--config",
+                        str(config),
+                        "--evidence-dir",
+                        evidence,
+                    ],
+                    cwd=ROOT,
+                    env={
+                        **os.environ,
+                        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                        "STUB_LOG": str(log),
+                        "CLOSURE_ATTEMPT": str(closure_attempt),
+                        "FAIL_BACKEND_DESTROY": "1" if fail_backend_destroy else "0",
+                        "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
+                    },
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+            return result, log.read_text(encoding="utf-8")
+
+    def test_dry_run_prints_the_complete_proof_without_calling_external_tools(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            marker = root / "external-tool-called"
+            for name in ("aws", "curl", "jq", "terraform"):
+                executable = bin_dir / name
+                executable.write_text(
+                    f"#!/bin/sh\ntouch '{marker}'\nexit 99\n", encoding="utf-8"
+                )
+                executable.chmod(0o755)
+
+            evidence = root / "evidence"
+            result = subprocess.run(
+                ["bash", str(SCRIPT), "--dry-run", "--evidence-dir", str(evidence)],
+                cwd=ROOT,
+                env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(marker.exists())
+            self.assertTrue(evidence.is_dir())
+            expected = [
+                "01 API installation and private enrollment",
+                "02 kit agent discovery posture",
+                "03 discovery-only install and registration",
+                "04 discovery findings and inventory",
+                "05 full-profile governed target",
+                "06 kit-owned runtime closure",
+                "07 FlowGrant admission and local sync",
+                "08 repeating governed entry invocation",
+                "09 cancellation",
+                "10 allowed then post-cancel refused evidence",
+                "11 reverse-order teardown",
+            ]
+            offsets = [result.stdout.index(label) for label in expected]
+            self.assertEqual(offsets, sorted(offsets))
+            self.assertIn("DRY RUN: no AWS request or deployment was made", result.stdout)
+
+    def test_live_mode_requires_the_exact_write_approval_flag(self):
+        result = subprocess.run(
+            ["bash", str(SCRIPT), "--execute"],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--approve-aws-writes", result.stderr)
+
+    def test_teardown_failure_is_reported_after_later_cleanup_steps_run(self):
+        result, commands = self.run_stubbed_live_proof(fail_backend_destroy=True)
+
+        self.assertNotEqual(result.returncode, 0)
+        backend = commands.index("agentcore destroy")
+        kit = commands.index("live-proof/kit destroy")
+        api = commands.index("deploy/api destroy")
+        self.assertLess(backend, kit)
+        self.assertLess(kit, api)
+
+    def test_partial_closure_apply_is_removed_during_teardown(self):
+        result, commands = self.run_stubbed_live_proof(fail_closure_apply=True)
+
+        self.assertNotEqual(result.returncode, 0)
+        closure_apply = commands.index("governance={} ")
+        closure_removal = commands.index(
+            "governance=null -chdir=" + str(ROOT / "deploy" / "live-proof" / "kit") + " apply",
+            closure_apply,
+        )
+        self.assertLess(closure_apply, closure_removal)
+
+    def test_live_evidence_directory_is_git_ignored(self):
+        ignores = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("/.evidence/", ignores)
+
+    def test_harness_uses_the_api_and_kit_owned_runtime_composition(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('deploy/api', source)
+        self.assertIn('deploy/live-proof/kit', source)
+        self.assertIn('deploy/agentcore', source)
+        self.assertNotIn('POST_CANCEL_PROBE_SCRIPT', source)
+        self.assertIn("handler_contract.api_url", source)
+        for output_name in (
+            "entry_gateway_arn",
+            "entry_gateway_url",
+            "cancel_function_url",
+            "governor_function_name",
+            "governor_renewal_function_name",
+            "authority_table_name",
+        ):
+            self.assertIn(f"output -state=\"$backend_state\" -raw {output_name}", source)
+        self.assertIn("dynamodb scan", source)
+
+    def test_runbook_inventories_every_terraform_aws_resource(self):
+        runbook = (ROOT / "deploy" / "live-proof" / "README.md").read_text(
+            encoding="utf-8"
+        )
+        module_roots = (
+            ROOT / "deploy" / "api",
+            ROOT / "deploy" / "agentcore",
+            ROOT / "deploy" / "kits" / "agentcore-agent",
+            ROOT / "deploy" / "agentcore-runtime-closure",
+        )
+        declarations = set()
+        for module_root in module_roots:
+            for terraform_file in module_root.glob("*.tf"):
+                declarations.update(
+                    f"{kind}.{name}"
+                    for kind, name in re.findall(
+                        r'^resource\s+"(aws_[^"]+)"\s+"([^"]+)"',
+                        terraform_file.read_text(encoding="utf-8"),
+                        re.MULTILINE,
+                    )
+                )
+        missing = sorted(address for address in declarations if f"`{address}`" not in runbook)
+        self.assertEqual(missing, [])
+        self.assertIn("closure → backend → kit → API", runbook)
+
+
+if __name__ == "__main__":
+    unittest.main()

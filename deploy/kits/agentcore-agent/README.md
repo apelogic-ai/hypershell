@@ -44,6 +44,13 @@ interceptor Lambda.
 For VPC networking, set `network.mode = "VPC"` and provide at least one subnet
 and security group. Public networking is the default.
 
+The caller may supply `runtime_environment`. When a separate governance
+configuration owns the entry boundary, it may also supply
+`runtime_authorizer` with the issuer discovery URL and Runtime audience. The
+module then updates its own Runtime with that JWT authorizer and the
+`Authorization` handoff header. It still creates no resource policy; compose
+the separate Runtime closure module when the caller boundary is ready.
+
 ## Extending the kit
 
 The first target shape is an MCP server endpoint. Add another target resource
