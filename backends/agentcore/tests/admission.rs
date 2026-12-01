@@ -257,6 +257,7 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
     assert_eq!(claims.runtime_arn(), RUNTIME_ARN);
     assert_eq!(claims.issuer(), RUN_TOKEN_ISSUER);
     assert_eq!(claims.audiences(), [RUNTIME_AUDIENCE, TOOL_AUDIENCE]);
+    assert_token_matches_contract(admitted.token());
 
     let other_key = LocalKmsSigner::new();
     assert!(
@@ -279,6 +280,29 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
     assert_eq!(held.grant_digest, admitted.grant_digest());
     assert_eq!(held.runtime_arn, RUNTIME_ARN);
     assert_eq!(held.allowed_tools, ["allowed-tool"]);
+}
+
+fn assert_token_matches_contract(token: &str) {
+    let openapi: Value =
+        serde_json::from_str(include_str!("../../../contract/run-api/v0/openapi.json"))
+            .expect("run API contract");
+    let schema = openapi
+        .pointer("/components/schemas/RunTokenClaims")
+        .expect("run-token claims schema");
+    let payload = token.split('.').nth(1).expect("JWT payload");
+    let claims: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(payload)
+            .expect("base64url JWT payload"),
+    )
+    .expect("JWT claims");
+    let validator = jsonschema::validator_for(schema).expect("run-token claims validator");
+    let errors = validator
+        .iter_errors(&claims)
+        .map(|error| error.to_string())
+        .collect::<Vec<_>>();
+
+    assert!(errors.is_empty(), "invalid run-token claims: {errors:?}");
 }
 
 #[tokio::test]
