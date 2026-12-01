@@ -938,14 +938,25 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 5 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 8 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_DISCOVERY_INTERVAL_MINUTES"] == "60" &&
-      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_function.interceptor[0].arn
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_function.interceptor[0].arn &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARN"] == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS"] == "600"
     )
-    error_message = "The renewal function must receive only its renewal and discovery coordinates."
+    error_message = "The renewal function must receive only its renewal, discovery, and local grant-sync coordinates."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_invocation.initial_grant_sync.function_name == aws_lambda_function.governor_renewal.function_name &&
+      aws_lambda_invocation.initial_grant_sync.lifecycle_scope == "CREATE_ONLY"
+    )
+    error_message = "The renewal Governor must populate the first local grant snapshot when the full profile starts."
   }
 
   assert {
@@ -1285,6 +1296,30 @@ run "publishes_the_in_account_run_token_issuer" {
       for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
       if statement.Effect == "Deny" &&
       statement.Principal == "*" &&
+      statement.Action == "s3:GetObject" &&
+      statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
+      statement.Condition.StringNotEquals["AWS:SourceArn"] == aws_cloudfront_distribution.run_token_issuer[0].arn
+    ]) != null
+    error_message = "Issuer objects must refuse every direct reader except this CloudFront distribution."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      statement.Principal == "*" &&
+      statement.Action == "s3:ListBucket" &&
+      statement.Resource == aws_s3_bucket.run_token_issuer[0].arn &&
+      statement.Condition.StringNotEquals["AWS:SourceArn"] == aws_cloudfront_distribution.run_token_issuer[0].arn
+    ]) != null
+    error_message = "The issuer bucket must refuse every direct listing except this CloudFront distribution."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      statement.Principal == "*" &&
       toset(statement.Action) == toset(["s3:DeleteObject", "s3:PutObject"]) &&
       statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
       statement.Condition.ArnNotEquals["aws:PrincipalArn"] == data.aws_iam_session_context.current.issuer_arn
@@ -1438,14 +1473,18 @@ run "grants_each_admission_action_to_only_its_role" {
 
   assert {
     condition = toset(flatten([
-      for statement in jsondecode(aws_iam_role_policy.execution["governor"].policy).Statement : [
+      for statement in jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if contains(["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:Query"], action)
+        if startswith(action, "dynamodb:")
       ]
       ])) == toset([
+      "dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
     ])
-    error_message = "The Governor may replace local grant snapshots but may never read them during a run."
+    error_message = "Only the renewal Governor may atomically replace and clean local grant snapshots in the grant table."
   }
 }
 

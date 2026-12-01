@@ -96,6 +96,18 @@ fn verifier(sts: StubSts) -> IamIdentityVerifier<FixedClock, StubSts> {
     IamIdentityVerifier::new("us-east-2", "amazonaws.com", clock(), sts)
 }
 
+async fn assert_refused_without_sts(url: String) {
+    let sts = StubSts::succeeds();
+    let requests = Arc::clone(&sts.requests);
+    assert!(
+        verifier(sts)
+            .verify(&headers(&url, Some(ENTRY_GATEWAY_ARN)), ENTRY_GATEWAY_ARN)
+            .await
+            .is_err()
+    );
+    assert!(requests.lock().await.is_empty());
+}
+
 #[tokio::test]
 async fn verifies_a_short_lived_request_bound_to_this_entry_gateway() {
     let sts = StubSts::succeeds();
@@ -144,6 +156,41 @@ async fn refuses_an_expired_presigned_request() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn refuses_a_presigned_request_valid_for_more_than_sixty_seconds_without_calling_sts() {
+    assert_refused_without_sts(presigned_url().replace("X-Amz-Expires=60", "X-Amz-Expires=61"))
+        .await;
+}
+
+#[tokio::test]
+async fn refuses_an_sts_host_suffix_trick_without_calling_sts() {
+    assert_refused_without_sts(
+        presigned_url().replace(
+            "sts.us-east-2.amazonaws.com",
+            "sts.us-east-2.amazonaws.com.example",
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn refuses_an_sts_userinfo_trick_without_calling_sts() {
+    assert_refused_without_sts(presigned_url().replace(
+        "https://sts.us-east-2.amazonaws.com",
+        "https://example@sts.us-east-2.amazonaws.com",
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn refuses_an_sts_url_with_a_port_without_calling_sts() {
+    assert_refused_without_sts(presigned_url().replace(
+        "sts.us-east-2.amazonaws.com/",
+        "sts.us-east-2.amazonaws.com:444/",
+    ))
+    .await;
 }
 
 #[tokio::test]
