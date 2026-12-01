@@ -7,17 +7,29 @@ use std::{future::Future, sync::Arc};
 use tokio::sync::Mutex;
 
 const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-east-2:111122223333:runtime/example";
+const ENTRY_GATEWAY_ARN: &str = "arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/example";
 type AdmissionCall = (String, String, String, usize);
 
 #[derive(Clone)]
-struct StubIdentity(Result<String, EntryError>);
+struct StubIdentity {
+    result: Result<String, EntryError>,
+    gateway_arns: Arc<Mutex<Vec<String>>>,
+}
 
 impl CallerIdentity for StubIdentity {
+    #[allow(clippy::manual_async_fn)]
     fn caller_principal(
         &self,
         _headers: &HeaderMap,
+        gateway_arn: &str,
     ) -> impl Future<Output = Result<String, EntryError>> + Send {
-        std::future::ready(self.0.clone())
+        let result = self.result.clone();
+        let gateway_arns = Arc::clone(&self.gateway_arns);
+        let gateway_arn = gateway_arn.to_owned();
+        async move {
+            gateway_arns.lock().await.push(gateway_arn);
+            result
+        }
     }
 }
 
@@ -98,7 +110,10 @@ fn service(
 ) -> EntryAdmission<StubIdentity, StubGrants, StubAdmitter> {
     EntryAdmission::new(
         RUNTIME_ARN,
-        StubIdentity(identity),
+        StubIdentity {
+            result: identity,
+            gateway_arns: Arc::new(Mutex::new(Vec::new())),
+        },
         StubGrants(grants),
         admitter,
     )
@@ -113,7 +128,11 @@ async fn admits_with_local_grants_and_owns_the_runtime_session() {
         Ok(vec![json!({ "kind": "FlowGrant" })]),
         admitter,
     )
-    .handle(event(), "11111111-1111-4111-8111-111111111111")
+    .handle(
+        event(),
+        "11111111-1111-4111-8111-111111111111",
+        ENTRY_GATEWAY_ARN,
+    )
     .await;
 
     assert_eq!(
@@ -166,7 +185,11 @@ async fn refuses_before_admission_when_identity_is_invalid() {
         Ok(vec![json!({ "kind": "FlowGrant" })]),
         admitter,
     )
-    .handle(event(), "11111111-1111-4111-8111-111111111111")
+    .handle(
+        event(),
+        "11111111-1111-4111-8111-111111111111",
+        ENTRY_GATEWAY_ARN,
+    )
     .await;
 
     assert_eq!(
@@ -185,7 +208,11 @@ async fn refuses_before_admission_when_local_grants_are_stale() {
         Err(EntryError::refused()),
         admitter,
     )
-    .handle(event(), "11111111-1111-4111-8111-111111111111")
+    .handle(
+        event(),
+        "11111111-1111-4111-8111-111111111111",
+        ENTRY_GATEWAY_ARN,
+    )
     .await;
 
     assert_eq!(
@@ -206,11 +233,34 @@ async fn refuses_when_signed_authority_does_not_admit_the_run() {
         Ok(vec![json!({ "kind": "FlowGrant" })]),
         admitter,
     )
-    .handle(event(), "11111111-1111-4111-8111-111111111111")
+    .handle(
+        event(),
+        "11111111-1111-4111-8111-111111111111",
+        ENTRY_GATEWAY_ARN,
+    )
     .await;
 
     assert_eq!(
         output.pointer("/http/transformedGatewayResponse/statusCode"),
         Some(&json!(403))
     );
+}
+
+#[tokio::test]
+async fn refuses_without_the_gateway_owned_entry_arn() {
+    let admitter = StubAdmitter::admitted();
+    let calls = Arc::clone(&admitter.calls);
+    let output = service(
+        Ok("arn:aws:iam::111122223333:role/example-caller".to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        admitter,
+    )
+    .handle(event(), "11111111-1111-4111-8111-111111111111", "")
+    .await;
+
+    assert_eq!(
+        output.pointer("/http/transformedGatewayResponse/statusCode"),
+        Some(&json!(403))
+    );
+    assert!(calls.lock().await.is_empty());
 }

@@ -93,13 +93,7 @@ fn headers(url: &str, gateway_arn: Option<&str>) -> HeaderMap {
 }
 
 fn verifier(sts: StubSts) -> IamIdentityVerifier<FixedClock, StubSts> {
-    IamIdentityVerifier::new(
-        "us-east-2",
-        "amazonaws.com",
-        ENTRY_GATEWAY_ARN,
-        clock(),
-        sts,
-    )
+    IamIdentityVerifier::new("us-east-2", "amazonaws.com", clock(), sts)
 }
 
 #[tokio::test]
@@ -107,7 +101,10 @@ async fn verifies_a_short_lived_request_bound_to_this_entry_gateway() {
     let sts = StubSts::succeeds();
     let requests = Arc::clone(&sts.requests);
     let principal = verifier(sts)
-        .verify(&headers(&presigned_url(), Some(ENTRY_GATEWAY_ARN)))
+        .verify(
+            &headers(&presigned_url(), Some(ENTRY_GATEWAY_ARN)),
+            ENTRY_GATEWAY_ARN,
+        )
         .await
         .expect("valid identity request");
 
@@ -121,7 +118,7 @@ async fn refuses_a_request_for_the_wrong_sts_host() {
     let url = presigned_url().replace("sts.us-east-2.amazonaws.com", "sts.us-west-2.amazonaws.com");
     assert!(
         verifier(StubSts::succeeds())
-            .verify(&headers(&url, Some(ENTRY_GATEWAY_ARN)))
+            .verify(&headers(&url, Some(ENTRY_GATEWAY_ARN)), ENTRY_GATEWAY_ARN)
             .await
             .is_err()
     );
@@ -132,7 +129,7 @@ async fn refuses_a_request_for_another_sts_action() {
     let url = presigned_url().replace("Action=GetCallerIdentity", "Action=GetSessionToken");
     assert!(
         verifier(StubSts::succeeds())
-            .verify(&headers(&url, Some(ENTRY_GATEWAY_ARN)))
+            .verify(&headers(&url, Some(ENTRY_GATEWAY_ARN)), ENTRY_GATEWAY_ARN)
             .await
             .is_err()
     );
@@ -143,7 +140,7 @@ async fn refuses_an_expired_presigned_request() {
     let url = presigned_url().replace("20261201T042200Z", "20261201T042000Z");
     assert!(
         verifier(StubSts::succeeds())
-            .verify(&headers(&url, Some(ENTRY_GATEWAY_ARN)))
+            .verify(&headers(&url, Some(ENTRY_GATEWAY_ARN)), ENTRY_GATEWAY_ARN)
             .await
             .is_err()
     );
@@ -153,7 +150,7 @@ async fn refuses_an_expired_presigned_request() {
 async fn refuses_a_missing_entry_binding_header() {
     assert!(
         verifier(StubSts::succeeds())
-            .verify(&headers(&presigned_url(), None))
+            .verify(&headers(&presigned_url(), None), ENTRY_GATEWAY_ARN)
             .await
             .is_err()
     );
@@ -167,7 +164,7 @@ async fn refuses_an_unsigned_entry_binding_header() {
     );
     assert!(
         verifier(StubSts::succeeds())
-            .verify(&headers(&url, Some(ENTRY_GATEWAY_ARN)))
+            .verify(&headers(&url, Some(ENTRY_GATEWAY_ARN)), ENTRY_GATEWAY_ARN)
             .await
             .is_err()
     );
@@ -177,10 +174,13 @@ async fn refuses_an_unsigned_entry_binding_header() {
 async fn refuses_a_request_bound_to_another_entry_gateway() {
     assert!(
         verifier(StubSts::succeeds())
-            .verify(&headers(
-                &presigned_url(),
-                Some("arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/other"),
-            ))
+            .verify(
+                &headers(
+                    &presigned_url(),
+                    Some("arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/other"),
+                ),
+                ENTRY_GATEWAY_ARN
+            )
             .await
             .is_err()
     );
@@ -190,7 +190,10 @@ async fn refuses_a_request_bound_to_another_entry_gateway() {
 async fn refuses_an_sts_error() {
     assert!(
         verifier(StubSts::fails())
-            .verify(&headers(&presigned_url(), Some(ENTRY_GATEWAY_ARN)))
+            .verify(
+                &headers(&presigned_url(), Some(ENTRY_GATEWAY_ARN)),
+                ENTRY_GATEWAY_ARN,
+            )
             .await
             .is_err()
     );
