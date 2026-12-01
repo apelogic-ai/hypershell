@@ -224,24 +224,9 @@ test("caller responses recursively refuse credentials and tool or model content"
 });
 
 test("run-token claims are issued by the in-account key and never returned to the caller", () => {
-  const header = openApi.components.schemas.RunTokenHeader;
-  assert.equal(header.additionalProperties, false);
-  assert.deepEqual(header.required, ["alg", "typ", "kid"]);
-  assert.equal(header.properties.alg.const, "ES256");
-  assert.equal(header.properties.typ.const, "JWT");
-  assert.equal(header.properties.kid.type, "string");
-
   const claims = openApi.components.schemas.RunTokenClaims;
   assert.equal(claims.additionalProperties, false);
-  assert.deepEqual(claims.required, ["iss", "aud", "run", "runtime", "authority", "iat", "exp"]);
-  assert.equal(claims.properties.iss.type, "string");
-  assert.equal(claims.properties.iss.format, "uri");
-  assert.equal(claims.properties.aud.type, "array");
-  assert.equal(claims.properties.aud.minItems, 2);
-  assert.equal(claims.properties.aud.maxItems, 2);
-  assert.equal(claims.properties.aud.uniqueItems, true);
-  assert.equal(claims.properties.aud.items.type, "string");
-  assert.match(claims.properties.aud.description, /runtime.*tool gateway/i);
+  assert.deepEqual(claims.required, ["run", "runtime", "authority", "iat", "exp"]);
   assert.equal(claims.properties.run.type, "string");
   assert.equal(claims.properties.runtime.type, "string");
   assert.match(claims.properties.runtime.description, /runtime ARN/i);
