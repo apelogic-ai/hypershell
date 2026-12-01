@@ -278,16 +278,19 @@ variable "governor_credential_secret" {
           "^arn:[a-z0-9-]+:iam::[0-9]{12}:role/([!-~]{1,510}/)?[A-Za-z0-9+=,.@_-]{1,64}$",
           var.governor_credential_secret.hosted_enrollment_role_arn
         )) &&
+        var.governor_credential_secret.hosted_enrollment_role_arn == trimspace(var.governor_credential_secret.hosted_enrollment_role_arn) &&
         !strcontains(var.governor_credential_secret.hosted_enrollment_role_arn, "*") &&
         !strcontains(var.governor_credential_secret.hosted_enrollment_role_arn, "?") &&
+        var.governor_credential_secret.secret_arn == trimspace(var.governor_credential_secret.secret_arn) &&
         can(regex(
           "^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[^*?]+$",
-          trimspace(var.governor_credential_secret.secret_arn)
+          var.governor_credential_secret.secret_arn
         )) &&
         var.governor_credential_secret.kms_key_arn != null &&
+        var.governor_credential_secret.kms_key_arn == trimspace(var.governor_credential_secret.kms_key_arn) &&
         can(regex(
           "^arn:[a-z0-9-]+:kms:[a-z0-9-]+:[0-9]{12}:key/[^*?]+$",
-          trimspace(var.governor_credential_secret.kms_key_arn)
+          var.governor_credential_secret.kms_key_arn
         ))
       )
     )
