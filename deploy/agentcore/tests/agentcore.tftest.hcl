@@ -1282,6 +1282,20 @@ run "grants_each_admission_action_to_only_its_role" {
 
   assert {
     condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.execution["entry_gateway"].policy).Statement : [
+        for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        if contains(["lambda:InvokeFunction", "bedrock-agentcore:InvokeAgentRuntime*"], action)
+      ]
+      ])) == toset([
+      "lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
+      "bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+      "bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
+    ])
+    error_message = "The entry Gateway may invoke only admission and this Runtime."
+  }
+
+  assert {
+    condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["admission"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
         if contains(["kms:Sign", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"], action)
