@@ -1,0 +1,39 @@
+# This profile registers a Governor and schedules lease renewal plus read-only
+# AgentCore inventory discovery. It does not create or change customer agents,
+# runtimes, gateways, interceptors, policy engines, or tool targets.
+discovery_only = true
+aws_region     = "AWS_REGION"
+
+names = {
+  governor_function          = "GOVERNOR_REGISTRATION_FUNCTION_NAME"
+  governor_role              = "GOVERNOR_REGISTRATION_ROLE_NAME"
+  governor_policy            = "GOVERNOR_REGISTRATION_POLICY_NAME"
+  governor_log_group         = "GOVERNOR_REGISTRATION_LOG_GROUP_NAME"
+  governor_renewal_function  = "GOVERNOR_RENEWAL_FUNCTION_NAME"
+  governor_renewal_role      = "GOVERNOR_RENEWAL_ROLE_NAME"
+  governor_renewal_policy    = "GOVERNOR_RENEWAL_POLICY_NAME"
+  governor_renewal_log_group = "GOVERNOR_RENEWAL_LOG_GROUP_NAME"
+  governor_renewal_schedule  = "GOVERNOR_RENEWAL_SCHEDULE_NAME"
+}
+
+governor_artifact = {
+  filename         = "hypershell-agentcore-governor.zip"
+  source_code_hash = "GOVERNOR_ZIP_BASE64_SHA256"
+  handler          = "bootstrap"
+  runtime          = "provided.al2023"
+}
+
+governor_renewal_interval_minutes = GOVERNOR_RENEWAL_INTERVAL_MINUTES
+
+handler_contract = {
+  backend_identity = "BACKEND_IDENTITY"
+  api_url          = "HTTPS_API_URL"
+}
+
+# Create this secret before applying and store the one-use enrollment token in
+# it. Invoke the Governor registration function once after apply; it replaces
+# the token with the registered credential used by scheduled renewal.
+governor_credential_secret = {
+  secret_arn  = "GOVERNOR_CREDENTIAL_SECRET_ARN"
+  kms_key_arn = "GOVERNOR_CREDENTIAL_KMS_KEY_ARN"
+}
