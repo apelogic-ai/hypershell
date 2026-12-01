@@ -75,6 +75,15 @@ class SliceOneProofTests(unittest.TestCase):
         self.assertIn('deploy/live-proof/kit', source)
         self.assertIn('deploy/agentcore', source)
         self.assertNotIn('POST_CANCEL_PROBE_SCRIPT', source)
+        self.assertIn("handler_contract.api_url", source)
+        for output_name in (
+            "entry_gateway_arn",
+            "entry_gateway_url",
+            "cancel_function_url",
+            "governor_function_name",
+            "governor_renewal_function_name",
+        ):
+            self.assertIn(f"output -state=\"$backend_state\" -raw {output_name}", source)
 
     def test_runbook_inventories_every_terraform_aws_resource(self):
         runbook = (ROOT / "deploy" / "live-proof" / "README.md").read_text(

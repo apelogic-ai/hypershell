@@ -1471,6 +1471,17 @@ run "plans_entry_admission_and_runtime_closure" {
     ]) != null
     error_message = "Every direct Runtime invocation must be refused unless it comes from the entry Gateway role."
   }
+
+  assert {
+    condition = (
+      output.entry_gateway_arn == aws_bedrockagentcore_gateway.entry[0].gateway_arn &&
+      output.entry_gateway_url == aws_bedrockagentcore_gateway.entry[0].gateway_url &&
+      output.cancel_function_url == aws_lambda_function_url.cancel[0].function_url &&
+      output.governor_function_name == aws_lambda_function.governor.function_name &&
+      output.governor_renewal_function_name == aws_lambda_function.governor_renewal.function_name
+    )
+    error_message = "The live handoff outputs must expose only the deployed invocation coordinates."
+  }
 }
 
 run "governs_two_existing_runtimes_without_creating_one" {
