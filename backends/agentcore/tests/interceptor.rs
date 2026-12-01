@@ -174,7 +174,10 @@ async fn admits_a_tool_after_response_without_changing_the_response_time() {
         .expect("responded run still admits tools");
 
     assert!(output.pointer("/mcp/transformedGatewayRequest").is_some());
-    assert_eq!(stored.lock().expect("authority lock").updated_at, 1_800_000_050);
+    assert_eq!(
+        stored.lock().expect("authority lock").updated_at,
+        1_800_000_050
+    );
 }
 
 #[tokio::test]

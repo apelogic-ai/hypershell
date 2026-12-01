@@ -433,7 +433,7 @@ impl RunStatusWriter for DynamoAuthorityStore {
                     "SET #state = :state, updated_at = :updated_at REMOVE grant_digest, allowed_tools"
                 })
                 .condition_expression(
-                    "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running))",
+                    "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running, :responded))",
                 )
                 .expression_attribute_names("#state", "state")
                 .expression_attribute_values(
@@ -451,10 +451,18 @@ impl RunStatusWriter for DynamoAuthorityStore {
                 .expression_attribute_values(
                     ":running",
                     AttributeValue::S(RunState::Running.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":responded",
+                    AttributeValue::S(RunState::Responded.as_str().to_owned()),
                 );
             if state == RunState::Running {
                 update = update.condition_expression(
                     "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state = :admitted)",
+                );
+            } else if state == RunState::Responded {
+                update = update.condition_expression(
+                    "attribute_exists(run_id) AND (attribute_not_exists(#state) OR #state IN (:admitted, :running))",
                 );
             }
             update
@@ -569,7 +577,7 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
                     "SET #state = :cancelled, updated_at = :updated_at REMOVE grant_digest, allowed_tools",
                 )
                 .condition_expression(
-                    "caller_principal = :caller_principal AND (attribute_not_exists(#state) OR #state IN (:admitted, :running))",
+                    "caller_principal = :caller_principal AND (attribute_not_exists(#state) OR #state IN (:admitted, :running, :responded))",
                 )
                 .expression_attribute_names("#state", "state")
                 .expression_attribute_values(
@@ -591,6 +599,10 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
                 .expression_attribute_values(
                     ":running",
                     AttributeValue::S(RunState::Running.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":responded",
+                    AttributeValue::S(RunState::Responded.as_str().to_owned()),
                 )
                 .send()
                 .await

@@ -194,10 +194,14 @@
           "state": {
             "type": "string",
             "minLength": 1,
-            "description": "Known values are admitted, running, completed, failed, refused, cancelled, and expired. The value parked is reserved. Consumers must handle unknown values."
+            "description": "Known values are admitted, running, responded, completed, failed, refused, cancelled, and expired. Responded means an answer ended without a completion or failure marker; tool authority remains active. The value parked is reserved. Consumers must handle unknown values."
           },
           "createdAt": { "type": "string", "format": "date-time" },
-          "updatedAt": { "type": "string", "format": "date-time" },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The latest governance state change time, including the observed response end time when the state becomes responded."
+          },
           "error": { "$ref": "#/components/schemas/ProtocolError" }
         }
       }

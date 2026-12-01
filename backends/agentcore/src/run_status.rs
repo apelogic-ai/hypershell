@@ -13,6 +13,7 @@ pub const FAILED_EVENT: &str = "hypershell.run.failed";
 pub enum RunState {
     Admitted,
     Running,
+    Responded,
     Completed,
     Failed,
     Refused,
@@ -25,6 +26,7 @@ impl RunState {
         match self {
             Self::Admitted => "admitted",
             Self::Running => "running",
+            Self::Responded => "responded",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Refused => "refused",
@@ -34,7 +36,7 @@ impl RunState {
 
     #[must_use]
     pub const fn authorizes_tools(self) -> bool {
-        matches!(self, Self::Admitted | Self::Running)
+        matches!(self, Self::Admitted | Self::Running | Self::Responded)
     }
 
     #[must_use]
@@ -42,6 +44,7 @@ impl RunState {
         match value {
             "admitted" => Some(Self::Admitted),
             "running" => Some(Self::Running),
+            "responded" => Some(Self::Responded),
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
             "refused" => Some(Self::Refused),
@@ -214,10 +217,11 @@ fn response_state(event: &Value) -> Option<RunState> {
         return Some(match (completed, failed) {
             (true, false) => RunState::Completed,
             (false, true) => RunState::Failed,
-            _ => RunState::Running,
+            (false, false) => RunState::Responded,
+            (true, true) => RunState::Running,
         });
     }
-    None
+    Some(RunState::Responded)
 }
 
 fn response_passthrough() -> Value {

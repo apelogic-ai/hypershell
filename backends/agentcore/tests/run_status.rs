@@ -134,13 +134,11 @@ async fn returns_each_stored_state_and_derives_expiry() {
     }
 
     for state in [RunState::Running, RunState::Responded] {
-        let expired = RunStatusService::new(
-            FixedClock,
-            MemoryRuns::with(record(state, 1_800_000_099)),
-        )
-        .read(RUN_ID, CALLER_ARN)
-        .await
-        .expect("expired status remains readable");
+        let expired =
+            RunStatusService::new(FixedClock, MemoryRuns::with(record(state, 1_800_000_099)))
+                .read(RUN_ID, CALLER_ARN)
+                .await
+                .expect("expired status remains readable");
         assert_eq!(expired.state, "expired");
         assert_run_status_matches_contract(&expired.as_value());
     }
@@ -244,7 +242,9 @@ async fn responded_timestamp_changes_only_for_a_real_later_state_change() {
     assert_eq!(store.updated_at(), 1_800_000_050);
 
     service
-        .record_response(stream_event(json!([{ "event": COMPLETED_EVENT, "data": {} }])))
+        .record_response(stream_event(
+            json!([{ "event": COMPLETED_EVENT, "data": {} }]),
+        ))
         .await
         .expect("terminal marker is recorded");
     assert_eq!(store.state(), RunState::Completed);

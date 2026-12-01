@@ -30,16 +30,17 @@ so the status remains readable while tool authority ends immediately.
 
 The IAM-authenticated in-account run API serves a caller's run governance
 status at `GET /api/v1/runs/{run_id}`. Admission records `admitted` or
-`refused`; observed response batches advance an admitted run to `running`;
-cancellation records `cancelled`; and the API derives `expired` after the held
-authority lifetime passes.
+`refused`; an answer that ends without a terminal marker records `responded`,
+with `updatedAt` carrying the observed response end time; cancellation records
+`cancelled`; and the API derives `expired` after the held authority lifetime
+passes.
 
 An agent signals a terminal response with the final STREAM event
 `hypershell.run.completed` or `hypershell.run.failed`. The response interceptor
 records `completed` or `failed` only when exactly one of those markers is
-present. A markerless or non-streaming response is not completion evidence and
-does not remove tool authority; the run remains active until a marker,
-cancellation, or expiry.
+present. A markerless streaming or non-streaming response records `responded`,
+which is not completion and does not remove tool authority. A later marker may
+still complete or fail the run; cancellation and expiry continue to apply.
 
 ## Durable Governor
 
