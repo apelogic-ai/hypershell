@@ -416,6 +416,9 @@ fn iam_role_identity(principal: &str) -> Option<IamRoleIdentity<'_>> {
     let account = parts.next()?;
     let resource = parts.next()?;
     let role = resource.strip_prefix("role/")?;
+    if role.split('/').any(str::is_empty) {
+        return None;
+    }
     let role_name = role.rsplit('/').next()?;
     if partition.is_empty() || account.is_empty() || role_name.is_empty() {
         return None;
@@ -465,8 +468,8 @@ pub fn normalize_iam_principal(principal: &str) -> Option<String> {
         }
         "sts" => {
             let assumed = resource.strip_prefix("assumed-role/")?;
-            let (role, session) = assumed.rsplit_once('/')?;
-            if role.is_empty() || session.is_empty() {
+            let (role, session) = assumed.split_once('/')?;
+            if role.is_empty() || session.is_empty() || session.contains('/') {
                 return None;
             }
             Some(format!("arn:{partition}:iam::{account}:role/{role}"))
