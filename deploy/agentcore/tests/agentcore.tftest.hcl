@@ -553,7 +553,9 @@ run "plans_only_registration_and_discovery_resources" {
       length(aws_bedrockagentcore_gateway.tools) == 0 &&
       length(aws_bedrockagentcore_gateway_target.entry) == 0 &&
       length(aws_bedrockagentcore_gateway_target.tools) == 0 &&
-      length(aws_iam_role_policy.governor_runtime) == 0
+      length(aws_iam_role_policy.governor_runtime) == 0 &&
+      length(aws_iam_role_policy.entry_gateway_runtime) == 0 &&
+      length(aws_iam_role_policy.cancel_runtime) == 0
     )
     error_message = "Discovery-only installs must omit every governed Runtime, Gateway, interceptor, authority-table, and tool-target resource."
   }
@@ -701,8 +703,6 @@ run "enforces_sensitive_role_permissions" {
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
           ]
           entry_gateway = [
-            "Allow|bedrock-agentcore:InvokeAgentRuntime|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
-            "Allow|bedrock-agentcore:InvokeAgentRuntime|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
             "Allow|lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
           ]
           admission = [
@@ -712,7 +712,6 @@ run "enforces_sensitive_role_permissions" {
             "Allow|kms:Sign|${aws_kms_key.run_token[0].arn}",
           ]
           cancel = [
-            "Allow|bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
           ]
           governor = concat([
@@ -763,7 +762,9 @@ run "enforces_sensitive_role_permissions" {
       length(regexall("resource\\s+\"aws_iam_role\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
-      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 2
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"entry_gateway_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"cancel_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 4
     )
     error_message = "All module roles and inline policies must come from the inventoried base table and one tested Runtime grant."
   }
@@ -845,8 +846,6 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
           ]
           entry_gateway = [
-            "Allow|bedrock-agentcore:InvokeAgentRuntime|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
-            "Allow|bedrock-agentcore:InvokeAgentRuntime|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
             "Allow|lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
           ]
           admission = [
@@ -856,7 +855,6 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             "Allow|kms:Sign|${aws_kms_key.run_token[0].arn}",
           ]
           cancel = [
-            "Allow|bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
           ]
           governor = [
@@ -1353,10 +1351,15 @@ run "grants_each_admission_action_to_only_its_role" {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["entry_gateway"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if contains(["lambda:InvokeFunction", "bedrock-agentcore:InvokeAgentRuntime*"], action)
+        if action == "lambda:InvokeFunction"
       ]
       ])) == toset([
       "lambda:InvokeFunction|${aws_lambda_function.admission[0].arn}",
+      ]) && toset(flatten([
+        for statement in jsondecode(aws_iam_role_policy.entry_gateway_runtime[0].policy).Statement : [
+          for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        ]
+      ])) == toset([
       "bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
       "bedrock-agentcore:InvokeAgentRuntime*|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
     ])
@@ -1395,10 +1398,15 @@ run "grants_each_admission_action_to_only_its_role" {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["cancel"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if contains(["dynamodb:DeleteItem", "bedrock-agentcore:StopRuntimeSession"], action)
+        if action == "dynamodb:DeleteItem"
       ]
       ])) == toset([
       "dynamodb:DeleteItem|${aws_dynamodb_table.authority[0].arn}",
+      ]) && toset(flatten([
+        for statement in jsondecode(aws_iam_role_policy.cancel_runtime[0].policy).Statement : [
+          for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        ]
+      ])) == toset([
       "bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
     ])
     error_message = "Cancellation may only delete held authority and stop this Runtime session."
