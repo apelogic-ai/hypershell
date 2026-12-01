@@ -51,7 +51,7 @@ pub trait DiscoveryScanner: Send + Sync {
 
     fn scan(
         &self,
-        expected_interceptor_arn: Option<&str>,
+        expected_interceptors: &ExpectedInterceptors,
     ) -> impl Future<Output = Result<AgentInventory, Self::Error>> + Send;
 }
 
@@ -99,6 +99,30 @@ struct GatewayTargets {
 struct InterceptorVerification {
     approved: bool,
     evidence: Value,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ExpectedInterceptors {
+    tool: Option<String>,
+    admission: Option<String>,
+}
+
+impl ExpectedInterceptors {
+    #[must_use]
+    pub fn new(tool: Option<&str>, admission: Option<&str>) -> Self {
+        Self {
+            tool: tool.map(str::to_owned),
+            admission: admission.map(str::to_owned),
+        }
+    }
+
+    fn for_entry_gateway(&self, entry_gateway: bool) -> Option<&str> {
+        if entry_gateway {
+            self.admission.as_deref()
+        } else {
+            self.tool.as_deref()
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -384,7 +408,7 @@ impl AwsDiscoveryScanner {
 
     pub async fn scan(
         &self,
-        expected_interceptor_arn: Option<&str>,
+        expected_interceptors: &ExpectedInterceptors,
     ) -> Result<AgentInventory, DiscoveryError> {
         let mut runtimes = Vec::new();
         let mut runtime_policies = HashMap::new();
@@ -425,8 +449,11 @@ impl AwsDiscoveryScanner {
             });
         }
 
-        let interceptor_verification = self
-            .verify_expected_interceptor(expected_interceptor_arn)
+        let tool_interceptor_verification = self
+            .verify_expected_interceptor(expected_interceptors.tool.as_deref())
+            .await?;
+        let admission_interceptor_verification = self
+            .verify_expected_interceptor(expected_interceptors.admission.as_deref())
             .await?;
         let mut gateways = Vec::new();
         let mut runtime_entry_roles: HashMap<String, Vec<String>> = HashMap::new();
@@ -457,18 +484,14 @@ impl AwsDiscoveryScanner {
                     })
                 })
                 .collect::<Vec<_>>();
+            let entry_gateway = !targets.runtime_arns.is_empty();
+            let expected_interceptor_arn = expected_interceptors.for_entry_gateway(entry_gateway);
             let has_expected_request_interceptor =
-                expected_interceptor_arn.is_some_and(|expected| {
-                    parse_lambda_alias_arn(expected).is_some()
-                        && interceptors.iter().any(|interceptor| {
-                            interceptor.lambda_arn == expected
-                                && interceptor
-                                    .interception_points
-                                    .iter()
-                                    .any(|point| point == "REQUEST")
-                        })
-                });
-            if has_expected_request_interceptor && let Some(role_arn) = details.role_arn() {
+                has_expected_request_interceptor(&interceptors, expected_interceptor_arn);
+            if entry_gateway
+                && has_expected_request_interceptor
+                && let Some(role_arn) = details.role_arn()
+            {
                 for runtime_arn in &targets.runtime_arns {
                     let roles = runtime_entry_roles.entry(runtime_arn.clone()).or_default();
                     if !roles.iter().any(|role| role == role_arn) {
@@ -502,25 +525,13 @@ impl AwsDiscoveryScanner {
                 .get(&runtime.agent_runtime_arn)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let assessment = if let [entry_role] = entry_roles {
-                assess_resource_policy_for_entry(
-                    runtime_policies
-                        .get(&runtime.agent_runtime_arn)
-                        .and_then(Option::as_deref),
-                    &runtime.agent_runtime_arn,
-                    Some(entry_role),
-                )
-            } else {
-                let mut assessment = assess_resource_policy(
-                    runtime_policies
-                        .get(&runtime.agent_runtime_arn)
-                        .and_then(Option::as_deref),
-                    &runtime.agent_runtime_arn,
-                );
-                assessment.summary.caller_restricted = false;
-                assessment.failure_reason = Some(POLICY_ENTRY_ROLE_UNKNOWN);
-                assessment
-            };
+            let assessment = assess_runtime_policy(
+                runtime_policies
+                    .get(&runtime.agent_runtime_arn)
+                    .and_then(Option::as_deref),
+                &runtime.agent_runtime_arn,
+                entry_roles,
+            );
             runtime.resource_policy = assessment.summary;
             if let Some(reason) = assessment.failure_reason {
                 policy_failure_reasons.insert(runtime.agent_runtime_arn.clone(), reason);
@@ -538,24 +549,23 @@ impl AwsDiscoveryScanner {
         };
         evaluate_findings_with_policy_reasons(
             &mut inventory,
-            expected_interceptor_arn,
+            expected_interceptors,
             &policy_failure_reasons,
         );
-        if let Some(verification) = interceptor_verification {
-            for gateway in &inventory.gateways {
-                if expected_interceptor_arn.is_some_and(|expected| {
-                    gateway.interceptors.iter().any(|interceptor| {
-                        interceptor.lambda_arn == expected
-                            && interceptor
-                                .interception_points
-                                .iter()
-                                .any(|point| point == "REQUEST")
-                    })
-                }) && let Some(finding) =
-                    unapproved_interceptor_finding(&gateway.gateway_arn, &verification)
-                {
-                    supplemental_findings.push(finding);
-                }
+        for gateway in &inventory.gateways {
+            let entry_gateway = gateway_targets_runtime(gateway);
+            let expected_interceptor_arn = expected_interceptors.for_entry_gateway(entry_gateway);
+            let verification = if entry_gateway {
+                admission_interceptor_verification.as_ref()
+            } else {
+                tool_interceptor_verification.as_ref()
+            };
+            if has_expected_request_interceptor(&gateway.interceptors, expected_interceptor_arn)
+                && let Some(finding) = verification.and_then(|verification| {
+                    unapproved_interceptor_finding(&gateway.gateway_arn, verification)
+                })
+            {
+                supplemental_findings.push(finding);
             }
         }
         inventory.findings.extend(supplemental_findings);
@@ -885,9 +895,9 @@ impl DiscoveryScanner for AwsDiscoveryScanner {
 
     fn scan(
         &self,
-        expected_interceptor_arn: Option<&str>,
+        expected_interceptors: &ExpectedInterceptors,
     ) -> impl Future<Output = Result<AgentInventory, Self::Error>> + Send {
-        AwsDiscoveryScanner::scan(self, expected_interceptor_arn)
+        AwsDiscoveryScanner::scan(self, expected_interceptors)
     }
 }
 
@@ -936,7 +946,7 @@ pub async fn run_discovery<S, C>(
     now: Duration,
     reported_at: &str,
     registration: &RegistrationSecret,
-    expected_interceptor_arn: Option<&str>,
+    expected_interceptors: &ExpectedInterceptors,
     scanner: &S,
     control: &C,
 ) -> Result<(), DiscoveryRunError>
@@ -951,7 +961,7 @@ where
     if !schedule.should_scan(now, !pending.is_empty()) {
         return Ok(());
     }
-    let inventory = match scanner.scan(expected_interceptor_arn).await {
+    let inventory = match scanner.scan(expected_interceptors).await {
         Ok(inventory) => inventory,
         Err(_) => {
             for request in &pending {
@@ -1013,13 +1023,16 @@ impl fmt::Display for DiscoveryRunError {
 
 impl Error for DiscoveryRunError {}
 
-pub fn evaluate_findings(inventory: &mut AgentInventory, expected_interceptor_arn: Option<&str>) {
-    evaluate_findings_with_policy_reasons(inventory, expected_interceptor_arn, &HashMap::new());
+pub fn evaluate_findings(
+    inventory: &mut AgentInventory,
+    expected_interceptors: &ExpectedInterceptors,
+) {
+    evaluate_findings_with_policy_reasons(inventory, expected_interceptors, &HashMap::new());
 }
 
 fn evaluate_findings_with_policy_reasons(
     inventory: &mut AgentInventory,
-    expected_interceptor_arn: Option<&str>,
+    expected_interceptors: &ExpectedInterceptors,
     policy_failure_reasons: &HashMap<String, &'static str>,
 ) {
     let mut findings = Vec::new();
@@ -1046,6 +1059,8 @@ fn evaluate_findings_with_policy_reasons(
         }
     }
     for gateway in &inventory.gateways {
+        let expected_interceptor_arn =
+            expected_interceptors.for_entry_gateway(gateway_targets_runtime(gateway));
         let configured_interceptors = gateway
             .interceptors
             .iter()
@@ -1056,16 +1071,7 @@ fn evaluate_findings_with_policy_reasons(
                 })
             })
             .collect::<Vec<_>>();
-        if !expected_interceptor_arn.is_some_and(|expected_interceptor_arn| {
-            parse_lambda_alias_arn(expected_interceptor_arn).is_some()
-                && gateway.interceptors.iter().any(|interceptor| {
-                    interceptor.lambda_arn == expected_interceptor_arn
-                        && interceptor
-                            .interception_points
-                            .iter()
-                            .any(|point| point == "REQUEST")
-                })
-        }) {
+        if !has_expected_request_interceptor(&gateway.interceptors, expected_interceptor_arn) {
             findings.push(finding(
                 "upgrades",
                 GATEWAY_INTERCEPTOR_UNAPPROVED,
@@ -1115,8 +1121,46 @@ fn evaluate_findings_with_policy_reasons(
     inventory.findings = findings;
 }
 
+fn gateway_targets_runtime(gateway: &AgentInventoryGateway) -> bool {
+    gateway
+        .targets
+        .iter()
+        .any(|target| target.target_type == "AGENTCORE_RUNTIME")
+}
+
+fn has_expected_request_interceptor(
+    interceptors: &[AgentInventoryGatewayInterceptor],
+    expected_interceptor_arn: Option<&str>,
+) -> bool {
+    expected_interceptor_arn.is_some_and(|expected_interceptor_arn| {
+        parse_lambda_alias_arn(expected_interceptor_arn).is_some()
+            && interceptors.iter().any(|interceptor| {
+                interceptor.lambda_arn == expected_interceptor_arn
+                    && interceptor
+                        .interception_points
+                        .iter()
+                        .any(|point| point == "REQUEST")
+            })
+    })
+}
+
 fn assess_resource_policy(policy: Option<&str>, runtime_arn: &str) -> ResourcePolicyAssessment {
     assess_resource_policy_for_entry(policy, runtime_arn, None)
+}
+
+fn assess_runtime_policy(
+    policy: Option<&str>,
+    runtime_arn: &str,
+    entry_roles: &[String],
+) -> ResourcePolicyAssessment {
+    if let [entry_role] = entry_roles {
+        assess_resource_policy_for_entry(policy, runtime_arn, Some(entry_role))
+    } else {
+        let mut assessment = assess_resource_policy(policy, runtime_arn);
+        assessment.summary.caller_restricted = false;
+        assessment.failure_reason = Some(POLICY_ENTRY_ROLE_UNKNOWN);
+        assessment
+    }
 }
 
 fn assess_resource_policy_for_entry(
@@ -1948,7 +1992,11 @@ mod tests {
             .expect("inventory");
             let reasons = HashMap::from([(RUNTIME_ARN.to_owned(), reason)]);
 
-            evaluate_findings_with_policy_reasons(&mut inventory, None, &reasons);
+            evaluate_findings_with_policy_reasons(
+                &mut inventory,
+                &ExpectedInterceptors::default(),
+                &reasons,
+            );
 
             assert_eq!(
                 inventory.findings[0]

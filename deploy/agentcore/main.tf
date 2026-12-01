@@ -159,6 +159,7 @@ resource "aws_lambda_function" "governor_renewal" {
       }, var.discovery_only ? {} : {
       HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
       HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
+      HYPERSHELL_ADMISSION_INTERCEPTOR_ARN        = aws_lambda_alias.admission[0].arn
       HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_alias.interceptor[0].arn
       HYPERSHELL_RUNTIME_ARN                      = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
     })

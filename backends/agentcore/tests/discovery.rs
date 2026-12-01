@@ -285,13 +285,20 @@ fn swapped_gateway_interceptor_roles_are_unapproved() {
         .filter(|finding| finding.code == "gateway.interceptor.unapproved")
         .collect::<Vec<_>>();
     assert_eq!(unapproved.len(), 2);
+    let expected = unapproved
+        .iter()
+        .map(|finding| {
+            finding.evidence["expectedInterceptorArn"]
+                .as_str()
+                .expect("expected interceptor ARN")
+        })
+        .collect::<std::collections::HashSet<_>>();
     assert_eq!(
-        unapproved[0].evidence["expectedInterceptorArn"],
-        EXPECTED_TOOL_INTERCEPTOR
-    );
-    assert_eq!(
-        unapproved[1].evidence["expectedInterceptorArn"],
-        EXPECTED_ADMISSION_INTERCEPTOR
+        expected,
+        std::collections::HashSet::from([
+            EXPECTED_TOOL_INTERCEPTOR,
+            EXPECTED_ADMISSION_INTERCEPTOR,
+        ])
     );
 }
 
