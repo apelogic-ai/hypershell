@@ -186,6 +186,7 @@ where
     ) -> Result<AdmittedRuntimeAuthority, AuthorityError> {
         let caller_role =
             normalize_iam_principal(caller_principal).ok_or_else(AuthorityError::binding)?;
+        let caller_role = iam_role_identity(&caller_role).ok_or_else(AuthorityError::binding)?;
         let mut selected: Option<(u64, String, HeldAuthority, Vec<String>)> = None;
         let mut matching_expired = false;
 
@@ -193,7 +194,7 @@ where
             let Ok(resource) = serde_json::from_value::<FlowGrant>(received.clone()) else {
                 continue;
             };
-            if !runtime_and_caller_match(&resource, runtime_arn, &caller_role) {
+            if !runtime_and_caller_match(&resource, runtime_arn, caller_role) {
                 continue;
             }
             let Some(allowed_tools) = one_allowed_tool_list(&resource) else {
@@ -376,17 +377,54 @@ where
     }
 }
 
-fn runtime_and_caller_match(grant: &FlowGrant, runtime_arn: &str, caller_role: &str) -> bool {
+fn runtime_and_caller_match(
+    grant: &FlowGrant,
+    runtime_arn: &str,
+    caller_role: IamRoleIdentity<'_>,
+) -> bool {
     let principal = &grant.spec.signed.principal;
     let runtime_matches = principal
         .agent_ref
         .as_ref()
         .is_some_and(|agent| agent.id == runtime_arn);
-    let caller_matches = principal
-        .caller_principals
-        .iter()
-        .any(|principal| principal == caller_role);
+    let mut caller_matches = false;
+    for granted_principal in &principal.caller_principals {
+        let Some(granted_role) = iam_role_identity(granted_principal) else {
+            return false;
+        };
+        caller_matches |= granted_role == caller_role;
+    }
     runtime_matches && caller_matches
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct IamRoleIdentity<'a> {
+    partition: &'a str,
+    account: &'a str,
+    role_name: &'a str,
+}
+
+fn iam_role_identity(principal: &str) -> Option<IamRoleIdentity<'_>> {
+    let mut parts = principal.splitn(6, ':');
+    if parts.next()? != "arn" {
+        return None;
+    }
+    let partition = parts.next()?;
+    if parts.next()? != "iam" || !parts.next()?.is_empty() {
+        return None;
+    }
+    let account = parts.next()?;
+    let resource = parts.next()?;
+    let role = resource.strip_prefix("role/")?;
+    let role_name = role.rsplit('/').next()?;
+    if partition.is_empty() || account.is_empty() || role_name.is_empty() {
+        return None;
+    }
+    Some(IamRoleIdentity {
+        partition,
+        account,
+        role_name,
+    })
 }
 
 fn one_allowed_tool_list(grant: &FlowGrant) -> Option<Vec<String>> {
