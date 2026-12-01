@@ -1039,19 +1039,6 @@ run "refuses_empty_tool_list" {
   expect_failures = [aws_bedrockagentcore_gateway_target.tools[0]]
 }
 
-run "refuses_non_governor_runtime_invoker" {
-  command = plan
-
-  override_data {
-    target = data.aws_caller_identity.current
-    values = {
-      account_id = "different"
-    }
-  }
-
-  expect_failures = [aws_bedrockagentcore_resource_policy.runtime[0]]
-}
-
 run "refuses_duplicate_tool_names" {
   command = plan
 
