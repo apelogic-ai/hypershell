@@ -8,7 +8,7 @@
       "updatedAt": "2026-11-30T12:00:00Z",
       "policyArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy/example-policy",
       "status": "ACTIVE",
-      "enforcementMode": "ENFORCE"
+      "enforcementMode": "ACTIVE"
     }
   ],
   "nextToken": "policy-page-2"

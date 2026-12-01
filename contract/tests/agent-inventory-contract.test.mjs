@@ -29,8 +29,11 @@ const findingCodes = [
   "gateway.authorizer.none",
   "runtime.resource-policy.unrestricted",
   "runtime.network.public",
+  "runtime.network.evidence-missing",
   "gateway.policy-enforcement.log-only",
+  "gateway.policy-enforcement.evidence-missing",
   "policy.enforcement.log-only",
+  "policy.enforcement.evidence-missing",
 ];
 const findingTopics = ["entry", "runtime", "network", "tools", "upgrades"];
 

@@ -89,6 +89,15 @@ fn findings_include_each_first_discovery_control_with_direct_evidence() {
                 }
             },
             {
+                "topic": "tools",
+                "code": "gateway.policy-enforcement.evidence-missing",
+                "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
+                "evidence": {
+                    "observedMode": null,
+                    "reason": "Gateway policy enforcement mode evidence is missing."
+                }
+            },
+            {
                 "topic": "upgrades",
                 "code": "gateway.interceptor.unapproved",
                 "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
@@ -214,6 +223,27 @@ fn log_only_gateway_is_grouped_under_tools() {
                 "mode": "LOG_ONLY"
             }
         }])
+    );
+}
+
+#[test]
+fn missing_gateway_policy_mode_is_explicitly_not_healthy() {
+    let mut inventory = inventory(true);
+    inventory.gateways[0].policy_engine = None;
+
+    evaluate_findings(&mut inventory, Some(EXPECTED_INTERCEPTOR));
+
+    assert_eq!(inventory.findings.len(), 1);
+    assert_eq!(inventory.findings[0].topic, "tools");
+    assert_eq!(
+        inventory.findings[0].code,
+        "gateway.policy-enforcement.evidence-missing"
+    );
+    assert_eq!(
+        inventory.findings[0].evidence.get("reason"),
+        Some(&serde_json::json!(
+            "Gateway policy enforcement mode evidence is missing."
+        ))
     );
 }
 

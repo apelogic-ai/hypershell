@@ -19,8 +19,12 @@ pub const GATEWAY_INTERCEPTOR_UNAPPROVED: &str = "gateway.interceptor.unapproved
 pub const GATEWAY_AUTHORIZER_NONE: &str = "gateway.authorizer.none";
 pub const RUNTIME_RESOURCE_POLICY_UNRESTRICTED: &str = "runtime.resource-policy.unrestricted";
 pub const RUNTIME_NETWORK_PUBLIC: &str = "runtime.network.public";
+pub const RUNTIME_NETWORK_EVIDENCE_MISSING: &str = "runtime.network.evidence-missing";
 pub const GATEWAY_POLICY_ENFORCEMENT_LOG_ONLY: &str = "gateway.policy-enforcement.log-only";
+pub const GATEWAY_POLICY_ENFORCEMENT_EVIDENCE_MISSING: &str =
+    "gateway.policy-enforcement.evidence-missing";
 pub const POLICY_ENFORCEMENT_LOG_ONLY: &str = "policy.enforcement.log-only";
+pub const POLICY_ENFORCEMENT_EVIDENCE_MISSING: &str = "policy.enforcement.evidence-missing";
 
 const POLICY_MISSING: &str = "The resource policy is missing.";
 const POLICY_UNPARSEABLE: &str = "The resource policy could not be evaluated unambiguously.";
@@ -758,7 +762,10 @@ impl AwsDiscoveryScanner {
                     .await
                     .map_err(|_| DiscoveryError)?;
                 findings.extend(output.policies().iter().filter_map(|policy| {
-                    log_only_policy_finding(policy.policy_arn(), policy.enforcement_mode().as_str())
+                    policy_enforcement_finding(
+                        policy.policy_arn(),
+                        Some(policy.enforcement_mode().as_str()),
+                    )
                 }));
                 next_token = output.next_token().map(str::to_owned);
                 if next_token.is_none() {
@@ -1078,20 +1085,30 @@ fn evaluate_findings_with_policy_reasons(
                 json!({ "authorizerType": gateway.authorizer_type }),
             ));
         }
-        if let Some(policy_engine) = gateway
-            .policy_engine
-            .as_ref()
-            .filter(|policy| policy.mode == "LOG_ONLY")
-        {
-            findings.push(finding(
-                "tools",
-                GATEWAY_POLICY_ENFORCEMENT_LOG_ONLY,
-                gateway.gateway_arn.clone(),
-                json!({
-                    "policyEngineArn": policy_engine.arn,
-                    "mode": policy_engine.mode,
-                }),
-            ));
+        match gateway.policy_engine.as_ref() {
+            Some(policy_engine) if policy_engine.mode == "LOG_ONLY" => {
+                findings.push(finding(
+                    "tools",
+                    GATEWAY_POLICY_ENFORCEMENT_LOG_ONLY,
+                    gateway.gateway_arn.clone(),
+                    json!({
+                        "policyEngineArn": policy_engine.arn,
+                        "mode": policy_engine.mode,
+                    }),
+                ));
+            }
+            Some(policy_engine) if policy_engine.mode == "ENFORCE" => {}
+            policy_engine => {
+                findings.push(finding(
+                    "tools",
+                    GATEWAY_POLICY_ENFORCEMENT_EVIDENCE_MISSING,
+                    gateway.gateway_arn.clone(),
+                    json!({
+                        "observedMode": policy_engine.map(|policy| policy.mode.as_str()),
+                        "reason": "Gateway policy enforcement mode evidence is missing."
+                    }),
+                ));
+            }
         }
     }
     sort_findings(&mut findings);
@@ -1497,29 +1514,48 @@ fn public_network_finding(
     runtime_arn: &str,
     network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
 ) -> Option<AgentInventoryFinding> {
-    let mode = network?.network_mode().as_str();
-    (mode == "PUBLIC").then(|| {
-        finding(
+    match network.map(|network| network.network_mode().as_str()) {
+        Some("PUBLIC") => Some(finding(
             "network",
             RUNTIME_NETWORK_PUBLIC,
             runtime_arn.to_owned(),
-            json!({ "networkMode": mode }),
-        )
-    })
+            json!({ "networkMode": "PUBLIC" }),
+        )),
+        Some("VPC") => None,
+        observed_mode => Some(finding(
+            "network",
+            RUNTIME_NETWORK_EVIDENCE_MISSING,
+            runtime_arn.to_owned(),
+            json!({
+                "observedNetworkMode": observed_mode,
+                "reason": "Runtime network configuration evidence is missing."
+            }),
+        )),
+    }
 }
 
-fn log_only_policy_finding(
+fn policy_enforcement_finding(
     policy_arn: &str,
-    enforcement_mode: &str,
+    enforcement_mode: Option<&str>,
 ) -> Option<AgentInventoryFinding> {
-    (enforcement_mode == "LOG_ONLY").then(|| {
-        finding(
+    match enforcement_mode {
+        Some("LOG_ONLY") => Some(finding(
             "tools",
             POLICY_ENFORCEMENT_LOG_ONLY,
             policy_arn.to_owned(),
-            json!({ "enforcementMode": enforcement_mode }),
-        )
-    })
+            json!({ "enforcementMode": "LOG_ONLY" }),
+        )),
+        Some("ACTIVE") => None,
+        observed_mode => Some(finding(
+            "tools",
+            POLICY_ENFORCEMENT_EVIDENCE_MISSING,
+            policy_arn.to_owned(),
+            json!({
+                "observedEnforcementMode": observed_mode,
+                "reason": "Policy enforcement mode evidence is missing."
+            }),
+        )),
+    }
 }
 
 fn parse_lambda_alias_arn(arn: &str) -> Option<(&str, &str)> {
@@ -1969,15 +2005,43 @@ mod tests {
     }
 
     #[test]
+    fn missing_runtime_network_evidence_is_explicitly_not_healthy() {
+        let finding = public_network_finding(RUNTIME_ARN, None).expect("finding");
+
+        assert_eq!(finding.topic, "network");
+        assert_eq!(finding.code, RUNTIME_NETWORK_EVIDENCE_MISSING);
+        assert_eq!(
+            finding.evidence.get("reason"),
+            Some(&json!("Runtime network configuration evidence is missing."))
+        );
+    }
+
+    #[test]
     fn log_only_policy_produces_tools_topic_evidence() {
-        let finding = log_only_policy_finding(
+        let finding = policy_enforcement_finding(
             "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy/example",
-            "LOG_ONLY",
+            Some("LOG_ONLY"),
         )
         .expect("finding");
 
         assert_eq!(finding.topic, "tools");
         assert_eq!(finding.code, POLICY_ENFORCEMENT_LOG_ONLY);
+    }
+
+    #[test]
+    fn missing_policy_mode_evidence_is_explicitly_not_healthy() {
+        let finding = policy_enforcement_finding(
+            "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy/example",
+            None,
+        )
+        .expect("finding");
+
+        assert_eq!(finding.topic, "tools");
+        assert_eq!(finding.code, POLICY_ENFORCEMENT_EVIDENCE_MISSING);
+        assert_eq!(
+            finding.evidence.get("reason"),
+            Some(&json!("Policy enforcement mode evidence is missing."))
+        );
     }
 
     #[test]
@@ -2006,6 +2070,27 @@ mod tests {
             Some("7"),
             None,
             "arn:aws:lambda:us-west-2:123456789012:code-signing-config:csc-example",
+        );
+
+        assert!(!verification.approved);
+        assert_eq!(
+            verification.evidence.get("reason").and_then(Value::as_str),
+            Some(
+                "The expected alias does not resolve to a signed published version with a code-signing configuration."
+            )
+        );
+    }
+
+    #[test]
+    fn missing_code_signing_configuration_is_not_approved() {
+        let verification = assess_interceptor_verification(
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live",
+            "live",
+            Some("arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live"),
+            "7",
+            Some("7"),
+            Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
+            "",
         );
 
         assert!(!verification.approved);
