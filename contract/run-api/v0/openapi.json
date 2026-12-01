@@ -135,12 +135,47 @@
           }
         }
       },
+      "RunTokenHeader": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because the protected header selects the exact in-account run-token verification key and algorithm.",
+        "required": ["alg", "typ", "kid"],
+        "properties": {
+          "alg": {
+            "const": "ES256",
+            "description": "The required run-token signing algorithm."
+          },
+          "typ": {
+            "const": "JWT",
+            "description": "Identifies the value as a JWT."
+          },
+          "kid": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The in-account signing key id published by the issuer's JSON Web Key Set."
+          }
+        }
+      },
       "RunTokenClaims": {
         "type": "object",
         "additionalProperties": false,
         "description": "Strict ES256 run-token claims issued by the in-account key after entry admission and delivered only to the agent runtime. The run token is never returned to the caller.",
-        "required": ["run", "runtime", "authority", "iat", "exp"],
+        "required": ["iss", "aud", "run", "runtime", "authority", "iat", "exp"],
         "properties": {
+          "iss": {
+            "type": "string",
+            "format": "uri",
+            "minLength": 1,
+            "description": "The in-account issuer URL whose discovery document publishes the run-token signing keys."
+          },
+          "aud": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 },
+            "description": "The runtime audience and tool gateway audience that must both accept the run token."
+          },
           "run": {
             "type": "string",
             "minLength": 1,
