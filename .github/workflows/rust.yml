@@ -34,6 +34,12 @@ jobs:
           python3 -m unittest discover -s deploy/agentcore/tests -p 'test_*.py'
           python3 -m unittest discover -s deploy/api/tests -p 'test_*.py'
 
+      - name: Test the live-proof harness
+        run: |
+          python3 -m venv "$RUNNER_TEMP/live-proof"
+          "$RUNNER_TEMP/live-proof/bin/pip" install --quiet botocore==1.44.10
+          PATH="$RUNNER_TEMP/live-proof/bin:$PATH" python3 -m unittest discover -s deploy/live-proof/tests -p 'test_*.py'
+
       - name: Lint
         run: cargo clippy --manifest-path backends/Cargo.toml --workspace --all-targets --locked -- -D warnings
 

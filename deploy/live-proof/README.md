@@ -212,10 +212,13 @@ checking them.
 
 The API root declares these resources. The subnet, Elastic IP, NAT gateway,
 route, route table, and associations exist only when the API tfvars opt into
-managed egress. RDS also creates its managed database credential secret.
+managed egress. RDS also creates its managed database credential secret. The
+database is either `aws_db_instance.api` (the node-postgres driver) or
+`aws_rds_cluster.api` with `aws_rds_cluster_instance.api` (the Data API driver),
+as the API tfvars select.
 
 - `aws_cloudwatch_log_group.api`, `aws_cloudwatch_log_group.private_enrollment`
-- `aws_db_instance.api`, `aws_db_subnet_group.api`
+- `aws_db_instance.api`, `aws_rds_cluster.api`, `aws_rds_cluster_instance.api`, `aws_db_subnet_group.api`
 - `aws_eip.api`, `aws_nat_gateway.api`, `aws_subnet.api_private`
 - `aws_route.api_nat`, `aws_route_table.api_private`, `aws_route_table_association.api_private`
 - `aws_security_group.database`, `aws_security_group.lambda`
@@ -249,7 +252,8 @@ optional boundary.
 - `aws_lambda_function.governor`, `aws_lambda_function.governor_renewal`, `aws_lambda_invocation.initial_grant_sync`
 - `aws_cloudwatch_event_rule.governor_renewal`, `aws_cloudwatch_event_target.governor_renewal`, `aws_lambda_permission.governor_renewal`
 - `aws_lambda_function.tool_target`, `aws_bedrockagentcore_gateway.tools`, `aws_bedrockagentcore_gateway_target.tools`
-- `aws_iam_role.execution`, `aws_iam_role_policy.execution`, `aws_iam_role_policy.interceptor_updater`, `aws_iam_role_policy.governor_runtime`
+- `aws_iam_role.execution`, `aws_iam_role_policy.execution`, `aws_iam_role.interceptor_updater`, `aws_iam_role_policy.interceptor_updater`, `aws_iam_role_policy.governor_runtime`
+- `aws_secretsmanager_secret_policy.governor_credential_enrollment`, only when the tfvars name a hosted enrollment role
 - `aws_kms_key.run_token`, `aws_s3_bucket.run_token_issuer`, `aws_s3_bucket_public_access_block.run_token_issuer`, `aws_s3_bucket_policy.run_token_issuer`
 - `aws_cloudfront_origin_access_control.run_token_issuer`, `aws_cloudfront_distribution.run_token_issuer`
 - `aws_s3_object.run_token_discovery`, `aws_s3_object.run_token_jwks`
@@ -259,5 +263,5 @@ optional boundary.
 - `aws_iam_role_policy.entry_gateway_runtime`, `aws_iam_role_policy.cancel_runtime`, `aws_iam_role_policy.governor_renewal_entry_gateway`
 - `aws_route53_resolver_firewall_domain_list.runtime_allowed`, `aws_route53_resolver_firewall_domain_list.runtime_blocked`
 - `aws_route53_resolver_firewall_rule_group.runtime`, `aws_route53_resolver_firewall_rule.runtime_allowed`, `aws_route53_resolver_firewall_rule.runtime_blocked`, `aws_route53_resolver_firewall_rule_group_association.runtime`
-- `aws_iam_role_policy.runtime_network_boundary`, `aws_vpc_endpoint.runtime_interface`, `aws_vpc_endpoint.runtime_s3`
+- `aws_iam_role_policy.runtime_network_boundary`, `aws_vpc_endpoint.runtime_interface`, `aws_vpc_endpoint.runtime_s3`, `aws_lambda_invocation.private_network_check`
 - `aws_wafv2_ip_set.entry`, `aws_wafv2_web_acl.entry`, `aws_wafv2_web_acl_association.entry`

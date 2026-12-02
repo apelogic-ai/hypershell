@@ -42,6 +42,7 @@ class SliceOneProofTests(unittest.TestCase):
             closure_attempt = root / "closure-attempt"
             inventory_count = root / "inventory-count"
             log_fetch_seen = root / "log-fetch-seen"
+            cancel_seen = root / "cancel-seen"
 
             terraform = bin_dir / "terraform"
             terraform.write_text(
@@ -181,8 +182,16 @@ elif [ "${2-}" = invoke ] || [ "${2-}" = cancel ]; then
     previous="$argument"
   done
   if [ "${2-}" = cancel ]; then
+    : >"$CANCEL_SEEN"
     printf '%s' '{"state":"cancelled"}' >"$output"
   else
+    # A real governed invocation keeps running until it is cancelled; returning at once races the
+    # harness check that the invocation is still alive while it waits for run authority.
+    waited=0
+    while [ ! -e "$CANCEL_SEEN" ] && [ "$waited" -lt 100 ]; do
+      sleep 0.1
+      waited=$((waited + 1))
+    done
     printf '%s' '{"x-amzn-bedrock-agentcore-runtime-session-id":["run-1"]}' >"$headers"
     printf '%s' '{"result":{"calls":[{"toolName":"probe","decision":"allowed"},{"toolName":"probe","decision":"refused"}]}}' >"$output"
   fi
@@ -283,6 +292,7 @@ fi
                         "CLOSURE_ATTEMPT": str(closure_attempt),
                         "INVENTORY_COUNT": str(inventory_count),
                         "LOG_FETCH_SEEN": str(log_fetch_seen),
+                        "CANCEL_SEEN": str(cancel_seen),
                         "FAIL_BACKEND_DESTROY": "1" if fail_backend_destroy else "0",
                         "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
                         "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
