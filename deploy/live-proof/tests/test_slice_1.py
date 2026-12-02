@@ -22,6 +22,8 @@ class SliceOneProofTests(unittest.TestCase):
         fail_log_fetch=False,
         delayed_log_events=False,
         capture_evidence=False,
+        capture_timeout_seconds=None,
+        capture_retry_seconds=None,
         expected_backend_id=None,
         expected_runtime_arn=None,
         full_backend_id="PLACEHOLDER_BACKEND_ID",
@@ -234,6 +236,10 @@ fi
 
             evidence_root = ROOT / ".evidence"
             evidence_root.mkdir(exist_ok=True)
+            capture_timeout_seconds = capture_timeout_seconds or (
+                "1" if fail_log_fetch else "2"
+            )
+            capture_retry_seconds = capture_retry_seconds or "1"
             with tempfile.TemporaryDirectory(dir=evidence_root) as evidence:
                 result = subprocess.run(
                     [
@@ -259,10 +265,8 @@ fi
                         "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
                         "FAIL_LOG_FETCH": "1" if fail_log_fetch else "0",
                         "DELAY_LOG_EVENTS": "1" if delayed_log_events else "0",
-                        "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": (
-                            "0" if fail_log_fetch else "2"
-                        ),
-                        "FAILURE_LOG_CAPTURE_RETRY_SECONDS": "0",
+                        "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
+                        "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
                     },
                     text=True,
                     capture_output=True,
@@ -338,6 +342,29 @@ fi
         manifest = evidence["failure-log-manifest.txt"].splitlines()
         self.assertEqual(len(manifest), 9)
         self.assertTrue(all(line.endswith("\tproof-stream") for line in manifest))
+
+    def test_failure_log_capture_timing_is_bounded(self):
+        cases = (
+            ("0", "1"),
+            ("not-a-number", "1"),
+            ("61", "1"),
+            ("2", "0"),
+            ("2", "not-a-number"),
+            ("2", "3"),
+        )
+        for timeout_seconds, retry_seconds in cases:
+            with self.subTest(
+                timeout_seconds=timeout_seconds,
+                retry_seconds=retry_seconds,
+            ):
+                result, commands = self.run_stubbed_live_proof(
+                    fail_flow_grant=True,
+                    capture_timeout_seconds=timeout_seconds,
+                    capture_retry_seconds=retry_seconds,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Failure-log capture timing", result.stderr)
+                self.assertEqual(commands, "")
 
     def test_produced_backend_and_runtime_bind_the_full_profile_and_grant(self):
         result, commands = self.run_stubbed_live_proof()

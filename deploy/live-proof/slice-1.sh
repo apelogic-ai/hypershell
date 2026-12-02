@@ -79,6 +79,18 @@ for name in "${required_files[@]}"; do
   [[ -f "${!name-}" ]] || { echo "Missing file for $name." >&2; exit 2; }
 done
 [[ "$CANCEL_AFTER_SECONDS" =~ ^[1-9][0-9]*$ ]] || { echo "CANCEL_AFTER_SECONDS must be a positive whole number." >&2; exit 2; }
+failure_log_capture_timeout_seconds="${FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS:-60}"
+failure_log_capture_retry_seconds="${FAILURE_LOG_CAPTURE_RETRY_SECONDS:-5}"
+if [[ ! "$failure_log_capture_timeout_seconds" =~ ^[1-9][0-9]*$ ]] ||
+  ((failure_log_capture_timeout_seconds > 60)); then
+  echo "Failure-log capture timing requires a timeout from 1 to 60 seconds." >&2
+  exit 2
+fi
+if [[ ! "$failure_log_capture_retry_seconds" =~ ^[1-9][0-9]*$ ]] ||
+  ((failure_log_capture_retry_seconds > failure_log_capture_timeout_seconds)); then
+  echo "Failure-log capture timing requires a positive retry no greater than the timeout." >&2
+  exit 2
+fi
 for command in aws curl jq python3 terraform; do command -v "$command" >/dev/null; done
 
 aws_args=(--region "$AWS_REGION")
@@ -117,8 +129,8 @@ capture_failure_logs() {
   local entries="$evidence_dir/failure-log-groups.indexed"
   local pending="$evidence_dir/failure-log-groups.pending"
   local next_pending="$evidence_dir/failure-log-groups.pending.next"
-  local capture_timeout_seconds="${FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS:-60}"
-  local capture_retry_seconds="${FAILURE_LOG_CAPTURE_RETRY_SECONDS:-5}"
+  local capture_timeout_seconds="$failure_log_capture_timeout_seconds"
+  local capture_retry_seconds="$failure_log_capture_retry_seconds"
   local deadline_epoch="$(($(date +%s) + capture_timeout_seconds))"
   local index=0
   local log_group
