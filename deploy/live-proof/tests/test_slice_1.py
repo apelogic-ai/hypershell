@@ -20,6 +20,7 @@ class SliceOneProofTests(unittest.TestCase):
         fail_closure_apply=False,
         fail_flow_grant=False,
         fail_sync_function_error=False,
+        fail_discovery_function_error=False,
         fail_log_fetch=False,
         fail_protection_disable=False,
         without_firewall_association=False,
@@ -32,6 +33,11 @@ class SliceOneProofTests(unittest.TestCase):
         expected_backend_id=None,
         expected_runtime_arn=None,
         expire_portal_token_after_phase=False,
+        stale_discovery_attempts=0,
+        discovery_never_converges=False,
+        discovery_max_attempts="3",
+        discovery_timeout_seconds="5",
+        discovery_retry_seconds="1",
         full_backend_id="PLACEHOLDER_BACKEND_ID",
         grant_backend_id="PLACEHOLDER_BACKEND_ID",
         grant_runtime_arn="PLACEHOLDER_RUNTIME_ARN",
@@ -43,6 +49,7 @@ class SliceOneProofTests(unittest.TestCase):
             log = root / "commands.log"
             closure_attempt = root / "closure-attempt"
             inventory_count = root / "inventory-count"
+            discovery_request_count = root / "discovery-request-count"
             log_fetch_seen = root / "log-fetch-seen"
             cancel_seen = root / "cancel-seen"
             portal_token_count = root / "portal-token-count"
@@ -149,6 +156,15 @@ case "$*" in
   *"kms describe-key"*) echo '{"KeyMetadata":{"Arn":"arn:aws:kms:us-east-1:111122223333:key/00000000-0000-4000-8000-000000000000","KeyState":"PendingDeletion","DeletionDate":"2026-12-09T00:00:00Z"}}' ;;
   *"01-enrollment.json") echo '{"success":true}' >"$last" ;;
   *"03-registration.json") echo '{"backendId":"backend-produced"}' >"$last" ;;
+  *"06-discovery.json")
+    if [ "${FAIL_DISCOVERY_FUNCTION_ERROR-0}" = 1 ]; then
+      echo '{"errorMessage":"discovery failed"}' >"$last"
+      echo '{"StatusCode":200,"FunctionError":"Unhandled"}'
+    else
+      echo 'null' >"$last"
+      echo '{"StatusCode":200}'
+    fi
+    ;;
   *"07-sync.json")
     if [ "${FAIL_SYNC_FUNCTION_ERROR-0}" = 1 ]; then
       echo '{"errorMessage":"sync failed"}' >"$last"
@@ -178,12 +194,26 @@ case "$*" in
     printf '%s' "$count" >"$PORTAL_TOKEN_COUNT"
     echo '{"access_token":"token-'"$count"'","expires_in":300}'
     ;;
+  *"-X POST"*"/api/v1/backends/backend-produced/discovery-requests")
+    count=0
+    [ ! -e "$DISCOVERY_REQUEST_COUNT" ] || count="$(cat "$DISCOVERY_REQUEST_COUNT")"
+    count=$((count + 1))
+    printf '%s' "$count" >"$DISCOVERY_REQUEST_COUNT"
+    echo '{"requestId":"request-'"$count"'","status":"pending"}'
+    ;;
+  *"/api/v1/backends/backend-produced/discovery-requests/request-"*)
+    echo '{"requestId":"request","status":"done"}'
+    ;;
   *"/api/v1/backends") echo '{"items":[]}' ;;
   *"/api/v1/agents/agent")
     if [ "${EXPIRE_PORTAL_TOKEN_AFTER_PHASE-0}" = 1 ] && [ -e "$INVENTORY_COUNT" ] && ! echo "$*" | grep -q 'Authorization: Bearer token-2'; then
       exit 47
     fi
-    if [ -e "$INVENTORY_COUNT" ]; then
+    requests=0
+    [ ! -e "$DISCOVERY_REQUEST_COUNT" ] || requests="$(cat "$DISCOVERY_REQUEST_COUNT")"
+    if [ -e "$INVENTORY_COUNT" ] &&
+       [ "${DISCOVERY_NEVER_CONVERGES-0}" != 1 ] &&
+       [ "$requests" -gt "${STALE_DISCOVERY_ATTEMPTS-0}" ]; then
       echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"CUSTOM_JWT","executionRoleArn":"arn:example:role","network":{"mode":"VPC"},"resourcePolicy":{"callerRestricted":true},"governanceState":"governed","governanceGaps":[]}],"gateways":[{"targets":[{"detail":{"kind":"AGENTCORE_RUNTIME","runtimeArn":"arn:example:runtime"}}]}],"credentialProviders":[],"inferenceAccess":[{"executionRoleArn":"arn:example:role","resources":[{"effect":"ALLOW"}]}],"memories":[],"codeInterpreters":[],"browsers":[],"findings":[]}'
     else
       : >"$INVENTORY_COUNT"
@@ -330,6 +360,7 @@ fi
                         "STUB_LOG": str(log),
                         "CLOSURE_ATTEMPT": str(closure_attempt),
                         "INVENTORY_COUNT": str(inventory_count),
+                        "DISCOVERY_REQUEST_COUNT": str(discovery_request_count),
                         "LOG_FETCH_SEEN": str(log_fetch_seen),
                         "CANCEL_SEEN": str(cancel_seen),
                         "PORTAL_TOKEN_COUNT": str(portal_token_count),
@@ -342,6 +373,9 @@ fi
                         "FAIL_SYNC_FUNCTION_ERROR": "1"
                         if fail_sync_function_error
                         else "0",
+                        "FAIL_DISCOVERY_FUNCTION_ERROR": "1"
+                        if fail_discovery_function_error
+                        else "0",
                         "FAIL_LOG_FETCH": "1" if fail_log_fetch else "0",
                         "FAIL_PROTECTION_DISABLE": "1" if fail_protection_disable else "0",
                         "WITHOUT_FIREWALL_ASSOCIATION": "1"
@@ -353,6 +387,13 @@ fi
                         "EXPIRE_PORTAL_TOKEN_AFTER_PHASE": "1"
                         if expire_portal_token_after_phase
                         else "0",
+                        "STALE_DISCOVERY_ATTEMPTS": str(stale_discovery_attempts),
+                        "DISCOVERY_NEVER_CONVERGES": "1"
+                        if discovery_never_converges
+                        else "0",
+                        "DISCOVERY_CONVERGENCE_MAX_ATTEMPTS": discovery_max_attempts,
+                        "DISCOVERY_CONVERGENCE_TIMEOUT_SECONDS": discovery_timeout_seconds,
+                        "DISCOVERY_CONVERGENCE_RETRY_SECONDS": discovery_retry_seconds,
                         "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
                         "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
                     },
@@ -367,6 +408,7 @@ fi
                     and (
                         path.name.startswith("failure-log-")
                         or path.name.startswith("11-")
+                        or path.name == "06-inventory.json"
                     )
                 }
             output = log.read_text(encoding="utf-8") if log.exists() else ""
@@ -509,6 +551,63 @@ fi
         self.assertIn("--output json", sync_command)
         self.assertNotIn("caller.py invoke", commands)
         self.assertIn(" destroy ", commands)
+
+    def test_step_06_requests_fresh_inventory_until_governance_converges(self):
+        result, commands = self.run_stubbed_live_proof(stale_discovery_attempts=1)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = commands.splitlines()
+        requests = [
+            line
+            for line in lines
+            if "-X POST" in line
+            and "/api/v1/backends/backend-produced/discovery-requests" in line
+        ]
+        invocations = [line for line in lines if "06-discovery.json" in line]
+        statuses = [
+            line
+            for line in lines
+            if "/discovery-requests/request-" in line and "-X POST" not in line
+        ]
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(invocations), 2)
+        self.assertTrue(all("--output json" in line for line in invocations))
+        self.assertEqual(len(statuses), 2)
+        self.assertIn("/api/v1/authority/flow-grants", commands)
+
+    def test_step_06_refuses_a_lambda_function_error_before_reading_inventory(self):
+        result, commands = self.run_stubbed_live_proof(
+            fail_discovery_function_error=True
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("discovery function returned an application error", result.stderr)
+        discovery_command = next(
+            line for line in commands.splitlines() if "06-discovery.json" in line
+        )
+        self.assertIn("--output json", discovery_command)
+        self.assertNotIn("/api/v1/agents/agent", commands[commands.index(discovery_command) :])
+        self.assertNotIn("/api/v1/authority/flow-grants", commands)
+
+    def test_step_06_preserves_the_last_inventory_when_convergence_is_bounded(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            discovery_never_converges=True,
+            discovery_max_attempts="2",
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "did not converge after 2 on-demand scans within 5 seconds",
+            result.stderr,
+        )
+        self.assertIn("06-inventory.json", result.stderr)
+        self.assertEqual(
+            commands.count("-X POST") - commands.count("/api/v1/auth/token"), 2
+        )
+        inventory = json.loads(evidence["06-inventory.json"])
+        self.assertEqual(inventory["gateways"], [])
+        self.assertEqual(inventory["runtimes"][0]["governanceState"], "ungoverned")
 
     def test_conflicting_prefilled_backend_or_runtime_is_refused(self):
         cases = (

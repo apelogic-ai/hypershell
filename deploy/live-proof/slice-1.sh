@@ -81,6 +81,9 @@ done
 [[ "$CANCEL_AFTER_SECONDS" =~ ^[1-9][0-9]*$ ]] || { echo "CANCEL_AFTER_SECONDS must be a positive whole number." >&2; exit 2; }
 failure_log_capture_timeout_seconds="${FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS:-60}"
 failure_log_capture_retry_seconds="${FAILURE_LOG_CAPTURE_RETRY_SECONDS:-5}"
+discovery_convergence_max_attempts="${DISCOVERY_CONVERGENCE_MAX_ATTEMPTS:-6}"
+discovery_convergence_timeout_seconds="${DISCOVERY_CONVERGENCE_TIMEOUT_SECONDS:-180}"
+discovery_convergence_retry_seconds="${DISCOVERY_CONVERGENCE_RETRY_SECONDS:-5}"
 if [[ ! "$failure_log_capture_timeout_seconds" =~ ^[1-9][0-9]*$ ]] ||
   ((failure_log_capture_timeout_seconds > 60)); then
   echo "Failure-log capture timing requires a timeout from 1 to 60 seconds." >&2
@@ -89,6 +92,13 @@ fi
 if [[ ! "$failure_log_capture_retry_seconds" =~ ^[1-9][0-9]*$ ]] ||
   ((failure_log_capture_retry_seconds > failure_log_capture_timeout_seconds)); then
   echo "Failure-log capture timing requires a positive retry no greater than the timeout." >&2
+  exit 2
+fi
+if [[ ! "$discovery_convergence_max_attempts" =~ ^[1-9][0-9]*$ ]] ||
+  [[ ! "$discovery_convergence_timeout_seconds" =~ ^[1-9][0-9]*$ ]] ||
+  [[ ! "$discovery_convergence_retry_seconds" =~ ^[1-9][0-9]*$ ]] ||
+  ((discovery_convergence_retry_seconds > discovery_convergence_timeout_seconds)); then
+  echo "Discovery convergence requires positive attempt, timeout, and retry bounds, with retry no greater than timeout." >&2
   exit 2
 fi
 for command in aws curl jq python3 terraform; do command -v "$command" >/dev/null; done
@@ -489,6 +499,94 @@ refresh_portal_headers() {
   portal_headers=(-H "Authorization: Bearer $token" -H "X-Acting-User: $ACTING_USER")
 }
 
+inventory_proves_governance() {
+  local inventory_file="$1"
+  local expected_runtime_arn="$2"
+  jq -e --arg arn "$expected_runtime_arn" '
+    (.runtimes[] | select(.agentRuntimeArn == $arn)) as $runtime
+    | $runtime.resourcePolicy.callerRestricted == true
+      and $runtime.governanceState == "governed"
+      and ($runtime.governanceGaps // []) == []
+      and ($runtime.authorizerType | type == "string" and length > 0)
+      and ($runtime.executionRoleArn | type == "string" and length > 0)
+      and ($runtime.network.mode | type == "string" and length > 0)
+      and (.credentialProviders | type == "array")
+      and (.memories | type == "array")
+      and (.codeInterpreters | type == "array")
+      and (.browsers | type == "array")
+      and (.inferenceAccess | type == "array")
+      and any(.inferenceAccess[];
+        .executionRoleArn == $runtime.executionRoleArn
+        and (.resources | type == "array" and length > 0)
+      )
+      and any(.gateways[]?.targets[]?;
+        .detail.kind == "AGENTCORE_RUNTIME" and .detail.runtimeArn == $arn
+      )
+  ' "$inventory_file" >/dev/null
+}
+
+refresh_governed_inventory() {
+  local agent_id="$1"
+  local expected_runtime_arn="$2"
+  local attempt=0
+  local deadline_epoch
+  local request_id
+  local status
+  local failure_reason
+  deadline_epoch="$(($(date +%s) + discovery_convergence_timeout_seconds))"
+
+  while ((attempt < discovery_convergence_max_attempts)) &&
+    (($(date +%s) < deadline_epoch)); do
+    attempt=$((attempt + 1))
+    curl --fail-with-body --silent --show-error -X POST "${portal_headers[@]}" \
+      "${API_URL%/}/api/v1/backends/$BACKEND_ID/discovery-requests" \
+      >"$evidence_dir/06-discovery-request.json"
+    request_id="$(jq -er '.requestId' "$evidence_dir/06-discovery-request.json")"
+
+    aws "${aws_args[@]}" --output json lambda invoke \
+      --function-name "$GOVERNOR_RENEWAL_FUNCTION" \
+      --cli-binary-format raw-in-base64-out --payload '{}' \
+      "$evidence_dir/06-discovery.json" >"$evidence_dir/06-discovery.txt"
+    if jq -e 'has("FunctionError")' "$evidence_dir/06-discovery.txt" >/dev/null; then
+      echo "The step 06 discovery function returned an application error; see 06-discovery.txt and 06-discovery.json." >&2
+      return 1
+    fi
+
+    while :; do
+      curl --fail-with-body --silent --show-error "${portal_headers[@]}" \
+        "${API_URL%/}/api/v1/backends/$BACKEND_ID/discovery-requests/$request_id" \
+        >"$evidence_dir/06-discovery-status.json"
+      status="$(jq -er '.status' "$evidence_dir/06-discovery-status.json")"
+      if [[ "$status" == "done" ]]; then
+        break
+      fi
+      if [[ "$status" == "failed" ]]; then
+        failure_reason="$(jq -r '.failureReason // "The discovery request failed."' "$evidence_dir/06-discovery-status.json")"
+        echo "Step 06 discovery failed: $failure_reason" >&2
+        return 1
+      fi
+      if (($(date +%s) >= deadline_epoch)); then
+        echo "Step 06 discovery did not reach a terminal state within ${discovery_convergence_timeout_seconds} seconds; see 06-discovery-status.json." >&2
+        return 1
+      fi
+      sleep "$discovery_convergence_retry_seconds"
+    done
+
+    curl --fail-with-body --silent --show-error "${portal_headers[@]}" \
+      "${API_URL%/}/api/v1/agents/$agent_id" >"$evidence_dir/06-inventory.json"
+    if inventory_proves_governance "$evidence_dir/06-inventory.json" "$expected_runtime_arn"; then
+      return 0
+    fi
+    if ((attempt < discovery_convergence_max_attempts)) &&
+      (($(date +%s) < deadline_epoch)); then
+      sleep "$discovery_convergence_retry_seconds"
+    fi
+  done
+
+  echo "Step 06 governance did not converge after $attempt on-demand scans within ${discovery_convergence_timeout_seconds} seconds; the last inventory is $evidence_dir/06-inventory.json." >&2
+  return 1
+}
+
 refresh_portal_headers
 evidence "${labels[3]}" "$evidence_dir/04-inventory.json"
 curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/backends" >"$evidence_dir/04-backends.json"
@@ -533,36 +631,10 @@ runtime_environment_json="$(jq -cn --arg gateway "$tool_gateway_url" --arg allow
 }')"
 
 evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
-{
-  kit_closed=true
-  TF_VAR_governance="$closure_json" TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"
-  aws "${aws_args[@]}" lambda invoke --function-name "$GOVERNOR_RENEWAL_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/06-discovery.json"
-  refresh_portal_headers
-  curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/agents/$agent_id" >"$evidence_dir/06-inventory.json"
-  jq -e --arg arn "$runtime_arn" '
-    (.runtimes[] | select(.agentRuntimeArn == $arn)) as $runtime
-    | $runtime.resourcePolicy.callerRestricted == true
-      and $runtime.governanceState == "governed"
-      and ($runtime.governanceGaps // []) == []
-      and ($runtime.authorizerType | type == "string" and length > 0)
-      and ($runtime.executionRoleArn | type == "string" and length > 0)
-      and ($runtime.network.mode | type == "string" and length > 0)
-      and (.credentialProviders | type == "array")
-      and (.memories | type == "array")
-      and (.codeInterpreters | type == "array")
-      and (.browsers | type == "array")
-      and (.inferenceAccess | type == "array")
-      and any(.inferenceAccess[];
-        .executionRoleArn == $runtime.executionRoleArn
-        and (.resources | type == "array" and length > 0)
-      )
-  ' "$evidence_dir/06-inventory.json" >/dev/null
-  jq -e --arg arn "$runtime_arn" '
-    any(.gateways[]?.targets[]?;
-      .detail.kind == "AGENTCORE_RUNTIME" and .detail.runtimeArn == $arn
-    )
-  ' "$evidence_dir/06-inventory.json" >/dev/null
-} >"$evidence_dir/06-closure.txt" 2>&1
+kit_closed=true
+TF_VAR_governance="$closure_json" TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS" >"$evidence_dir/06-closure.txt" 2>&1
+refresh_portal_headers
+refresh_governed_inventory "$agent_id" "$runtime_arn"
 
 evidence "${labels[6]}" "$evidence_dir/07-grant.json"
 admission_token="$(<"$ADMISSION_BEARER_FILE")"
