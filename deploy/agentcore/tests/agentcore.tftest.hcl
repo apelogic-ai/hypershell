@@ -1963,6 +1963,14 @@ run "plans_entry_admission_and_runtime_closure" {
     )
     error_message = "The live handoff outputs must expose only the deployed invocation coordinates."
   }
+
+  assert {
+    condition = length(regexall(
+      "resource\\s+\"aws_lambda_invocation\"\\s+\"initial_grant_sync\"\\s+\\{.*depends_on\\s*=\\s*\\[[^]]*aws_bedrockagentcore_gateway_target\\.entry,[^]]*aws_bedrockagentcore_gateway_target\\.governed,",
+      replace(file("${path.module}/main.tf"), "\n", " ")
+    )) == 1
+    error_message = "The initial grant sync must wait for every entry Gateway target."
+  }
 }
 
 run "governs_two_existing_runtimes_without_creating_one" {
@@ -2354,6 +2362,7 @@ run "grants_each_admission_action_to_only_its_role" {
           for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
         ]
       ])) == toset([
+      "bedrock-agentcore:GetGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
       "bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
     ])
     error_message = "Renewal may use only its registration, discovery, entry response, local grant-snapshot, decryption, and logging calls."

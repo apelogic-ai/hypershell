@@ -540,7 +540,7 @@ resource "aws_iam_role_policy" "governor_renewal_entry_gateway" {
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = ["bedrock-agentcore:UpdateGateway"]
+      Action   = jsondecode(file("${path.module}/entry-gateway-update-actions.json"))
       Resource = [aws_bedrockagentcore_gateway.entry[0].gateway_arn]
     }]
   })

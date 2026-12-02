@@ -1,0 +1,4 @@
+[
+  "bedrock-agentcore:GetGateway",
+  "bedrock-agentcore:UpdateGateway"
+]

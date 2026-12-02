@@ -72,6 +72,16 @@ fn entry_response_interception_is_atomic_and_streaming() {
     );
 }
 
+#[test]
+fn gateway_updater_and_deployment_policy_share_the_exact_action_set() {
+    let manifest: Vec<String> = serde_json::from_str(include_str!(
+        "../../../deploy/agentcore/entry-gateway-update-actions.json"
+    ))
+    .expect("entry Gateway update action manifest");
+
+    assert_eq!(manifest, EntryGatewayUpdater::required_iam_actions());
+}
+
 #[tokio::test]
 async fn gateway_update_failure_keeps_only_the_aws_error_code() {
     let events = [

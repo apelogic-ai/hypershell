@@ -125,6 +125,14 @@ pub struct EntryGatewayUpdater {
 
 impl EntryGatewayUpdater {
     #[must_use]
+    pub const fn required_iam_actions() -> &'static [&'static str] {
+        &[
+            "bedrock-agentcore:GetGateway",
+            "bedrock-agentcore:UpdateGateway",
+        ]
+    }
+
+    #[must_use]
     pub fn new(client: ControlClient) -> Self {
         Self { client }
     }
