@@ -313,7 +313,6 @@ locals {
               "dynamodb:GetItem",
               "dynamodb:PutItem",
               "dynamodb:Query",
-              "dynamodb:TransactWriteItems",
             ]
             Resource = [one(aws_dynamodb_table.grants[*].arn)]
           },
