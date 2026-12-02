@@ -200,6 +200,11 @@ run "hosts_the_api_with_managed_credentials" {
   }
 
   assert {
+    condition     = try(aws_lambda_function.api.environment[0].variables["AWS_LWA_ASYNC_INIT"], "") == "true"
+    error_message = "The API must allow the web adapter to finish a long cold start asynchronously."
+  }
+
+  assert {
     condition = (
       aws_lambda_function.api.environment[0].variables["PORTAL_TOKEN_AUDIENCE"] == var.runtime.portal_token_audience &&
       aws_lambda_function.api.environment[0].variables["PORTAL_TOKEN_VALID_FOR_SECONDS"] == tostring(var.runtime.portal_token_valid_seconds) &&

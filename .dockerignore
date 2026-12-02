@@ -21,4 +21,5 @@ node_modules
 **/tests
 !apps/api/test/
 apps/api/test/*
+!apps/api/test/api-container-smoke.mjs
 !apps/api/test/private-enrollment-container-smoke.mjs

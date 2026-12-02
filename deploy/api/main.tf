@@ -235,6 +235,7 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = merge(local.database_environment, {
+      AWS_LWA_ASYNC_INIT                       = "true"
       AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.authority_secret_arn
       RUN_TOKEN_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.run_token_secret_arn
       GOVERNOR_LEASE_DURATION_SECONDS          = tostring(var.runtime.governor_lease_seconds)

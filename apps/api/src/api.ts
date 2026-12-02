@@ -2534,6 +2534,10 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
     const requestId = header(request, "x-request-id");
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
+      if (request.method === "GET" && url.pathname === "/health") {
+        response.writeHead(204).end();
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/.well-known/openid-configuration") {
         const issuer = requestOrigin(request);
         sendJson(response, 200, {
