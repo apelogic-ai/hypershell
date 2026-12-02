@@ -197,16 +197,21 @@ ID from the backend state, turns mutation protection off, and waits up to two
 minutes for the association to report `COMPLETE`. If any part of that fails, it
 still runs the destroys and fails the run.
 
-After teardown the helper sweeps for leftovers. It asks the Resource Groups
-Tagging API, in the run's region, for resources that still carry each distinct
-`tags` map from the JSON tfvars inputs. It saves the ARNs to
-`11-leftover-resources.json`, names any input whose tags it could not read
-(for example an HCL tfvars file) in `11-leftover-resources.skipped`, and prints
-`LEFTOVER <arn>` for each hit. The sweep only lists. It never deletes anything
-or changes the run result, because the tagging API can return a resource for a
-short time after it is deleted. Global resources such as CloudFront
-distributions are outside the regional query, so remove leftovers by hand after
-checking them.
+Before teardown the helper records the managed AWS resources in this run's
+Terraform states, including their addresses, types, ARNs, identifiers, and
+tags, in `11-created-resources.json`. After teardown it asks the Resource
+Groups Tagging API about each recorded regional ARN directly and saves any hits
+to `11-leftover-resources.json`. This keeps the evidence bound to this run even
+when another deployment uses the same tags. Per-resource lookup errors are
+recorded beside the result.
+
+KMS keys scheduled for deletion are described separately in
+`11-kms-key-deletions.json`, including the key state and deletion date reported
+by KMS. Global resources such as CloudFront distributions and IAM roles are
+outside the regional tagging query and are listed in
+`11-global-resources.json` for a separate check. The sweep only reads and
+lists. It never deletes anything or changes the run result, because a service
+can continue reporting a recently deleted resource for a short time.
 
 ## AWS resource inventory
 
