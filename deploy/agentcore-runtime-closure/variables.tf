@@ -17,19 +17,3 @@ variable "entry_gateway_role_arn" {
     error_message = "entry_gateway_role_arn must be an IAM role ARN."
   }
 }
-
-variable "jwt_authorizer" {
-  description = "In-account issuer settings to place on the customer's Runtime definition."
-  type = object({
-    discovery_url = string
-    audience      = string
-  })
-
-  validation {
-    condition = (
-      can(regex("^https://", var.jwt_authorizer.discovery_url)) &&
-      trimspace(var.jwt_authorizer.audience) != ""
-    )
-    error_message = "jwt_authorizer requires an HTTPS discovery URL and non-empty audience."
-  }
-}

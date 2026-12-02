@@ -1,7 +1,4 @@
-output "authorizer_configuration" {
-  description = "JWT authorizer values for the customer-owned Runtime resource."
-  value = {
-    discovery_url    = var.jwt_authorizer.discovery_url
-    allowed_audience = [var.jwt_authorizer.audience]
-  }
+output "request_header_allowlist" {
+  description = "Request header the Runtime owner must allow through to the agent."
+  value       = ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"]
 }

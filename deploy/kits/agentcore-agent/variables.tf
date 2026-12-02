@@ -45,6 +45,17 @@ variable "runtime_authorizer" {
   }
 }
 
+variable "runtime_request_header_allowlist" {
+  description = "Optional request headers forwarded through the Runtime to the agent."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for header in var.runtime_request_header_allowlist : trimspace(header) != ""])
+    error_message = "runtime_request_header_allowlist must not contain empty header names."
+  }
+}
+
 variable "runtime_environment" {
   description = "Environment variables supplied to the kit-owned Runtime."
   type        = map(string)

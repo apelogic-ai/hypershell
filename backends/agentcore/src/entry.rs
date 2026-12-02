@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::HashMap, error::Error, fmt, future::Future};
 
 pub const RUNTIME_SESSION_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-session-id";
+const RUN_TOKEN_HEADER: &str = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token";
 
 pub trait CallerIdentity: Send + Sync {
     fn caller_principal(
@@ -284,13 +285,11 @@ where
         transformed_headers.retain(|name, _| {
             !name.eq_ignore_ascii_case("authorization")
                 && !name.eq_ignore_ascii_case(RUNTIME_SESSION_HEADER)
+                && !name.eq_ignore_ascii_case(RUN_TOKEN_HEADER)
                 && !name.eq_ignore_ascii_case(IDENTITY_REQUEST_HEADER)
                 && !name.eq_ignore_ascii_case(ENTRY_BINDING_HEADER)
         });
-        transformed_headers.insert(
-            "Authorization".to_owned(),
-            Value::String(format!("Bearer {run_token}")),
-        );
+        transformed_headers.insert(RUN_TOKEN_HEADER.to_owned(), Value::String(run_token));
         transformed_headers.insert(
             "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id".to_owned(),
             Value::String(run_id),

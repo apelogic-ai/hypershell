@@ -270,13 +270,6 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
     }
   }
 
-  authorizer_configuration {
-    custom_jwt_authorizer {
-      discovery_url    = local.run_token_discovery_url
-      allowed_audience = [var.run_token_authorizer.runtime_audience]
-    }
-  }
-
   network_configuration {
     network_mode = "VPC"
 
@@ -291,10 +284,7 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
   }
 
   request_header_configuration {
-    request_header_allowlist = [
-      "Authorization",
-      "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
-    ]
+    request_header_allowlist = [local.runtime_run_token_header]
   }
 
   lifecycle {
