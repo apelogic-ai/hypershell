@@ -30,7 +30,9 @@ jobs:
         run: cargo fmt --manifest-path backends/Cargo.toml --all -- --check
 
       - name: Test deployment helpers
-        run: python3 -m unittest discover -s deploy/agentcore/tests -p 'test_*.py'
+        run: |
+          python3 -m unittest discover -s deploy/agentcore/tests -p 'test_*.py'
+          python3 -m unittest discover -s deploy/api/tests -p 'test_*.py'
 
       - name: Lint
         run: cargo clippy --manifest-path backends/Cargo.toml --workspace --all-targets --locked -- -D warnings

@@ -332,6 +332,9 @@ resource "aws_lambda_permission" "function_url" {
   function_name          = aws_lambda_function.api.function_name
   principal              = "*"
   function_url_auth_type = "NONE"
+
+  # Lambda refuses concurrent changes to one function, so apply the URL and both permissions in turn.
+  depends_on = [aws_lambda_function_url.api]
 }
 
 resource "aws_lambda_permission" "function_url_invoke" {
@@ -340,4 +343,6 @@ resource "aws_lambda_permission" "function_url_invoke" {
   function_name            = aws_lambda_function.api.function_name
   principal                = "*"
   invoked_via_function_url = true
+
+  depends_on = [aws_lambda_permission.function_url]
 }
