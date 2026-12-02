@@ -69,6 +69,15 @@ pub struct AgentInventoryGatewayTarget {
     #[serde(rename = "targetType")]
     pub target_type: std::string::String,
 }
+#[doc = "`AgentInventoryGovernanceGap`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceGap {
+    pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[doc = "Stable grouping value; consumers must handle unknown kinds."]
+    pub kind: std::string::String,
+    #[doc = "Plain-language explanation of what keeps the agent from its next governance state."]
+    pub summary: std::string::String,
+}
 #[doc = "`AgentInventoryPolicyEngine`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryPolicyEngine {
@@ -98,6 +107,11 @@ pub struct AgentInventoryRuntime {
     #[serde(rename = "agentRuntimeVersion")]
     pub agent_runtime_version: std::string::String,
     pub endpoints: ::std::vec::Vec<AgentInventoryRuntimeEndpoint>,
+    #[serde(rename = "governanceGaps")]
+    pub governance_gaps: ::std::vec::Vec<AgentInventoryGovernanceGap>,
+    #[doc = "Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states."]
+    #[serde(rename = "governanceState")]
+    pub governance_state: std::string::String,
     #[serde(rename = "resourcePolicy")]
     pub resource_policy: AgentInventoryResourcePolicySummary,
     pub status: std::string::String,

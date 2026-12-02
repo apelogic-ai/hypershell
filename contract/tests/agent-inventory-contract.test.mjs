@@ -110,7 +110,18 @@ test("AgentInventory documents its required discovery fields and known finding c
     "status",
     "endpoints",
     "resourcePolicy",
+    "governanceState",
+    "governanceGaps",
   ]);
+  assert.equal(schema.$defs.runtime.properties.governanceState.type, "string");
+  assert.equal(
+    schema.$defs.runtime.properties.governanceGaps.items.$ref,
+    "#/$defs/governanceGap",
+  );
+  assert.deepEqual(schema.$defs.governanceGap.required, ["kind", "summary", "evidence"]);
+  assert.equal(schema.$defs.governanceGap.properties.kind.type, "string");
+  assert.equal(schema.$defs.governanceGap.properties.summary.type, "string");
+  assert.equal(schema.$defs.governanceGap.properties.evidence.type, "object");
   assert.deepEqual(schema.$defs.gateway.required, [
     "gatewayArn",
     "gatewayId",
@@ -138,6 +149,13 @@ test("AgentInventory accepts future fields and finding codes", async () => {
   const inventory = await readJson("examples/agent-inventory.valid.json");
   inventory.futureField = true;
   inventory.runtimes[0].futureField = true;
+  inventory.runtimes[0].governanceState = "future-state";
+  inventory.runtimes[0].governanceGaps = [{
+    kind: "future-gap",
+    summary: "A future signal is incomplete.",
+    evidence: { futureEvidence: true },
+    futureField: true,
+  }];
   inventory.runtimes[0].endpoints[0].futureField = true;
   inventory.findings[0].futureField = true;
   inventory.findings[0].topic = "future-topic";

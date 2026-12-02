@@ -47,6 +47,26 @@
         "callerRestricted": { "type": "boolean" }
       }
     },
+    "governanceGap": {
+      "type": "object",
+      "required": ["kind", "summary", "evidence"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable grouping value; consumers must handle unknown kinds."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain-language explanation of what keeps the agent from its next governance state."
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
     "runtime": {
       "type": "object",
       "required": [
@@ -56,7 +76,9 @@
         "agentRuntimeVersion",
         "status",
         "endpoints",
-        "resourcePolicy"
+        "resourcePolicy",
+        "governanceState",
+        "governanceGaps"
       ],
       "properties": {
         "agentRuntimeArn": { "type": "string", "minLength": 1 },
@@ -69,6 +91,15 @@
           "items": { "$ref": "#/$defs/runtimeEndpoint" }
         },
         "resourcePolicy": { "$ref": "#/$defs/resourcePolicySummary" },
+        "governanceState": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states."
+        },
+        "governanceGaps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/governanceGap" }
+        },
         "workloadIdentityArn": { "type": "string", "minLength": 1 }
       }
     },

@@ -157,6 +157,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .ok_or("Agent inventory schema definitions are missing")?;
     for (source, target) in [
         ("finding", "AgentInventoryFinding"),
+        ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
@@ -259,6 +260,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
 fn rewrite_inventory_references(value: &mut Value) {
     for (source, target) in [
         ("finding", "AgentInventoryFinding"),
+        ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
@@ -382,6 +384,7 @@ mod tests {
         for name in [
             "AgentInventory",
             "AgentInventoryFinding",
+            "AgentInventoryGovernanceGap",
             "AgentInventoryGateway",
             "AgentInventoryGatewayInterceptor",
             "AgentInventoryGatewayPolicyEngine",

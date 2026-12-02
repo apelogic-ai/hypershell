@@ -19,6 +19,17 @@
         "present": true,
         "callerRestricted": false
       },
+      "governanceState": "ungoverned",
+      "governanceGaps": [
+        {
+          "kind": "entry-boundary",
+          "summary": "The resource policy admits callers outside the governed entry path.",
+          "evidence": {
+            "present": true,
+            "callerRestricted": false
+          }
+        }
+      ],
       "workloadIdentityArn": "arn:aws:bedrock-agentcore:example-region:example-account:workload-identity/example-runtime"
     }
   ],
