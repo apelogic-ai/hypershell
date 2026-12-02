@@ -1,6 +1,8 @@
 {
+  "resourceless": [
+    "bedrock-agentcore:CreateGateway"
+  ],
   "gateway": [
-    "bedrock-agentcore:CreateGateway",
     "bedrock-agentcore:GetGateway",
     "bedrock-agentcore:UpdateGateway"
   ],

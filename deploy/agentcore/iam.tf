@@ -540,6 +540,13 @@ resource "aws_iam_role_policy" "governor_renewal_entry_gateway" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
+      # UpdateGateway also authorizes CreateGateway, which has no resource type and so matches only "*".
+      # PassRole stays limited to the entry role, so a directly created Gateway could use only that role.
+      {
+        Effect   = "Allow"
+        Action   = local.entry_gateway_update_actions.resourceless
+        Resource = ["*"]
+      },
       {
         Effect   = "Allow"
         Action   = local.entry_gateway_update_actions.gateway
