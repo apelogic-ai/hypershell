@@ -48,6 +48,15 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build the production API image
+        run: docker build -f Dockerfile.api -t hypershell-api-smoke .
+
+      - name: Smoke-test the API entrypoint
+        run: >-
+          docker run --rm --network host --env DATABASE_URL
+          --entrypoint node hypershell-api-smoke
+          apps/api/test/api-container-smoke.mjs
+
       - name: Check generated types, TypeScript, and unit tests
         run: pnpm --offline api:check
 
