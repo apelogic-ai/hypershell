@@ -1,0 +1,13 @@
+{
+  "FunctionName": "example",
+  "FunctionArn": "arn:aws:lambda:us-west-2:123456789012:function:example:1",
+  "Version": "1",
+  "SigningJobArn": "arn:aws:signer:us-west-2:123456789012:signing-job/example",
+  "Environment": {
+    "Variables": {
+      "HYPERSHELL_RUN_TOKEN_ISSUER": "https://tokens.example.invalid",
+      "HYPERSHELL_RUN_TOKEN_AUDIENCE": "runtime-audience",
+      "HYPERSHELL_RUN_TOKEN_AUDIENCES": "[\"other-audience\"]"
+    }
+  }
+}

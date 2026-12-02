@@ -107,18 +107,11 @@ pub struct AgentInventoryRuntime {
     #[serde(rename = "agentRuntimeVersion")]
     pub agent_runtime_version: std::string::String,
     pub endpoints: ::std::vec::Vec<AgentInventoryRuntimeEndpoint>,
-    #[serde(
-        rename = "governanceGaps",
-        default,
-        skip_serializing_if = "::std::vec::Vec::is_empty"
-    )]
+    #[serde(rename = "governanceGaps")]
     pub governance_gaps: ::std::vec::Vec<AgentInventoryGovernanceGap>,
     #[doc = "Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states."]
-    #[serde(
-        rename = "governanceState",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub governance_state: ::std::option::Option<std::string::String>,
+    #[serde(rename = "governanceState")]
+    pub governance_state: std::string::String,
     #[serde(rename = "resourcePolicy")]
     pub resource_policy: AgentInventoryResourcePolicySummary,
     pub status: std::string::String,

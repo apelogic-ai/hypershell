@@ -827,7 +827,7 @@ impl AwsDiscoveryScanner {
                 status: runtime.status().as_str().to_owned(),
                 endpoints,
                 resource_policy: assessment.summary,
-                governance_state: Some("ungoverned".to_owned()),
+                governance_state: "ungoverned".to_owned(),
                 governance_gaps: Vec::new(),
                 workload_identity_arn: details
                     .workload_identity_details()
@@ -970,7 +970,7 @@ impl AwsDiscoveryScanner {
                 network: evidence.network,
                 credentials,
             });
-            runtime.governance_state = Some(governance.state);
+            runtime.governance_state = governance.state;
             runtime.governance_gaps = governance.gaps;
         }
 
@@ -2294,7 +2294,7 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_run_token_audience_environment_does_not_advance_governance() {
+    fn raw_lambda_environment_with_conflicting_audiences_does_not_advance_governance() {
         let authorizer = AuthorizerConfiguration::CustomJwtAuthorizer(
             aws_sdk_bedrockagentcorecontrol::types::CustomJwtAuthorizerConfiguration::builder()
                 .discovery_url("https://tokens.example.invalid/.well-known/openid-configuration")
@@ -2311,23 +2311,14 @@ mod tests {
             Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
             "arn:aws:lambda:us-west-2:123456789012:code-signing-config:example",
         );
-        apply_run_token_environment(
-            &mut verification,
-            &HashMap::from([
-                (
-                    RUN_TOKEN_ISSUER_ENV.to_owned(),
-                    "https://tokens.example.invalid".to_owned(),
-                ),
-                (
-                    RUN_TOKEN_AUDIENCE_ENV.to_owned(),
-                    "runtime-audience".to_owned(),
-                ),
-                (
-                    RUN_TOKEN_AUDIENCES_ENV.to_owned(),
-                    r#"["other-audience"]"#.to_owned(),
-                ),
-            ]),
-        );
+        let raw_configuration: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/discovery/lambda-configuration-conflicting-audiences.json"
+        ))
+        .expect("raw Lambda configuration");
+        let variables =
+            serde_json::from_value(raw_configuration["Environment"]["Variables"].clone())
+                .expect("raw Lambda environment variables");
+        apply_run_token_environment(&mut verification, &variables);
 
         let passing = std::array::from_fn(|_| "pass".to_owned());
         let mut signals = GovernanceSignals::from_fixture(&passing);
