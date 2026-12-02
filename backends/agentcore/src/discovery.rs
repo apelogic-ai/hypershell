@@ -647,6 +647,25 @@ pub struct PrivateNetworkBoundaryError {
     runtimes: Vec<SharedPrivateNetworkRuntime>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RuntimeVpcEvidenceError {
+    NetworkConfiguration,
+    VpcConfiguration,
+    VpcSubnetConfiguration,
+    VpcSubnetEvidence,
+}
+
+impl RuntimeVpcEvidenceError {
+    const fn evidence(self) -> &'static str {
+        match self {
+            Self::NetworkConfiguration => "network configuration",
+            Self::VpcConfiguration => "VPC configuration",
+            Self::VpcSubnetConfiguration => "VPC subnet configuration",
+            Self::VpcSubnetEvidence => "VPC subnet evidence",
+        }
+    }
+}
+
 impl PrivateNetworkBoundary {
     #[must_use]
     pub fn new(
@@ -1097,7 +1116,8 @@ impl AwsDiscoveryScanner {
                     &private_network.ec2_client,
                     details.network_configuration(),
                 )
-                .await?;
+                .await
+                .map_err(|_| DiscoveryError)?;
                 if let Some(shared) = private_network.boundary.shared_runtime(
                     runtime.agent_runtime_arn(),
                     runtime.agent_runtime_name(),
@@ -1333,7 +1353,10 @@ impl AwsDiscoveryScanner {
             let vpc_id =
                 Self::runtime_vpc_id(&private_network.ec2_client, details.network_configuration())
                     .await
-                    .map_err(|_| PrivateNetworkCheckError::Discovery)?;
+                    .map_err(|error| PrivateNetworkCheckError::MissingEvidence {
+                        runtime_name: runtime.agent_runtime_name().to_owned(),
+                        evidence: error.evidence(),
+                    })?;
             if let Some(runtime) = private_network.boundary.shared_runtime(
                 runtime.agent_runtime_arn(),
                 runtime.agent_runtime_name(),
@@ -1351,34 +1374,38 @@ impl AwsDiscoveryScanner {
     async fn runtime_vpc_id(
         ec2_client: &Ec2Client,
         network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
-    ) -> Result<Option<String>, DiscoveryError> {
-        let Some(config) = network
-            .filter(|network| network.network_mode().as_str() == "VPC")
-            .and_then(|network| network.network_mode_config())
-        else {
+    ) -> Result<Option<String>, RuntimeVpcEvidenceError> {
+        let network = network.ok_or(RuntimeVpcEvidenceError::NetworkConfiguration)?;
+        if network.network_mode().as_str() == "PUBLIC" {
             return Ok(None);
-        };
+        }
+        if network.network_mode().as_str() != "VPC" {
+            return Err(RuntimeVpcEvidenceError::NetworkConfiguration);
+        }
+        let config = network
+            .network_mode_config()
+            .ok_or(RuntimeVpcEvidenceError::VpcConfiguration)?;
         let expected_subnets = config
             .subnets()
             .iter()
             .map(String::as_str)
             .collect::<HashSet<_>>();
         if expected_subnets.is_empty() {
-            return Err(DiscoveryError);
+            return Err(RuntimeVpcEvidenceError::VpcSubnetConfiguration);
         }
         let output = ec2_client
             .describe_subnets()
             .set_subnet_ids(Some(config.subnets().to_vec()))
             .send()
             .await
-            .map_err(|_| DiscoveryError)?;
+            .map_err(|_| RuntimeVpcEvidenceError::VpcSubnetEvidence)?;
         let resolved_subnets = output
             .subnets()
             .iter()
             .filter_map(|subnet| subnet.subnet_id())
             .collect::<HashSet<_>>();
         if resolved_subnets != expected_subnets {
-            return Err(DiscoveryError);
+            return Err(RuntimeVpcEvidenceError::VpcSubnetEvidence);
         }
         let vpc_ids = output
             .subnets()
@@ -1386,7 +1413,7 @@ impl AwsDiscoveryScanner {
             .filter_map(|subnet| subnet.vpc_id())
             .collect::<HashSet<_>>();
         if vpc_ids.len() != 1 {
-            return Err(DiscoveryError);
+            return Err(RuntimeVpcEvidenceError::VpcSubnetEvidence);
         }
         Ok(vpc_ids.into_iter().next().map(str::to_owned))
     }
@@ -1774,6 +1801,10 @@ impl Error for DiscoveryError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PrivateNetworkCheckError {
     Discovery,
+    MissingEvidence {
+        runtime_name: String,
+        evidence: &'static str,
+    },
     Shared(PrivateNetworkBoundaryError),
 }
 
@@ -1782,6 +1813,13 @@ impl fmt::Display for PrivateNetworkCheckError {
         match self {
             Self::Discovery => formatter.write_str(
                 "The governed private network could not be checked against AgentCore runtimes.",
+            ),
+            Self::MissingEvidence {
+                runtime_name,
+                evidence,
+            } => write!(
+                formatter,
+                "The governed private network could not be checked because AgentCore Runtime {runtime_name} has no readable {evidence}."
             ),
             Self::Shared(error) => error.fmt(formatter),
         }
