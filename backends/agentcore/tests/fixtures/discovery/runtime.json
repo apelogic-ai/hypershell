@@ -20,7 +20,8 @@
     "networkMode": "VPC",
     "networkModeConfig": {
       "securityGroups": ["sg-example"],
-      "subnets": ["subnet-example"]
+      "subnets": ["subnet-example"],
+      "requireServiceS3Endpoint": true
     }
   },
   "workloadIdentityDetails": {

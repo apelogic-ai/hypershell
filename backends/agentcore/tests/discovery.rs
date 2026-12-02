@@ -343,6 +343,9 @@ fn inventory(healthy: bool) -> AgentInventory {
             agent_runtime_name: "example-runtime".to_owned(),
             agent_runtime_version: "1".to_owned(),
             status: "READY".to_owned(),
+            authorizer_type: None,
+            network: None,
+            execution_role_arn: None,
             endpoints: vec![],
             resource_policy: AgentInventoryResourcePolicySummary {
                 present: healthy,
@@ -364,6 +367,7 @@ fn inventory(healthy: bool) -> AgentInventory {
                 name: "example-target".to_owned(),
                 status: "READY".to_owned(),
                 target_type: "LAMBDA".to_owned(),
+                detail: None,
             }],
             interceptors: if healthy {
                 vec![AgentInventoryGatewayInterceptor {
@@ -565,6 +569,14 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
                 "agentRuntimeName": "example-runtime",
                 "agentRuntimeVersion": "1",
                 "status": "READY",
+                "authorizerType": "CUSTOM_JWT",
+                "network": {
+                    "mode": "VPC",
+                    "subnetIds": ["subnet-example"],
+                    "securityGroupIds": ["sg-example"],
+                    "requiresServiceS3Endpoint": true
+                },
+                "executionRoleArn": "arn:aws:iam::123456789012:role/example-runtime",
                 "endpoints": [{
                     "agentRuntimeEndpointArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example/runtime-endpoint/DEFAULT",
                     "id": "example-endpoint",
@@ -588,7 +600,11 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
                     "targetId": "example-target",
                     "name": "example-target",
                     "status": "READY",
-                    "targetType": "AGENTCORE_RUNTIME"
+                    "targetType": "AGENTCORE_RUNTIME",
+                    "detail": {
+                        "kind": "AGENTCORE_RUNTIME",
+                        "runtimeArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example"
+                    }
                 }],
                 "interceptors": [{
                     "interceptionPoints": ["REQUEST"],

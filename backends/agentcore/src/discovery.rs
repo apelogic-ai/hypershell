@@ -5,14 +5,19 @@ use crate::run_token_settings::{
 use crate::startup::RegistrationSecret;
 use aws_sdk_bedrockagentcorecontrol::{
     Client as ControlClient,
-    types::{AuthorizerConfiguration, InterceptorConfiguration, TargetConfiguration},
+    types::{
+        ApiSchemaConfiguration, AuthorizerConfiguration, HttpTargetConfiguration,
+        InferenceTargetConfiguration, InterceptorConfiguration, McpTargetConfiguration,
+        NetworkConfiguration, TargetConfiguration,
+    },
 };
 use aws_sdk_lambda::Client as LambdaClient;
 use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
-    AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget, AgentInventoryGovernanceGap,
-    AgentInventoryPolicyEngine, AgentInventoryResourcePolicySummary, AgentInventoryRuntime,
-    AgentInventoryRuntimeEndpoint, AgentInventoryWorkloadIdentity, DiscoveryRequest,
+    AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget,
+    AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap, AgentInventoryPolicyEngine,
+    AgentInventoryResourcePolicySummary, AgentInventoryRuntime, AgentInventoryRuntimeEndpoint,
+    AgentInventoryRuntimeNetwork, AgentInventoryWorkloadIdentity, DiscoveryRequest,
     DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate, StatusUpdateStatus,
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
@@ -98,6 +103,136 @@ struct GatewayGovernanceEvidence {
     tool_gateway: GovernanceSignal,
     authorizer: GovernanceSignal,
     credentials: GovernanceSignal,
+}
+
+fn runtime_authorizer_type(authorizer: Option<&AuthorizerConfiguration>) -> String {
+    match authorizer {
+        None => "IAM",
+        Some(AuthorizerConfiguration::CustomJwtAuthorizer(_)) => "CUSTOM_JWT",
+        Some(_) => "UNKNOWN",
+    }
+    .to_owned()
+}
+
+fn runtime_network(
+    configuration: Option<&NetworkConfiguration>,
+) -> Option<AgentInventoryRuntimeNetwork> {
+    configuration.map(|configuration| {
+        let vpc = configuration.network_mode_config();
+        AgentInventoryRuntimeNetwork {
+            mode: configuration.network_mode().as_str().to_owned(),
+            requires_service_s3_endpoint: vpc.and_then(|vpc| vpc.require_service_s3_endpoint()),
+            security_group_ids: vpc.map(|vpc| vpc.security_groups().to_vec()),
+            subnet_ids: vpc.map(|vpc| vpc.subnets().to_vec()),
+        }
+    })
+}
+
+fn endpoint_host(endpoint: &str) -> Option<String> {
+    Url::parse(endpoint)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+}
+
+fn schema_source(configuration: &ApiSchemaConfiguration) -> String {
+    match configuration {
+        ApiSchemaConfiguration::InlinePayload(_) => "INLINE",
+        ApiSchemaConfiguration::S3(_) => "S3",
+        _ => "UNKNOWN",
+    }
+    .to_owned()
+}
+
+fn target_detail(
+    configuration: Option<&TargetConfiguration>,
+) -> Option<AgentInventoryGatewayTargetDetail> {
+    let configuration = configuration?;
+    let mut detail = AgentInventoryGatewayTargetDetail {
+        connector_id: None,
+        connector_version: None,
+        endpoint_host: None,
+        kind: "UNKNOWN".to_owned(),
+        lambda_arn: None,
+        qualifier: None,
+        rest_api_id: None,
+        runtime_arn: None,
+        schema_source: None,
+        stage: None,
+    };
+    match configuration {
+        TargetConfiguration::Http(configuration) => match configuration {
+            HttpTargetConfiguration::AgentcoreRuntime(runtime) => {
+                detail.kind = "AGENTCORE_RUNTIME".to_owned();
+                detail.runtime_arn = Some(runtime.arn().to_owned());
+                detail.qualifier = runtime.qualifier().map(str::to_owned);
+                detail.schema_source = runtime
+                    .schema()
+                    .and_then(|schema| schema.source())
+                    .map(schema_source);
+            }
+            HttpTargetConfiguration::Connector(connector) => {
+                detail.kind = "HTTP_CONNECTOR".to_owned();
+                detail.connector_id = connector
+                    .source()
+                    .map(|source| source.connector_id().to_owned());
+            }
+            HttpTargetConfiguration::Passthrough(endpoint) => {
+                detail.kind = "HTTP_ENDPOINT".to_owned();
+                detail.endpoint_host = endpoint_host(endpoint.endpoint());
+                detail.schema_source = endpoint
+                    .schema()
+                    .and_then(|schema| schema.source())
+                    .map(schema_source);
+            }
+            _ => detail.kind = "HTTP_UNKNOWN".to_owned(),
+        },
+        TargetConfiguration::Inference(configuration) => match configuration {
+            InferenceTargetConfiguration::Connector(connector) => {
+                detail.kind = "INFERENCE_CONNECTOR".to_owned();
+                detail.connector_id = connector
+                    .source()
+                    .map(|source| source.connector_id().to_owned());
+            }
+            InferenceTargetConfiguration::Provider(provider) => {
+                detail.kind = "INFERENCE_PROVIDER".to_owned();
+                detail.endpoint_host = endpoint_host(provider.endpoint());
+            }
+            _ => detail.kind = "INFERENCE_UNKNOWN".to_owned(),
+        },
+        TargetConfiguration::Mcp(configuration) => match configuration {
+            McpTargetConfiguration::ApiGateway(api) => {
+                detail.kind = "API_GATEWAY".to_owned();
+                detail.rest_api_id = Some(api.rest_api_id().to_owned());
+                detail.stage = Some(api.stage().to_owned());
+            }
+            McpTargetConfiguration::Connector(connector) => {
+                detail.kind = "MCP_CONNECTOR".to_owned();
+                if let Some(source) = connector.source() {
+                    detail.connector_id = Some(source.connector_id().to_owned());
+                    detail.connector_version = source.version().map(str::to_owned);
+                }
+            }
+            McpTargetConfiguration::Lambda(lambda) => {
+                detail.kind = "LAMBDA".to_owned();
+                detail.lambda_arn = Some(lambda.lambda_arn().to_owned());
+            }
+            McpTargetConfiguration::McpServer(server) => {
+                detail.kind = "MCP_SERVER".to_owned();
+                detail.endpoint_host = endpoint_host(server.endpoint());
+            }
+            McpTargetConfiguration::OpenApiSchema(schema) => {
+                detail.kind = "OPENAPI".to_owned();
+                detail.schema_source = Some(schema_source(schema));
+            }
+            McpTargetConfiguration::SmithyModel(schema) => {
+                detail.kind = "SMITHY".to_owned();
+                detail.schema_source = Some(schema_source(schema));
+            }
+            _ => detail.kind = "MCP_UNKNOWN".to_owned(),
+        },
+        _ => {}
+    }
+    Some(detail)
 }
 
 fn assess_governance(signals: GovernanceSignals) -> GovernanceAssessment {
@@ -827,6 +962,9 @@ impl AwsDiscoveryScanner {
                 agent_runtime_name: runtime.agent_runtime_name().to_owned(),
                 agent_runtime_version: runtime.agent_runtime_version().to_owned(),
                 status: runtime.status().as_str().to_owned(),
+                authorizer_type: Some(runtime_authorizer_type(details.authorizer_configuration())),
+                network: runtime_network(details.network_configuration()),
+                execution_role_arn: Some(details.role_arn().to_owned()),
                 endpoints,
                 resource_policy: assessment.summary,
                 governance_state: "ungoverned".to_owned(),
@@ -1138,6 +1276,7 @@ impl AwsDiscoveryScanner {
                         .target_type()
                         .map_or("UNSPECIFIED", |kind| kind.as_str())
                         .to_owned(),
+                    detail: None,
                 }
             }));
             next_token = output.next_token().map(str::to_owned);
@@ -1147,7 +1286,7 @@ impl AwsDiscoveryScanner {
         }
         let mut runtime_arns = Vec::new();
         let mut credential_provider_types = Vec::new();
-        for target in &items {
+        for target in &mut items {
             let details = self
                 .client
                 .get_gateway_target()
@@ -1164,10 +1303,13 @@ impl AwsDiscoveryScanner {
                         configuration.credential_provider_type().as_str().to_owned()
                     }),
             );
-            if let Some(TargetConfiguration::Http(configuration)) = details.target_configuration()
-                && let Ok(runtime) = configuration.as_agentcore_runtime()
+            target.detail = target_detail(details.target_configuration());
+            if let Some(runtime_arn) = target
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.runtime_arn.as_ref())
             {
-                runtime_arns.push(runtime.arn().to_owned());
+                runtime_arns.push(runtime_arn.clone());
             }
         }
         Ok(GatewayTargets {
@@ -2200,9 +2342,138 @@ fn finding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_sdk_bedrockagentcorecontrol::types as control_types;
     use serde::Deserialize;
 
     const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example";
+
+    #[test]
+    fn runtime_detail_normalizes_iam_and_public_network_defaults() {
+        assert_eq!(runtime_authorizer_type(None), "IAM");
+        let network = control_types::NetworkConfiguration::builder()
+            .network_mode(control_types::NetworkMode::Public)
+            .build()
+            .expect("public network");
+
+        let network = runtime_network(Some(&network)).expect("runtime network");
+        assert_eq!(network.mode, "PUBLIC");
+        assert_eq!(network.subnet_ids, None);
+        assert_eq!(network.security_group_ids, None);
+        assert_eq!(network.requires_service_s3_endpoint, None);
+    }
+
+    #[test]
+    fn target_details_keep_coordinates_and_omit_endpoint_paths() {
+        let runtime = TargetConfiguration::Http(HttpTargetConfiguration::AgentcoreRuntime(
+            control_types::RuntimeTargetConfiguration::builder()
+                .arn(RUNTIME_ARN)
+                .qualifier("live")
+                .build()
+                .expect("runtime target"),
+        ));
+        let runtime = target_detail(Some(&runtime)).expect("runtime detail");
+        assert_eq!(runtime.kind, "AGENTCORE_RUNTIME");
+        assert_eq!(runtime.runtime_arn.as_deref(), Some(RUNTIME_ARN));
+        assert_eq!(runtime.qualifier.as_deref(), Some("live"));
+
+        let lambda = TargetConfiguration::Mcp(McpTargetConfiguration::Lambda(
+            control_types::McpLambdaTargetConfiguration::builder()
+                .lambda_arn("arn:aws:lambda:us-west-2:123456789012:function:example")
+                .build()
+                .expect("Lambda target"),
+        ));
+        let lambda = target_detail(Some(&lambda)).expect("Lambda detail");
+        assert_eq!(lambda.kind, "LAMBDA");
+        assert_eq!(
+            lambda.lambda_arn.as_deref(),
+            Some("arn:aws:lambda:us-west-2:123456789012:function:example")
+        );
+
+        let server = TargetConfiguration::Mcp(McpTargetConfiguration::McpServer(
+            control_types::McpServerTargetConfiguration::builder()
+                .endpoint("https://tools.example.invalid/private/path?key=hidden")
+                .build()
+                .expect("MCP server target"),
+        ));
+        let server = target_detail(Some(&server)).expect("MCP server detail");
+        assert_eq!(server.kind, "MCP_SERVER");
+        assert_eq!(
+            server.endpoint_host.as_deref(),
+            Some("tools.example.invalid")
+        );
+    }
+
+    #[test]
+    fn target_details_cover_schema_connector_and_inference_variants() {
+        let openapi = TargetConfiguration::Mcp(McpTargetConfiguration::OpenApiSchema(
+            ApiSchemaConfiguration::InlinePayload("{}".to_owned()),
+        ));
+        let openapi = target_detail(Some(&openapi)).expect("OpenAPI detail");
+        assert_eq!(openapi.kind, "OPENAPI");
+        assert_eq!(openapi.schema_source.as_deref(), Some("INLINE"));
+
+        let connector = TargetConfiguration::Mcp(McpTargetConfiguration::Connector(
+            control_types::ConnectorTargetConfiguration::builder()
+                .source(
+                    control_types::ConnectorSource::builder()
+                        .connector_id("example-connector")
+                        .version("1")
+                        .build()
+                        .expect("connector source"),
+                )
+                .build(),
+        ));
+        let connector = target_detail(Some(&connector)).expect("connector detail");
+        assert_eq!(connector.kind, "MCP_CONNECTOR");
+        assert_eq!(connector.connector_id.as_deref(), Some("example-connector"));
+        assert_eq!(connector.connector_version.as_deref(), Some("1"));
+
+        let inference = TargetConfiguration::Inference(InferenceTargetConfiguration::Provider(
+            control_types::InferenceProviderTargetConfiguration::builder()
+                .endpoint("https://models.example.invalid/v1/invoke")
+                .build()
+                .expect("inference target"),
+        ));
+        let inference = target_detail(Some(&inference)).expect("inference detail");
+        assert_eq!(inference.kind, "INFERENCE_PROVIDER");
+        assert_eq!(
+            inference.endpoint_host.as_deref(),
+            Some("models.example.invalid")
+        );
+    }
+
+    #[test]
+    fn api_gateway_target_detail_serializes_both_coordinates() {
+        let configuration = TargetConfiguration::Mcp(McpTargetConfiguration::ApiGateway(
+            control_types::ApiGatewayTargetConfiguration::builder()
+                .rest_api_id("example-api")
+                .stage("live")
+                .build()
+                .expect("API Gateway target"),
+        ));
+        let target = AgentInventoryGatewayTarget {
+            target_id: "example-target".to_owned(),
+            name: "example-target".to_owned(),
+            status: "READY".to_owned(),
+            target_type: "MCP".to_owned(),
+            detail: target_detail(Some(&configuration)),
+        };
+
+        assert_eq!(
+            serde_json::to_value(target).expect("serialize inventory target"),
+            json!({
+                "targetId": "example-target",
+                "name": "example-target",
+                "status": "READY",
+                "targetType": "MCP",
+                "detail": {
+                    "kind": "API_GATEWAY",
+                    "restApiId": "example-api",
+                    "stage": "live"
+                }
+            })
+        );
+    }
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]

@@ -107,10 +107,10 @@ case "$*" in
   *"/api/v1/backends") echo '{"items":[]}' ;;
   *"/api/v1/agents/agent")
     if [ -e "$INVENTORY_COUNT" ]; then
-      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","resourcePolicy":{"callerRestricted":true},"governanceState":"governed","governanceGaps":[]}],"findings":[]}'
+      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"CUSTOM_JWT","executionRoleArn":"arn:example:role","network":{"mode":"VPC"},"resourcePolicy":{"callerRestricted":true},"governanceState":"governed","governanceGaps":[]}],"gateways":[{"targets":[{"detail":{"kind":"AGENTCORE_RUNTIME","runtimeArn":"arn:example:runtime"}}]}],"findings":[]}'
     else
       : >"$INVENTORY_COUNT"
-      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","resourcePolicy":{"callerRestricted":false},"governanceState":"ungoverned","governanceGaps":[{"kind":"entry-boundary","summary":"The entry boundary is incomplete.","evidence":{"callerRestricted":false}}]}],"findings":[{}]}'
+      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"IAM","executionRoleArn":"arn:example:role","network":{"mode":"PUBLIC"},"resourcePolicy":{"callerRestricted":false},"governanceState":"ungoverned","governanceGaps":[{"kind":"entry-boundary","summary":"The entry boundary is incomplete.","evidence":{"callerRestricted":false}}]}],"gateways":[],"findings":[{}]}'
     fi
     ;;
   *"/api/v1/agents") echo '{"items":[{"agentRuntimeArn":"arn:example:runtime","agentRuntimeId":"agent"}]}' ;;
@@ -370,6 +370,10 @@ fi
 
         self.assertIn('.governanceState == "ungoverned"', source)
         self.assertIn('.governanceState == "governed"', source)
+        self.assertIn(".authorizerType", source)
+        self.assertIn(".executionRoleArn", source)
+        self.assertIn(".network.mode", source)
+        self.assertIn(".detail.kind", source)
 
     def test_teardown_failure_is_reported_after_later_cleanup_steps_run(self):
         result, commands = self.run_stubbed_live_proof(fail_backend_destroy=True)

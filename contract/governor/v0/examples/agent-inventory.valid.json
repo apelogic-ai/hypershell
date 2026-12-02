@@ -6,6 +6,11 @@
       "agentRuntimeName": "example-runtime",
       "agentRuntimeVersion": "1",
       "status": "READY",
+      "authorizerType": "IAM",
+      "network": {
+        "mode": "PUBLIC"
+      },
+      "executionRoleArn": "arn:aws:iam::example-account:role/example-runtime-role",
       "endpoints": [
         {
           "agentRuntimeEndpointArn": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime/runtime-endpoint/DEFAULT",
@@ -45,7 +50,11 @@
           "targetId": "example-target",
           "name": "example-target",
           "status": "READY",
-          "targetType": "AGENTCORE_RUNTIME"
+          "targetType": "AGENTCORE_RUNTIME",
+          "detail": {
+            "kind": "AGENTCORE_RUNTIME",
+            "runtimeArn": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime"
+          }
         }
       ],
       "interceptors": [],

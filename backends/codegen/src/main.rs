@@ -162,6 +162,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
         ("gatewayTarget", "AgentInventoryGatewayTarget"),
+        ("gatewayTargetDetail", "AgentInventoryGatewayTargetDetail"),
         ("policyEngine", "AgentInventoryPolicyEngine"),
         (
             "resourcePolicySummary",
@@ -169,6 +170,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ),
         ("runtime", "AgentInventoryRuntime"),
         ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
+        ("runtimeNetwork", "AgentInventoryRuntimeNetwork"),
         ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
     ] {
         let mut schema = inventory_definitions
@@ -277,6 +279,7 @@ fn rewrite_inventory_references(value: &mut Value) {
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
         ("gatewayTarget", "AgentInventoryGatewayTarget"),
+        ("gatewayTargetDetail", "AgentInventoryGatewayTargetDetail"),
         ("policyEngine", "AgentInventoryPolicyEngine"),
         (
             "resourcePolicySummary",
@@ -284,6 +287,7 @@ fn rewrite_inventory_references(value: &mut Value) {
         ),
         ("runtime", "AgentInventoryRuntime"),
         ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
+        ("runtimeNetwork", "AgentInventoryRuntimeNetwork"),
         ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
     ] {
         rewrite_exact_reference(
@@ -401,10 +405,12 @@ mod tests {
             "AgentInventoryGatewayInterceptor",
             "AgentInventoryGatewayPolicyEngine",
             "AgentInventoryGatewayTarget",
+            "AgentInventoryGatewayTargetDetail",
             "AgentInventoryPolicyEngine",
             "AgentInventoryResourcePolicySummary",
             "AgentInventoryRuntime",
             "AgentInventoryRuntimeEndpoint",
+            "AgentInventoryRuntimeNetwork",
             "AgentInventoryWorkloadIdentity",
             "DiscoveryRequest",
             "DiscoveryRequestPhase",
@@ -422,6 +428,14 @@ mod tests {
                 .and_then(|schema| schema.pointer("/properties/runtimes/items/$ref"))
                 .and_then(Value::as_str),
             Some("#/definitions/AgentInventoryRuntime")
+        );
+        assert_eq!(
+            definitions["AgentInventoryRuntime"]["properties"]["network"]["$ref"],
+            "#/definitions/AgentInventoryRuntimeNetwork"
+        );
+        assert_eq!(
+            definitions["AgentInventoryGatewayTarget"]["properties"]["detail"]["$ref"],
+            "#/definitions/AgentInventoryGatewayTargetDetail"
         );
         let runtime_required = definitions["AgentInventoryRuntime"]["required"]
             .as_array()
