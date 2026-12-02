@@ -295,6 +295,8 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
         operation = "validatePrivateNetwork"
       } &&
       aws_lambda_invocation.private_network_check[0].lifecycle_scope == "CREATE_ONLY" &&
+      toset(keys(aws_lambda_invocation.private_network_check[0].triggers)) == toset(["governed_runtime_arns", "vpc_id"]) &&
+      aws_lambda_invocation.private_network_check[0].triggers.vpc_id == local.private_network.vpc_id &&
       toset(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains) == setunion(var.private_network.allowed_dns_domains, toset([
         "api.ecr.${var.aws_region}.amazonaws.com",
         "*.dkr.ecr.${var.aws_region}.amazonaws.com",
@@ -323,6 +325,31 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
       replace(file("${path.module}/network.tf"), "\n", " ")
     )) == 1
     error_message = "The DNS firewall association must wait for the private-network Runtime check."
+  }
+}
+
+run "reruns_private_network_check_when_protected_inputs_change" {
+  command = plan
+
+  variables {
+    private_network = merge(var.private_network, {
+      vpc_id = "vpc-11111111111111111"
+    })
+    runtime = null
+    governed_runtimes = [{
+      arn           = "arn:aws:bedrock-agentcore:us-east-2:111122223333:runtime/existing"
+      endpoint_name = "DEFAULT"
+    }]
+  }
+
+  assert {
+    condition = (
+      aws_lambda_invocation.private_network_check[0].triggers.vpc_id == "vpc-11111111111111111" &&
+      toset(jsondecode(aws_lambda_invocation.private_network_check[0].triggers.governed_runtime_arns)) == toset([
+        "arn:aws:bedrock-agentcore:us-east-2:111122223333:runtime/existing",
+      ])
+    )
+    error_message = "Changing the governed VPC or Runtime set must replace and rerun the private-network check."
   }
 }
 

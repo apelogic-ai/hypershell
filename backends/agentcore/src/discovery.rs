@@ -1349,7 +1349,10 @@ impl AwsDiscoveryScanner {
                 .agent_runtime_version(runtime.agent_runtime_version())
                 .send()
                 .await
-                .map_err(|_| PrivateNetworkCheckError::Discovery)?;
+                .map_err(|_| PrivateNetworkCheckError::MissingEvidence {
+                    runtime_name: runtime.agent_runtime_name().to_owned(),
+                    evidence: "runtime detail",
+                })?;
             let vpc_id =
                 Self::runtime_vpc_id(&private_network.ec2_client, details.network_configuration())
                     .await

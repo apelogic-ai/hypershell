@@ -690,6 +690,19 @@ async fn private_network_check_refuses_missing_runtime_network_configuration() {
 }
 
 #[tokio::test]
+async fn private_network_check_refuses_an_unreadable_runtime_detail() {
+    let error = private_network_scanner_with_runtime_status("{}", 500, Vec::new())
+        .validate_private_network()
+        .await
+        .expect_err("unreadable runtime detail must be refused");
+
+    assert_eq!(
+        error.to_string(),
+        "The governed private network could not be checked because AgentCore Runtime example-runtime has no readable runtime detail."
+    );
+}
+
+#[tokio::test]
 async fn private_network_check_allows_an_explicit_public_runtime_outside_the_vpc() {
     let runtime = runtime_with_network(Some(serde_json::json!({ "networkMode": "PUBLIC" })));
 
@@ -697,6 +710,21 @@ async fn private_network_check_allows_an_explicit_public_runtime_outside_the_vpc
         .validate_private_network()
         .await
         .expect("an explicitly public runtime is outside the governed VPC");
+}
+
+#[tokio::test]
+async fn private_network_check_refuses_an_unrecognized_runtime_network_mode() {
+    let runtime = runtime_with_network(Some(serde_json::json!({ "networkMode": "FUTURE" })));
+
+    let error = private_network_scanner(&runtime, Vec::new())
+        .validate_private_network()
+        .await
+        .expect_err("an unrecognized runtime network mode must be refused");
+
+    assert_eq!(
+        error.to_string(),
+        "The governed private network could not be checked because AgentCore Runtime example-runtime has no readable network configuration."
+    );
 }
 
 #[tokio::test]
@@ -752,6 +780,117 @@ async fn private_network_check_refuses_an_unresolved_runtime_subnet() {
         .validate_private_network()
         .await
         .expect_err("unresolved VPC subnets must be refused");
+
+    assert_eq!(
+        error.to_string(),
+        "The governed private network could not be checked because AgentCore Runtime example-runtime has no readable VPC subnet evidence."
+    );
+}
+
+#[tokio::test]
+async fn private_network_check_refuses_a_subnet_read_failure() {
+    let scanner = private_network_scanner(
+        fixture("runtime.json"),
+        vec![ec2_event_status(
+            "Action=DescribeSubnets&Version=2016-11-15&SubnetId.1=subnet-example",
+            "<Response><Errors><Error><Code>Unavailable</Code></Error></Errors></Response>",
+            500,
+        )],
+    );
+
+    let error = scanner
+        .validate_private_network()
+        .await
+        .expect_err("a subnet read failure must be refused");
+
+    assert_eq!(
+        error.to_string(),
+        "The governed private network could not be checked because AgentCore Runtime example-runtime has no readable VPC subnet evidence."
+    );
+}
+
+#[tokio::test]
+async fn private_network_check_refuses_partial_subnet_results() {
+    let runtime = runtime_with_network(Some(serde_json::json!({
+        "networkMode": "VPC",
+        "networkModeConfig": {
+            "securityGroups": ["sg-example"],
+            "subnets": ["subnet-example", "subnet-other"]
+        }
+    })));
+    let scanner = private_network_scanner(
+        &runtime,
+        vec![ec2_event(
+            "Action=DescribeSubnets&Version=2016-11-15&SubnetId.1=subnet-example&SubnetId.2=subnet-other",
+            r#"<DescribeSubnetsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+<requestId>request-example</requestId>
+<subnetSet><item><subnetId>subnet-example</subnetId><vpcId>vpc-example</vpcId></item></subnetSet>
+</DescribeSubnetsResponse>"#,
+        )],
+    );
+
+    let error = scanner
+        .validate_private_network()
+        .await
+        .expect_err("partial subnet results must be refused");
+
+    assert_eq!(
+        error.to_string(),
+        "The governed private network could not be checked because AgentCore Runtime example-runtime has no readable VPC subnet evidence."
+    );
+}
+
+#[tokio::test]
+async fn private_network_check_refuses_a_subnet_without_a_vpc_id() {
+    let scanner = private_network_scanner(
+        fixture("runtime.json"),
+        vec![ec2_event(
+            "Action=DescribeSubnets&Version=2016-11-15&SubnetId.1=subnet-example",
+            r#"<DescribeSubnetsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+<requestId>request-example</requestId>
+<subnetSet><item><subnetId>subnet-example</subnetId></item></subnetSet>
+</DescribeSubnetsResponse>"#,
+        )],
+    );
+
+    let error = scanner
+        .validate_private_network()
+        .await
+        .expect_err("a missing subnet VPC id must be refused");
+
+    assert_eq!(
+        error.to_string(),
+        "The governed private network could not be checked because AgentCore Runtime example-runtime has no readable VPC subnet evidence."
+    );
+}
+
+#[tokio::test]
+async fn private_network_check_refuses_subnets_from_multiple_vpcs() {
+    let runtime = runtime_with_network(Some(serde_json::json!({
+        "networkMode": "VPC",
+        "networkModeConfig": {
+            "securityGroups": ["sg-example"],
+            "subnets": ["subnet-example", "subnet-other"]
+        }
+    })));
+    let scanner = private_network_scanner(
+        &runtime,
+        vec![ec2_event(
+            "Action=DescribeSubnets&Version=2016-11-15&SubnetId.1=subnet-example&SubnetId.2=subnet-other",
+            r#"<DescribeSubnetsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+<requestId>request-example</requestId>
+<subnetSet>
+  <item><subnetId>subnet-example</subnetId><vpcId>vpc-example</vpcId></item>
+  <item><subnetId>subnet-other</subnetId><vpcId>vpc-other</vpcId></item>
+</subnetSet>
+</DescribeSubnetsResponse>"#,
+        )],
+    );
+
+    let error = scanner
+        .validate_private_network()
+        .await
+        .expect_err("subnets from multiple VPCs must be refused");
 
     assert_eq!(
         error.to_string(),
@@ -828,6 +967,10 @@ fn lambda_event(method: &str, path: &str, response: &str) -> ReplayEvent {
 }
 
 fn event(method: &str, path: &str, body: &str, response: &str) -> ReplayEvent {
+    event_status(method, path, body, response, 200)
+}
+
+fn event_status(method: &str, path: &str, body: &str, response: &str, status: u16) -> ReplayEvent {
     ReplayEvent::new(
         Request::builder()
             .method(method)
@@ -835,7 +978,7 @@ fn event(method: &str, path: &str, body: &str, response: &str) -> ReplayEvent {
             .body(SdkBody::from(body.as_bytes().to_vec()))
             .expect("request"),
         Response::builder()
-            .status(200)
+            .status(status)
             .header("content-type", "application/json")
             .body(SdkBody::from(response.as_bytes().to_vec()))
             .expect("response"),
@@ -843,6 +986,10 @@ fn event(method: &str, path: &str, body: &str, response: &str) -> ReplayEvent {
 }
 
 fn ec2_event(body: &str, response: &str) -> ReplayEvent {
+    ec2_event_status(body, response, 200)
+}
+
+fn ec2_event_status(body: &str, response: &str, status: u16) -> ReplayEvent {
     ReplayEvent::new(
         Request::builder()
             .method("POST")
@@ -850,7 +997,7 @@ fn ec2_event(body: &str, response: &str) -> ReplayEvent {
             .body(SdkBody::from(body))
             .expect("request"),
         Response::builder()
-            .status(200)
+            .status(status)
             .header("content-type", "text/xml")
             .body(SdkBody::from(response))
             .expect("response"),
@@ -861,6 +1008,14 @@ fn private_network_scanner(
     runtime_response: &str,
     ec2_events: Vec<ReplayEvent>,
 ) -> AwsDiscoveryScanner {
+    private_network_scanner_with_runtime_status(runtime_response, 200, ec2_events)
+}
+
+fn private_network_scanner_with_runtime_status(
+    runtime_response: &str,
+    runtime_status: u16,
+    ec2_events: Vec<ReplayEvent>,
+) -> AwsDiscoveryScanner {
     let control_http = StaticReplayClient::new(vec![
         event("POST", "/runtimes", "", fixture("runtimes-1.json")),
         event(
@@ -869,7 +1024,13 @@ fn private_network_scanner(
             "",
             fixture("runtimes-2.json"),
         ),
-        event("GET", "/runtimes/example?version=1", "", runtime_response),
+        event_status(
+            "GET",
+            "/runtimes/example?version=1",
+            "",
+            runtime_response,
+            runtime_status,
+        ),
     ]);
     let control_client = ControlClient::from_conf(
         aws_sdk_bedrockagentcorecontrol::Config::builder()
