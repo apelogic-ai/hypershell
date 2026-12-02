@@ -8,6 +8,7 @@ const {
   database,
   leaseDurationSeconds,
   port,
+  publicOrigin,
   authoritySigningPrivateKeyFile,
   authoritySigningKeyId,
   authorityFreshnessValidForSeconds,
@@ -26,6 +27,7 @@ await migrateDatabase(database);
 const application = createApiApplication({
   database,
   leaseDurationSeconds,
+  ...(publicOrigin === undefined ? {} : { publicOrigin }),
   authoritySigningPrivateKeyFile,
   authoritySigningKeyId,
   authorityFreshnessValidForSeconds,

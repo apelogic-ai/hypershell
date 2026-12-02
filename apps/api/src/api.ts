@@ -63,6 +63,7 @@ export interface PortalClient {
 export interface ApiConfig {
   database: DatabaseConfiguration;
   leaseDurationSeconds: number;
+  publicOrigin?: string;
   authoritySigningPrivateKeyFile: string;
   authoritySigningKeyId: string;
   authorityFreshnessValidForSeconds: number;
@@ -1196,7 +1197,7 @@ class PortalStore {
     let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
     try {
       ({ payload } = await jwtVerify(jwtBearer(request), this.tokenRuntime.publicKey, {
-        issuer: requestOrigin(request),
+        issuer: this.config.publicOrigin ?? requestOrigin(request),
         audience: this.config.portalTokenAudience ?? "portal",
         algorithms: ["ES256"],
       }));
@@ -2535,7 +2536,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
       if (request.method === "GET" && url.pathname === "/.well-known/openid-configuration") {
-        const issuer = requestOrigin(request);
+        const issuer = config.publicOrigin ?? requestOrigin(request);
         sendJson(response, 200, {
           issuer,
           jwks_uri: `${issuer}/jwks.json`,
@@ -2562,7 +2563,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         const result = await portal.issueToken(
           credentials.clientId,
           credentials.secret,
-          requestOrigin(request),
+          config.publicOrigin ?? requestOrigin(request),
         );
         sendJson(response, 200, result, { "cache-control": "no-store" });
         return;
@@ -2629,7 +2630,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           identity,
           idempotencyKey,
           await readJson(request),
-          requestOrigin(request),
+          config.publicOrigin ?? requestOrigin(request),
         );
         sendJson(response, result.status, result.response, { "cache-control": "no-store" });
         return;

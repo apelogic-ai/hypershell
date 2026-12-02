@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 
-import { SignJWT } from "jose";
+import { decodeJwt, SignJWT } from "jose";
 import {
   createApiApplication,
   type ApiApplication,
@@ -28,6 +28,7 @@ const clients = [
   { tenantId: "tenant-one", clientId: "client-one", secret: "secret-one" },
   { tenantId: "tenant-two", clientId: "client-two", secret: "secret-two" },
 ];
+const publicOrigin = "https://api.example.test";
 
 let application: ApiApplication;
 let baseUrl: string;
@@ -181,6 +182,7 @@ before(async () => {
     })),
     portalTokenAudience: "portal-audience",
     portalTokenValidForSeconds: 300,
+    publicOrigin,
   });
   await new Promise<void>((resolve, reject) => {
     application.server.once("error", reject);
@@ -214,6 +216,14 @@ test("refuses an unknown client and a wrong client secret", async () => {
     assert.equal(response.status, 401);
     assert.equal((await response.json() as { code: string }).code, "AUTHENTICATION_FAILED");
   }
+});
+
+test("issues and accepts portal tokens for the canonical public origin", async () => {
+  const token = await tokenFor(0);
+  assert.equal(decodeJwt(token).iss, publicOrigin);
+  assert.equal((await fetch(`${baseUrl}/api/v1/backends`, {
+    headers: portalHeaders(token),
+  })).status, 200);
 });
 
 test("refuses expired access tokens and portal reads without an acting user", async () => {

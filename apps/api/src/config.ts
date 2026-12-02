@@ -8,6 +8,7 @@ export interface ServerConfig {
   database: DatabaseConfiguration;
   leaseDurationSeconds: number;
   port: number;
+  publicOrigin?: string;
   authoritySigningPrivateKeyFile: string;
   authoritySigningKeyId: string;
   authorityFreshnessValidForSeconds: number;
@@ -21,6 +22,27 @@ export interface ServerConfig {
   portalClients: readonly PortalClientConfig[];
   portalTokenAudience: string;
   portalTokenValidForSeconds: number;
+}
+
+function publicOrigin(environment: Environment): string | undefined {
+  const value = environment.PUBLIC_ORIGIN;
+  if (value === undefined) return undefined;
+  try {
+    const parsed = new URL(value);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      value !== parsed.origin
+    ) {
+      throw new Error();
+    }
+    return parsed.origin;
+  } catch {
+    throw new Error(
+      "PUBLIC_ORIGIN must be an HTTP or HTTPS origin without credentials, path, query, or fragment.",
+    );
+  }
 }
 
 export interface PortalClientConfig {
@@ -146,12 +168,14 @@ export function readServerConfig(environment: Environment = process.env): Server
   if (portalTokenAudience === runTokenAudience) {
     throw new Error("PORTAL_TOKEN_AUDIENCE must differ from RUN_TOKEN_AUDIENCE.");
   }
+  const configuredPublicOrigin = publicOrigin(environment);
   return {
     database: readDatabaseConfiguration(environment, 10),
     leaseDurationSeconds: integer(environment, "GOVERNOR_LEASE_DURATION_SECONDS", {
       minimum: 1,
     }),
     port: integer(environment, "PORT", { defaultValue: 3000, minimum: 0, maximum: 65535 }),
+    ...(configuredPublicOrigin === undefined ? {} : { publicOrigin: configuredPublicOrigin }),
     authoritySigningPrivateKeyFile: requiredValue(
       environment,
       "AUTHORITY_SIGNING_PRIVATE_KEY_FILE",

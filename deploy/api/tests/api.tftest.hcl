@@ -81,7 +81,9 @@ variables {
     run_token_valid_seconds           = 300
     portal_token_audience             = "hypershell-portal"
     portal_token_valid_seconds        = 300
+    public_origin                     = "https://api.example.test"
   }
+  log_retention_days = 30
   portal_clients = [{
     tenant_id     = "tenant-one"
     client_id     = "portal-client-one"
@@ -134,6 +136,15 @@ run "hosts_the_api_with_managed_credentials" {
   assert {
     condition     = aws_lambda_function.api.package_type == "Image" && aws_lambda_function.api.image_uri == var.container_image_uri
     error_message = "The API must use the supplied immutable container image."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.api.environment[0].variables["PUBLIC_ORIGIN"] == var.runtime.public_origin &&
+      aws_cloudwatch_log_group.api.retention_in_days == var.log_retention_days &&
+      aws_cloudwatch_log_group.private_enrollment.retention_in_days == var.log_retention_days
+    )
+    error_message = "The API must use the configured public origin and both function log groups must use the configured retention period."
   }
 
   assert {

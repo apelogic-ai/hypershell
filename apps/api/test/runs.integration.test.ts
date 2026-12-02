@@ -26,6 +26,7 @@ const ciToken = "ci-token";
 const workflowRef = "example/repository/.github/workflows/run.yml@refs/heads/main";
 const repositoryId = "12345";
 const roleRef = "role-1";
+const publicOrigin = "https://api.example.test";
 
 writeFileSync(
   authorityKeyFile,
@@ -189,6 +190,7 @@ before(async () => {
     runTokenSigningKeyId: runTokenKeyId,
     runTokenAudience: "hypershell-gateway",
     runTokenValidForSeconds: 300,
+    publicOrigin,
   });
   await new Promise<void>((resolve, reject) => {
     application.server.once("error", reject);
@@ -225,13 +227,13 @@ test("admits a Run from matching CI identity and publishes verifiable run-token 
   assert.deepEqual(admitted.run.spec.principal, { roleRef: { id: roleRef } });
 
   const discovery = await fetch(`${baseUrl}/.well-known/openid-configuration`).then((value) => value.json()) as any;
-  assert.equal(discovery.issuer, baseUrl);
-  assert.equal(discovery.jwks_uri, `${baseUrl}/jwks.json`);
-  const jwks = await fetch(discovery.jwks_uri).then((value) => value.json()) as any;
+  assert.equal(discovery.issuer, publicOrigin);
+  assert.equal(discovery.jwks_uri, `${publicOrigin}/jwks.json`);
+  const jwks = await fetch(`${baseUrl}/jwks.json`).then((value) => value.json()) as any;
   assert.equal(jwks.keys[0].kid, runTokenKeyId);
   const key = await importJWK(jwks.keys[0], "ES256");
   const verified = await jwtVerify(admitted.runToken, key, {
-    issuer: baseUrl,
+    issuer: publicOrigin,
     audience: "hypershell-gateway",
   });
   assert.equal(verified.payload.run, admitted.run.metadata.id);
