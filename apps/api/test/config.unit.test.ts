@@ -43,7 +43,7 @@ test("server configuration requires the database URL and lease duration", () => 
   );
 });
 
-test("server configuration reads required values and defaults only the port", () => {
+test("server configuration reads required values and defaults only optional settings", () => {
   assert.deepEqual(
     readServerConfig({
       DATABASE_URL: databaseUrl,
@@ -77,6 +77,8 @@ test("server configuration reads required values and defaults only the port", ()
       }],
       portalTokenAudience: "hypershell-portal",
       portalTokenValidForSeconds: 300,
+      trustedIdentityProviders: [],
+      userTokenValidForSeconds: 300,
     },
   );
 });

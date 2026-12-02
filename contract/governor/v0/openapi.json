@@ -45,7 +45,7 @@
       "post": {
         "x-hypershell-stability": "internal",
         "summary": "Issue a tenant-bound portal access token",
-        "description": "Authenticates a configured portal service client with OAuth client credentials. The tenant is derived from the client credential.",
+        "description": "Authenticates a configured portal service client with OAuth client credentials. The tenant is derived from the client credential. With the client_credentials grant, the token represents the service client. With the RFC 8693 token-exchange grant, the client also presents a signed-in user's ID token from an identity provider its tenant trusts, and the token represents that user.",
         "security": [
           { "PortalClientCredentials": [] }
         ],
@@ -54,13 +54,39 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "description": "Strict because the credential request supports only the client_credentials grant selector.",
-                "required": ["grant_type"],
-                "properties": {
-                  "grant_type": { "type": "string", "const": "client_credentials" }
-                }
+                "description": "One OAuth grant per request.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Strict because the client credentials grant takes only its grant selector.",
+                    "required": ["grant_type"],
+                    "properties": {
+                      "grant_type": { "type": "string", "const": "client_credentials" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Strict because token exchange accepts only one user ID token and no other RFC 8693 parameters.",
+                    "required": ["grant_type", "subject_token", "subject_token_type"],
+                    "properties": {
+                      "grant_type": {
+                        "type": "string",
+                        "const": "urn:ietf:params:oauth:grant-type:token-exchange"
+                      },
+                      "subject_token": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The signed-in user's ID token from a trusted identity provider."
+                      },
+                      "subject_token_type": {
+                        "type": "string",
+                        "const": "urn:ietf:params:oauth:token-type:id_token"
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
@@ -1269,7 +1295,12 @@
         "properties": {
           "access_token": { "type": "string", "minLength": 1 },
           "token_type": { "type": "string", "const": "Bearer" },
-          "expires_in": { "type": "integer", "minimum": 1 }
+          "expires_in": { "type": "integer", "minimum": 1 },
+          "issued_token_type": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Present for token exchange; the RFC 8693 type of the issued token."
+          }
         }
       },
       "AgentList": {
