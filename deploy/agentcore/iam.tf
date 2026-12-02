@@ -527,7 +527,7 @@ resource "aws_iam_role_policy" "cancel_runtime" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["bedrock-agentcore:StopRuntimeSession"]
-      Resource = local.governed_runtime_arns
+      Resource = local.governed_runtime_resources
     }]
   })
 }
