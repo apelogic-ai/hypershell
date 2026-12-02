@@ -1625,7 +1625,7 @@ run "schedules_lease_renewal" {
     condition = (
       time_sleep.renewal_iam_propagation[0].create_duration == "60s" &&
       length(regexall(
-        "resource\\s+\"time_sleep\"\\s+\"renewal_iam_propagation\"\\s+\\{[^}]*triggers\\s*=\\s*\\{[^}]*aws_iam_role_policy\\.execution\\[\"governor_renewal\"\\]\\.id[^}]*aws_iam_role_policy\\.governor_renewal_entry_gateway\\[0\\]\\.id",
+        "resource\\s+\"time_sleep\"\\s+\"renewal_iam_propagation\"\\s+\\{[^}]*triggers\\s*=\\s*\\{[^}]*sha256\\(aws_iam_role_policy\\.execution\\[\"governor_renewal\"\\]\\.policy\\)[^}]*sha256\\(aws_iam_role_policy\\.governor_renewal_entry_gateway\\[0\\]\\.policy\\)",
         replace(file("${path.module}/main.tf"), "\n", " ")
       )) == 1 &&
       length(regexall(
@@ -1633,7 +1633,7 @@ run "schedules_lease_renewal" {
         replace(file("${path.module}/main.tf"), "\n", " ")
       )) == 1
     )
-    error_message = "The first grant sync must wait for both renewal role policies to propagate, because the renewal calls UpdateGateway with them seconds after creation."
+    error_message = "Renewal invocations must wait for both renewal role policies to propagate, and any change to either policy document must restart that wait."
   }
 
   assert {

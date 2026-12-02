@@ -175,14 +175,15 @@ resource "aws_lambda_function" "governor_renewal" {
   ]
 }
 
-# IAM role policy changes are eventually consistent; the first sync calls UpdateGateway with them seconds after creation.
+# IAM role policy changes are eventually consistent, and renewal invocations use them seconds later.
+# Key on the policy documents, not their IDs, so an in-place policy edit restarts the wait.
 resource "time_sleep" "renewal_iam_propagation" {
   count = var.discovery_only ? 0 : 1
 
   create_duration = "60s"
   triggers = {
-    renewal_policy_id               = aws_iam_role_policy.execution["governor_renewal"].id
-    renewal_entry_gateway_policy_id = aws_iam_role_policy.governor_renewal_entry_gateway[0].id
+    renewal_policy_sha256               = sha256(aws_iam_role_policy.execution["governor_renewal"].policy)
+    renewal_entry_gateway_policy_sha256 = sha256(aws_iam_role_policy.governor_renewal_entry_gateway[0].policy)
   }
 }
 
