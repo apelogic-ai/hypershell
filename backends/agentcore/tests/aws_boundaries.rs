@@ -1050,6 +1050,7 @@ fn dynamo_body(
 
 #[tokio::test]
 async fn runtime_stopper_uses_the_documented_session_operation() {
+    let run_id = "_run-with_invalid--characters-01234567890123456789";
     let (http_client, request) = capture_request(None);
     let runtime = RuntimeClient::from_conf(
         aws_sdk_bedrockagentcore::Config::builder()
@@ -1064,7 +1065,7 @@ async fn runtime_stopper_uses_the_documented_session_operation() {
     let _ = stopper
         .stop_session(
             "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/runtime-example",
-            "run-example",
+            run_id,
             Some("endpoint-example"),
         )
         .await;
@@ -1076,10 +1077,13 @@ async fn runtime_stopper_uses_the_documented_session_operation() {
         request
             .headers()
             .get("x-amzn-bedrock-agentcore-runtime-session-id"),
-        Some("run-example")
+        Some(run_id)
     );
     let body: serde_json::Value =
         serde_json::from_slice(request.body().bytes().expect("runtime request body"))
             .expect("runtime request JSON");
-    assert_eq!(body["clientToken"], "run-example");
+    assert_eq!(
+        body["clientToken"],
+        "d2468639530308b29f4dfe45d5e932a10533acf95c00eb621fabb1862f2a0193"
+    );
 }

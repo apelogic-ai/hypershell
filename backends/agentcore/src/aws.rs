@@ -1087,6 +1087,17 @@ impl AwsRuntimeSessionStopper {
     }
 }
 
+fn runtime_stop_client_token(run_id: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, run_id.as_bytes());
+    let mut token = String::with_capacity(digest.as_ref().len() * 2);
+    for byte in digest.as_ref() {
+        token.push(char::from(HEX[usize::from(byte >> 4)]));
+        token.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    token
+}
+
 impl RuntimeSessionStopper for AwsRuntimeSessionStopper {
     fn stop_session(
         &self,
@@ -1104,7 +1115,7 @@ impl RuntimeSessionStopper for AwsRuntimeSessionStopper {
                 .agent_runtime_arn(runtime_arn)
                 .runtime_session_id(&run_id)
                 .set_qualifier(qualifier)
-                .client_token(run_id)
+                .client_token(runtime_stop_client_token(&run_id))
                 .send()
                 .await
                 .map_err(|_| AdmissionError::runtime())?;
