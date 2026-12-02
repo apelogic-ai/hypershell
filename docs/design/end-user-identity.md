@@ -70,9 +70,11 @@ where the list is read from.
   case-insensitively, and the database enforces it, so two concurrent first
   sign-ins through two trusted providers cannot create two users for one
   person: the second one links to the first.
-- An **identity** is one provider account: the issuer and subject pair from a
-  verified token. Each identity belongs to exactly one user, and the pair is
-  unique across all tenants.
+- An **identity** is one provider account in one tenant: the issuer and
+  subject pair from a verified token, keyed by tenant, issuer and subject. Each
+  identity belongs to exactly one user. A provider account that signs in to
+  two tenants, such as one Google account used with two organizations'
+  portals, is two identities and two separate users, one per tenant.
 - The first verified sign-in of an identity creates or links its user. Later
   sign-ins of the same identity always resolve to the same user, whatever the
   token's email says.
@@ -238,7 +240,7 @@ it. Slice 1 must not preclude it, and it does not:
 
 - the token endpoint dispatches on `grant_type`, so another grant can be added
   without changing the existing ones;
-- users and identities are keyed by provider issuer and subject, which is what
-  an identity assertion names; and
+- identities are keyed by tenant, provider issuer and subject, and the issuer
+  and subject are what an identity assertion names; and
 - provider configuration is per tenant and open to new fields, such as which
   target applications a provider may assert for.
