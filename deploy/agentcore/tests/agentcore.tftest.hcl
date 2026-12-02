@@ -2174,9 +2174,10 @@ run "publishes_the_in_account_run_token_issuer" {
       statement.Principal == "*" &&
       statement.Action == "s3:ListBucket" &&
       statement.Resource == aws_s3_bucket.run_token_issuer[0].arn &&
-      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn
+      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn &&
+      try(statement.Condition.ArnNotEquals["aws:PrincipalArn"], "") == data.aws_iam_session_context.current.issuer_arn
     ]) != null
-    error_message = "The issuer bucket must refuse every direct listing except this CloudFront distribution."
+    error_message = "The issuer bucket must refuse every direct listing except this CloudFront distribution and the deployment identity, which needs HeadBucket so refresh and destroy keep the bucket in state."
   }
 
   assert {

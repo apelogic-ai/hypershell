@@ -153,6 +153,10 @@ resource "aws_s3_bucket_policy" "run_token_issuer" {
           StringNotEquals = {
             "AWS:SourceArn" = aws_cloudfront_distribution.run_token_issuer[0].arn
           }
+          # HeadBucket needs s3:ListBucket; without it, refresh drops the bucket from state and destroy leaves it behind.
+          ArnNotEquals = {
+            "aws:PrincipalArn" = data.aws_iam_session_context.current.issuer_arn
+          }
         }
       },
       {

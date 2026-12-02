@@ -190,6 +190,17 @@ always runs, including after a failed phase, in dependency order: closure → ba
 Removing the closure first restores the kit-owned Runtime
 definition before the entry role disappears.
 
+After teardown the helper sweeps for leftovers. It asks the Resource Groups
+Tagging API, in the run's region, for resources that still carry each distinct
+`tags` map from the JSON tfvars inputs. It saves the ARNs to
+`11-leftover-resources.json`, names any input whose tags it could not read
+(for example an HCL tfvars file) in `11-leftover-resources.skipped`, and prints
+`LEFTOVER <arn>` for each hit. The sweep only lists. It never deletes anything
+or changes the run result, because the tagging API can return a resource for a
+short time after it is deleted. Global resources such as CloudFront
+distributions are outside the regional query, so remove leftovers by hand after
+checking them.
+
 ## AWS resource inventory
 
 The API root declares these resources. The subnet, Elastic IP, NAT gateway,
