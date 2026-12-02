@@ -124,7 +124,7 @@ test("the Data API driver uses exact coordinates and preserves PostgreSQL values
             { name: "count", typeName: "int8" },
           ],
           records: [[
-            { stringValue: "2026-12-01 12:30:00+00" },
+            { stringValue: "2026-12-01 12:30:00.000" },
             { stringValue: '{"ready":true}' },
             { blobValue: new Uint8Array([1, 2, 3]) },
             { longValue: 42 },
@@ -141,13 +141,19 @@ test("the Data API driver uses exact coordinates and preserves PostgreSQL values
     database: "example_api",
   }, client);
 
+  const occurredAt = new Date("2026-12-01T12:30:00.000Z");
+  const auditId = "5a875ee4-9b7b-4867-8296-345e431a2569";
   const rows = await database<Array<{
     created_at: Date;
     document: unknown;
     digest: Buffer;
     count: string;
   }>>`
-    SELECT ${Buffer.from([4, 5])} AS digest
+    SELECT ${Buffer.from([4, 5])} AS digest,
+           ${occurredAt} AS occurred_at,
+           ${database.numeric("12")} AS lease_generation,
+           ${database.uuid(auditId)} AS audit_id,
+           ${database.timestamptz(null)} AS optional_at
   `;
   await database.begin(async (transaction) => {
     await transaction`SELECT ${"inside"} AS value`;
@@ -170,12 +176,21 @@ test("the Data API driver uses exact coordinates and preserves PostgreSQL values
     assert.equal(command.input.database, "example_api");
   }
   const first = commands[0] as ExecuteStatementCommand;
-  assert.match(first.input.sql ?? "", /decode\(:1, 'hex'\)/);
-  assert.deepEqual(first.input.parameters, [{
-    name: "1",
-    value: { stringValue: "0405" },
-    typeHint: undefined,
-  }]);
+  assert.match(
+    first.input.sql ?? "",
+    /decode\(:1, 'hex'\).*:2::timestamptz.*:3::numeric.*:4::uuid.*:5::timestamptz/s,
+  );
+  assert.deepEqual(first.input.parameters, [
+    { name: "1", value: { stringValue: "0405" }, typeHint: undefined },
+    {
+      name: "2",
+      value: { stringValue: "2026-12-01T12:30:00.000Z" },
+      typeHint: undefined,
+    },
+    { name: "3", value: { stringValue: "12" }, typeHint: undefined },
+    { name: "4", value: { stringValue: auditId }, typeHint: undefined },
+    { name: "5", value: { isNull: true }, typeHint: undefined },
+  ]);
   const transactional = commands[2] as ExecuteStatementCommand;
   const committed = commands[3] as CommitTransactionCommand;
   assert.equal(transactional.input.transactionId, "transaction-1");

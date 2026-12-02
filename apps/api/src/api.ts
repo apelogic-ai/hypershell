@@ -914,7 +914,7 @@ async function registerWithEnrollment(
       backend_id, tenant_id, instance_id, lease_generation, active_session_id,
       resource_version, backend_resource, created_at, updated_at
     ) VALUES (
-      ${backendId}, ${enrollment.tenant_id}, ${instanceId}, ${leaseGeneration}, ${sessionId},
+      ${backendId}, ${enrollment.tenant_id}, ${instanceId}, ${sql.numeric(leaseGeneration)}, ${sessionId},
       ${resourceVersion}, ${sql.json(backend)}, ${now}, ${now}
     )
   `;
@@ -1004,7 +1004,7 @@ async function registerWithCredential(
 
   await sql`
     UPDATE backend_registrations
-    SET instance_id = ${instanceId}, lease_generation = ${leaseGeneration},
+    SET instance_id = ${instanceId}, lease_generation = ${sql.numeric(leaseGeneration)},
         active_session_id = ${sessionId}, resource_version = ${resourceVersion},
         backend_resource = ${sql.json(backend)}, updated_at = ${now}
     WHERE backend_id = ${current.backend_id}
@@ -1231,7 +1231,7 @@ class PortalStore {
       INSERT INTO portal_read_audit (
         audit_id, tenant_id, client_id, acting_user, operation, resource_id, created_at
       ) VALUES (
-        ${randomUUID()}, ${identity.tenantId}, ${identity.clientId}, ${identity.actingUser},
+        ${transaction.uuid(randomUUID())}, ${identity.tenantId}, ${identity.clientId}, ${identity.actingUser},
         ${operation}, ${resourceId ?? null}, ${new Date()}
       )
     `;
@@ -1470,7 +1470,7 @@ class PortalStore {
         WHERE backend_id = ${backend.backend_id}
           AND request_id > ${cursor ?? ""}
         ORDER BY request_id
-        LIMIT ${limit + 1}
+        LIMIT ${transaction.numeric(limit + 1)}
       `;
       const page = rows.slice(0, limit);
       return {
@@ -1626,7 +1626,7 @@ class PortalStore {
         UPDATE discovery_requests
         SET resource_version = ${nextVersion}, resource = ${transaction.json(resource)},
             phase = ${phase}, failure_reason = ${failureReason ?? null},
-            inventory_reported_at = ${reportedAt ?? null}, updated_at = ${now}
+            inventory_reported_at = ${transaction.timestamptz(reportedAt ?? null)}, updated_at = ${now}
         WHERE request_id = ${requestId}
       `;
       await transaction`
@@ -2375,7 +2375,7 @@ class RunStore {
         await transaction`
           INSERT INTO run_events (run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at)
           VALUES (
-            ${pathRunId}, ${eventId}, ${event.sequence as number}, ${attemptId},
+            ${pathRunId}, ${eventId}, ${transaction.numeric(event.sequence as number)}, ${attemptId},
             ${hashSecret(canonicalJson(event))}, ${transaction.json(event)}, ${occurredAt}
           )
         `;
