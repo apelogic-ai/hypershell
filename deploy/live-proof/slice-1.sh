@@ -105,6 +105,7 @@ runtime_environment_json="$(jq -cn --arg allowed "$ALLOWED_TOOL" --arg refused "
 }')"
 teardown_started=false
 entry_pid=""
+run_started_ms="$(($(date +%s) * 1000))"
 
 evidence() { printf 'EVIDENCE %s -> %s\n' "$1" "$2"; }
 
@@ -113,11 +114,20 @@ capture_failure_logs() {
   local groups="$evidence_dir/failure-log-groups.txt"
   local runtime_names="$evidence_dir/failure-runtime-names.txt"
   local errors="$evidence_dir/failure-log-capture-errors.txt"
-  local start_time_ms="$((($(date +%s) - 2400) * 1000))"
+  local entries="$evidence_dir/failure-log-groups.indexed"
+  local pending="$evidence_dir/failure-log-groups.pending"
+  local next_pending="$evidence_dir/failure-log-groups.pending.next"
+  local capture_timeout_seconds="${FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS:-60}"
+  local capture_retry_seconds="${FAILURE_LOG_CAPTURE_RETRY_SECONDS:-5}"
+  local deadline_epoch="$(($(date +%s) + capture_timeout_seconds))"
   local index=0
   local log_group
+  local output
+  local output_pending
   local runtime_name
   local runtime_groups
+  local streams
+  local streams_file
 
   : >"$candidates"
   : >"$runtime_names"
@@ -156,18 +166,53 @@ capture_failure_logs() {
 
   sort -u "$candidates" >"$groups" || true
   : >"$evidence_dir/failure-log-manifest.txt"
+  : >"$entries"
   index=0
   while IFS= read -r log_group; do
     [[ -n "$log_group" ]] || continue
     index=$((index + 1))
-    printf '%02d\t%s\n' "$index" "$log_group" >>"$evidence_dir/failure-log-manifest.txt"
-    aws "${aws_args[@]}" logs filter-log-events \
-      --log-group-name "$log_group" \
-      --start-time "$start_time_ms" \
-      --output json \
-      >"$(printf '%s/failure-log-%02d.json' "$evidence_dir" "$index")" \
-      2>>"$errors" || true
+    printf '%s\t%s\n' "$index" "$log_group" >>"$entries"
   done <"$groups"
+
+  cp "$entries" "$pending"
+  while [[ -s "$pending" ]]; do
+    : >"$next_pending"
+    while IFS=$'\t' read -r index log_group; do
+      [[ -n "$log_group" ]] || continue
+      output="$(printf '%s/failure-log-%02d.json' "$evidence_dir" "$index")"
+      output_pending="$output.pending"
+      if aws "${aws_args[@]}" logs filter-log-events \
+        --log-group-name "$log_group" \
+        --start-time "$run_started_ms" \
+        --output json \
+        >"$output_pending" 2>>"$errors" && \
+        jq -e 'type == "object" and (.events | type == "array")' "$output_pending" \
+          >/dev/null 2>>"$errors"; then
+        mv "$output_pending" "$output"
+      else
+        rm -f "$output_pending"
+        [[ -f "$output" ]] || printf '%s\n' '{"events":[]}' >"$output"
+      fi
+      if ! jq -e '.events | length > 0' "$output" >/dev/null 2>>"$errors"; then
+        printf '%s\t%s\n' "$index" "$log_group" >>"$next_pending"
+      fi
+    done <"$pending"
+    mv "$next_pending" "$pending"
+    [[ -s "$pending" ]] || break
+    (( $(date +%s) < deadline_epoch )) || break
+    sleep "$capture_retry_seconds"
+  done
+
+  while IFS=$'\t' read -r index log_group; do
+    [[ -n "$log_group" ]] || continue
+    output="$(printf '%s/failure-log-%02d.json' "$evidence_dir" "$index")"
+    streams_file="$(printf '%s/failure-log-%02d.streams.txt' "$evidence_dir" "$index")"
+    jq -r '.events[]?.logStreamName // empty' "$output" 2>>"$errors" |
+      sort -u >"$streams_file" || true
+    streams="$(paste -sd, "$streams_file")"
+    printf '%s\t%s\t%s\n' "$index" "$log_group" "$streams" \
+      >>"$evidence_dir/failure-log-manifest.txt"
+  done <"$entries"
 }
 
 teardown() {

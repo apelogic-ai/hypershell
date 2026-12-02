@@ -4,6 +4,7 @@ import pathlib
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -19,6 +20,8 @@ class SliceOneProofTests(unittest.TestCase):
         fail_closure_apply=False,
         fail_flow_grant=False,
         fail_log_fetch=False,
+        delayed_log_events=False,
+        capture_evidence=False,
         expected_backend_id=None,
         expected_runtime_arn=None,
         full_backend_id="PLACEHOLDER_BACKEND_ID",
@@ -32,6 +35,7 @@ class SliceOneProofTests(unittest.TestCase):
             log = root / "commands.log"
             closure_attempt = root / "closure-attempt"
             inventory_count = root / "inventory-count"
+            log_fetch_seen = root / "log-fetch-seen"
 
             terraform = bin_dir / "terraform"
             terraform.write_text(
@@ -85,7 +89,18 @@ case "$*" in
   *"logs describe-log-groups"*) echo '{"logGroups":[{"logGroupName":"/aws/bedrock-agentcore/runtimes/proof_runtime-1/DEFAULT"}]}' ;;
   *"logs filter-log-events"*)
     [ "${FAIL_LOG_FETCH-0}" != 1 ] || exit 43
-    echo '{"events":[]}'
+    log_group=''
+    previous=''
+    for argument in "$@"; do
+      [ "$previous" != --log-group-name ] || log_group="$argument"
+      previous="$argument"
+    done
+    if [ "${DELAY_LOG_EVENTS-0}" = 1 ] && ! grep -Fqx "$log_group" "$LOG_FETCH_SEEN" 2>/dev/null; then
+      printf '%s\n' "$log_group" >>"$LOG_FETCH_SEEN"
+      echo '{"events":[]}'
+    else
+      echo '{"events":[{"logStreamName":"proof-stream","message":"ready"}]}'
+    fi
     ;;
   *"dynamodb scan"*) echo '{"Items":[{"run_id":{"S":"run-1"}}]}' ;;
   *"01-enrollment.json") echo '{"success":true}' >"${!#}" ;;
@@ -238,16 +253,30 @@ fi
                         "STUB_LOG": str(log),
                         "CLOSURE_ATTEMPT": str(closure_attempt),
                         "INVENTORY_COUNT": str(inventory_count),
+                        "LOG_FETCH_SEEN": str(log_fetch_seen),
                         "FAIL_BACKEND_DESTROY": "1" if fail_backend_destroy else "0",
                         "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
                         "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
                         "FAIL_LOG_FETCH": "1" if fail_log_fetch else "0",
+                        "DELAY_LOG_EVENTS": "1" if delayed_log_events else "0",
+                        "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": (
+                            "0" if fail_log_fetch else "2"
+                        ),
+                        "FAILURE_LOG_CAPTURE_RETRY_SECONDS": "0",
                     },
                     text=True,
                     capture_output=True,
                     check=False,
                 )
-            return result, log.read_text(encoding="utf-8") if log.exists() else ""
+                snapshot = {
+                    path.name: path.read_text(encoding="utf-8")
+                    for path in pathlib.Path(evidence).glob("failure-log-*")
+                    if path.is_file()
+                }
+            output = log.read_text(encoding="utf-8") if log.exists() else ""
+            if capture_evidence:
+                return result, output, snapshot
+            return result, output
 
     def test_failure_logs_are_fetched_before_destroy(self):
         result, commands = self.run_stubbed_live_proof(fail_flow_grant=True)
@@ -281,6 +310,34 @@ fi
         api = commands.index("deploy/api destroy")
         self.assertLess(backend, kit)
         self.assertLess(kit, api)
+
+    def test_delayed_failure_logs_are_captured_before_teardown(self):
+        before_run_ms = int(time.time() * 1000)
+        result, commands, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            delayed_log_events=True,
+            capture_evidence=True,
+        )
+        after_run_ms = int(time.time() * 1000)
+
+        self.assertNotEqual(result.returncode, 0)
+        fetches = [
+            line
+            for line in commands.splitlines()
+            if "logs filter-log-events" in line
+        ]
+        self.assertEqual(len(fetches), 18)
+        for line in fetches:
+            start_time = int(re.search(r"--start-time (\d+)", line).group(1))
+            self.assertGreaterEqual(start_time, before_run_ms - 1000)
+            self.assertLessEqual(start_time, after_run_ms)
+        self.assertLess(
+            commands.rindex("logs filter-log-events"), commands.index(" destroy ")
+        )
+
+        manifest = evidence["failure-log-manifest.txt"].splitlines()
+        self.assertEqual(len(manifest), 9)
+        self.assertTrue(all(line.endswith("\tproof-stream") for line in manifest))
 
     def test_produced_backend_and_runtime_bind_the_full_profile_and_grant(self):
         result, commands = self.run_stubbed_live_proof()
