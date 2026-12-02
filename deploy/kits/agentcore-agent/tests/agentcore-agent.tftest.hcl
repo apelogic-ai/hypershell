@@ -401,12 +401,30 @@ run "attaches_an_optional_runtime_authorizer_for_external_governance" {
       toset(aws_bedrockagentcore_agent_runtime.agent.authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset([var.runtime_authorizer.audience]) &&
       contains(aws_bedrockagentcore_agent_runtime.agent.request_header_configuration[0].request_header_allowlist, "Authorization")
     )
-    error_message = "The kit owner must be able to apply the governed Runtime JWT handoff without transferring Runtime ownership."
+    error_message = "The kit owner must be able to apply an optional Runtime JWT authorizer without transferring Runtime ownership."
   }
 
   assert {
     condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables == var.runtime_environment
     error_message = "The kit owner must preserve caller-supplied Runtime environment settings."
+  }
+}
+
+run "allowlists_an_optional_runtime_handoff_header_without_changing_inbound_auth" {
+  command = plan
+
+  variables {
+    runtime_request_header_allowlist = [
+      "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+    ]
+  }
+
+  assert {
+    condition = (
+      length(aws_bedrockagentcore_agent_runtime.agent.authorizer_configuration) == 0 &&
+      toset(aws_bedrockagentcore_agent_runtime.agent.request_header_configuration[0].request_header_allowlist) == toset(var.runtime_request_header_allowlist)
+    )
+    error_message = "A closure must be able to forward its run-token header without changing the Runtime from IAM authentication."
   }
 }
 

@@ -249,32 +249,112 @@ disable_firewall_association_protection() {
   done
 }
 
-# List-only: the tagging API can briefly return deleted resources, so leftovers never change the run result.
-sweep_leftover_resources() {
-  local output="$evidence_dir/11-leftover-resources.json"
-  local skipped="$evidence_dir/11-leftover-resources.skipped"
-  local tag_sets="$evidence_dir/11-leftover-resources.tags"
-  local file
-  local filters
-  local tags
-  : >"$skipped"
-  : >"$tag_sets"
-  for file in "$API_TFVARS" "$KIT_TFVARS" "$DISCOVERY_TFVARS" "$FULL_TFVARS"; do
-    jq -ce '.tags | select(type == "object" and length > 0)' "$file" >>"$tag_sets" 2>/dev/null ||
-      printf '%s\n' "$file" >>"$skipped"
-  done
+append_state_resources() {
+  local output="$1"
+  local errors="$2"
+  local stack="$3"
+  local data_dir="$4"
+  local root="$5"
+  local state="$6"
+  local raw="$output.$stack.raw"
+  local entries="$output.$stack.entries"
+  if ! TF_DATA_DIR="$data_dir" terraform -chdir="$root" show -json "$state" >"$raw" 2>>"$errors"; then
+    rm -f "$raw" "$entries"
+    return 1
+  fi
+  if ! jq -c --arg stack "$stack" '[
+    .. | objects
+    | select(.mode? == "managed" and (.type? | type == "string" and startswith("aws_")))
+    | {
+        stack: $stack,
+        address: .address,
+        type: .type,
+        arn: (.values.arn? // null),
+        id: (.values.id? // null),
+        tags: (.values.tags_all? // .values.tags? // {})
+      }
+  ]' "$raw" >"$entries" 2>>"$errors"; then
+    rm -f "$raw" "$entries"
+    return 1
+  fi
+  jq -c -s 'add | unique_by([.stack, .address])' "$output" "$entries" >"$output.next"
+  mv "$output.next" "$output"
+  rm -f "$raw" "$entries"
+}
+
+snapshot_teardown_resources() {
+  local output="$evidence_dir/11-created-resources.json"
+  local errors="$evidence_dir/11-created-resources.errors"
+  local failed=0
   echo '[]' >"$output"
-  while IFS= read -r tags; do
-    filters=()
-    while IFS= read -r filter; do filters+=("$filter"); done < <(jq -r 'to_entries[] | "Key=\(.key),Values=\(.value)"' <<<"$tags")
-    if aws "${aws_args[@]}" resourcegroupstaggingapi get-resources --tag-filters "${filters[@]}" |
-      jq -c --argjson existing "$(cat "$output")" '$existing + [.ResourceTagMappingList[].ResourceARN] | unique' >"$output.next"; then
+  : >"$errors"
+  if [[ "$api_applied" == true ]]; then
+    append_state_resources "$output" "$errors" api "$api_data" "$api_root" "$api_state" || failed=1
+  fi
+  if [[ "$kit_applied" == true ]]; then
+    append_state_resources "$output" "$errors" kit "$kit_data" "$kit_root" "$kit_state" || failed=1
+  fi
+  if [[ "$backend_applied" == true ]]; then
+    append_state_resources "$output" "$errors" agentcore "$backend_data" "$backend_root" "$backend_state" || failed=1
+  fi
+  jq -c '[.[] | select(.type | startswith("aws_cloudfront_") or startswith("aws_iam_"))]' \
+    "$output" >"$evidence_dir/11-global-resources.json"
+  return "$failed"
+}
+
+record_kms_deletions() {
+  local created="$evidence_dir/11-created-resources.json"
+  local output="$evidence_dir/11-kms-key-deletions.json"
+  local errors="$evidence_dir/11-kms-key-deletions.errors"
+  local response="$output.response"
+  local arn
+  echo '[]' >"$output"
+  : >"$errors"
+  while IFS= read -r arn; do
+    if aws "${aws_args[@]}" kms describe-key --key-id "$arn" >"$response" 2>>"$errors"; then
+      jq -c --arg arn "$arn" '{
+        arn: (.KeyMetadata.Arn // $arn),
+        keyState: (.KeyMetadata.KeyState // "Unknown"),
+        deletionDate: (.KeyMetadata.DeletionDate // null)
+      }' "$response" >"$response.entry"
+      jq -c -s '.[0] + [.[1]] | unique_by(.arn)' "$output" "$response.entry" >"$output.next"
       mv "$output.next" "$output"
     else
-      echo "WARNING: leftover sweep failed for tags $tags; check the account by hand."
+      echo "WARNING: the scheduled key deletion could not be read for $arn."
+    fi
+  done < <(jq -r '.[] | select(.type == "aws_kms_key" and (.arn | type == "string" and length > 0)) | .arn' "$created" | sort -u)
+  rm -f "$response" "$response.entry"
+  jq -r '.[] | "KMS \(.arn) \(.keyState) \(.deletionDate // "date unavailable")"' "$output"
+}
+
+# List-only: recently deleted resources can still appear, so evidence never changes the run result.
+sweep_leftover_resources() {
+  local created="$evidence_dir/11-created-resources.json"
+  local globals="$evidence_dir/11-global-resources.json"
+  local output="$evidence_dir/11-leftover-resources.json"
+  local errors="$evidence_dir/11-leftover-resources.errors"
+  local response="$output.response"
+  local arn
+  echo '[]' >"$output"
+  : >"$errors"
+  while IFS= read -r arn; do
+    if aws "${aws_args[@]}" resourcegroupstaggingapi get-resources --resource-arn-list "$arn" \
+      >"$response" 2>>"$errors"; then
+      jq -c --argjson existing "$(cat "$output")" \
+        '$existing + [.ResourceTagMappingList[]?.ResourceARN] | unique' "$response" >"$output.next"
+      mv "$output.next" "$output"
+    else
+      echo "WARNING: leftover sweep failed for $arn; check it by hand."
       rm -f "$output.next"
     fi
-  done < <(sort -u "$tag_sets")
+  done < <(jq -r '[.[]
+    | select(.arn | type == "string" and length > 0)
+    | select(.type != "aws_kms_key")
+    | select((.type | startswith("aws_cloudfront_") or startswith("aws_iam_")) | not)
+    | .arn] | unique[]' "$created")
+  rm -f "$response"
+  record_kms_deletions
+  jq -r '.[] | "GLOBAL \(.arn // .id // .address)"' "$globals"
   jq -r '.[] | "LEFTOVER \(.)"' "$output"
 }
 
@@ -286,6 +366,7 @@ teardown() {
   if ((status != 0)); then
     capture_failure_logs || true
   fi
+  snapshot_teardown_resources || echo "WARNING: not every Terraform state could be recorded before teardown."
   evidence "${labels[10]}" "$evidence_dir/11-teardown.txt"
   {
     if [[ -n "$entry_pid" ]] && kill -0 "$entry_pid" 2>/dev/null; then

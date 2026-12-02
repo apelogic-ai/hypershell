@@ -157,6 +157,10 @@ fn event_for(target: &str, session_id: Option<&str>) -> Value {
             "authorization".to_owned(),
             json!("Bearer caller-forged-token"),
         ),
+        (
+            "x-amzn-bedrock-agentcore-runtime-custom-run-token".to_owned(),
+            json!("caller-forged-run-token"),
+        ),
         ("content-type".to_owned(), json!("application/json")),
         (
             "x-hypershell-aws-identity".to_owned(),
@@ -282,9 +286,14 @@ async fn admits_a_new_run_with_an_interceptor_owned_session_id() {
         .pointer("/http/transformedGatewayRequest/headers")
         .and_then(Value::as_object)
         .expect("transformed headers");
+    assert!(
+        !headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("authorization"))
+    );
     assert_eq!(
-        headers.get("Authorization"),
-        Some(&json!("Bearer signed-run-token"))
+        headers.get("X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"),
+        Some(&json!("signed-run-token"))
     );
     assert_eq!(
         headers.get("X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"),

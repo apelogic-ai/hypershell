@@ -1,3 +1,10 @@
+locals {
+  runtime_request_header_allowlist = setunion(
+    var.runtime_request_header_allowlist,
+    var.runtime_authorizer == null ? [] : ["Authorization"],
+  )
+}
+
 resource "aws_bedrockagentcore_agent_runtime" "agent" {
   agent_runtime_name    = local.runtime_name
   role_arn              = aws_iam_role.runtime.arn
@@ -22,10 +29,10 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
   }
 
   dynamic "request_header_configuration" {
-    for_each = var.runtime_authorizer == null ? [] : [var.runtime_authorizer]
+    for_each = length(local.runtime_request_header_allowlist) == 0 ? [] : [local.runtime_request_header_allowlist]
 
     content {
-      request_header_allowlist = ["Authorization"]
+      request_header_allowlist = request_header_configuration.value
     }
   }
 

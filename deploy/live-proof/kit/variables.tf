@@ -42,11 +42,8 @@ variable "runtime_environment" {
 variable "governance" {
   description = "Optional closure handoff from the full governed backend."
   type = object({
-    entry_gateway_role_arn = string
-    jwt_authorizer = object({
-      discovery_url = string
-      audience      = string
-    })
+    entry_gateway_role_arn   = string
+    request_header_allowlist = set(string)
   })
   default  = null
   nullable = true
