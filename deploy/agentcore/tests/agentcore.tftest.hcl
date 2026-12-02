@@ -1597,7 +1597,7 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 11 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 12 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew" &&
@@ -1634,6 +1634,21 @@ run "schedules_lease_renewal" {
       )) == 1
     )
     error_message = "Renewal invocations must wait for both renewal role policies to propagate, and any change to either policy document must restart that wait."
+  }
+
+  assert {
+    condition = (
+      contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_RENEWAL_POLICY_SHA256") &&
+      length(regexall(
+        "HYPERSHELL_RENEWAL_POLICY_SHA256\\s*=\\s*sha256\\(jsonencode\\(time_sleep\\.renewal_iam_propagation\\[0\\]\\.triggers\\)\\)",
+        file("${path.module}/main.tf")
+      )) == 1 &&
+      length(regexall(
+        "resource\\s+\"aws_lambda_function\"\\s+\"governor_renewal\"\\s+\\{.*?depends_on\\s*=\\s*\\[[^]]*time_sleep\\.renewal_iam_propagation",
+        replace(file("${path.module}/main.tf"), "\n", " ")
+      )) == 1
+    )
+    error_message = "The full-profile renewal configuration must land only after the IAM wait, and a policy change must roll it again, so no execution environment calls UpdateGateway with unpropagated policies."
   }
 
   assert {
