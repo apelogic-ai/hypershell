@@ -29,6 +29,13 @@ Each provider has:
 
 The JSON can carry client secrets, so treat it as a secret.
 
+**Secrets from Secrets Manager.** In a deployment, give secrets by AWS Secrets Manager ARN instead of value:
+- `WEB_PORTAL_CLIENT_SECRET_ARN` instead of `WEB_PORTAL_CLIENT_SECRET`;
+- `WEB_SESSION_SECRET_ARN` instead of `WEB_SESSION_SECRET`;
+- `clientSecretArn` instead of `clientSecret` on a provider.
+
+The server reads each one once at startup, before serving any request, and keeps it in memory. If a read fails, the server stops with a startup error that names the setting but not its value. Giving both a value and an ARN for the same secret is refused. Plain values remain for local development.
+
 The API must trust each provider's issuer, with the provider's `clientId` as the audience, for the portal client's tenant (`TRUSTED_IDENTITY_PROVIDERS_JSON`).
 
 ## Commands
