@@ -7,6 +7,7 @@
   "name": "example-gateway",
   "description": "Example gateway",
   "roleArn": "arn:aws:iam::123456789012:role/example-caller",
+  "workloadIdentityTemplateArn": "arn:aws:iam::123456789012:workload-identity-template/example",
   "authorizerType": "NONE",
   "interceptorConfigurations": [
     {

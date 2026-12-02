@@ -165,6 +165,7 @@ async fn gateway_updater_preserves_an_absent_http_protocol_type() {
             "name": "example-gateway",
             "description": "Example gateway",
             "roleArn": "arn:aws:iam::123456789012:role/example-caller",
+            "workloadIdentityTemplateArn": "arn:aws:iam::123456789012:workload-identity-template/example",
             "authorizerType": "NONE",
             "interceptorConfigurations": [{
                 "interceptor": {
@@ -267,8 +268,12 @@ async fn successful_gateway_update_request(gateway: &str) -> serde_json::Value {
 
     let requests = http.actual_requests().collect::<Vec<_>>();
     assert_eq!(requests.len(), 2);
-    serde_json::from_slice(requests[1].body().bytes().expect("update request body"))
-        .expect("update request JSON")
+    let body = requests[1].body().bytes().expect("update request body");
+    assert_eq!(
+        requests[1].headers().get("content-length"),
+        Some(body.len().to_string().as_str())
+    );
+    serde_json::from_slice(body).expect("update request JSON")
 }
 
 fn effects(response: Option<Response<SdkBody>>) -> (AwsGovernorEffects, CaptureRequestReceiver) {
