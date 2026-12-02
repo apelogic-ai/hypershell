@@ -1,0 +1,6 @@
+{
+  "modelSummaries": [{
+    "modelArn": "arn:aws:bedrock:us-west-2::foundation-model/example-model",
+    "modelId": "example-model"
+  }]
+}

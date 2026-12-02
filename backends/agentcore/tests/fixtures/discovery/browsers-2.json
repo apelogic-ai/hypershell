@@ -1,0 +1,9 @@
+{
+  "browserSummaries": [{
+    "browserId": "browser-two",
+    "browserArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:browser/browser-two",
+    "name": "browser-two",
+    "status": "READY",
+    "createdAt": "2026-11-30T11:00:00Z"
+  }]
+}

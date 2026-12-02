@@ -300,13 +300,21 @@ curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}
 agent_id="$(jq -er --arg arn "$runtime_arn" '.items[] | select(.agentRuntimeArn == $arn) | .agentRuntimeId' "$evidence_dir/04-agents.json")"
 curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/agents/$agent_id" >"$evidence_dir/04-inventory.json"
 jq -e --arg arn "$runtime_arn" '
-  .runtimes[]
-  | select(.agentRuntimeArn == $arn)
-  | .governanceState == "ungoverned"
-    and (.governanceGaps | length > 0)
-    and (.authorizerType | type == "string" and length > 0)
-    and (.executionRoleArn | type == "string" and length > 0)
-    and (.network.mode | type == "string" and length > 0)
+  (.runtimes[] | select(.agentRuntimeArn == $arn)) as $runtime
+  | $runtime.governanceState == "ungoverned"
+    and ($runtime.governanceGaps | length > 0)
+    and ($runtime.authorizerType | type == "string" and length > 0)
+    and ($runtime.executionRoleArn | type == "string" and length > 0)
+    and ($runtime.network.mode | type == "string" and length > 0)
+    and (.credentialProviders | type == "array")
+    and (.memories | type == "array")
+    and (.codeInterpreters | type == "array")
+    and (.browsers | type == "array")
+    and (.inferenceAccess | type == "array")
+    and any(.inferenceAccess[];
+      .executionRoleArn == $runtime.executionRoleArn
+      and (.resources | type == "array" and length > 0)
+    )
 ' "$evidence_dir/04-inventory.json" >/dev/null
 
 evidence "${labels[4]}" "$evidence_dir/05-backend.txt"
@@ -335,14 +343,22 @@ evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
   aws "${aws_args[@]}" lambda invoke --function-name "$GOVERNOR_RENEWAL_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/06-discovery.json"
   curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/agents/$agent_id" >"$evidence_dir/06-inventory.json"
   jq -e --arg arn "$runtime_arn" '
-    .runtimes[]
-    | select(.agentRuntimeArn == $arn)
-    | .resourcePolicy.callerRestricted == true
-      and .governanceState == "governed"
-      and (.governanceGaps // []) == []
-      and (.authorizerType | type == "string" and length > 0)
-      and (.executionRoleArn | type == "string" and length > 0)
-      and (.network.mode | type == "string" and length > 0)
+    (.runtimes[] | select(.agentRuntimeArn == $arn)) as $runtime
+    | $runtime.resourcePolicy.callerRestricted == true
+      and $runtime.governanceState == "governed"
+      and ($runtime.governanceGaps // []) == []
+      and ($runtime.authorizerType | type == "string" and length > 0)
+      and ($runtime.executionRoleArn | type == "string" and length > 0)
+      and ($runtime.network.mode | type == "string" and length > 0)
+      and (.credentialProviders | type == "array")
+      and (.memories | type == "array")
+      and (.codeInterpreters | type == "array")
+      and (.browsers | type == "array")
+      and (.inferenceAccess | type == "array")
+      and any(.inferenceAccess[];
+        .executionRoleArn == $runtime.executionRoleArn
+        and (.resources | type == "array" and length > 0)
+      )
   ' "$evidence_dir/06-inventory.json" >/dev/null
   jq -e --arg arn "$runtime_arn" '
     any(.gateways[]?.targets[]?;

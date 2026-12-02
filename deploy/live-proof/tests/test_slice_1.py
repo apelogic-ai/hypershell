@@ -107,10 +107,10 @@ case "$*" in
   *"/api/v1/backends") echo '{"items":[]}' ;;
   *"/api/v1/agents/agent")
     if [ -e "$INVENTORY_COUNT" ]; then
-      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"CUSTOM_JWT","executionRoleArn":"arn:example:role","network":{"mode":"VPC"},"resourcePolicy":{"callerRestricted":true},"governanceState":"governed","governanceGaps":[]}],"gateways":[{"targets":[{"detail":{"kind":"AGENTCORE_RUNTIME","runtimeArn":"arn:example:runtime"}}]}],"findings":[]}'
+      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"CUSTOM_JWT","executionRoleArn":"arn:example:role","network":{"mode":"VPC"},"resourcePolicy":{"callerRestricted":true},"governanceState":"governed","governanceGaps":[]}],"gateways":[{"targets":[{"detail":{"kind":"AGENTCORE_RUNTIME","runtimeArn":"arn:example:runtime"}}]}],"credentialProviders":[],"inferenceAccess":[{"executionRoleArn":"arn:example:role","resources":[{"effect":"ALLOW"}]}],"memories":[],"codeInterpreters":[],"browsers":[],"findings":[]}'
     else
       : >"$INVENTORY_COUNT"
-      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"IAM","executionRoleArn":"arn:example:role","network":{"mode":"PUBLIC"},"resourcePolicy":{"callerRestricted":false},"governanceState":"ungoverned","governanceGaps":[{"kind":"entry-boundary","summary":"The entry boundary is incomplete.","evidence":{"callerRestricted":false}}]}],"gateways":[],"findings":[{}]}'
+      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"IAM","executionRoleArn":"arn:example:role","network":{"mode":"PUBLIC"},"resourcePolicy":{"callerRestricted":false},"governanceState":"ungoverned","governanceGaps":[{"kind":"entry-boundary","summary":"The entry boundary is incomplete.","evidence":{"callerRestricted":false}}]}],"gateways":[],"credentialProviders":[],"inferenceAccess":[{"executionRoleArn":"arn:example:role","resources":[{"effect":"ALLOW"}]}],"memories":[],"codeInterpreters":[],"browsers":[],"findings":[{}]}'
     fi
     ;;
   *"/api/v1/agents") echo '{"items":[{"agentRuntimeArn":"arn:example:runtime","agentRuntimeId":"agent"}]}' ;;

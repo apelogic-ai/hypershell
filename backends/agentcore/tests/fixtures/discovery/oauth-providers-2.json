@@ -1,0 +1,9 @@
+{
+  "credentialProviders": [{
+    "name": "oauth-provider-two",
+    "credentialProviderVendor": "CustomOauth2",
+    "credentialProviderArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:token-vault/default/oauth2credentialprovider/oauth-provider-two",
+    "createdTime": 1796036400,
+    "lastUpdatedTime": 1796040000
+  }]
+}

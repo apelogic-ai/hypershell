@@ -1,8 +1,10 @@
 use aws_config::BehaviorVersion;
+use aws_sdk_bedrock::Client as BedrockClient;
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcorecontrol::Client as ControlClient;
 use aws_sdk_dynamodb::Client as DynamoClient;
 use aws_sdk_ec2::Client as Ec2Client;
+use aws_sdk_iam::Client as IamClient;
 use aws_sdk_lambda::Client as LambdaClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
@@ -120,6 +122,8 @@ async fn main() -> Result<(), lambda_runtime::Error> {
         let mut scanner = AwsDiscoveryScanner::new(
             ControlClient::new(&sdk_config),
             LambdaClient::new(&sdk_config),
+            IamClient::new(&sdk_config),
+            BedrockClient::new(&sdk_config),
         );
         if let Some(private_network) = renewal_private_network()? {
             scanner = scanner.with_private_network(private_network, Ec2Client::new(&sdk_config));

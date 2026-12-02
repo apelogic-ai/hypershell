@@ -34,6 +34,7 @@ const findingCodes = [
   "gateway.policy-enforcement.evidence-missing",
   "policy.enforcement.log-only",
   "policy.enforcement.evidence-missing",
+  "inventory.evidence-missing",
 ];
 const findingTopics = ["entry", "runtime", "network", "tools", "upgrades"];
 
@@ -193,6 +194,62 @@ test("AgentInventory still accepts reports that predate runtime and target detai
   assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
 });
 
+test("AgentInventory documents optional provider, inference, and AgentCore resource reads", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  assert.equal(schema.properties.credentialProviders.items.$ref, "#/$defs/credentialProvider");
+  assert.equal(schema.properties.inferenceAccess.items.$ref, "#/$defs/roleInferenceAccess");
+  for (const field of ["memories", "codeInterpreters", "browsers"]) {
+    assert.equal(schema.properties[field].items.$ref, "#/$defs/agentCoreResource");
+  }
+  assert.deepEqual(schema.$defs.credentialProvider.required, [
+    "credentialProviderArn",
+    "name",
+    "type",
+    "targetRefs",
+  ]);
+  assert.deepEqual(schema.$defs.roleInferenceAccess.required, [
+    "executionRoleArn",
+    "resources",
+  ]);
+  assert.deepEqual(schema.$defs.inferenceResourceAccess.required, [
+    "effect",
+    "resourceArn",
+    "resourceType",
+    "resourceId",
+    "actions",
+  ]);
+  assert.deepEqual(schema.$defs.agentCoreResource.required, [
+    "resourceArn",
+    "resourceId",
+    "status",
+  ]);
+
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+  assert.equal(inventory.credentialProviders[0].targetRefs.length, 1);
+  assert.equal(inventory.inferenceAccess[0].resources[0].effect, "ALLOW");
+  assert.equal(inventory.memories[0].status, "ACTIVE");
+  assert.equal(inventory.codeInterpreters[0].status, "READY");
+  assert.equal(inventory.browsers[0].status, "READY");
+});
+
+test("AgentInventory accepts reports that predate optional site resource reads", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  for (const field of [
+    "credentialProviders",
+    "inferenceAccess",
+    "memories",
+    "codeInterpreters",
+    "browsers",
+  ]) {
+    delete inventory[field];
+  }
+
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+});
+
 test("AgentInventory accepts future fields and finding codes", async () => {
   const schema = await readJson("agent-inventory.schema.json");
   const closedObjects = [];
@@ -220,6 +277,12 @@ test("AgentInventory accepts future fields and finding codes", async () => {
   inventory.runtimes[0].endpoints[0].futureField = true;
   inventory.gateways[0].targets[0].detail.kind = "future-target-kind";
   inventory.gateways[0].targets[0].detail.futureField = true;
+  inventory.credentialProviders[0].type = "future-provider";
+  inventory.credentialProviders[0].futureField = true;
+  inventory.inferenceAccess[0].resources[0].effect = "future-effect";
+  inventory.inferenceAccess[0].resources[0].resourceType = "future-resource";
+  inventory.inferenceAccess[0].resources[0].futureField = true;
+  inventory.memories[0].futureField = true;
   inventory.findings[0].futureField = true;
   inventory.findings[0].topic = "future-topic";
   inventory.findings[0].code = "future.finding.code";

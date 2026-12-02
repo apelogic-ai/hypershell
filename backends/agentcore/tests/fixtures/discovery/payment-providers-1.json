@@ -1,0 +1,10 @@
+{
+  "credentialProviders": [{
+    "name": "payment-provider-one",
+    "credentialProviderVendor": "Stripe",
+    "credentialProviderArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:token-vault/default/paymentcredentialprovider/payment-provider-one",
+    "createdTime": 1796036400,
+    "lastUpdatedTime": 1796040000
+  }],
+  "nextToken": "payment-providers-2"
+}
