@@ -28,6 +28,9 @@ export type DatabaseConfiguration =
 export interface DatabaseSession {
   <T>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T>;
   json(value: unknown): SQL;
+  numeric(value: string | number): SQL;
+  timestamptz(value: Date | string | null): SQL;
+  uuid(value: string): SQL;
 }
 
 export interface Database extends DatabaseSession {
@@ -44,13 +47,24 @@ const dateTypeIds = new Set([
   pg.types.builtins.TIMESTAMPTZ,
 ]);
 
-function nodePostgresRows(result: pg.QueryResult): unknown[] {
+function dataApiDate(value: string): Date {
+  const isoValue = value.replace(" ", "T");
+  const hasTimeZone = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/u.test(isoValue);
+  return new Date(hasTimeZone ? isoValue : `${isoValue}Z`);
+}
+
+function nodePostgresRows(result: pg.QueryResult, dataApiTimestamps = false): unknown[] {
   for (const field of result.fields) {
     if (!dateTypeIds.has(field.dataTypeID)) continue;
     const parse = pg.types.getTypeParser(field.dataTypeID);
     for (const row of result.rows as Record<string, unknown>[]) {
       const value = row[field.name];
-      if (typeof value === "string") row[field.name] = parse(value);
+      if (typeof value === "string") {
+        const source = dataApiTimestamps && field.dataTypeID === pg.types.builtins.TIMESTAMPTZ
+          ? value.replace(/(?:Z|[+-]\d{2}(?::?\d{2})?)$/u, "")
+          : value;
+        row[field.name] = dataApiTimestamps ? dataApiDate(source) : parse(source);
+      }
     }
   }
   return result.rows;
@@ -74,7 +88,7 @@ function dataApiRows(result: {
         typeof value === "string" &&
         (type === "date" || type === "timestamp" || type === "timestamptz")
       ) {
-        row[name] = new Date(value);
+        row[name] = dataApiDate(value);
       } else if (typeof value === "number" && (type === "int8" || type === "bigint")) {
         row[name] = String(value);
       } else if (value instanceof Uint8Array && !Buffer.isBuffer(value)) {
@@ -86,7 +100,9 @@ function dataApiRows(result: {
 }
 
 function parameter(value: unknown): unknown {
-  return Buffer.isBuffer(value) ? sql`decode(${value.toString("hex")}, 'hex')` : value;
+  if (Buffer.isBuffer(value)) return sql`decode(${value.toString("hex")}, 'hex')`;
+  if (value instanceof Date) return sql`${value.toISOString()}::timestamptz`;
+  return value;
 }
 
 function session(execute: Execute): DatabaseSession {
@@ -94,6 +110,10 @@ function session(execute: Execute): DatabaseSession {
     return await execute(sql(strings, ...values.map(parameter))) as T;
   };
   query.json = (value: unknown): SQL => sql`${JSON.stringify(value)}::jsonb`;
+  query.numeric = (value: string | number): SQL => sql`${String(value)}::numeric`;
+  query.timestamptz = (value: Date | string | null): SQL =>
+    sql`${value instanceof Date ? value.toISOString() : value}::timestamptz`;
+  query.uuid = (value: string): SQL => sql`${value}::uuid`;
   return query;
 }
 
@@ -125,6 +145,42 @@ function leadingSql(statement: string): string {
     break;
   }
   return statement.slice(index);
+}
+
+// Test-only compatibility mode: make PostgreSQL see the same text-bound values as the Data API.
+function textBoundParameters(statement: string): string {
+  return statement.replace(
+    /\$([1-9]\d*)\b(?!::text\b)/gu,
+    (_placeholder, index: string) => `$${index}::text`,
+  );
+}
+
+function bindNodePostgresTextParameters<T extends pg.ClientBase | pg.Pool>(target: T): void {
+  const query = target.query.bind(target) as (...arguments_: unknown[]) => unknown;
+  target.query = ((...arguments_: unknown[]) => {
+    const first = arguments_[0];
+    const values = arguments_[1];
+    if (
+      typeof first === "string" &&
+      Array.isArray(values) &&
+      values.length > 0
+    ) {
+      arguments_[0] = textBoundParameters(first);
+    } else if (
+      typeof first === "object" &&
+      first !== null &&
+      "text" in first &&
+      typeof first.text === "string" &&
+      Array.isArray(values) &&
+      values.length > 0
+    ) {
+      arguments_[0] = {
+        ...first,
+        text: textBoundParameters(first.text),
+      };
+    }
+    return query(...arguments_);
+  }) as typeof target.query;
 }
 
 export function assertTransactionalStatement(statement: string): void {
@@ -238,16 +294,23 @@ export function createDatabase(
   dataApiClient?: RDSDataClient,
 ): Database {
   if (configuration.driver === "node-postgres") {
+    const textParameters = process.env.TEST_NODE_POSTGRES_TEXT_PARAMETERS === "true";
     const pool = new pg.Pool({
       connectionString: configuration.url,
       max: configuration.maxConnections ?? 10,
+      onConnect: textParameters ? bindNodePostgresTextParameters : undefined,
     });
+    if (textParameters) bindNodePostgresTextParameters(pool);
     const database = nodePostgresDrizzle(pool, { schema: apiSchema });
-    const connection = session(async (query) => nodePostgresRows(await database.execute(query)));
+    const connection = session(async (query) =>
+      nodePostgresRows(await database.execute(query), textParameters)
+    );
     return Object.assign(connection, {
       begin<T>(operation: (transaction: DatabaseSession) => Promise<T>): Promise<T> {
         return database.transaction((transaction) => operation(
-          session(async (query) => nodePostgresRows(await transaction.execute(query))),
+          session(async (query) =>
+            nodePostgresRows(await transaction.execute(query), textParameters)
+          ),
         ));
       },
       async file(path: string): Promise<void> {

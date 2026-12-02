@@ -63,7 +63,7 @@ pub struct AgentInventoryCredentialProvider {
 #[doc = "`AgentInventoryFinding`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryFinding {
-    #[doc = "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes."]
+    #[doc = "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes."]
     pub code: std::string::String,
     pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[serde(rename = "resourceRef")]

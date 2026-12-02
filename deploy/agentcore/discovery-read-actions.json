@@ -18,6 +18,7 @@
   "bedrock-agentcore:ListWorkloadIdentities",
   "bedrock:ListFoundationModels",
   "bedrock:ListInferenceProfiles",
+  "ec2:DescribeSubnets",
   "iam:GetPolicy",
   "iam:GetPolicyVersion",
   "iam:GetRolePolicy",

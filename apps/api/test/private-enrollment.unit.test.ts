@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 
@@ -22,6 +23,20 @@ const config = {
   tenantId: "tenant-one",
   ttlSeconds: 600,
 };
+
+test("the private enrollment entrypoint reports startup failures", () => {
+  const result = spawnSync(
+    process.execPath,
+    [new URL("../src/private-enrollment-server.ts", import.meta.url).pathname],
+    {
+      encoding: "utf8",
+      env: { ...process.env, PORT: "not-a-port" },
+    },
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Private enrollment server failed to start\./);
+});
 
 async function captureAllOutput(operation: () => Promise<void>): Promise<string> {
   const output: string[] = [];

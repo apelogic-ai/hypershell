@@ -163,6 +163,7 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_ADMISSION_INTERCEPTOR_ARN        = aws_lambda_alias.admission[0].arn
       HYPERSHELL_ENTRY_GATEWAY_ID                 = aws_bedrockagentcore_gateway.entry[0].gateway_id
       HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_alias.interceptor[0].arn
+      HYPERSHELL_PRIVATE_NETWORK_VPC_ID           = local.private_network.vpc_id
       HYPERSHELL_RUNTIME_ARNS                     = jsonencode(local.governed_runtime_arns)
     })
   }
