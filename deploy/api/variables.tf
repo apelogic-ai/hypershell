@@ -190,6 +190,12 @@ variable "function" {
   }
 }
 
+variable "log_retention_days" {
+  description = "CloudWatch Logs retention in days for both Lambda functions; zero preserves logs indefinitely."
+  type        = number
+  default     = 0
+}
+
 variable "signing_secrets" {
   description = "Existing Secrets Manager signing keys and optional customer-managed keys."
   type = object({
@@ -213,6 +219,7 @@ variable "runtime" {
     run_token_valid_seconds           = number
     portal_token_audience             = string
     portal_token_valid_seconds        = number
+    public_origin                     = optional(string)
   })
 
   validation {
@@ -223,6 +230,7 @@ variable "runtime" {
       var.runtime.run_token_valid_seconds > 0 &&
       var.runtime.portal_token_valid_seconds > 0 &&
       var.runtime.portal_token_audience != var.runtime.run_token_audience &&
+      (var.runtime.public_origin == null || trimspace(var.runtime.public_origin) != "") &&
       alltrue([
         for value in [
           var.runtime.authority_key_id,

@@ -3,6 +3,10 @@
 This module hosts the API container behind a public Lambda Function URL.
 Application routes enforce their own authentication; the public URL is also the
 origin for OIDC discovery and JWKS documents consumed by run-token verifiers.
+Set `runtime.public_origin` when a reverse proxy or custom domain is the stable
+external origin. Discovery, issued tokens, and token verification then use that
+origin instead of the request host. Leave it unset to preserve request-derived
+origin behavior.
 
 The default `node-postgres` database option creates a small private RDS
 PostgreSQL instance and attaches both Lambda functions to the supplied VPC. Set
@@ -28,6 +32,9 @@ RDS manages the database password in Secrets Manager. The two supplied signing
 secrets must each contain a PEM PKCS#8 private key as their complete string
 value: Ed25519 for signed authority and P-256 for run tokens. Lambda receives
 only secret ARNs and reads the values during startup.
+
+Set `log_retention_days` to bound both Lambda log groups. Its default of zero
+preserves the existing indefinite retention behavior.
 
 Set `database_credential_kms_key_arn` when the RDS-managed database credential
 uses a customer-managed key. The Lambda roles can decrypt with exactly that key

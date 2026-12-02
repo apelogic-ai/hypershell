@@ -2,6 +2,7 @@ aws_region          = "us-east-2"
 container_image_uri = "123456789012.dkr.ecr.us-east-2.amazonaws.com/example-api@sha256:replace-me"
 database_name       = "example_api"
 database_username   = "example_admin"
+log_retention_days  = 30
 
 # Keep node-postgres for the private RDS option. To use Aurora over the Data API,
 # set database_driver = "aws-data-api" and network = null.
@@ -69,6 +70,7 @@ runtime = {
   run_token_valid_seconds           = 300
   portal_token_audience             = "example-portal"
   portal_token_valid_seconds        = 300
+  public_origin                     = "https://api.example.test"
 }
 
 portal_clients = [

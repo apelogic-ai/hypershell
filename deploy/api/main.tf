@@ -1,11 +1,13 @@
 resource "aws_cloudwatch_log_group" "api" {
-  name = var.names.log_group
-  tags = var.tags
+  name              = var.names.log_group
+  retention_in_days = var.log_retention_days
+  tags              = var.tags
 }
 
 resource "aws_cloudwatch_log_group" "private_enrollment" {
-  name = var.names.enrollment_log_group
-  tags = var.tags
+  name              = var.names.enrollment_log_group
+  retention_in_days = var.log_retention_days
+  tags              = var.tags
 }
 
 locals {
@@ -15,6 +17,7 @@ locals {
   database_secret_arn                       = local.node_postgres ? aws_db_instance.api[0].master_user_secret[0].secret_arn : aws_rds_cluster.api[0].master_user_secret[0].secret_arn
   database_resource_arn                     = local.data_api ? aws_rds_cluster.api[0].arn : null
   function_timeout                          = local.data_api ? max(var.function.timeout, local.data_api_statement_timeout_seconds + 15) : var.function.timeout
+  public_origin_environment                 = var.runtime.public_origin == null ? {} : { PUBLIC_ORIGIN = var.runtime.public_origin }
   database_environment = local.node_postgres ? {
     DATABASE_SECRET_ARN = local.database_secret_arn
     DATABASE_NAME       = var.database_name
@@ -234,7 +237,7 @@ resource "aws_lambda_function" "api" {
   }
 
   environment {
-    variables = merge(local.database_environment, {
+    variables = merge(local.database_environment, local.public_origin_environment, {
       AWS_LWA_ASYNC_INIT                       = "true"
       AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.authority_secret_arn
       RUN_TOKEN_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.run_token_secret_arn

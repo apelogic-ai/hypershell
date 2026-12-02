@@ -81,6 +81,37 @@ test("server configuration reads required values and defaults only the port", ()
   );
 });
 
+test("server configuration reads an optional canonical public origin", () => {
+  assert.equal(
+    readServerConfig({
+      DATABASE_URL: databaseUrl,
+      GOVERNOR_LEASE_DURATION_SECONDS: "90",
+      PUBLIC_ORIGIN: "https://api.example.test",
+      ...authorityEnvironment,
+    }).publicOrigin,
+    "https://api.example.test",
+  );
+});
+
+test("server configuration refuses a public origin with non-origin URL parts", () => {
+  for (const publicOrigin of [
+    "not-a-url",
+    "http://api.example.test",
+    "https://api.example.test/path",
+    "https://user@api.example.test",
+  ]) {
+    assert.throws(
+      () => readServerConfig({
+        DATABASE_URL: databaseUrl,
+        GOVERNOR_LEASE_DURATION_SECONDS: "90",
+        PUBLIC_ORIGIN: publicOrigin,
+        ...authorityEnvironment,
+      }),
+      /PUBLIC_ORIGIN must be an HTTPS origin without credentials, path, query, or fragment/,
+    );
+  }
+});
+
 for (const name of [
   "AUTHORITY_SIGNING_PRIVATE_KEY_FILE",
   "AUTHORITY_SIGNING_KEY_ID",
