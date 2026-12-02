@@ -13,8 +13,10 @@ import {
 } from "@aws-sdk/client-rds-data";
 
 import {
+  DEFAULT_RESUME_RETRY_DELAYS_MS,
   assertTransactionalStatement,
   createDatabase,
+  isDatabaseResuming,
   splitSqlStatements,
 } from "../src/database.ts";
 import { readDatabaseConfiguration, readDatabaseDriver } from "../src/config.ts";
@@ -301,4 +303,80 @@ test("Data API migrations send one statement at a time in one transaction", asyn
     (commands[3] as CommitTransactionCommand).input.transactionId,
     "migration-1",
   );
+});
+
+function databaseResuming(): Error {
+  const error = new Error("The Aurora DB instance is resuming after being auto-paused.");
+  error.name = "DatabaseResumingException";
+  return error;
+}
+
+test("Data API calls retry a resuming database with bounded backoff, then succeed", async () => {
+  let attempts = 0;
+  const waits: number[] = [];
+  const client = {
+    async send(command: object) {
+      if (command instanceof ExecuteStatementCommand) {
+        attempts += 1;
+        if (attempts <= 3) throw databaseResuming();
+        return { columnMetadata: [{ name: "ready", typeName: "bool" }], records: [[{ booleanValue: true }]] };
+      }
+      return {};
+    },
+  } as unknown as RDSDataClient;
+  const database = createDatabase(
+    { driver: "aws-data-api", resourceArn: "cluster-arn", secretArn: "secret-arn", database: "hypershell" },
+    client,
+    { resumeRetryDelaysMs: [10, 20, 40, 80], sleep: async (milliseconds) => { waits.push(milliseconds); } },
+  );
+
+  assert.deepEqual(await database`SELECT true AS ready`, [{ ready: true }]);
+  assert.equal(attempts, 4);
+  assert.deepEqual(waits, [10, 20, 40]);
+});
+
+test("Data API calls stop retrying a resuming database after the bound and report it", async () => {
+  let attempts = 0;
+  const waits: number[] = [];
+  const client = {
+    async send() {
+      attempts += 1;
+      throw databaseResuming();
+    },
+  } as unknown as RDSDataClient;
+  const database = createDatabase(
+    { driver: "aws-data-api", resourceArn: "cluster-arn", secretArn: "secret-arn", database: "hypershell" },
+    client,
+    { resumeRetryDelaysMs: [10, 20], sleep: async (milliseconds) => { waits.push(milliseconds); } },
+  );
+
+  await assert.rejects(database`SELECT 1`, (error) => isDatabaseResuming(error));
+  assert.equal(attempts, 3);
+  assert.deepEqual(waits, [10, 20]);
+});
+
+test("Data API calls never retry other errors", async () => {
+  let attempts = 0;
+  const client = {
+    async send() {
+      attempts += 1;
+      const error = new Error("denied");
+      error.name = "AccessDeniedException";
+      throw error;
+    },
+  } as unknown as RDSDataClient;
+  const database = createDatabase(
+    { driver: "aws-data-api", resourceArn: "cluster-arn", secretArn: "secret-arn", database: "hypershell" },
+    client,
+    { resumeRetryDelaysMs: [10, 20], sleep: async () => { throw new Error("must not wait"); } },
+  );
+
+  await assert.rejects(database`SELECT 1`, (error) => !isDatabaseResuming(error));
+  assert.equal(attempts, 1);
+});
+
+test("the default resume retry budget covers a deep-sleep resume", () => {
+  const total = DEFAULT_RESUME_RETRY_DELAYS_MS.reduce((sum, delay) => sum + delay, 0);
+  assert.ok(total >= 30_000, `resume retries wait ${total} ms`);
+  assert.ok(total <= 45_000, `resume retries wait ${total} ms`);
 });

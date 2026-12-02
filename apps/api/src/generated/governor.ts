@@ -2133,7 +2133,7 @@ export interface components {
         };
         /** Contract error */
         "error.schema": {
-            /** @description Known values are INVALID_REQUEST, AUTHENTICATION_FAILED, PERMISSION_DENIED, RESOURCE_NOT_FOUND, RESOURCE_CONFLICT, RESOURCE_VERSION_CONFLICT, CURSOR_EXPIRED, IDEMPOTENCY_CONFLICT, POLICY_SNAPSHOT_INVALID, CONNECTION_UNAVAILABLE, BACKEND_UNAVAILABLE, ATTEMPT_LOST, and INTERNAL_ERROR; consumers must handle unknown values. */
+            /** @description Known values are INVALID_REQUEST, AUTHENTICATION_FAILED, PERMISSION_DENIED, RESOURCE_NOT_FOUND, RESOURCE_CONFLICT, RESOURCE_VERSION_CONFLICT, CURSOR_EXPIRED, IDEMPOTENCY_CONFLICT, POLICY_SNAPSHOT_INVALID, CONNECTION_UNAVAILABLE, BACKEND_UNAVAILABLE, ATTEMPT_LOST, SERVICE_UNAVAILABLE, and INTERNAL_ERROR; consumers must handle unknown values. */
             code: string;
             /** @description Plain-English explanation suitable for people; never an internal code. */
             reason: string;
