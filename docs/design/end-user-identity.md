@@ -66,7 +66,10 @@ where the list is read from.
 ## Users and identities
 
 - A **user** belongs to one tenant and has a HyperShell user id. It may have a
-  linking email address.
+  linking email address. A linking email is unique within a tenant, compared
+  case-insensitively, and the database enforces it, so two concurrent first
+  sign-ins through two trusted providers cannot create two users for one
+  person: the second one links to the first.
 - An **identity** is one provider account: the issuer and subject pair from a
   verified token. Each identity belongs to exactly one user, and the pair is
   unique across all tenants.
@@ -149,7 +152,7 @@ on portal routes, and the API runs the same verification and user resolution
 for each request. It suits portals that cannot hold service credentials. It
 reuses the provider configuration and adds no new trust: the audience check is
 what stops a token issued for some other application from being accepted.
-Direct mode is slice 2.
+Direct mode is slice 3.
 
 ## Contract changes
 
@@ -175,9 +178,10 @@ Each case must be refused with an authentication error and issue no token:
 - a portal client presenting a token for a provider of another tenant;
 - a sign-in through a provider not trusted for linking whose email matches an
   existing user: it must create a separate user, not link;
-- a provider with `emailVerification: required` whose token has the verified
-  flag missing or false: the sign-in is refused, so it neither links nor
-  creates a user;
+- a provider with `emailVerification: required` whose token has no email
+  claim, or has the verified flag missing or false: the sign-in is refused, so
+  it neither links nor creates a user;
+- a `subject_token_type` other than an ID token;
 - an `X-Acting-User` header that differs from the user in the token.
 
 ## Slices
@@ -185,10 +189,10 @@ Each case must be refused with an authentication error and issue no token:
 1. **Multi-provider token exchange.** Providers from configuration, the
    exchange grant, users and identities with the linking rule, and the user
    token on portal routes.
-2. **Direct mode, provider management and roles.** Direct provider tokens on
+2. **Universal Logout** (below).
+3. **Direct mode, provider management and roles.** Direct provider tokens on
    portal routes, providers stored in the database and managed through the
    API, and group to role mapping.
-3. **Universal Logout** (below).
 
 ## Deferred: Universal Logout and global token revocation
 
@@ -200,7 +204,9 @@ Planned shape, as the slice after multi-provider exchange:
 
 - An endpoint the provider calls, authenticated as that tenant's provider (a
   signed request or a provider-specific credential configured with the
-  provider), naming a subject by issuer and subject or by email.
+  provider), naming a subject by issuer and subject, or by email. Email naming
+  only reaches users whose linking email was set by a provider trusted for
+  linking, the same rule as linking.
 - The API resolves the user within that tenant, records a revocation time,
   rejects every HyperShell user token issued before it, and asks the customer
   side to stop that user's running agents through the existing cancellation
