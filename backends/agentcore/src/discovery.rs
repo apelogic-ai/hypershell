@@ -1713,8 +1713,58 @@ fn finding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
 
     const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example";
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct GovernanceCase {
+        name: String,
+        signals: [String; 6],
+        state: String,
+        gap_kinds: Vec<String>,
+        summaries: Vec<String>,
+    }
+
+    #[test]
+    fn governance_fixtures_cover_every_state_and_gap() {
+        let cases: Vec<GovernanceCase> = serde_json::from_str(include_str!(
+            "../tests/fixtures/discovery/governance-cases.json"
+        ))
+        .expect("governance cases");
+
+        for case in cases {
+            let signals = GovernanceSignals::from_fixture(&case.signals);
+            let assessment = assess_governance(signals);
+            assert_eq!(assessment.state, case.state, "{} state", case.name);
+            assert_eq!(
+                assessment
+                    .gaps
+                    .iter()
+                    .map(|gap| gap.kind.as_str())
+                    .collect::<Vec<_>>(),
+                case.gap_kinds,
+                "{} gap kinds",
+                case.name
+            );
+            assert_eq!(
+                assessment
+                    .gaps
+                    .iter()
+                    .map(|gap| gap.summary.as_str())
+                    .collect::<Vec<_>>(),
+                case.summaries,
+                "{} summaries",
+                case.name
+            );
+            assert!(
+                assessment.gaps.iter().all(|gap| !gap.evidence.is_empty()),
+                "{} evidence",
+                case.name
+            );
+        }
+    }
 
     fn summarize_resource_policy(
         policy: Option<&str>,
