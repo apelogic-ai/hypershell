@@ -2442,6 +2442,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn api_gateway_target_detail_serializes_both_coordinates() {
+        let configuration = TargetConfiguration::Mcp(McpTargetConfiguration::ApiGateway(
+            control_types::ApiGatewayTargetConfiguration::builder()
+                .rest_api_id("example-api")
+                .stage("live")
+                .build()
+                .expect("API Gateway target"),
+        ));
+        let target = AgentInventoryGatewayTarget {
+            target_id: "example-target".to_owned(),
+            name: "example-target".to_owned(),
+            status: "READY".to_owned(),
+            target_type: "MCP".to_owned(),
+            detail: target_detail(Some(&configuration)),
+        };
+
+        assert_eq!(
+            serde_json::to_value(target).expect("serialize inventory target"),
+            json!({
+                "targetId": "example-target",
+                "name": "example-target",
+                "status": "READY",
+                "targetType": "MCP",
+                "detail": {
+                    "kind": "API_GATEWAY",
+                    "restApiId": "example-api",
+                    "stage": "live"
+                }
+            })
+        );
+    }
+
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct GovernanceCase {
