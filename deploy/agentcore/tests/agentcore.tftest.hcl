@@ -93,6 +93,15 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_iam_role.interceptor_updater
+    values = {
+      arn  = "arn:aws:iam::aws:role/example-interceptor-updater-role"
+      id   = "example-interceptor-updater-role"
+      name = "example-interceptor-updater-role"
+    }
+  }
+
+  override_resource {
     target = aws_cloudwatch_log_group.interceptor
     values = {
       arn                         = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/interceptor"
@@ -245,8 +254,9 @@ mock_provider "aws" {
   override_resource {
     target = aws_bedrockagentcore_gateway.entry
     values = {
-      gateway_arn = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/example-entry"
-      gateway_id  = "entry-gateway-example"
+      gateway_arn   = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/example-entry"
+      gateway_id    = "entry-gateway-example"
+      protocol_type = null
     }
   }
 
@@ -1028,6 +1038,19 @@ run "plans_signed_interceptor_alias_boundary" {
     ])
     error_message = "The updater may move only the intended alias and must be explicitly denied alias creation."
   }
+
+  assert {
+    condition = (
+      length(aws_iam_role.interceptor_updater) == 1 &&
+      aws_iam_role_policy.interceptor_updater[0].role == aws_iam_role.interceptor_updater[0].id &&
+      jsondecode(aws_iam_role.interceptor_updater[0].assume_role_policy).Statement == [{
+        Effect    = "Allow"
+        Action    = ["sts:AssumeRole"]
+        Principal = { AWS = data.aws_iam_session_context.current.issuer_arn }
+      }]
+    )
+    error_message = "The alias updater policy must attach to its created role, which only the deployment identity may assume."
+  }
 }
 
 run "plans_alias_rollback_without_gateway_reconfiguration" {
@@ -1049,7 +1072,7 @@ run "plans_alias_rollback_without_gateway_reconfiguration" {
       aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].input_configuration[0].pass_request_headers &&
       toset(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
       aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.admission[0].arn &&
-      aws_bedrockagentcore_gateway.entry[0].protocol_type == "MCP" &&
+      aws_bedrockagentcore_gateway.entry[0].protocol_type == null &&
       aws_bedrockagentcore_gateway.entry[0].authorizer_type == "NONE" &&
       aws_bedrockagentcore_gateway.entry[0].role_arn == aws_iam_role.execution["entry_gateway"].arn &&
       aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].input_configuration[0].pass_request_headers &&
@@ -1057,6 +1080,11 @@ run "plans_alias_rollback_without_gateway_reconfiguration" {
       length(aws_bedrockagentcore_gateway.entry[0].policy_engine_configuration) == 0
     )
     error_message = "Rolling either alias back must retain both Gateways' complete existing configuration."
+  }
+
+  assert {
+    condition     = length(regexall("(?m)^  protocol_type\\s*=", file("${path.module}/entry.tf"))) == 0
+    error_message = "The HTTP entry Gateway must leave the Gateway protocol type unset."
   }
 }
 
@@ -1402,7 +1430,8 @@ run "enforces_sensitive_role_permissions" {
   assert {
     condition = (
       length(regexall("resource\\s+\"aws_iam_role\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
-      length(regexall("resource\\s+\"aws_iam_role\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role\"\\s+\"interceptor_updater\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 2 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"entry_gateway_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
@@ -1412,7 +1441,7 @@ run "enforces_sensitive_role_permissions" {
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"interceptor_updater\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 7
     )
-    error_message = "All module roles and inline policies must come from the inventoried base table and one tested Runtime grant."
+    error_message = "All module roles and inline policies must come from the inventoried base table, the tested alias updater, and one tested Runtime grant."
   }
 }
 
@@ -2074,13 +2103,42 @@ run "publishes_the_in_account_run_token_issuer" {
   assert {
     condition = one([
       for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Allow" &&
+      try(statement.Principal.AWS, "") == data.aws_iam_session_context.current.issuer_arn &&
+      statement.Action == "s3:GetObject" &&
+      try(toset(statement.Resource), toset([statement.Resource])) == toset([
+        "${aws_s3_bucket.run_token_issuer[0].arn}/.well-known/openid-configuration",
+        "${aws_s3_bucket.run_token_issuer[0].arn}/.well-known/jwks.json",
+      ])
+    ]) != null
+    error_message = "The deployment identity may read only the two issuer documents that Terraform reconciles."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
       if statement.Effect == "Deny" &&
       statement.Principal == "*" &&
       statement.Action == "s3:GetObject" &&
       statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
-      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn
+      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn &&
+      try(statement.Condition.ArnNotEquals["aws:PrincipalArn"], "") == data.aws_iam_session_context.current.issuer_arn
     ]) != null
-    error_message = "Issuer objects must refuse every direct reader except this CloudFront distribution."
+    error_message = "Issuer objects must refuse direct readers except this CloudFront distribution and the deployment identity used for object reconciliation."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      try(statement.Principal.AWS, "") == data.aws_iam_session_context.current.issuer_arn &&
+      statement.Action == "s3:GetObject" &&
+      try(toset(statement.NotResource), toset([])) == toset([
+        "${aws_s3_bucket.run_token_issuer[0].arn}/.well-known/openid-configuration",
+        "${aws_s3_bucket.run_token_issuer[0].arn}/.well-known/jwks.json",
+      ])
+    ]) != null
+    error_message = "The deployment identity must remain denied from reading every other issuer-bucket object."
   }
 
   assert {

@@ -306,6 +306,7 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
       aws_route53_resolver_firewall_rule.runtime_blocked[0].block_response == "NXDOMAIN" &&
       aws_route53_resolver_firewall_rule.runtime_blocked[0].firewall_domain_list_id == aws_route53_resolver_firewall_domain_list.runtime_blocked[0].id &&
       aws_route53_resolver_firewall_rule_group_association.runtime[0].vpc_id == var.private_network.vpc_id &&
+      aws_route53_resolver_firewall_rule_group_association.runtime[0].priority == 101 &&
       aws_route53_resolver_firewall_rule_group_association.runtime[0].mutation_protection == "ENABLED"
     )
     error_message = "The Runtime VPC must allow only required and declared domains before blocking every other query."

@@ -59,6 +59,15 @@ locals {
     }]
   })
 
+  interceptor_updater_assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = ["sts:AssumeRole"]
+      Principal = { AWS = data.aws_iam_session_context.current.issuer_arn }
+    }]
+  })
+
   all_execution_role_inventory = {
     gateway = {
       role_name          = var.names.gateway_role
@@ -407,6 +416,14 @@ locals {
   }
 }
 
+resource "aws_iam_role" "interceptor_updater" {
+  count = var.discovery_only ? 0 : 1
+
+  name               = var.names.interceptor_updater_role
+  assume_role_policy = local.interceptor_updater_assume_role_policy
+  tags               = var.tags
+}
+
 resource "aws_iam_role_policy" "interceptor_updater" {
   count = var.discovery_only ? 0 : 1
 
@@ -414,7 +431,7 @@ resource "aws_iam_role_policy" "interceptor_updater" {
   # bound to these two aliases and their two parent functions; no wildcard
   # resource is required.
   name = var.names.interceptor_updater_policy
-  role = var.names.interceptor_updater_role
+  role = aws_iam_role.interceptor_updater[0].id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [

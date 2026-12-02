@@ -71,21 +71,48 @@ pub fn streaming_interceptor_configurations(
                         .build(),
                 )
                 .build()
-                .map_err(|_| GatewayUpdateError)?,
+                .map_err(|_| GatewayUpdateError::configuration())?,
         );
     }
     if matched != 1 {
-        return Err(GatewayUpdateError);
+        return Err(GatewayUpdateError::configuration());
     }
     Ok(updated)
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct GatewayUpdateError;
+#[derive(Clone, Debug)]
+pub struct GatewayUpdateError {
+    aws_code: Option<String>,
+}
+
+impl GatewayUpdateError {
+    fn configuration() -> Self {
+        Self { aws_code: None }
+    }
+
+    fn from_sdk<E, R>(error: &SdkError<E, R>) -> Self
+    where
+        E: ProvideErrorMetadata,
+    {
+        Self {
+            aws_code: error
+                .as_service_error()
+                .and_then(ProvideErrorMetadata::code)
+                .map(str::to_owned),
+        }
+    }
+}
 
 impl std::fmt::Display for GatewayUpdateError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("The entry Gateway response interceptor could not be configured.")
+        match &self.aws_code {
+            Some(code) => write!(
+                formatter,
+                "The entry Gateway response interceptor could not be configured (AWS error code: {code})."
+            ),
+            None => formatter
+                .write_str("The entry Gateway response interceptor could not be configured."),
+        }
     }
 }
 
@@ -113,7 +140,7 @@ impl EntryGatewayUpdater {
             .gateway_identifier(gateway_id)
             .send()
             .await
-            .map_err(|_| GatewayUpdateError)?;
+            .map_err(|error| GatewayUpdateError::from_sdk(&error))?;
         let interceptors = streaming_interceptor_configurations(
             gateway.interceptor_configurations(),
             interceptor_arn,
@@ -140,7 +167,7 @@ impl EntryGatewayUpdater {
             .set_domain_override(gateway.domain_override().cloned())
             .send()
             .await
-            .map_err(|_| GatewayUpdateError)?;
+            .map_err(|error| GatewayUpdateError::from_sdk(&error))?;
         Ok(())
     }
 }

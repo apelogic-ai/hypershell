@@ -13,7 +13,8 @@ use hypershell_agentcore::{
     admission::{HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
     aws::{
         AwsGovernorConfig, AwsGovernorEffects, AwsRuntimeSessionStopper, DynamoAuthorityStore,
-        DynamoGrantStore, KmsRunTokenSigner, streaming_interceptor_configurations,
+        DynamoGrantStore, EntryGatewayUpdater, KmsRunTokenSigner,
+        streaming_interceptor_configurations,
     },
     governor::{GovernorEffects, RuntimeInvocation},
     grant_source::FlowGrantStore,
@@ -23,9 +24,12 @@ use hypershell_agentcore::{
 };
 use serde_json::json;
 
-use aws_sdk_bedrockagentcorecontrol::types::{
-    GatewayInterceptionPoint, GatewayInterceptorConfiguration, InterceptorConfiguration,
-    LambdaInterceptorConfiguration, ResponseInterceptionMode,
+use aws_sdk_bedrockagentcorecontrol::{
+    Client as ControlClient,
+    types::{
+        GatewayInterceptionPoint, GatewayInterceptorConfiguration, InterceptorConfiguration,
+        LambdaInterceptorConfiguration, ResponseInterceptionMode,
+    },
 };
 
 const EXPECTED_RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
@@ -66,6 +70,67 @@ fn entry_response_interception_is_atomic_and_streaming() {
             .max_events_per_invocation(),
         Some(10)
     );
+}
+
+#[tokio::test]
+async fn gateway_update_failure_keeps_only_the_aws_error_code() {
+    let events = [
+        ReplayEvent::new(
+            Request::builder()
+                .method("GET")
+                .uri("https://control.invalid/gateways/example")
+                .body(SdkBody::empty())
+                .expect("get request"),
+            Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(SdkBody::from(
+                    include_str!("fixtures/discovery/gateway.json")
+                        .as_bytes()
+                        .to_vec(),
+                ))
+                .expect("get response"),
+        ),
+        ReplayEvent::new(
+            Request::builder()
+                .method("PUT")
+                .uri("https://control.invalid/gateways/example")
+                .body(SdkBody::empty())
+                .expect("update request"),
+            Response::builder()
+                .status(400)
+                .header("content-type", "application/json")
+                .header("x-amzn-errortype", "ValidationException")
+                .body(SdkBody::from(
+                    br#"{"message":"Response detail that must not be logged."}"#.to_vec(),
+                ))
+                .expect("update error response"),
+        ),
+    ];
+    let http = StaticReplayClient::new(events.into());
+    let client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(http)
+            .build(),
+    );
+
+    let error = EntryGatewayUpdater::new(client)
+        .enable_streaming_responses(
+            "example",
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live",
+        )
+        .await
+        .expect_err("update must fail");
+    let diagnostic = error.to_string();
+
+    assert_eq!(
+        diagnostic,
+        "The entry Gateway response interceptor could not be configured (AWS error code: ValidationException)."
+    );
+    assert!(!diagnostic.contains("Response detail"));
 }
 
 fn effects(response: Option<Response<SdkBody>>) -> (AwsGovernorEffects, CaptureRequestReceiver) {
