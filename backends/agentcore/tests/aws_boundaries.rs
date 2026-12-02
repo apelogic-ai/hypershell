@@ -227,6 +227,101 @@ async fn gateway_updater_preserves_an_explicit_mcp_protocol_type() {
     );
 }
 
+// A live HTTP connector delivers a streaming body; in-memory bodies hide reads made before buffering.
+fn streamed(body: &str) -> SdkBody {
+    SdkBody::from_body_1_x(http_body_util::Full::new(bytes::Bytes::from(
+        body.as_bytes().to_vec(),
+    )))
+}
+
+fn gateway_control_client(events: Vec<ReplayEvent>) -> (ControlClient, StaticReplayClient) {
+    let http = StaticReplayClient::new(events);
+    let client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+    (client, http)
+}
+
+fn streamed_get_gateway(status: u16, body: &str) -> ReplayEvent {
+    ReplayEvent::new(
+        Request::builder()
+            .method("GET")
+            .uri("https://control.invalid/gateways/example")
+            .body(SdkBody::empty())
+            .expect("get request"),
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(streamed(body))
+            .expect("get response"),
+    )
+}
+
+#[tokio::test]
+async fn gateway_update_failure_names_an_unmatched_interceptor() {
+    let (client, _) = gateway_control_client(vec![streamed_get_gateway(
+        200,
+        include_str!("fixtures/gateway-update-http.json"),
+    )]);
+
+    let error = EntryGatewayUpdater::new(client)
+        .enable_streaming_responses(
+            "example",
+            "arn:aws:lambda:us-west-2:123456789012:function:other-admission:live",
+        )
+        .await
+        .expect_err("an unmatched interceptor must fail");
+
+    assert_eq!(
+        error.to_string(),
+        "The entry Gateway response interceptor could not be configured (interceptor configuration: expected exactly one interceptor with the configured ARN, found 0)."
+    );
+}
+
+#[tokio::test]
+async fn gateway_update_failure_names_the_sdk_failure_kind_without_a_service_code() {
+    let (client, _) = gateway_control_client(Vec::new());
+
+    let error = EntryGatewayUpdater::new(client)
+        .enable_streaming_responses(
+            "",
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live",
+        )
+        .await
+        .expect_err("an unbuildable request must fail");
+    let diagnostic = error.to_string();
+
+    assert!(
+        diagnostic.starts_with(
+            "The entry Gateway response interceptor could not be configured (GetGateway: construction failure: "
+        ),
+        "{diagnostic}"
+    );
+}
+
+#[tokio::test]
+async fn gateway_update_failure_without_a_service_code_names_the_http_status() {
+    let (client, _) = gateway_control_client(vec![streamed_get_gateway(200, "{")]);
+
+    let error = EntryGatewayUpdater::new(client)
+        .enable_streaming_responses(
+            "example",
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live",
+        )
+        .await
+        .expect_err("an unreadable response must fail");
+
+    assert_eq!(
+        error.to_string(),
+        "The entry Gateway response interceptor could not be configured (GetGateway: service failure without an AWS error code (HTTP 200))."
+    );
+}
+
 async fn successful_gateway_update_request(gateway: &str) -> serde_json::Value {
     let events = [
         ReplayEvent::new(
@@ -238,7 +333,7 @@ async fn successful_gateway_update_request(gateway: &str) -> serde_json::Value {
             Response::builder()
                 .status(200)
                 .header("content-type", "application/json")
-                .body(SdkBody::from(gateway.as_bytes().to_vec()))
+                .body(streamed(gateway))
                 .expect("get response"),
         ),
         ReplayEvent::new(
