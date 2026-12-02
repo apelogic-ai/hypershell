@@ -1,6 +1,6 @@
 import { migrateDatabase } from "./api.ts";
-import { readDatabaseDriver, readMigrationConfig } from "./config.ts";
+import { readMigrationConfig } from "./config.ts";
 
-const { databaseUrl } = readMigrationConfig();
+const { database } = readMigrationConfig();
 
-await migrateDatabase(databaseUrl, readDatabaseDriver());
+await migrateDatabase(database);

@@ -2,7 +2,6 @@ import { after, test } from "node:test";
 
 import { getTableName } from "drizzle-orm";
 import { getTableConfig, PgDialect, type PgTable } from "drizzle-orm/pg-core";
-import pg from "pg";
 
 import { apiSchema } from "../src/schema.ts";
 import {
@@ -11,17 +10,14 @@ import {
   type SchemaObjectDefinition,
   type SchemaSnapshot,
 } from "./schema-agreement.ts";
+import { integrationDatabase as sql } from "./integration-database.ts";
 
-const databaseUrl =
-  process.env.TEST_DATABASE_URL ??
-  "postgres://postgres:postgres@127.0.0.1:5432/hypershell";
 const migrationBookkeepingTable = "__drizzle_migrations";
-const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
 const tables = Object.values(apiSchema) as PgTable[];
 const dialect = new PgDialect();
 
 after(async () => {
-  await pool.end();
+  await sql.end();
 });
 
 test("Drizzle tables and columns match the complete SQL migration catalog", async () => {
@@ -161,19 +157,19 @@ function drizzleSnapshot(): SchemaSnapshot {
 }
 
 async function catalogSnapshot(): Promise<SchemaSnapshot> {
-  const tableResult = await pool.query<{ table: string }>(`
+  const tableRows = await sql<{ table: string }[]>`
     SELECT tablename AS table
     FROM pg_tables
-    WHERE schemaname = 'public' AND tablename <> $1
-  `, [migrationBookkeepingTable]);
-  const tableNames = tableResult.rows.map((row) => row.table);
-  const columns = await pool.query<{
+    WHERE schemaname = 'public' AND tablename <> ${migrationBookkeepingTable}
+  `;
+  const tableNames = tableRows.map((row) => row.table);
+  const columns = await sql<{
     table: string;
     name: string;
     sql_type: string;
     is_nullable: boolean;
     has_default: boolean;
-  }>(`
+  }[]>`
     SELECT c.table_name AS table, c.column_name AS name,
            format_type(a.atttypid, a.atttypmod) AS sql_type,
            c.is_nullable = 'YES' AS is_nullable,
@@ -183,19 +179,20 @@ async function catalogSnapshot(): Promise<SchemaSnapshot> {
     JOIN pg_namespace namespace
       ON namespace.oid = relation.relnamespace AND namespace.nspname = c.table_schema
     JOIN pg_attribute a ON a.attrelid = relation.oid AND a.attname = c.column_name
-    WHERE c.table_schema = 'public' AND c.table_name = ANY($1)
-  `, [tableNames]);
-  const constraints = await pool.query<SchemaObjectDefinition>(`
+    WHERE c.table_schema = 'public'
+      AND c.table_name IN (SELECT jsonb_array_elements_text(${sql.json(tableNames)}))
+  `;
+  const constraints = await sql<SchemaObjectDefinition[]>`
     SELECT relation.relname AS table, cst.conname AS name,
            pg_get_constraintdef(cst.oid, true) AS definition
     FROM pg_constraint cst
     JOIN pg_class relation ON relation.oid = cst.conrelid
     JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
     WHERE namespace.nspname = 'public'
-      AND relation.relname = ANY($1)
+      AND relation.relname IN (SELECT jsonb_array_elements_text(${sql.json(tableNames)}))
       AND cst.contype IN ('p', 'u', 'f', 'c')
-  `, [tableNames]);
-  const indexes = await pool.query<SchemaObjectDefinition>(`
+  `;
+  const indexes = await sql<SchemaObjectDefinition[]>`
     SELECT relation.relname AS table, index_relation.relname AS name,
            pg_get_indexdef(index_relation.oid) AS definition
     FROM pg_index index_data
@@ -203,14 +200,14 @@ async function catalogSnapshot(): Promise<SchemaSnapshot> {
     JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
     JOIN pg_class index_relation ON index_relation.oid = index_data.indexrelid
     WHERE namespace.nspname = 'public'
-      AND relation.relname = ANY($1)
+      AND relation.relname IN (SELECT jsonb_array_elements_text(${sql.json(tableNames)}))
       AND NOT EXISTS (
         SELECT 1 FROM pg_constraint cst WHERE cst.conindid = index_relation.oid
       )
-  `, [tableNames]);
+  `;
   return {
     tables: tableNames,
-    columns: columns.rows.map((column) => ({
+    columns: columns.map((column) => ({
       table: column.table,
       name: column.name,
       definition: [
@@ -219,11 +216,11 @@ async function catalogSnapshot(): Promise<SchemaSnapshot> {
         column.has_default ? "default" : "no default",
       ].join("; "),
     })),
-    constraints: constraints.rows.map((item) => ({
+    constraints: constraints.map((item) => ({
       ...item,
       definition: normalizeDefinition(item.definition),
     })),
-    indexes: indexes.rows.map((item) => ({
+    indexes: indexes.map((item) => ({
       ...item,
       definition: normalizeDefinition(item.definition),
     })),

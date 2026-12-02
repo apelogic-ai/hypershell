@@ -8,20 +8,81 @@ resource "aws_cloudwatch_log_group" "private_enrollment" {
   tags = var.tags
 }
 
+locals {
+  data_api_statement_timeout_seconds        = 45
+  data_api_transaction_idle_timeout_seconds = 180
+  data_api_transaction_max_seconds          = 3600
+  database_secret_arn                       = local.node_postgres ? aws_db_instance.api[0].master_user_secret[0].secret_arn : aws_rds_cluster.api[0].master_user_secret[0].secret_arn
+  database_resource_arn                     = local.data_api ? aws_rds_cluster.api[0].arn : null
+  function_timeout                          = local.data_api ? max(var.function.timeout, local.data_api_statement_timeout_seconds + 15) : var.function.timeout
+  database_environment = local.node_postgres ? {
+    DATABASE_SECRET_ARN = local.database_secret_arn
+    DATABASE_NAME       = var.database_name
+    DATABASE_HOST       = aws_db_instance.api[0].address
+    DATABASE_PORT       = tostring(aws_db_instance.api[0].port)
+    } : {
+    DATABASE_DRIVER       = "aws-data-api"
+    DATABASE_RESOURCE_ARN = local.database_resource_arn
+    DATABASE_SECRET_ARN   = local.database_secret_arn
+    DATABASE_NAME         = var.database_name
+  }
+}
+
+moved {
+  from = aws_security_group.lambda
+  to   = aws_security_group.lambda[0]
+}
+
+moved {
+  from = aws_security_group.database
+  to   = aws_security_group.database[0]
+}
+
+moved {
+  from = aws_vpc_security_group_egress_rule.lambda_https
+  to   = aws_vpc_security_group_egress_rule.lambda_https[0]
+}
+
+moved {
+  from = aws_vpc_security_group_egress_rule.lambda_database
+  to   = aws_vpc_security_group_egress_rule.lambda_database[0]
+}
+
+moved {
+  from = aws_vpc_security_group_ingress_rule.database_lambda
+  to   = aws_vpc_security_group_ingress_rule.database_lambda[0]
+}
+
+moved {
+  from = aws_db_subnet_group.api
+  to   = aws_db_subnet_group.api[0]
+}
+
+moved {
+  from = aws_db_instance.api
+  to   = aws_db_instance.api[0]
+}
+
 resource "aws_security_group" "lambda" {
+  count = local.node_postgres ? 1 : 0
+
   name   = var.names.lambda_security_group
   vpc_id = var.network.vpc_id
   tags   = var.tags
 }
 
 resource "aws_security_group" "database" {
+  count = local.node_postgres ? 1 : 0
+
   name   = var.names.database_security_group
   vpc_id = var.network.vpc_id
   tags   = var.tags
 }
 
 resource "aws_vpc_security_group_egress_rule" "lambda_https" {
-  security_group_id = aws_security_group.lambda.id
+  count = local.node_postgres ? 1 : 0
+
+  security_group_id = aws_security_group.lambda[0].id
   cidr_ipv4         = "0.0.0.0/0"
   ip_protocol       = "tcp"
   from_port         = 443
@@ -30,22 +91,28 @@ resource "aws_vpc_security_group_egress_rule" "lambda_https" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "lambda_database" {
-  security_group_id            = aws_security_group.lambda.id
-  referenced_security_group_id = aws_security_group.database.id
+  count = local.node_postgres ? 1 : 0
+
+  security_group_id            = aws_security_group.lambda[0].id
+  referenced_security_group_id = aws_security_group.database[0].id
   ip_protocol                  = "tcp"
   from_port                    = 5432
   to_port                      = 5432
 }
 
 resource "aws_vpc_security_group_ingress_rule" "database_lambda" {
-  security_group_id            = aws_security_group.database.id
-  referenced_security_group_id = aws_security_group.lambda.id
+  count = local.node_postgres ? 1 : 0
+
+  security_group_id            = aws_security_group.database[0].id
+  referenced_security_group_id = aws_security_group.lambda[0].id
   ip_protocol                  = "tcp"
   from_port                    = 5432
   to_port                      = 5432
 }
 
 resource "aws_db_subnet_group" "api" {
+  count = local.node_postgres ? 1 : 0
+
   name       = var.names.database_subnet_group
   subnet_ids = local.api_private_subnet_ids
   tags       = var.tags
@@ -63,26 +130,70 @@ resource "aws_db_subnet_group" "api" {
 }
 
 resource "aws_db_instance" "api" {
-  identifier                  = var.names.database
-  engine                      = "postgres"
-  engine_version              = var.database.engine_version
-  instance_class              = var.database.instance_class
-  allocated_storage           = var.database.allocated_storage
-  max_allocated_storage       = var.database.max_allocated_storage
-  storage_encrypted           = true
-  db_name                     = var.database_name
-  username                    = var.database_username
-  manage_master_user_password = true
-  port                        = 5432
-  publicly_accessible         = false
-  multi_az                    = false
-  backup_retention_period     = var.database.backup_retention_days
-  deletion_protection         = var.database.deletion_protection
-  skip_final_snapshot         = var.database.skip_final_snapshot
-  final_snapshot_identifier   = var.database.skip_final_snapshot ? null : "${var.names.database}-final"
-  db_subnet_group_name        = aws_db_subnet_group.api.name
-  vpc_security_group_ids      = [aws_security_group.database.id]
-  tags                        = var.tags
+  count = local.node_postgres ? 1 : 0
+
+  identifier                    = var.names.database
+  engine                        = "postgres"
+  engine_version                = var.database.engine_version
+  instance_class                = var.database.instance_class
+  allocated_storage             = var.database.allocated_storage
+  max_allocated_storage         = var.database.max_allocated_storage
+  storage_encrypted             = true
+  db_name                       = var.database_name
+  username                      = var.database_username
+  manage_master_user_password   = true
+  master_user_secret_kms_key_id = var.database_credential_kms_key_arn
+  port                          = 5432
+  publicly_accessible           = false
+  multi_az                      = false
+  backup_retention_period       = var.database.backup_retention_days
+  deletion_protection           = var.database.deletion_protection
+  skip_final_snapshot           = var.database.skip_final_snapshot
+  final_snapshot_identifier     = var.database.skip_final_snapshot ? null : "${var.names.database}-final"
+  db_subnet_group_name          = aws_db_subnet_group.api[0].name
+  vpc_security_group_ids        = [aws_security_group.database[0].id]
+  tags                          = var.tags
+}
+
+resource "aws_rds_cluster" "api" {
+  count = local.data_api ? 1 : 0
+
+  cluster_identifier            = var.names.database
+  engine                        = "aurora-postgresql"
+  engine_mode                   = "provisioned"
+  engine_version                = var.data_api_database.engine_version
+  database_name                 = var.database_name
+  master_username               = var.database_username
+  manage_master_user_password   = true
+  master_user_secret_kms_key_id = var.database_credential_kms_key_arn
+  enable_http_endpoint          = true
+  storage_encrypted             = true
+  backup_retention_period       = var.data_api_database.backup_retention_days
+  deletion_protection           = var.data_api_database.deletion_protection
+  copy_tags_to_snapshot         = true
+  skip_final_snapshot           = var.data_api_database.skip_final_snapshot
+  final_snapshot_identifier     = var.data_api_database.skip_final_snapshot ? null : "${var.names.database}-final"
+  tags                          = var.tags
+
+  serverlessv2_scaling_configuration {
+    min_capacity             = var.data_api_database.min_capacity
+    max_capacity             = var.data_api_database.max_capacity
+    seconds_until_auto_pause = var.data_api_database.auto_pause_seconds
+  }
+}
+
+resource "aws_rds_cluster_instance" "api" {
+  count = local.data_api ? 1 : 0
+
+  identifier                 = "${var.names.database}-writer"
+  cluster_identifier         = aws_rds_cluster.api[0].id
+  instance_class             = "db.serverless"
+  engine                     = aws_rds_cluster.api[0].engine
+  engine_version             = aws_rds_cluster.api[0].engine_version
+  publicly_accessible        = false
+  auto_minor_version_upgrade = true
+  promotion_tier             = 0
+  tags                       = var.tags
 }
 
 resource "time_sleep" "iam_propagation" {
@@ -100,31 +211,30 @@ resource "aws_lambda_function" "api" {
   role          = aws_iam_role.api.arn
   architectures = [var.function.architecture]
   memory_size   = var.function.memory_mb
-  timeout       = var.function.timeout
+  timeout       = local.function_timeout
   tags          = var.tags
 
-  vpc_config {
-    subnet_ids         = local.api_private_subnet_ids
-    security_group_ids = [aws_security_group.lambda.id]
+  dynamic "vpc_config" {
+    for_each = local.node_postgres ? [true] : []
+    content {
+      subnet_ids         = local.api_private_subnet_ids
+      security_group_ids = [aws_security_group.lambda[0].id]
+    }
   }
 
   lifecycle {
     precondition {
-      condition     = length(local.api_private_subnet_ids) >= 2
+      condition     = !local.node_postgres || length(local.api_private_subnet_ids) >= 2
       error_message = "The API function requires at least two private subnets."
     }
     precondition {
-      condition     = !contains(local.api_private_subnet_ids, try(var.managed_egress.public_subnet_id, ""))
+      condition     = !local.node_postgres || !contains(local.api_private_subnet_ids, try(var.managed_egress.public_subnet_id, ""))
       error_message = "The API function cannot use the managed egress public subnet."
     }
   }
 
   environment {
-    variables = {
-      DATABASE_SECRET_ARN                      = aws_db_instance.api.master_user_secret[0].secret_arn
-      DATABASE_NAME                            = var.database_name
-      DATABASE_HOST                            = aws_db_instance.api.address
-      DATABASE_PORT                            = tostring(aws_db_instance.api.port)
+    variables = merge(local.database_environment, {
       AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.authority_secret_arn
       RUN_TOKEN_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.run_token_secret_arn
       GOVERNOR_LEASE_DURATION_SECONDS          = tostring(var.runtime.governor_lease_seconds)
@@ -145,7 +255,7 @@ resource "aws_lambda_function" "api" {
       ])
       PORTAL_TOKEN_AUDIENCE          = var.runtime.portal_token_audience
       PORTAL_TOKEN_VALID_FOR_SECONDS = tostring(var.runtime.portal_token_valid_seconds)
-    }
+    })
   }
 
   depends_on = [
@@ -162,40 +272,39 @@ resource "aws_lambda_function" "private_enrollment" {
   role          = aws_iam_role.private_enrollment.arn
   architectures = [var.function.architecture]
   memory_size   = var.function.memory_mb
-  timeout       = var.function.timeout
+  timeout       = local.function_timeout
   tags          = var.tags
 
   image_config {
     command = ["node", "apps/api/src/private-enrollment-server.ts"]
   }
 
-  vpc_config {
-    subnet_ids         = local.api_private_subnet_ids
-    security_group_ids = [aws_security_group.lambda.id]
+  dynamic "vpc_config" {
+    for_each = local.node_postgres ? [true] : []
+    content {
+      subnet_ids         = local.api_private_subnet_ids
+      security_group_ids = [aws_security_group.lambda[0].id]
+    }
   }
 
   environment {
-    variables = {
+    variables = merge(local.database_environment, {
       AWS_LWA_ERROR_STATUS_CODES     = "409,500-599"
       AWS_LWA_PASS_THROUGH_PATH      = "/events"
       AWS_LWA_READINESS_CHECK_PATH   = "/health"
-      DATABASE_HOST                  = aws_db_instance.api.address
-      DATABASE_NAME                  = var.database_name
-      DATABASE_PORT                  = tostring(aws_db_instance.api.port)
-      DATABASE_SECRET_ARN            = aws_db_instance.api.master_user_secret[0].secret_arn
       ENROLLMENT_TOKEN_TTL_SECONDS   = tostring(var.private_enrollment.token_ttl_seconds)
       ENROLLMENT_TENANT_ID           = var.private_enrollment.tenant_id
       GOVERNOR_CREDENTIAL_SECRET_ARN = var.private_enrollment.credential_secret_arn
-    }
+    })
   }
 
   lifecycle {
     precondition {
-      condition     = length(local.api_private_subnet_ids) >= 2
+      condition     = !local.node_postgres || length(local.api_private_subnet_ids) >= 2
       error_message = "The private enrollment function requires at least two private subnets."
     }
     precondition {
-      condition     = !contains(local.api_private_subnet_ids, try(var.managed_egress.public_subnet_id, ""))
+      condition     = !local.node_postgres || !contains(local.api_private_subnet_ids, try(var.managed_egress.public_subnet_id, ""))
       error_message = "The private enrollment function cannot use the managed egress public subnet."
     }
   }

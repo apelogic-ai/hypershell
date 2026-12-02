@@ -10,75 +10,94 @@ locals {
     }]
   })
 
+  data_api_actions = [
+    "rds-data:BeginTransaction",
+    "rds-data:CommitTransaction",
+    "rds-data:ExecuteStatement",
+    "rds-data:RollbackTransaction",
+  ]
+  lambda_vpc_actions = [
+    "ec2:AssignPrivateIpAddresses",
+    "ec2:CreateNetworkInterface",
+    "ec2:DeleteNetworkInterface",
+    "ec2:DescribeNetworkInterfaces",
+    "ec2:DescribeSubnets",
+    "ec2:UnassignPrivateIpAddresses",
+  ]
   secret_arns = [
-    aws_db_instance.api.master_user_secret[0].secret_arn,
+    local.database_secret_arn,
     var.signing_secrets.authority_secret_arn,
     var.signing_secrets.run_token_secret_arn,
   ]
+  database_kms_decrypt_statement = var.database_credential_kms_key_arn == null ? [] : [{
+    Effect   = "Allow"
+    Action   = ["kms:Decrypt"]
+    Resource = [var.database_credential_kms_key_arn]
+    Condition = {
+      StringEquals = {
+        "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+      }
+    }
+  }]
 
   api_policy = {
     Version = "2012-10-17"
-    Statement = concat([
-      {
+    Statement = concat(
+      [{
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = ["${aws_cloudwatch_log_group.api.arn}:*"]
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "ec2:AssignPrivateIpAddresses",
-          "ec2:CreateNetworkInterface",
-          "ec2:DeleteNetworkInterface",
-          "ec2:DescribeNetworkInterfaces",
-          "ec2:DescribeSubnets",
-          "ec2:UnassignPrivateIpAddresses",
-        ]
+      }],
+      local.node_postgres ? [{
+        Effect   = "Allow"
+        Action   = local.lambda_vpc_actions
         Resource = ["*"]
-      },
-      {
+        }] : [{
+        Effect   = "Allow"
+        Action   = local.data_api_actions
+        Resource = [local.database_resource_arn]
+      }],
+      [{
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
         Resource = local.secret_arns
-      },
-      ], length(var.signing_secrets.kms_key_arns) == 0 ? [] : [{
+      }],
+      length(var.signing_secrets.kms_key_arns) == 0 ? [] : [{
         Effect   = "Allow"
         Action   = ["kms:Decrypt"]
         Resource = var.signing_secrets.kms_key_arns
-    }])
+      }],
+      local.database_kms_decrypt_statement,
+    )
   }
 
   private_enrollment_policy = {
     Version = "2012-10-17"
-    Statement = concat([
-      {
+    Statement = concat(
+      [{
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = ["${aws_cloudwatch_log_group.private_enrollment.arn}:*"]
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "ec2:AssignPrivateIpAddresses",
-          "ec2:CreateNetworkInterface",
-          "ec2:DeleteNetworkInterface",
-          "ec2:DescribeNetworkInterfaces",
-          "ec2:DescribeSubnets",
-          "ec2:UnassignPrivateIpAddresses",
-        ]
+      }],
+      local.node_postgres ? [{
+        Effect   = "Allow"
+        Action   = local.lambda_vpc_actions
         Resource = ["*"]
-      },
-      {
+        }] : [{
+        Effect   = "Allow"
+        Action   = local.data_api_actions
+        Resource = [local.database_resource_arn]
+      }],
+      [{
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
-        Resource = [aws_db_instance.api.master_user_secret[0].secret_arn]
-      },
-      {
+        Resource = [local.database_secret_arn]
+        }, {
         Effect   = "Allow"
         Action   = ["secretsmanager:PutSecretValue"]
         Resource = [var.private_enrollment.credential_secret_arn]
-      },
-      ], var.private_enrollment.credential_kms_key_arn == null ? [] : [{
+      }],
+      var.private_enrollment.credential_kms_key_arn == null ? [] : [{
         Effect   = "Allow"
         Action   = ["kms:GenerateDataKey", "kms:Encrypt"]
         Resource = [var.private_enrollment.credential_kms_key_arn]
@@ -87,7 +106,9 @@ locals {
             "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
           }
         }
-    }])
+      }],
+      local.database_kms_decrypt_statement,
+    )
   }
 }
 

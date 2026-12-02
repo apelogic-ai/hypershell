@@ -8,8 +8,6 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { promisify } from "node:util";
 
-import postgres from "postgres";
-
 import {
   createApiApplication,
   type ApiApplication,
@@ -18,12 +16,12 @@ import {
   type RegistrationResponse,
   hashSecret,
 } from "../src/api.ts";
+import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
 
 const execFileAsync = promisify(execFile);
 const databaseUrl =
   process.env.TEST_DATABASE_URL ??
   "postgres://postgres:postgres@127.0.0.1:5432/hypershell";
-const sql = postgres(databaseUrl, { max: 1 });
 const { publicKey, privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
 });
@@ -196,7 +194,7 @@ async function heartbeat(
 
 before(async () => {
   application = createApiApplication({
-    databaseUrl,
+    ...integrationApiDatabase,
     leaseDurationSeconds: 90,
     authoritySigningPrivateKeyFile: authorityPrivateKeyFile,
     authoritySigningKeyId: "registration-test-key",

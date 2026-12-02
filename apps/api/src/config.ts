@@ -1,9 +1,11 @@
+import type { DatabaseConfiguration } from "./database.ts";
+
 type Environment = Readonly<Record<string, string | undefined>>;
 
-export type DatabaseDriver = "node-postgres";
+export type DatabaseDriver = DatabaseConfiguration["driver"];
 
 export interface ServerConfig {
-  databaseUrl: string;
+  database: DatabaseConfiguration;
   leaseDurationSeconds: number;
   port: number;
   authoritySigningPrivateKeyFile: string;
@@ -28,13 +30,13 @@ export interface PortalClientConfig {
 }
 
 export interface EnrollmentConfig {
-  databaseUrl: string;
+  database: DatabaseConfiguration;
   tenantId: string;
   ttlSeconds: number;
 }
 
 export interface MigrationConfig {
-  databaseUrl: string;
+  database: DatabaseConfiguration;
 }
 
 function requiredValue(environment: Environment, name: string): string {
@@ -47,10 +49,30 @@ function requiredValue(environment: Environment, name: string): string {
 
 export function readDatabaseDriver(environment: Environment = process.env): DatabaseDriver {
   const driver = environment.DATABASE_DRIVER ?? "node-postgres";
-  if (driver !== "node-postgres") {
+  if (driver !== "node-postgres" && driver !== "aws-data-api") {
     throw new Error("DATABASE_DRIVER must name a supported database driver.");
   }
   return driver;
+}
+
+export function readDatabaseConfiguration(
+  environment: Environment = process.env,
+  maxConnections?: number,
+): DatabaseConfiguration {
+  const driver = readDatabaseDriver(environment);
+  if (driver === "aws-data-api") {
+    return {
+      driver,
+      resourceArn: requiredValue(environment, "DATABASE_RESOURCE_ARN"),
+      secretArn: requiredValue(environment, "DATABASE_SECRET_ARN"),
+      database: requiredValue(environment, "DATABASE_NAME"),
+    };
+  }
+  return {
+    driver,
+    url: requiredValue(environment, "DATABASE_URL"),
+    ...(maxConnections === undefined ? {} : { maxConnections }),
+  };
 }
 
 function integer(
@@ -125,7 +147,7 @@ export function readServerConfig(environment: Environment = process.env): Server
     throw new Error("PORTAL_TOKEN_AUDIENCE must differ from RUN_TOKEN_AUDIENCE.");
   }
   return {
-    databaseUrl: requiredValue(environment, "DATABASE_URL"),
+    database: readDatabaseConfiguration(environment, 10),
     leaseDurationSeconds: integer(environment, "GOVERNOR_LEASE_DURATION_SECONDS", {
       minimum: 1,
     }),
@@ -160,12 +182,12 @@ export function readServerConfig(environment: Environment = process.env): Server
 
 export function readEnrollmentConfig(environment: Environment = process.env): EnrollmentConfig {
   return {
-    databaseUrl: requiredValue(environment, "DATABASE_URL"),
+    database: readDatabaseConfiguration(environment, 1),
     tenantId: requiredValue(environment, "ENROLLMENT_TENANT_ID"),
     ttlSeconds: integer(environment, "ENROLLMENT_TOKEN_TTL_SECONDS", { minimum: 1 }),
   };
 }
 
 export function readMigrationConfig(environment: Environment = process.env): MigrationConfig {
-  return { databaseUrl: requiredValue(environment, "DATABASE_URL") };
+  return { database: readDatabaseConfiguration(environment, 1) };
 }

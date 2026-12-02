@@ -19,10 +19,10 @@ import canonicalize from "canonicalize";
 import Ajv2020Module from "ajv/dist/2020.js";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
 
-import type { DatabaseDriver } from "./config.ts";
 import {
   createDatabase,
   type Database as Sql,
+  type DatabaseConfiguration,
   type DatabaseSession as TransactionSql,
 } from "./database.ts";
 import type { components } from "./generated/governor.ts";
@@ -61,8 +61,7 @@ export interface PortalClient {
 }
 
 export interface ApiConfig {
-  databaseUrl: string;
-  databaseDriver?: DatabaseDriver;
+  database: DatabaseConfiguration;
   leaseDurationSeconds: number;
   authoritySigningPrivateKeyFile: string;
   authoritySigningKeyId: string;
@@ -2526,11 +2525,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   if (ciIdentityVerifier === undefined) {
     throw new Error("GitHub OIDC issuer and audience are required.");
   }
-  const sql = createDatabase({
-    driver: config.databaseDriver ?? "node-postgres",
-    url: config.databaseUrl,
-    maxConnections: 10,
-  });
+  const sql = createDatabase(config.database);
   const store = new RegistrationStore(sql, config);
   const authorities = new AuthorityStore(sql, config, authorityRuntime);
   const runs = new RunStore(sql, config, runTokenRuntime);
@@ -2858,10 +2853,9 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
 }
 
 export async function migrateDatabase(
-  databaseUrl: string,
-  databaseDriver: DatabaseDriver = "node-postgres",
+  database: DatabaseConfiguration,
 ): Promise<void> {
-  const sql = createDatabase({ driver: databaseDriver, url: databaseUrl, maxConnections: 1 });
+  const sql = createDatabase(database);
   try {
     await sql.file(fileURLToPath(new URL("../migrations/001_registration.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/002_authority.sql", import.meta.url)));
@@ -2873,16 +2867,15 @@ export async function migrateDatabase(
 }
 
 export async function issueEnrollmentToken(
-  databaseUrl: string,
+  database: DatabaseConfiguration,
   tenantId: string,
   ttlSeconds: number,
-  databaseDriver: DatabaseDriver = "node-postgres",
 ): Promise<string> {
   if (!Number.isInteger(ttlSeconds) || ttlSeconds <= 0) {
     throw new Error("ENROLLMENT_TOKEN_TTL_SECONDS must be a positive integer.");
   }
   const token = createOpaqueToken("enr");
-  const sql = createDatabase({ driver: databaseDriver, url: databaseUrl, maxConnections: 1 });
+  const sql = createDatabase(database);
   try {
     await sql`
       INSERT INTO enrollment_tokens (token_id, tenant_id, secret_digest, expires_at)

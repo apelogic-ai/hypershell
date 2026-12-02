@@ -13,6 +13,17 @@ variable "container_image_uri" {
   }
 }
 
+variable "database_driver" {
+  description = "Database connection used by the API runtime."
+  type        = string
+  default     = "node-postgres"
+
+  validation {
+    condition     = contains(["node-postgres", "aws-data-api"], var.database_driver)
+    error_message = "database_driver must be node-postgres or aws-data-api."
+  }
+}
+
 variable "names" {
   description = "Names for every resource created by this module."
   type = object({
@@ -32,15 +43,16 @@ variable "names" {
 }
 
 variable "network" {
-  description = "Existing VPC, optional existing private subnets, and the outbound HTTPS path."
+  description = "Existing VPC, optional existing private subnets, and outbound HTTPS path for node-postgres."
   type = object({
     vpc_id             = string
     private_subnet_ids = optional(list(string), [])
     egress_path        = string
   })
+  default = null
 
   validation {
-    condition = (
+    condition = var.network == null ? var.database_driver == "aws-data-api" : (
       trimspace(var.network.vpc_id) != "" &&
       (length(var.network.private_subnet_ids) == 0 || length(var.network.private_subnet_ids) >= 2) &&
       alltrue([for subnet_id in var.network.private_subnet_ids : trimspace(subnet_id) != ""]) &&
@@ -67,6 +79,8 @@ variable "managed_egress" {
 
   validation {
     condition = var.managed_egress == null ? true : (
+      var.database_driver == "node-postgres" &&
+      var.network != null &&
       trimspace(var.managed_egress.public_subnet_id) != "" &&
       trimspace(var.managed_egress.eip_name) != "" &&
       trimspace(var.managed_egress.nat_gateway_name) != "" &&
@@ -96,6 +110,17 @@ variable "database_username" {
   type        = string
 }
 
+variable "database_credential_kms_key_arn" {
+  description = "Optional customer-managed key for the RDS-managed database credential secret."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.database_credential_kms_key_arn == null || trimspace(var.database_credential_kms_key_arn) != ""
+    error_message = "database_credential_kms_key_arn must be null or a non-empty ARN."
+  }
+}
+
 variable "database" {
   description = "Small PostgreSQL instance settings."
   type = object({
@@ -115,6 +140,39 @@ variable "database" {
     backup_retention_days = 7
     deletion_protection   = true
     skip_final_snapshot   = false
+  }
+}
+
+variable "data_api_database" {
+  description = "Aurora Serverless v2 settings used only by the Data API option."
+  type = object({
+    engine_version        = string
+    min_capacity          = number
+    max_capacity          = number
+    auto_pause_seconds    = number
+    backup_retention_days = number
+    deletion_protection   = bool
+    skip_final_snapshot   = bool
+  })
+  default = {
+    engine_version        = "16.15"
+    min_capacity          = 0
+    max_capacity          = 1
+    auto_pause_seconds    = 300
+    backup_retention_days = 7
+    deletion_protection   = true
+    skip_final_snapshot   = false
+  }
+
+  validation {
+    condition = (
+      trimspace(var.data_api_database.engine_version) != "" &&
+      var.data_api_database.min_capacity >= 0 &&
+      var.data_api_database.max_capacity >= var.data_api_database.min_capacity &&
+      var.data_api_database.auto_pause_seconds >= 300 &&
+      var.data_api_database.backup_retention_days >= 1
+    )
+    error_message = "data_api_database must set an engine, ordered capacities, at least 300 seconds before auto-pause, and at least one backup day."
   }
 }
 

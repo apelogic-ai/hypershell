@@ -6,7 +6,7 @@ type Environment = Readonly<Record<string, string | undefined>>;
 type SecretReader = (secretArn: string) => Promise<string | undefined>;
 
 export interface RuntimeSecrets {
-  databaseUrl: string;
+  databaseUrl?: string;
   authoritySigningPrivateKey: string;
   runTokenSigningPrivateKey: string;
 }
@@ -59,7 +59,9 @@ export async function resolveRuntimeSecrets(
   reader: SecretReader,
 ): Promise<RuntimeSecrets> {
   return {
-    databaseUrl: await resolveDatabaseUrl(environment, reader),
+    ...(environment.DATABASE_DRIVER === "aws-data-api"
+      ? {}
+      : { databaseUrl: await resolveDatabaseUrl(environment, reader) }),
     authoritySigningPrivateKey: await secret(
       reader,
       required(environment, "AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN"),
@@ -87,7 +89,7 @@ export async function prepareRuntimeSecrets(
   const runTokenFile = "/tmp/hypershell-run-token-signing-key.pem";
   writeFileSync(authorityFile, values.authoritySigningPrivateKey, { mode: 0o600 });
   writeFileSync(runTokenFile, values.runTokenSigningPrivateKey, { mode: 0o600 });
-  environment.DATABASE_URL = values.databaseUrl;
+  if (values.databaseUrl !== undefined) environment.DATABASE_URL = values.databaseUrl;
   environment.AUTHORITY_SIGNING_PRIVATE_KEY_FILE = authorityFile;
   environment.RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE = runTokenFile;
 }

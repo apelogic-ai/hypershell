@@ -51,7 +51,7 @@ test("server configuration reads required values and defaults only the port", ()
       ...authorityEnvironment,
     }),
     {
-      databaseUrl,
+      database: { driver: "node-postgres", url: databaseUrl, maxConnections: 10 },
       leaseDurationSeconds: 90,
       port: 3000,
       authoritySigningPrivateKeyFile: authorityEnvironment.AUTHORITY_SIGNING_PRIVATE_KEY_FILE,
@@ -173,5 +173,33 @@ test("enrollment configuration requires its database URL and TTL", () => {
 
 test("migration configuration requires its database URL", () => {
   assert.throws(() => readMigrationConfig({}), /DATABASE_URL is required/);
-  assert.deepEqual(readMigrationConfig({ DATABASE_URL: databaseUrl }), { databaseUrl });
+  assert.deepEqual(readMigrationConfig({ DATABASE_URL: databaseUrl }), {
+    database: { driver: "node-postgres", url: databaseUrl, maxConnections: 1 },
+  });
+});
+
+test("server, enrollment, and migration configuration share the Data API coordinates", () => {
+  const databaseEnvironment = {
+    DATABASE_DRIVER: "aws-data-api",
+    DATABASE_RESOURCE_ARN: "cluster-arn",
+    DATABASE_SECRET_ARN: "secret-arn",
+    DATABASE_NAME: "example_api",
+  };
+  const database = {
+    driver: "aws-data-api",
+    resourceArn: "cluster-arn",
+    secretArn: "secret-arn",
+    database: "example_api",
+  };
+  assert.deepEqual(readServerConfig({
+    ...databaseEnvironment,
+    GOVERNOR_LEASE_DURATION_SECONDS: "90",
+    ...authorityEnvironment,
+  }).database, database);
+  assert.deepEqual(readEnrollmentConfig({
+    ...databaseEnvironment,
+    ENROLLMENT_TENANT_ID: "tenant-one",
+    ENROLLMENT_TOKEN_TTL_SECONDS: "600",
+  }).database, database);
+  assert.deepEqual(readMigrationConfig(databaseEnvironment), { database });
 });

@@ -15,6 +15,7 @@ import {
   type EnrollmentRecord,
   type StoreEnrollment,
 } from "../src/private-enrollment.ts";
+import type { DatabaseConfiguration } from "../src/database.ts";
 
 const config = {
   credentialSecretArn: "arn:aws:secretsmanager:us-east-2:123456789012:secret:governor-credential",
@@ -130,8 +131,8 @@ test("never writes the raw enrollment token to console, stdout, or stderr", asyn
 
 test("production wiring reads the database, migrates, and writes exactly one credential secret", async () => {
   const commands: Array<GetSecretValueCommand | PutSecretValueCommand> = [];
-  const migrated: string[] = [];
-  const stores: string[] = [];
+  const migrated: DatabaseConfiguration[] = [];
+  const stores: DatabaseConfiguration[] = [];
   let result: { success: true } | undefined;
   const output = await captureAllOutput(async () => {
     result = await provisionPrivateEnrollmentFromEnvironment({
@@ -157,11 +158,11 @@ test("production wiring reads the database, migrates, and writes exactly one cre
           return {};
         },
       }),
-      migrateDatabase: async (databaseUrl) => {
-        migrated.push(databaseUrl);
+      migrateDatabase: async (database) => {
+        migrated.push(database);
       },
-      createEnrollmentStore: (databaseUrl) => {
-        stores.push(databaseUrl);
+      createEnrollmentStore: (database) => {
+        stores.push(database);
         return async (_record, publish) => publish();
       },
       randomSecret: () => "wiring-test-secret",
@@ -172,8 +173,13 @@ test("production wiring reads the database, migrates, and writes exactly one cre
   const expectedDatabaseUrl =
     "postgres://api%20user:database%20password@database.example.test:5432/hypershell?sslmode=require";
   assert.deepEqual(result, { success: true });
-  assert.deepEqual(migrated, [expectedDatabaseUrl]);
-  assert.deepEqual(stores, [expectedDatabaseUrl]);
+  const expectedDatabase = {
+    driver: "node-postgres",
+    url: expectedDatabaseUrl,
+    maxConnections: 1,
+  };
+  assert.deepEqual(migrated, [expectedDatabase]);
+  assert.deepEqual(stores, [expectedDatabase]);
   assert.equal(commands.length, 2);
   assert.ok(commands[0] instanceof GetSecretValueCommand);
   assert.deepEqual(commands[0].input, { SecretId: "database-secret" });
@@ -182,6 +188,49 @@ test("production wiring reads the database, migrates, and writes exactly one cre
   const rawToken = commands[1].input.SecretString ?? "";
   assert.match(rawToken, /^enr_[0-9a-f]{64}\.wiring-test-secret$/);
   assert.equal(output.includes(rawToken), false);
+});
+
+test("Data API private enrollment never reads or returns the database credential", async () => {
+  const commands: Array<GetSecretValueCommand | PutSecretValueCommand> = [];
+  const databases: DatabaseConfiguration[] = [];
+  await provisionPrivateEnrollmentFromEnvironment({
+    DATABASE_DRIVER: "aws-data-api",
+    DATABASE_RESOURCE_ARN: "cluster-arn",
+    DATABASE_SECRET_ARN: "database-secret",
+    DATABASE_NAME: "example_api",
+    ENROLLMENT_TOKEN_TTL_SECONDS: "600",
+    GOVERNOR_CREDENTIAL_SECRET_ARN: "credential-secret",
+    ENROLLMENT_TENANT_ID: "tenant-one",
+  }, {
+    createSecretsManagerClient: () => ({
+      async send(command: GetSecretValueCommand | PutSecretValueCommand) {
+        commands.push(command);
+        if (command instanceof GetSecretValueCommand) {
+          throw new Error("The Data API credential must remain in Secrets Manager.");
+        }
+        return {};
+      },
+    }),
+    migrateDatabase: async (database) => {
+      databases.push(database);
+    },
+    createEnrollmentStore: (database) => {
+      databases.push(database);
+      return async (_record, publish) => publish();
+    },
+    randomSecret: () => "wiring-test-secret",
+    now: () => new Date("2026-11-30T00:00:00.000Z"),
+  });
+
+  const expectedDatabase = {
+    driver: "aws-data-api",
+    resourceArn: "cluster-arn",
+    secretArn: "database-secret",
+    database: "example_api",
+  };
+  assert.deepEqual(databases, [expectedDatabase, expectedDatabase]);
+  assert.equal(commands.length, 1);
+  assert.ok(commands[0] instanceof PutSecretValueCommand);
 });
 
 test("the invocation endpoint returns only a success marker", async () => {
