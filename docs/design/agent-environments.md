@@ -97,6 +97,11 @@ The set feeds the run's egress allowlist alongside endpoints separately
 authorized through access and connections. The platform does not add implicit
 package, image, model, or source-control hosts.
 
+The ahead-of-time builder is limited to the same resolved registry set. A
+fully qualified `FROM` or feature reference declares its host; an unqualified
+reference declares none and therefore cannot be pulled. Package installation
+that needs another registry succeeds only when the sidecar declares that host.
+
 ## Build and update lifecycle
 
 Environment resolution runs during repository onboarding and after a
@@ -114,10 +119,12 @@ output includes:
 - the resolved registry hosts.
 
 A build becomes eligible only after required signing and scanning succeed.
-Base images and imported build features are pinned by digest when the selected
-policy requires it. Verification happens again before backend reconciliation,
-so a copied or replaced artifact cannot become eligible merely because its
-repository name matches.
+Base images and imported build features are digest-pinned by default. An
+operator can explicitly select a policy that permits a mutable build input,
+but that exception is recorded and the completed environment is still pinned
+to its output digest. Verification happens again before backend
+reconciliation, so a copied or replaced artifact cannot become eligible merely
+because its repository name matches.
 
 Toolchain installation declared by a devcontainer or Dockerfile happens in
 this ahead-of-time build. A run can use a backend-native command operation to
@@ -143,14 +150,19 @@ In the current Terraform composition:
 - `deploy/kits/agentcore-agent` remains the owner of the Runtime and receives a
   digest-pinned `container_image_uri`;
 - `deploy/agentcore-runtime-closure` remains the owner of the entry resource
-  policy and matching authorizer values; and
+  policy and exposes the run-token header that the kit-owned Runtime must
+  allowlist while remaining IAM-authenticated; and
 - changing the environment digest updates the kit-owned Runtime artifact
   without moving image ownership into the closure module.
 
 The closure must survive a Runtime image update, and the Runtime owner must
-preserve the closure inputs on its next apply. The design does not add a second
-Runtime owner, a per-run installer, or a provider-specific image field to the
-shared agent definition.
+preserve the closure's request-header allowlist on its next apply. The design
+does not add a second Runtime owner, a per-run installer, or a
+provider-specific image field to the shared agent definition.
+
+The AgentCore driver publishes and retains the resolved image in a private ECR
+repository in the account that owns the Runtime. The neutral environment model
+does not require other backends to use ECR or a central platform registry.
 
 The exact contract addition is deferred until implementation, but every driver
 must receive the same neutral desired digest and return the digest it actually
