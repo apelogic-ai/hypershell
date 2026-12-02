@@ -8,6 +8,7 @@ import {
   BeginTransactionCommand,
   CommitTransactionCommand,
   ExecuteStatementCommand,
+  RollbackTransactionCommand,
   type RDSDataClient,
 } from "@aws-sdk/client-rds-data";
 
@@ -92,6 +93,9 @@ test("migrations refuse statements PostgreSQL cannot run transactionally", () =>
   for (const statement of [
     "BEGIN",
     "VACUUM backend_registrations",
+    "  -- explain why this is unsafe\n  VACUUM backend_registrations",
+    "/* outer /* nested */ still outer */ VACUUM backend_registrations",
+    "\n/* first */\n-- second\nCREATE DATABASE another_database",
     "CREATE DATABASE another_database",
     "CREATE INDEX CONCURRENTLY backend_idx ON backend_registrations (backend_id)",
   ]) {
@@ -172,6 +176,67 @@ test("the Data API driver uses exact coordinates and preserves PostgreSQL values
     value: { stringValue: "0405" },
     typeHint: undefined,
   }]);
+  const transactional = commands[2] as ExecuteStatementCommand;
+  const committed = commands[3] as CommitTransactionCommand;
+  assert.equal(transactional.input.transactionId, "transaction-1");
+  assert.equal(committed.input.transactionId, "transaction-1");
+});
+
+test("a Data API statement failure rolls back the exact transaction and surfaces the error", async () => {
+  const commands: object[] = [];
+  const statementError = new Error("statement failed");
+  const client = {
+    async send(command: object) {
+      commands.push(command);
+      if (command instanceof BeginTransactionCommand) return { transactionId: "transaction-2" };
+      if (command instanceof ExecuteStatementCommand) throw statementError;
+      return {};
+    },
+  } as unknown as RDSDataClient;
+  const database = createDatabase({
+    driver: "aws-data-api",
+    resourceArn: "cluster-arn",
+    secretArn: "secret-arn",
+    database: "example_api",
+  }, client);
+
+  await assert.rejects(database.begin(async (transaction) => {
+    await transaction`SELECT ${"fail"} AS value`;
+  }), (error) => (error as Error & { cause?: unknown }).cause === statementError);
+  assert.deepEqual(commands.map((command) => command.constructor), [
+    BeginTransactionCommand,
+    ExecuteStatementCommand,
+    RollbackTransactionCommand,
+  ]);
+  assert.equal(
+    (commands[1] as ExecuteStatementCommand).input.transactionId,
+    "transaction-2",
+  );
+  assert.equal(
+    (commands[2] as RollbackTransactionCommand).input.transactionId,
+    "transaction-2",
+  );
+});
+
+test("a Data API result-size failure is surfaced without a partial result", async () => {
+  const resultError = new Error("Data API response exceeded 1 MiB");
+  const client = {
+    async send(command: object) {
+      if (command instanceof ExecuteStatementCommand) throw resultError;
+      return {};
+    },
+  } as unknown as RDSDataClient;
+  const database = createDatabase({
+    driver: "aws-data-api",
+    resourceArn: "cluster-arn",
+    secretArn: "secret-arn",
+    database: "example_api",
+  }, client);
+
+  await assert.rejects(
+    database`SELECT ${"large"} AS value`,
+    (error) => (error as Error & { cause?: unknown }).cause === resultError,
+  );
 });
 
 test("Data API migrations send one statement at a time in one transaction", async () => {
@@ -214,4 +279,11 @@ test("Data API migrations send one statement at a time in one transaction", asyn
     "CREATE TABLE example (value text DEFAULT ';')",
     "/* statement boundary */\n    INSERT INTO example (value) VALUES ('one;two')",
   ]);
+  for (const command of commands.slice(1, 3)) {
+    assert.equal((command as ExecuteStatementCommand).input.transactionId, "migration-1");
+  }
+  assert.equal(
+    (commands[3] as CommitTransactionCommand).input.transactionId,
+    "migration-1",
+  );
 });

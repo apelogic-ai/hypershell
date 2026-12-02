@@ -9,9 +9,12 @@ resource "aws_cloudwatch_log_group" "private_enrollment" {
 }
 
 locals {
-  database_secret_arn   = local.node_postgres ? aws_db_instance.api[0].master_user_secret[0].secret_arn : aws_rds_cluster.api[0].master_user_secret[0].secret_arn
-  database_resource_arn = local.data_api ? aws_rds_cluster.api[0].arn : null
-  function_timeout      = local.data_api ? max(var.function.timeout, 60) : var.function.timeout
+  data_api_statement_timeout_seconds        = 45
+  data_api_transaction_idle_timeout_seconds = 180
+  data_api_transaction_max_seconds          = 3600
+  database_secret_arn                       = local.node_postgres ? aws_db_instance.api[0].master_user_secret[0].secret_arn : aws_rds_cluster.api[0].master_user_secret[0].secret_arn
+  database_resource_arn                     = local.data_api ? aws_rds_cluster.api[0].arn : null
+  function_timeout                          = local.data_api ? max(var.function.timeout, local.data_api_statement_timeout_seconds + 15) : var.function.timeout
   database_environment = local.node_postgres ? {
     DATABASE_SECRET_ARN = local.database_secret_arn
     DATABASE_NAME       = var.database_name

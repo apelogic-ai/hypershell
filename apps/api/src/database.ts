@@ -98,21 +98,33 @@ function session(execute: Execute): DatabaseSession {
 }
 
 function leadingSql(statement: string): string {
-  let remaining = statement.trimStart();
-  while (true) {
-    if (remaining.startsWith("--")) {
-      const newline = remaining.indexOf("\n");
-      remaining = newline === -1 ? "" : remaining.slice(newline + 1).trimStart();
+  let index = 0;
+  while (index < statement.length) {
+    while (/\s/u.test(statement[index] ?? "")) index += 1;
+    if (statement.startsWith("--", index)) {
+      const newline = statement.indexOf("\n", index + 2);
+      index = newline === -1 ? statement.length : newline + 1;
       continue;
     }
-    if (remaining.startsWith("/*")) {
-      const end = remaining.indexOf("*/", 2);
-      if (end === -1) return remaining;
-      remaining = remaining.slice(end + 2).trimStart();
+    if (statement.startsWith("/*", index)) {
+      let depth = 1;
+      index += 2;
+      while (index < statement.length && depth > 0) {
+        if (statement.startsWith("/*", index)) {
+          depth += 1;
+          index += 2;
+        } else if (statement.startsWith("*/", index)) {
+          depth -= 1;
+          index += 2;
+        } else {
+          index += 1;
+        }
+      }
       continue;
     }
-    return remaining;
+    break;
   }
+  return statement.slice(index);
 }
 
 export function assertTransactionalStatement(statement: string): void {

@@ -433,9 +433,12 @@ run "hosts_the_api_over_the_data_api_without_runtime_networking" {
   assert {
     condition = (
       aws_lambda_function.api.timeout == 60 &&
-      aws_lambda_function.private_enrollment.timeout == 60
+      aws_lambda_function.private_enrollment.timeout == 60 &&
+      aws_lambda_function.api.timeout > local.data_api_statement_timeout_seconds &&
+      aws_lambda_function.api.timeout < local.data_api_transaction_idle_timeout_seconds &&
+      aws_lambda_function.api.timeout < local.data_api_transaction_max_seconds
     )
-    error_message = "Data API callers must allow the documented 45-second statement timeout plus SDK response time."
+    error_message = "Data API callers must allow the 45-second statement timeout plus response time while staying within the three-minute idle and one-hour transaction timeouts."
   }
 
   assert {
