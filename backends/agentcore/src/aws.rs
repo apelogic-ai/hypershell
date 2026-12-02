@@ -32,7 +32,7 @@ use aws_sdk_secretsmanager::Client as SecretsClient;
 use aws_smithy_runtime_api::{
     box_error::BoxError,
     client::{
-        interceptors::{Intercept, context::BeforeDeserializationInterceptorContextRef},
+        interceptors::{Intercept, context::AfterDeserializationInterceptorContextRef},
         orchestrator::HttpResponse,
         result::SdkError,
         runtime_components::RuntimeComponents,
@@ -40,7 +40,7 @@ use aws_smithy_runtime_api::{
 };
 use aws_smithy_types::Blob;
 use aws_smithy_types::config_bag::ConfigBag;
-use aws_smithy_types::error::metadata::ProvideErrorMetadata;
+use aws_smithy_types::error::{display::DisplayErrorContext, metadata::ProvideErrorMetadata};
 use http::{HeaderName, HeaderValue};
 use reqwest::Client as HttpClient;
 use serde_json::Value;
@@ -86,11 +86,17 @@ pub fn streaming_interceptor_configurations(
                         .build(),
                 )
                 .build()
-                .map_err(|_| GatewayUpdateError::configuration())?,
+                .map_err(|_| {
+                    GatewayUpdateError::configuration(
+                        "the streaming interceptor configuration could not be built".to_owned(),
+                    )
+                })?,
         );
     }
     if matched != 1 {
-        return Err(GatewayUpdateError::configuration());
+        return Err(GatewayUpdateError::configuration(format!(
+            "expected exactly one interceptor with the configured ARN, found {matched}"
+        )));
     }
     Ok(updated)
 }
@@ -98,22 +104,49 @@ pub fn streaming_interceptor_configurations(
 #[derive(Clone, Debug)]
 pub struct GatewayUpdateError {
     aws_code: Option<String>,
+    stage: &'static str,
+    cause: String,
 }
 
 impl GatewayUpdateError {
-    fn configuration() -> Self {
-        Self { aws_code: None }
+    fn configuration(cause: String) -> Self {
+        Self {
+            aws_code: None,
+            stage: "interceptor configuration",
+            cause,
+        }
     }
 
-    fn from_sdk<E, R>(error: &SdkError<E, R>) -> Self
+    // Service errors keep only their code because their messages may echo request content.
+    // Other SDK failures carry no service data, so their kind and source chain are kept for diagnosis.
+    fn from_sdk<E>(stage: &'static str, error: &SdkError<E, HttpResponse>) -> Self
     where
-        E: ProvideErrorMetadata,
+        E: ProvideErrorMetadata + std::error::Error + 'static,
     {
+        let kind = match error {
+            SdkError::ConstructionFailure(_) => "construction",
+            SdkError::TimeoutError(_) => "timeout",
+            SdkError::DispatchFailure(_) => "dispatch",
+            SdkError::ResponseError(_) => "response",
+            SdkError::ServiceError(_) => "service",
+            _ => "unknown",
+        };
+        let cause = if error.as_service_error().is_some() {
+            let status = error.raw_response().map_or_else(
+                || "unknown".to_owned(),
+                |response| response.status().as_u16().to_string(),
+            );
+            format!("service failure without an AWS error code (HTTP {status})")
+        } else {
+            format!("{kind} failure: {}", DisplayErrorContext(error))
+        };
         Self {
             aws_code: error
                 .as_service_error()
                 .and_then(ProvideErrorMetadata::code)
                 .map(str::to_owned),
+            stage,
+            cause,
         }
     }
 }
@@ -125,8 +158,11 @@ impl std::fmt::Display for GatewayUpdateError {
                 formatter,
                 "The entry Gateway response interceptor could not be configured (AWS error code: {code})."
             ),
-            None => formatter
-                .write_str("The entry Gateway response interceptor could not be configured."),
+            None => write!(
+                formatter,
+                "The entry Gateway response interceptor could not be configured ({}: {}).",
+                self.stage, self.cause
+            ),
         }
     }
 }
@@ -147,7 +183,9 @@ impl ProtocolTypePresence {
         match self.0.load(Ordering::Acquire) {
             Self::ABSENT => Ok(None),
             Self::PRESENT => Ok(Some(protocol_type.clone())),
-            _ => Err(GatewayUpdateError::configuration()),
+            _ => Err(GatewayUpdateError::configuration(
+                "the Gateway protocol type could not be read".to_owned(),
+            )),
         }
     }
 }
@@ -157,12 +195,16 @@ impl Intercept for ProtocolTypePresence {
         "ProtocolTypePresence"
     }
 
-    fn read_before_deserialization(
+    // The body is buffered only after deserialization; before it, a live connector still streams it.
+    fn read_after_deserialization(
         &self,
-        context: &BeforeDeserializationInterceptorContextRef<'_>,
+        context: &AfterDeserializationInterceptorContextRef<'_>,
         _runtime_components: &RuntimeComponents,
         _cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
+        if context.output_or_error().is_err() {
+            return Ok(());
+        }
         let body = context
             .response()
             .body()
@@ -214,7 +256,7 @@ impl EntryGatewayUpdater {
             .interceptor(protocol_type_presence.clone())
             .send()
             .await
-            .map_err(|error| GatewayUpdateError::from_sdk(&error))?;
+            .map_err(|error| GatewayUpdateError::from_sdk("GetGateway", &error))?;
         let protocol_type = protocol_type_presence.preserved(gateway.protocol_type())?;
         let interceptors = streaming_interceptor_configurations(
             gateway.interceptor_configurations(),
@@ -245,7 +287,7 @@ impl EntryGatewayUpdater {
             )
             .send()
             .await
-            .map_err(|error| GatewayUpdateError::from_sdk(&error))?;
+            .map_err(|error| GatewayUpdateError::from_sdk("UpdateGateway", &error))?;
         Ok(())
     }
 }
