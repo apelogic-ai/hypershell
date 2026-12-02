@@ -164,11 +164,17 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_ENTRY_GATEWAY_ID                 = aws_bedrockagentcore_gateway.entry[0].gateway_id
       HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_alias.interceptor[0].arn
       HYPERSHELL_PRIVATE_NETWORK_VPC_ID           = local.private_network.vpc_id
-      HYPERSHELL_RUNTIME_ARNS                     = jsonencode(local.governed_runtime_arns)
+      # Changes with either renewal policy, so a policy edit rolls the configuration again after the IAM wait.
+      HYPERSHELL_RENEWAL_POLICY_SHA256 = sha256(jsonencode(time_sleep.renewal_iam_propagation[0].triggers))
+      HYPERSHELL_RUNTIME_ARNS          = jsonencode(local.governed_runtime_arns)
     })
   }
 
+  # The full-profile configuration lands only after the IAM wait. Until then, scheduled runs keep the
+  # discovery configuration, which never calls UpdateGateway; afterwards every invocation uses an
+  # execution environment that starts after the wait.
   depends_on = [
+    time_sleep.renewal_iam_propagation,
     aws_cloudwatch_log_group.governor_renewal,
     aws_iam_role_policy.execution["governor_renewal"],
     aws_iam_role_policy.governor_renewal_entry_gateway,
