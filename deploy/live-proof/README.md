@@ -190,6 +190,13 @@ always runs, including after a failed phase, in dependency order: closure → ba
 Removing the closure first restores the kit-owned Runtime
 definition before the entry role disappears.
 
+The backend's DNS Firewall rule group association keeps mutation protection on
+for the whole run, and Route 53 Resolver refuses to disassociate a protected
+association. Just before the backend destroy, the helper reads the association
+ID from the backend state, turns mutation protection off, and waits up to two
+minutes for the association to report `COMPLETE`. If any part of that fails, it
+still runs the destroys and fails the run.
+
 After teardown the helper sweeps for leftovers. It asks the Resource Groups
 Tagging API, in the run's region, for resources that still carry each distinct
 `tags` map from the JSON tfvars inputs. It saves the ARNs to

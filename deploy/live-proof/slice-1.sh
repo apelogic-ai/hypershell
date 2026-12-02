@@ -227,6 +227,28 @@ capture_failure_logs() {
   done <"$entries"
 }
 
+# The association keeps mutation protection for the whole run; lift it only so the backend destroy can disassociate it.
+disable_firewall_association_protection() {
+  local association_id
+  local deadline_epoch
+  local state
+  association_id="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" show -json "$backend_state" |
+    jq -r '[.. | objects | select(.type? == "aws_route53_resolver_firewall_rule_group_association") | .values.id] | first // empty')" ||
+    return 1
+  [[ -n "$association_id" ]] || return 0
+  aws "${aws_args[@]}" route53resolver update-firewall-rule-group-association \
+    --firewall-rule-group-association-id "$association_id" --mutation-protection DISABLED >/dev/null || return 1
+  deadline_epoch="$(($(date +%s) + 120))"
+  while :; do
+    state="$(aws "${aws_args[@]}" route53resolver get-firewall-rule-group-association \
+      --firewall-rule-group-association-id "$association_id" |
+      jq -r '.FirewallRuleGroupAssociation | "\(.Status) \(.MutationProtection)"')" || return 1
+    [[ "$state" != "COMPLETE DISABLED" ]] || return 0
+    (($(date +%s) < deadline_epoch)) || return 1
+    sleep 5
+  done
+}
+
 # List-only: the tagging API can briefly return deleted resources, so leftovers never change the run result.
 sweep_leftover_resources() {
   local output="$evidence_dir/11-leftover-resources.json"
@@ -279,6 +301,7 @@ teardown() {
       fi
     fi
     if [[ "$backend_applied" == true ]]; then
+      disable_firewall_association_protection || cleanup_failed=1
       TF_VAR_governed_runtimes="$governed_runtimes_json" TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" destroy -auto-approve -input=false -state="$backend_state" -var-file="$backend_destroy_tfvars" || cleanup_failed=1
     fi
     if [[ "$kit_applied" == true ]]; then

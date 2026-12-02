@@ -20,6 +20,8 @@ class SliceOneProofTests(unittest.TestCase):
         fail_closure_apply=False,
         fail_flow_grant=False,
         fail_log_fetch=False,
+        fail_protection_disable=False,
+        without_firewall_association=False,
         fail_tag_sweep=False,
         leftover_resources=False,
         delayed_log_events=False,
@@ -56,7 +58,10 @@ esac
 case "$*" in
   *"show -json"*"api.tfstate") echo '{"values":{"root_module":{"resources":[{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-api"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-enrollment"}}]}}}' ;;
   *"show -json"*"kit.tfstate") echo '{"values":{"root_module":{"child_modules":[{"resources":[{"type":"aws_bedrockagentcore_agent_runtime","values":{"agent_runtime_name":"proof_runtime"}}]}]}}}' ;;
-  *"show -json"*"agentcore.tfstate") echo '{"values":{"root_module":{"resources":[{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-governor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-renewal"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-interceptor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-admission"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-cancel"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-tool"}}]}}}' ;;
+  *"show -json"*"agentcore.tfstate")
+    if [ "${WITHOUT_FIREWALL_ASSOCIATION-0}" = 1 ]; then association=''; else association='{"type":"aws_route53_resolver_firewall_rule_group_association","values":{"id":"rslvr-frgassoc-proof"}},'; fi
+    echo '{"values":{"root_module":{"resources":['"$association"'{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-governor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-renewal"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-interceptor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-admission"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-cancel"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-tool"}}]}}}'
+    ;;
   *" output "*" -raw function_url") echo 'https://api.example.invalid' ;;
   *" output "*" -raw private_enrollment_function_name") echo 'enrollment' ;;
   *" output "*" -raw runtime_arn") echo 'arn:example:runtime' ;;
@@ -107,6 +112,11 @@ case "$*" in
     fi
     ;;
   *"dynamodb scan"*) echo '{"Items":[{"run_id":{"S":"run-1"}}]}' ;;
+  *"route53resolver update-firewall-rule-group-association"*)
+    [ "${FAIL_PROTECTION_DISABLE-0}" != 1 ] || exit 46
+    echo '{"FirewallRuleGroupAssociation":{"Status":"UPDATING","MutationProtection":"DISABLED"}}'
+    ;;
+  *"route53resolver get-firewall-rule-group-association"*) echo '{"FirewallRuleGroupAssociation":{"Status":"COMPLETE","MutationProtection":"DISABLED"}}' ;;
   *"resourcegroupstaggingapi get-resources"*)
     [ "${FAIL_TAG_SWEEP-0}" != 1 ] || exit 45
     if [ "${LEFTOVER_RESOURCES-0}" = 1 ]; then
@@ -277,6 +287,10 @@ fi
                         "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
                         "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
                         "FAIL_LOG_FETCH": "1" if fail_log_fetch else "0",
+                        "FAIL_PROTECTION_DISABLE": "1" if fail_protection_disable else "0",
+                        "WITHOUT_FIREWALL_ASSOCIATION": "1"
+                        if without_firewall_association
+                        else "0",
                         "FAIL_TAG_SWEEP": "1" if fail_tag_sweep else "0",
                         "LEFTOVER_RESOURCES": "1" if leftover_resources else "0",
                         "DELAY_LOG_EVENTS": "1" if delayed_log_events else "0",
@@ -489,9 +503,9 @@ fi
         self.assertLess(kit, api)
 
     def test_leftover_tagged_resources_are_listed_after_teardown(self):
-        clean, _ = self.run_stubbed_live_proof()
+        clean, _ = self.run_stubbed_live_proof(fail_flow_grant=True)
         result, commands, evidence = self.run_stubbed_live_proof(
-            leftover_resources=True, capture_evidence=True
+            fail_flow_grant=True, leftover_resources=True, capture_evidence=True
         )
 
         self.assertEqual(result.returncode, clean.returncode)
@@ -513,12 +527,50 @@ fi
         self.assertNotIn("LEFTOVER", result.stdout)
 
     def test_leftover_sweep_failure_never_changes_the_run_result(self):
-        clean, _ = self.run_stubbed_live_proof()
-        result, commands = self.run_stubbed_live_proof(fail_tag_sweep=True)
+        clean, _ = self.run_stubbed_live_proof(fail_flow_grant=True)
+        result, commands = self.run_stubbed_live_proof(
+            fail_flow_grant=True, fail_tag_sweep=True
+        )
 
         self.assertEqual(result.returncode, clean.returncode)
         self.assertIn("resourcegroupstaggingapi get-resources", commands)
         self.assertIn("leftover sweep failed", result.stdout)
+
+    def test_firewall_association_protection_is_lifted_just_before_backend_destroy(self):
+        result, commands = self.run_stubbed_live_proof(fail_flow_grant=True)
+
+        self.assertNotEqual(result.returncode, 0)
+        disable = commands.index(
+            "route53resolver update-firewall-rule-group-association "
+            "--firewall-rule-group-association-id rslvr-frgassoc-proof "
+            "--mutation-protection DISABLED"
+        )
+        settled = commands.index(
+            "route53resolver get-firewall-rule-group-association "
+            "--firewall-rule-group-association-id rslvr-frgassoc-proof",
+            disable,
+        )
+        backend = commands.index("agentcore destroy")
+        self.assertLess(commands.index("/api/v1/authority/flow-grants"), disable)
+        self.assertLess(settled, backend)
+        self.assertEqual(commands.count("update-firewall-rule-group-association"), 1)
+
+    def test_backend_without_a_firewall_association_skips_the_protection_change(self):
+        _, commands = self.run_stubbed_live_proof(
+            fail_flow_grant=True, without_firewall_association=True
+        )
+
+        self.assertIn("agentcore destroy", commands)
+        self.assertNotIn("firewall-rule-group-association", commands)
+
+    def test_protection_change_failure_still_destroys_and_fails_the_run(self):
+        result, commands = self.run_stubbed_live_proof(fail_protection_disable=True)
+
+        self.assertNotEqual(result.returncode, 0)
+        disable = commands.index("update-firewall-rule-group-association")
+        backend = commands.index("agentcore destroy", disable)
+        kit = commands.index("live-proof/kit destroy", backend)
+        commands.index("deploy/api destroy", kit)
 
     def test_partial_closure_apply_is_removed_during_teardown(self):
         result, commands = self.run_stubbed_live_proof(fail_closure_apply=True)
