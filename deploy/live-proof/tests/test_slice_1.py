@@ -56,11 +56,11 @@ case "$*" in
     ;;
 esac
 case "$*" in
-  *"show -json"*"api.tfstate") echo '{"values":{"root_module":{"resources":[{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-api"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-enrollment"}}]}}}' ;;
+  *"show -json"*"api.tfstate") echo '{"values":{"root_module":{"resources":[{"address":"aws_cloudwatch_log_group.api","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-api","arn":"arn:aws:logs:us-east-1:111122223333:log-group:/aws/lambda/proof-api","tags":{"Service":"proof"}}},{"address":"aws_cloudwatch_log_group.private_enrollment","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-enrollment","arn":"arn:aws:logs:us-east-1:111122223333:log-group:/aws/lambda/proof-enrollment","tags":{"Service":"proof"}}}]}}}' ;;
   *"show -json"*"kit.tfstate") echo '{"values":{"root_module":{"child_modules":[{"resources":[{"type":"aws_bedrockagentcore_agent_runtime","values":{"agent_runtime_name":"proof_runtime"}}]}]}}}' ;;
   *"show -json"*"agentcore.tfstate")
     if [ "${WITHOUT_FIREWALL_ASSOCIATION-0}" = 1 ]; then association=''; else association='{"type":"aws_route53_resolver_firewall_rule_group_association","values":{"id":"rslvr-frgassoc-proof"}},'; fi
-    echo '{"values":{"root_module":{"resources":['"$association"'{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-governor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-renewal"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-interceptor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-admission"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-cancel"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-tool"}}]}}}'
+    echo '{"values":{"root_module":{"resources":['"$association"'{"address":"aws_cloudwatch_log_group.governor","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-governor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-renewal"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-interceptor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-admission"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-cancel"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-tool"}},{"address":"aws_dynamodb_table.authority","mode":"managed","type":"aws_dynamodb_table","values":{"arn":"arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority","tags":{"Service":"proof"}}},{"address":"aws_kms_key.run_token[0]","mode":"managed","type":"aws_kms_key","values":{"arn":"arn:aws:kms:us-east-1:111122223333:key/00000000-0000-4000-8000-000000000000","tags":{"Service":"proof"}}},{"address":"aws_cloudfront_distribution.run_token_issuer[0]","mode":"managed","type":"aws_cloudfront_distribution","values":{"arn":"arn:aws:cloudfront::111122223333:distribution/EXAMPLE","tags":{"Service":"proof"}}}]}}}'
     ;;
   *" output "*" -raw function_url") echo 'https://api.example.invalid' ;;
   *" output "*" -raw private_enrollment_function_name") echo 'enrollment' ;;
@@ -119,12 +119,13 @@ case "$*" in
   *"route53resolver get-firewall-rule-group-association"*) echo '{"FirewallRuleGroupAssociation":{"Status":"COMPLETE","MutationProtection":"DISABLED"}}' ;;
   *"resourcegroupstaggingapi get-resources"*)
     [ "${FAIL_TAG_SWEEP-0}" != 1 ] || exit 45
-    if [ "${LEFTOVER_RESOURCES-0}" = 1 ]; then
-      echo '{"ResourceTagMappingList":[{"ResourceARN":"arn:aws:s3:::proof-run-token","Tags":[{"Key":"Service","Value":"proof"}]}]}'
+    if [ "${LEFTOVER_RESOURCES-0}" = 1 ] && echo "$*" | grep -q 'arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority'; then
+      echo '{"ResourceTagMappingList":[{"ResourceARN":"arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority","Tags":[{"Key":"Service","Value":"proof"}]}]}'
     else
       echo '{"ResourceTagMappingList":[]}'
     fi
     ;;
+  *"kms describe-key"*) echo '{"KeyMetadata":{"Arn":"arn:aws:kms:us-east-1:111122223333:key/00000000-0000-4000-8000-000000000000","KeyState":"PendingDeletion","DeletionDate":"2026-12-09T00:00:00Z"}}' ;;
   *"01-enrollment.json") echo '{"success":true}' >"${!#}" ;;
   *"03-registration.json") echo '{"backendId":"backend-produced"}' >"${!#}" ;;
   *"lambda invoke"*) echo '{}' >"${!#}" ;;
@@ -307,7 +308,7 @@ fi
                     if path.is_file()
                     and (
                         path.name.startswith("failure-log-")
-                        or path.name.startswith("11-leftover-resources")
+                        or path.name.startswith("11-")
                     )
                 }
             output = log.read_text(encoding="utf-8") if log.exists() else ""
@@ -502,7 +503,7 @@ fi
         self.assertLess(backend, kit)
         self.assertLess(kit, api)
 
-    def test_leftover_tagged_resources_are_listed_after_teardown(self):
+    def test_exact_state_resources_are_checked_after_teardown(self):
         clean, _ = self.run_stubbed_live_proof(fail_flow_grant=True)
         result, commands, evidence = self.run_stubbed_live_proof(
             fail_flow_grant=True, leftover_resources=True, capture_evidence=True
@@ -511,14 +512,53 @@ fi
         self.assertEqual(result.returncode, clean.returncode)
         api_destroy = commands.index("deploy/api destroy")
         sweep = commands.index("resourcegroupstaggingapi get-resources", api_destroy)
-        self.assertIn("--tag-filters Key=Service,Values=proof", commands[sweep:])
-        self.assertEqual(commands.count("resourcegroupstaggingapi get-resources"), 1)
-        self.assertIn("LEFTOVER arn:aws:s3:::proof-run-token", result.stdout)
         self.assertIn(
-            "arn:aws:s3:::proof-run-token",
+            "--resource-arn-list "
+            "arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority",
+            commands[sweep:],
+        )
+        self.assertNotIn("--tag-filters", commands[sweep:])
+        self.assertIn(
+            "LEFTOVER arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority",
+            result.stdout,
+        )
+        self.assertIn(
+            "arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority",
             evidence["11-leftover-resources.json"],
         )
-        self.assertIn("kit.tfvars.json", evidence["11-leftover-resources.skipped"])
+        created = json.loads(evidence["11-created-resources.json"])
+        authority = next(
+            item for item in created if item["address"] == "aws_dynamodb_table.authority"
+        )
+        self.assertEqual(authority["tags"], {"Service": "proof"})
+
+    def test_kms_deletions_and_global_resources_are_separate_evidence(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True, capture_evidence=True
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        api_destroy = commands.index("deploy/api destroy")
+        kms_lookup = commands.index("kms describe-key", api_destroy)
+        self.assertLess(api_destroy, kms_lookup)
+        self.assertNotIn(
+            "resourcegroupstaggingapi get-resources --resource-arn-list "
+            "arn:aws:kms:",
+            commands,
+        )
+        self.assertNotIn(
+            "resourcegroupstaggingapi get-resources --resource-arn-list "
+            "arn:aws:cloudfront:",
+            commands,
+        )
+        kms = json.loads(evidence["11-kms-key-deletions.json"])
+        self.assertEqual(kms[0]["keyState"], "PendingDeletion")
+        self.assertIn("deletionDate", kms[0])
+        global_resources = json.loads(evidence["11-global-resources.json"])
+        self.assertEqual(
+            global_resources[0]["address"],
+            "aws_cloudfront_distribution.run_token_issuer[0]",
+        )
 
     def test_clean_teardown_lists_no_leftovers(self):
         result, commands = self.run_stubbed_live_proof()
