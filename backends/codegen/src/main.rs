@@ -157,6 +157,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .ok_or("Agent inventory schema definitions are missing")?;
     for (source, target) in [
         ("finding", "AgentInventoryFinding"),
+        ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
@@ -174,6 +175,18 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
             .get(source)
             .ok_or_else(|| format!("Agent inventory schema {source} is missing"))?
             .clone();
+        // Older reports may omit these fields, but the current Rust producer always emits them.
+        if source == "runtime" {
+            let required = schema
+                .get_mut("required")
+                .and_then(Value::as_array_mut)
+                .ok_or("Agent inventory runtime required fields are missing")?;
+            for field in ["governanceState", "governanceGaps"] {
+                if !required.iter().any(|value| value.as_str() == Some(field)) {
+                    required.push(Value::String(field.to_owned()));
+                }
+            }
+        }
         rewrite_inventory_references(&mut schema);
         definitions.insert(target.to_owned(), schema);
     }
@@ -259,6 +272,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
 fn rewrite_inventory_references(value: &mut Value) {
     for (source, target) in [
         ("finding", "AgentInventoryFinding"),
+        ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
@@ -382,6 +396,7 @@ mod tests {
         for name in [
             "AgentInventory",
             "AgentInventoryFinding",
+            "AgentInventoryGovernanceGap",
             "AgentInventoryGateway",
             "AgentInventoryGatewayInterceptor",
             "AgentInventoryGatewayPolicyEngine",
@@ -408,5 +423,16 @@ mod tests {
                 .and_then(Value::as_str),
             Some("#/definitions/AgentInventoryRuntime")
         );
+        let runtime_required = definitions["AgentInventoryRuntime"]["required"]
+            .as_array()
+            .expect("generated runtime required fields");
+        for field in ["governanceState", "governanceGaps"] {
+            assert!(
+                runtime_required
+                    .iter()
+                    .any(|value| value.as_str() == Some(field)),
+                "generated Governor runtime requires {field}"
+            );
+        }
     }
 }

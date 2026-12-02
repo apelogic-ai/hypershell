@@ -1,0 +1,65 @@
+[
+  {
+    "name": "unrestricted entry stays ungoverned",
+    "signals": ["fail", "pass", "pass", "pass", "pass", "pass"],
+    "state": "ungoverned",
+    "gapKinds": ["entry-boundary"],
+    "summaries": ["The resource policy admits callers outside the governed entry path."]
+  },
+  {
+    "name": "unreadable runtime authorizer stays ungoverned",
+    "signals": ["pass", "unreadable", "pass", "pass", "pass", "pass"],
+    "state": "ungoverned",
+    "gapKinds": ["runtime-authorizer"],
+    "summaries": ["The runtime authorizer configuration could not be read."]
+  },
+  {
+    "name": "missing tool gateway stays closed",
+    "signals": ["pass", "pass", "fail", "pass", "pass", "pass"],
+    "state": "closed",
+    "gapKinds": ["tool-gateway"],
+    "summaries": ["The agent does not use a governed tool gateway."]
+  },
+  {
+    "name": "unreadable tool authorizer stays closed",
+    "signals": ["pass", "pass", "pass", "unreadable", "pass", "pass"],
+    "state": "closed",
+    "gapKinds": ["tool-authorizer"],
+    "summaries": ["The tool gateway authorizer configuration could not be read."]
+  },
+  {
+    "name": "public network stays governed tools",
+    "signals": ["pass", "pass", "pass", "pass", "fail", "pass"],
+    "state": "governed-tools",
+    "gapKinds": ["network"],
+    "summaries": ["The agent uses public network mode."]
+  },
+  {
+    "name": "unreadable network stays governed tools",
+    "signals": ["pass", "pass", "pass", "pass", "unreadable", "pass"],
+    "state": "governed-tools",
+    "gapKinds": ["network"],
+    "summaries": ["The agent network configuration could not be read."]
+  },
+  {
+    "name": "direct credential stays governed tools",
+    "signals": ["pass", "pass", "pass", "pass", "pass", "fail"],
+    "state": "governed-tools",
+    "gapKinds": ["direct-credential"],
+    "summaries": ["A tool target has a direct credential attached."]
+  },
+  {
+    "name": "unreadable credential stays governed tools",
+    "signals": ["pass", "pass", "pass", "pass", "pass", "unreadable"],
+    "state": "governed-tools",
+    "gapKinds": ["direct-credential"],
+    "summaries": ["A tool target credential type could not be read."]
+  },
+  {
+    "name": "all signals pass",
+    "signals": ["pass", "pass", "pass", "pass", "pass", "pass"],
+    "state": "governed",
+    "gapKinds": [],
+    "summaries": []
+  }
+]

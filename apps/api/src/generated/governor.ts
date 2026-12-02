@@ -1792,6 +1792,15 @@ export interface components {
             present: boolean;
             callerRestricted: boolean;
         };
+        governanceGap: {
+            /** @description Stable grouping value; consumers must handle unknown kinds. */
+            kind: string;
+            /** @description Plain-language explanation of what keeps the agent from its next governance state. */
+            summary: string;
+            evidence: {
+                [key: string]: unknown;
+            };
+        };
         runtime: {
             agentRuntimeArn: string;
             agentRuntimeId: string;
@@ -1800,6 +1809,9 @@ export interface components {
             status: string;
             endpoints: components["schemas"]["runtimeEndpoint"][];
             resourcePolicy: components["schemas"]["resourcePolicySummary"];
+            /** @description Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states. */
+            governanceState?: string;
+            governanceGaps?: components["schemas"]["governanceGap"][];
             workloadIdentityArn?: string;
         };
         gatewayTarget: {
@@ -1867,6 +1879,15 @@ export interface components {
                     present: boolean;
                     callerRestricted: boolean;
                 };
+                governanceGap: {
+                    /** @description Stable grouping value; consumers must handle unknown kinds. */
+                    kind: string;
+                    /** @description Plain-language explanation of what keeps the agent from its next governance state. */
+                    summary: string;
+                    evidence: {
+                        [key: string]: unknown;
+                    };
+                };
                 runtime: {
                     agentRuntimeArn: string;
                     agentRuntimeId: string;
@@ -1875,6 +1896,9 @@ export interface components {
                     status: string;
                     endpoints: components["schemas"]["runtimeEndpoint"][];
                     resourcePolicy: components["schemas"]["resourcePolicySummary"];
+                    /** @description Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states. */
+                    governanceState?: string;
+                    governanceGaps?: components["schemas"]["governanceGap"][];
                     workloadIdentityArn?: string;
                 };
                 gatewayTarget: {

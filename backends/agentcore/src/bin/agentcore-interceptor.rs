@@ -13,6 +13,7 @@ use hypershell_agentcore::{
     grant_source::FreshGrantSource,
     interceptor::Interceptor,
     run_status::{RunStatus, RunStatusService},
+    run_token_settings::{RunTokenAudienceCardinality, RunTokenSettings, parse_run_token_settings},
 };
 use hypershell_governor_core::authority::{AuthorityKeySet, AuthorityVerifier, SystemClock};
 use lambda_runtime::{Error, LambdaEvent, service_fn};
@@ -25,9 +26,6 @@ const AUTHORITY_KEYS_ENV: &str = "HYPERSHELL_AUTHORITY_KEYS";
 const BACKEND_ID_ENV: &str = "HYPERSHELL_BACKEND_ID";
 const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const RUN_TOKEN_KEY_ID_ENV: &str = "HYPERSHELL_RUN_TOKEN_KEY_ID";
-const RUN_TOKEN_ISSUER_ENV: &str = "HYPERSHELL_RUN_TOKEN_ISSUER";
-const RUN_TOKEN_AUDIENCE_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCE";
-const RUN_TOKEN_AUDIENCES_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCES";
 const RUN_TOKEN_TTL_ENV: &str = "HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS";
 const LONGEST_CALL_ENV: &str = "HYPERSHELL_LONGEST_CALL_SECONDS";
 const GOVERNED_RUNTIMES_ENV: &str = "HYPERSHELL_GOVERNED_RUNTIMES";
@@ -65,13 +63,13 @@ async fn main() -> Result<(), Error> {
 
 async fn run_tool(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
     let key_id = required_env(RUN_TOKEN_KEY_ID_ENV)?;
-    let issuer = required_env(RUN_TOKEN_ISSUER_ENV)?;
-    let audience = required_env(RUN_TOKEN_AUDIENCE_ENV)?;
+    let settings = required_run_token_settings(RunTokenAudienceCardinality::Single)?;
+    let audience = settings.audiences[0].clone();
     let table_name = required_env(AUTHORITY_TABLE_ENV)?;
     let store = DynamoAuthorityStore::new(DynamoClient::new(sdk_config), table_name);
     let public_key = load_public_key(&KmsClient::new(sdk_config), &key_id).await?;
     let interceptor = Arc::new(
-        Interceptor::new(key_id, public_key, issuer, audience, store)
+        Interceptor::new(key_id, public_key, settings.issuer, audience, store)
             .map_err(|_| io::Error::other("The interceptor configuration is invalid."))?,
     );
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
@@ -96,8 +94,7 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
     let authority_table = required_env(AUTHORITY_TABLE_ENV)?;
     let grant_table = required_env(GRANT_TABLE_ENV)?;
     let key_id = required_env(RUN_TOKEN_KEY_ID_ENV)?;
-    let issuer = required_env(RUN_TOKEN_ISSUER_ENV)?;
-    let audiences = required_json_strings(RUN_TOKEN_AUDIENCES_ENV)?;
+    let settings = required_run_token_settings(RunTokenAudienceCardinality::OneOrMore)?;
     let ttl = required_u64(RUN_TOKEN_TTL_ENV)?;
     let longest_call = required_u64(LONGEST_CALL_ENV)?;
     let keys = AuthorityKeySet::from_json(&required_env(AUTHORITY_KEYS_ENV)?)
@@ -123,8 +120,8 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
             SystemClock,
             KmsRunTokenSigner::new(KmsClient::new(sdk_config), key_id),
             authority,
-            issuer,
-            audiences,
+            settings.issuer,
+            settings.audiences,
             ttl,
             longest_call,
         ),
@@ -299,15 +296,11 @@ fn run_api_refusal() -> Value {
     })
 }
 
-fn required_json_strings(name: &str) -> Result<Vec<String>, io::Error> {
-    let values = serde_json::from_str::<Vec<String>>(&required_env(name)?)
-        .map_err(|_| io::Error::other("Required interceptor configuration is invalid."))?;
-    if values.is_empty() || values.iter().any(String::is_empty) {
-        return Err(io::Error::other(
-            "Required interceptor configuration is invalid.",
-        ));
-    }
-    Ok(values)
+fn required_run_token_settings(
+    cardinality: RunTokenAudienceCardinality,
+) -> Result<RunTokenSettings, io::Error> {
+    parse_run_token_settings(cardinality, |name| env::var(name).ok())
+        .map_err(|_| io::Error::other("The run token configuration is invalid."))
 }
 
 fn required_json_string_map(name: &str) -> Result<HashMap<String, String>, io::Error> {

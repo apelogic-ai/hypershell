@@ -1,15 +1,19 @@
+use crate::run_token_settings::{
+    RUN_TOKEN_AUDIENCE_ENV, RUN_TOKEN_AUDIENCES_ENV, RunTokenAudienceCardinality,
+    RunTokenSettingsError, parse_run_token_settings,
+};
 use crate::startup::RegistrationSecret;
 use aws_sdk_bedrockagentcorecontrol::{
     Client as ControlClient,
-    types::{InterceptorConfiguration, TargetConfiguration},
+    types::{AuthorizerConfiguration, InterceptorConfiguration, TargetConfiguration},
 };
 use aws_sdk_lambda::Client as LambdaClient;
 use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
-    AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget, AgentInventoryPolicyEngine,
-    AgentInventoryResourcePolicySummary, AgentInventoryRuntime, AgentInventoryRuntimeEndpoint,
-    AgentInventoryWorkloadIdentity, DiscoveryRequest, DiscoveryRequestPhase, InventoryReport,
-    ResourceList, StatusUpdate, StatusUpdateStatus,
+    AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget, AgentInventoryGovernanceGap,
+    AgentInventoryPolicyEngine, AgentInventoryResourcePolicySummary, AgentInventoryRuntime,
+    AgentInventoryRuntimeEndpoint, AgentInventoryWorkloadIdentity, DiscoveryRequest,
+    DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate, StatusUpdateStatus,
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
@@ -40,6 +44,371 @@ const POLICY_WRONG_ENTRY_ROLE: &str =
     "The caller deny does not name the entry gateway role as its only exception.";
 const POLICY_ENTRY_ROLE_UNKNOWN: &str =
     "An entry gateway role targeting this runtime could not be identified.";
+const TOOL_GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GovernanceSignalStatus {
+    Pass,
+    Fail,
+    Unreadable,
+}
+
+#[derive(Clone, Debug)]
+struct GovernanceSignal {
+    status: GovernanceSignalStatus,
+    evidence: Map<String, Value>,
+    summary: Option<String>,
+}
+
+impl GovernanceSignal {
+    fn new(status: GovernanceSignalStatus, evidence: Value) -> Self {
+        Self {
+            status,
+            evidence: evidence.as_object().cloned().unwrap_or_else(Map::new),
+            summary: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GovernanceSignals {
+    entry_boundary: GovernanceSignal,
+    runtime_authorizer: GovernanceSignal,
+    tool_gateway: GovernanceSignal,
+    tool_authorizer: GovernanceSignal,
+    network: GovernanceSignal,
+    credentials: GovernanceSignal,
+}
+
+struct GovernanceAssessment {
+    state: String,
+    gaps: Vec<AgentInventoryGovernanceGap>,
+}
+
+#[derive(Clone, Debug)]
+struct RuntimeGovernanceEvidence {
+    runtime_authorizer: Option<AuthorizerConfiguration>,
+    tool_gateway_url: Option<String>,
+    network: GovernanceSignal,
+}
+
+#[derive(Clone, Debug)]
+struct GatewayGovernanceEvidence {
+    gateway_url: Option<String>,
+    tool_gateway: GovernanceSignal,
+    authorizer: GovernanceSignal,
+    credentials: GovernanceSignal,
+}
+
+fn assess_governance(signals: GovernanceSignals) -> GovernanceAssessment {
+    let entry_gaps = [
+        governance_gap(
+            signals.entry_boundary,
+            "entry-boundary",
+            "The resource policy admits callers outside the governed entry path.",
+            "The resource policy boundary could not be read.",
+        ),
+        governance_gap(
+            signals.runtime_authorizer,
+            "runtime-authorizer",
+            "The runtime authorizer does not accept only run tokens.",
+            "The runtime authorizer configuration could not be read.",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if !entry_gaps.is_empty() {
+        return GovernanceAssessment {
+            state: "ungoverned".to_owned(),
+            gaps: entry_gaps,
+        };
+    }
+
+    let tool_gaps = [
+        governance_gap(
+            signals.tool_gateway,
+            "tool-gateway",
+            "The agent does not use a governed tool gateway.",
+            "The agent's tool gateway configuration could not be read.",
+        ),
+        governance_gap(
+            signals.tool_authorizer,
+            "tool-authorizer",
+            "The tool gateway authorizer does not accept only run tokens.",
+            "The tool gateway authorizer configuration could not be read.",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if !tool_gaps.is_empty() {
+        return GovernanceAssessment {
+            state: "closed".to_owned(),
+            gaps: tool_gaps,
+        };
+    }
+
+    let full_gaps = [
+        governance_gap(
+            signals.network,
+            "network",
+            "The agent uses public network mode.",
+            "The agent network configuration could not be read.",
+        ),
+        governance_gap(
+            signals.credentials,
+            "direct-credential",
+            "A tool target has a direct credential attached.",
+            "A tool target credential type could not be read.",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if !full_gaps.is_empty() {
+        return GovernanceAssessment {
+            state: "governed-tools".to_owned(),
+            gaps: full_gaps,
+        };
+    }
+
+    GovernanceAssessment {
+        state: "governed".to_owned(),
+        gaps: Vec::new(),
+    }
+}
+
+fn governance_gap(
+    signal: GovernanceSignal,
+    kind: &'static str,
+    failure_summary: &'static str,
+    unreadable_summary: &'static str,
+) -> Option<AgentInventoryGovernanceGap> {
+    let default_summary = match signal.status {
+        GovernanceSignalStatus::Pass => return None,
+        GovernanceSignalStatus::Fail => failure_summary,
+        GovernanceSignalStatus::Unreadable => unreadable_summary,
+    };
+    Some(AgentInventoryGovernanceGap {
+        kind: kind.to_owned(),
+        summary: signal.summary.unwrap_or_else(|| default_summary.to_owned()),
+        evidence: signal.evidence,
+    })
+}
+
+#[cfg(test)]
+impl GovernanceSignals {
+    fn from_fixture(signals: &[String; 6]) -> Self {
+        fn fixture_signal(value: &str, index: usize) -> GovernanceSignal {
+            let status = match value {
+                "pass" => GovernanceSignalStatus::Pass,
+                "fail" => GovernanceSignalStatus::Fail,
+                "unreadable" => GovernanceSignalStatus::Unreadable,
+                other => panic!("unknown fixture signal {other}"),
+            };
+            GovernanceSignal::new(status, json!({ "fixtureSignal": index, "status": value }))
+        }
+
+        Self {
+            entry_boundary: fixture_signal(&signals[0], 0),
+            runtime_authorizer: fixture_signal(&signals[1], 1),
+            tool_gateway: fixture_signal(&signals[2], 2),
+            tool_authorizer: fixture_signal(&signals[3], 3),
+            network: fixture_signal(&signals[4], 4),
+            credentials: fixture_signal(&signals[5], 5),
+        }
+    }
+}
+
+fn authorizer_signal(
+    authorizer: Option<&AuthorizerConfiguration>,
+    interceptor: Option<&InterceptorVerification>,
+) -> GovernanceSignal {
+    let Some(authorizer) = authorizer else {
+        return GovernanceSignal::new(GovernanceSignalStatus::Fail, json!({ "configured": false }));
+    };
+    let Ok(jwt) = authorizer.as_custom_jwt_authorizer() else {
+        return GovernanceSignal::new(
+            GovernanceSignalStatus::Unreadable,
+            json!({ "configured": true, "recognized": false }),
+        );
+    };
+    let discovery_url_present = !jwt.discovery_url().trim().is_empty();
+    let audience_count = jwt
+        .allowed_audience()
+        .iter()
+        .filter(|audience| !audience.trim().is_empty())
+        .count();
+    let expected_discovery_url = interceptor
+        .and_then(|verification| verification.run_token_issuer.as_deref())
+        .map(|issuer| {
+            format!(
+                "{}/.well-known/openid-configuration",
+                issuer.trim_end_matches('/')
+            )
+        });
+    let audience_matches = interceptor.is_some_and(|verification| {
+        audience_count == 1
+            && verification.run_token_audiences.iter().any(|expected| {
+                jwt.allowed_audience()
+                    .iter()
+                    .any(|actual| actual == expected)
+            })
+    });
+    let settings_error = interceptor.and_then(|verification| verification.run_token_settings_error);
+    let audience_configuration_conflict = settings_error == Some(RunTokenSettingsError::Conflict);
+    let expected_readable = expected_discovery_url.is_some()
+        && interceptor.is_some_and(|verification| {
+            verification.approved
+                && !verification.run_token_audiences.is_empty()
+                && verification.run_token_settings_error.is_none()
+        });
+    let matches_run_tokens = expected_readable
+        && expected_discovery_url.as_deref() == Some(jwt.discovery_url())
+        && audience_matches;
+    let mut signal = GovernanceSignal::new(
+        if !expected_readable {
+            GovernanceSignalStatus::Unreadable
+        } else if discovery_url_present && matches_run_tokens {
+            GovernanceSignalStatus::Pass
+        } else {
+            GovernanceSignalStatus::Fail
+        },
+        json!({
+            "configured": true,
+            "discoveryUrlPresent": discovery_url_present,
+            "allowedAudienceCount": audience_count,
+            "expectedRunTokenConfigurationReadable": expected_readable,
+            "matchesRunTokenConfiguration": matches_run_tokens,
+            "settingsError": settings_error.map(RunTokenSettingsError::as_str),
+            "conflictingVariables": audience_configuration_conflict.then_some([
+                RUN_TOKEN_AUDIENCE_ENV,
+                RUN_TOKEN_AUDIENCES_ENV,
+            ]),
+        }),
+    );
+    if audience_configuration_conflict {
+        signal.summary = Some(
+            "The run-token audience configuration has conflicting singular and plural values."
+                .to_owned(),
+        );
+    }
+    signal
+}
+
+fn network_signal(
+    network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
+) -> GovernanceSignal {
+    match network.map(|network| network.network_mode().as_str()) {
+        Some("VPC") => {
+            let subnet_count = network
+                .and_then(|network| network.network_mode_config())
+                .map(|config| config.subnets().len());
+            GovernanceSignal::new(
+                if subnet_count.is_some_and(|count| count > 0) {
+                    GovernanceSignalStatus::Pass
+                } else {
+                    GovernanceSignalStatus::Unreadable
+                },
+                json!({ "networkMode": "VPC", "subnetCount": subnet_count }),
+            )
+        }
+        Some("PUBLIC") => GovernanceSignal::new(
+            GovernanceSignalStatus::Fail,
+            json!({ "networkMode": "PUBLIC" }),
+        ),
+        observed => GovernanceSignal::new(
+            GovernanceSignalStatus::Unreadable,
+            json!({ "observedNetworkMode": observed }),
+        ),
+    }
+}
+
+fn credential_signal(types: &[String]) -> GovernanceSignal {
+    let unreadable = types.iter().any(|kind| {
+        !aws_sdk_bedrockagentcorecontrol::types::CredentialProviderType::values()
+            .contains(&kind.as_str())
+    });
+    let direct = types.iter().any(|kind| kind != "GATEWAY_IAM_ROLE");
+    let status = if unreadable {
+        GovernanceSignalStatus::Unreadable
+    } else if direct {
+        GovernanceSignalStatus::Fail
+    } else {
+        GovernanceSignalStatus::Pass
+    };
+    GovernanceSignal::new(status, json!({ "credentialProviderTypes": types }))
+}
+
+fn entry_boundary_signal(
+    summary: &AgentInventoryResourcePolicySummary,
+    failure_reason: Option<&str>,
+) -> GovernanceSignal {
+    let status = if summary.caller_restricted {
+        GovernanceSignalStatus::Pass
+    } else if matches!(
+        failure_reason,
+        Some(POLICY_UNPARSEABLE | POLICY_ENTRY_ROLE_UNKNOWN)
+    ) {
+        GovernanceSignalStatus::Unreadable
+    } else {
+        GovernanceSignalStatus::Fail
+    };
+    GovernanceSignal::new(
+        status,
+        json!({
+            "present": summary.present,
+            "callerRestricted": summary.caller_restricted,
+            "reason": failure_reason,
+        }),
+    )
+}
+
+fn tool_gateway_signals(
+    configured_url: Option<&str>,
+    gateways: &[GatewayGovernanceEvidence],
+) -> (GovernanceSignal, GovernanceSignal, GovernanceSignal) {
+    let not_evaluated =
+        || GovernanceSignal::new(GovernanceSignalStatus::Pass, json!({ "evaluated": false }));
+    let Some(configured_url) = configured_url.filter(|url| !url.trim().is_empty()) else {
+        return (
+            GovernanceSignal::new(GovernanceSignalStatus::Fail, json!({ "configured": false })),
+            not_evaluated(),
+            not_evaluated(),
+        );
+    };
+    let matches = gateways
+        .iter()
+        .filter(|gateway| gateway.gateway_url.as_deref() == Some(configured_url))
+        .collect::<Vec<_>>();
+    if matches.len() == 1 {
+        let gateway = matches[0];
+        return (
+            gateway.tool_gateway.clone(),
+            gateway.authorizer.clone(),
+            gateway.credentials.clone(),
+        );
+    }
+    let status =
+        if matches.is_empty() && gateways.iter().all(|gateway| gateway.gateway_url.is_some()) {
+            GovernanceSignalStatus::Fail
+        } else {
+            GovernanceSignalStatus::Unreadable
+        };
+    (
+        GovernanceSignal::new(
+            status,
+            json!({
+                "configured": true,
+                "matchingGatewayCount": matches.len(),
+                "allGatewayUrlsReadable": gateways.iter().all(|gateway| gateway.gateway_url.is_some()),
+            }),
+        ),
+        not_evaluated(),
+        not_evaluated(),
+    )
+}
 
 struct ResourcePolicyAssessment {
     summary: AgentInventoryResourcePolicySummary,
@@ -94,11 +463,15 @@ pub struct AwsDiscoveryScanner {
 struct GatewayTargets {
     inventory: Vec<AgentInventoryGatewayTarget>,
     runtime_arns: Vec<String>,
+    credential_provider_types: Vec<String>,
 }
 
 struct InterceptorVerification {
     approved: bool,
     evidence: Value,
+    run_token_issuer: Option<String>,
+    run_token_audiences: Vec<String>,
+    run_token_settings_error: Option<RunTokenSettingsError>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -412,6 +785,7 @@ impl AwsDiscoveryScanner {
     ) -> Result<AgentInventory, DiscoveryError> {
         let mut runtimes = Vec::new();
         let mut runtime_policies = HashMap::new();
+        let mut runtime_governance = HashMap::new();
         let mut supplemental_findings = Vec::new();
         for runtime in self.list_runtimes().await? {
             let details = self
@@ -431,6 +805,18 @@ impl AwsDiscoveryScanner {
             let assessment =
                 assess_resource_policy(resource_policy.as_deref(), runtime.agent_runtime_arn());
             runtime_policies.insert(runtime.agent_runtime_arn().to_owned(), resource_policy);
+            runtime_governance.insert(
+                runtime.agent_runtime_arn().to_owned(),
+                RuntimeGovernanceEvidence {
+                    runtime_authorizer: details.authorizer_configuration().cloned(),
+                    tool_gateway_url: details
+                        .environment_variables()
+                        .and_then(|variables| variables.get(TOOL_GATEWAY_URL_ENV))
+                        .filter(|url| !url.trim().is_empty())
+                        .cloned(),
+                    network: network_signal(details.network_configuration()),
+                },
+            );
             supplemental_findings.extend(public_network_finding(
                 runtime.agent_runtime_arn(),
                 details.network_configuration(),
@@ -443,6 +829,8 @@ impl AwsDiscoveryScanner {
                 status: runtime.status().as_str().to_owned(),
                 endpoints,
                 resource_policy: assessment.summary,
+                governance_state: "ungoverned".to_owned(),
+                governance_gaps: Vec::new(),
                 workload_identity_arn: details
                     .workload_identity_details()
                     .map(|identity| identity.workload_identity_arn().to_owned()),
@@ -450,12 +838,19 @@ impl AwsDiscoveryScanner {
         }
 
         let tool_interceptor_verification = self
-            .verify_expected_interceptor(expected_interceptors.tool.as_deref())
+            .verify_expected_interceptor(
+                expected_interceptors.tool.as_deref(),
+                RunTokenAudienceCardinality::Single,
+            )
             .await?;
         let admission_interceptor_verification = self
-            .verify_expected_interceptor(expected_interceptors.admission.as_deref())
+            .verify_expected_interceptor(
+                expected_interceptors.admission.as_deref(),
+                RunTokenAudienceCardinality::OneOrMore,
+            )
             .await?;
         let mut gateways = Vec::new();
+        let mut gateway_governance = Vec::new();
         let mut runtime_entry_roles: HashMap<String, Vec<String>> = HashMap::new();
         for gateway in self.list_gateways().await? {
             let details = self
@@ -486,10 +881,10 @@ impl AwsDiscoveryScanner {
                 .collect::<Vec<_>>();
             let entry_gateway = !targets.runtime_arns.is_empty();
             let expected_interceptor_arn = expected_interceptors.for_entry_gateway(entry_gateway);
-            let has_expected_request_interceptor =
+            let expected_request_interceptor_present =
                 has_expected_request_interceptor(&interceptors, expected_interceptor_arn);
             if entry_gateway
-                && has_expected_request_interceptor
+                && expected_request_interceptor_present
                 && let Some(role_arn) = details.role_arn()
             {
                 for runtime_arn in &targets.runtime_arns {
@@ -499,6 +894,34 @@ impl AwsDiscoveryScanner {
                     }
                 }
             }
+            gateway_governance.push(GatewayGovernanceEvidence {
+                gateway_url: details.gateway_url().map(str::to_owned),
+                tool_gateway: GovernanceSignal::new(
+                    if !entry_gateway
+                        && has_expected_request_interceptor(
+                            &interceptors,
+                            expected_interceptors.tool.as_deref(),
+                        )
+                    {
+                        GovernanceSignalStatus::Pass
+                    } else {
+                        GovernanceSignalStatus::Fail
+                    },
+                    json!({
+                        "targetsRuntime": entry_gateway,
+                        "requestInterceptorApproved": !entry_gateway
+                            && has_expected_request_interceptor(
+                                &interceptors,
+                                expected_interceptors.tool.as_deref(),
+                            ),
+                    }),
+                ),
+                authorizer: authorizer_signal(
+                    details.authorizer_configuration(),
+                    tool_interceptor_verification.as_ref(),
+                ),
+                credentials: credential_signal(&targets.credential_provider_types),
+            });
             gateways.push(AgentInventoryGateway {
                 gateway_arn: details.gateway_arn().to_owned(),
                 gateway_id: details.gateway_id().to_owned(),
@@ -536,6 +959,27 @@ impl AwsDiscoveryScanner {
             if let Some(reason) = assessment.failure_reason {
                 policy_failure_reasons.insert(runtime.agent_runtime_arn.clone(), reason);
             }
+            let evidence = runtime_governance
+                .remove(&runtime.agent_runtime_arn)
+                .expect("runtime governance evidence");
+            let (tool_gateway, tool_authorizer, credentials) =
+                tool_gateway_signals(evidence.tool_gateway_url.as_deref(), &gateway_governance);
+            let governance = assess_governance(GovernanceSignals {
+                entry_boundary: entry_boundary_signal(
+                    &runtime.resource_policy,
+                    assessment.failure_reason,
+                ),
+                runtime_authorizer: authorizer_signal(
+                    evidence.runtime_authorizer.as_ref(),
+                    admission_interceptor_verification.as_ref(),
+                ),
+                tool_gateway,
+                tool_authorizer,
+                network: evidence.network,
+                credentials,
+            });
+            runtime.governance_state = governance.state;
+            runtime.governance_gaps = governance.gaps;
         }
 
         let policy_engines = self.list_policy_engines().await?;
@@ -702,6 +1146,7 @@ impl AwsDiscoveryScanner {
             }
         }
         let mut runtime_arns = Vec::new();
+        let mut credential_provider_types = Vec::new();
         for target in &items {
             let details = self
                 .client
@@ -711,6 +1156,14 @@ impl AwsDiscoveryScanner {
                 .send()
                 .await
                 .map_err(|_| DiscoveryError)?;
+            credential_provider_types.extend(
+                details
+                    .credential_provider_configurations()
+                    .iter()
+                    .map(|configuration| {
+                        configuration.credential_provider_type().as_str().to_owned()
+                    }),
+            );
             if let Some(TargetConfiguration::Http(configuration)) = details.target_configuration()
                 && let Ok(runtime) = configuration.as_agentcore_runtime()
             {
@@ -720,6 +1173,7 @@ impl AwsDiscoveryScanner {
         Ok(GatewayTargets {
             inventory: items,
             runtime_arns,
+            credential_provider_types,
         })
     }
 
@@ -786,6 +1240,7 @@ impl AwsDiscoveryScanner {
     async fn verify_expected_interceptor(
         &self,
         expected_interceptor_arn: Option<&str>,
+        audience_cardinality: RunTokenAudienceCardinality,
     ) -> Result<Option<InterceptorVerification>, DiscoveryError> {
         let Some(expected_interceptor_arn) = expected_interceptor_arn else {
             return Ok(None);
@@ -852,7 +1307,7 @@ impl AwsDiscoveryScanner {
                 )));
             }
         };
-        Ok(Some(assess_interceptor_verification(
+        let mut verification = assess_interceptor_verification(
             expected_interceptor_arn,
             alias_name,
             alias.alias_arn(),
@@ -860,7 +1315,14 @@ impl AwsDiscoveryScanner {
             configuration.version(),
             configuration.signing_job_arn(),
             signing.code_signing_config_arn(),
-        )))
+        );
+        if let Some(variables) = configuration
+            .environment()
+            .and_then(|environment| environment.variables())
+        {
+            apply_run_token_environment(&mut verification, audience_cardinality, variables);
+        }
+        Ok(Some(verification))
     }
 
     async fn list_workload_identities(
@@ -886,6 +1348,25 @@ impl AwsDiscoveryScanner {
             if next_token.is_none() {
                 return Ok(items);
             }
+        }
+    }
+}
+
+fn apply_run_token_environment(
+    verification: &mut InterceptorVerification,
+    audience_cardinality: RunTokenAudienceCardinality,
+    variables: &HashMap<String, String>,
+) {
+    match parse_run_token_settings(audience_cardinality, |name| variables.get(name).cloned()) {
+        Ok(settings) => {
+            verification.run_token_issuer = Some(settings.issuer);
+            verification.run_token_audiences = settings.audiences;
+            verification.run_token_settings_error = None;
+        }
+        Err(error) => {
+            verification.run_token_issuer = None;
+            verification.run_token_audiences.clear();
+            verification.run_token_settings_error = Some(error);
         }
     }
 }
@@ -1646,6 +2127,9 @@ fn assess_interceptor_verification(
                 "The expected alias does not resolve to a signed published version with a code-signing configuration."
             )
         }),
+        run_token_issuer: None,
+        run_token_audiences: Vec::new(),
+        run_token_settings_error: None,
     }
 }
 
@@ -1659,6 +2143,9 @@ fn unverified_interceptor(
             "expectedInterceptorArn": expected_interceptor_arn,
             "reason": reason,
         }),
+        run_token_issuer: None,
+        run_token_audiences: Vec::new(),
+        run_token_settings_error: None,
     }
 }
 
@@ -1713,8 +2200,257 @@ fn finding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
 
     const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example";
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct GovernanceCase {
+        name: String,
+        signals: [String; 6],
+        state: String,
+        gap_kinds: Vec<String>,
+        summaries: Vec<String>,
+    }
+
+    #[test]
+    fn governance_fixtures_cover_every_state_and_gap() {
+        let cases: Vec<GovernanceCase> = serde_json::from_str(include_str!(
+            "../tests/fixtures/discovery/governance-cases.json"
+        ))
+        .expect("governance cases");
+
+        for case in cases {
+            let signals = GovernanceSignals::from_fixture(&case.signals);
+            let assessment = assess_governance(signals);
+            assert_eq!(assessment.state, case.state, "{} state", case.name);
+            assert_eq!(
+                assessment
+                    .gaps
+                    .iter()
+                    .map(|gap| gap.kind.as_str())
+                    .collect::<Vec<_>>(),
+                case.gap_kinds,
+                "{} gap kinds",
+                case.name
+            );
+            assert_eq!(
+                assessment
+                    .gaps
+                    .iter()
+                    .map(|gap| gap.summary.as_str())
+                    .collect::<Vec<_>>(),
+                case.summaries,
+                "{} summaries",
+                case.name
+            );
+            assert!(
+                assessment.gaps.iter().all(|gap| !gap.evidence.is_empty()),
+                "{} evidence",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn run_token_authorizer_requires_verified_issuer_and_audience_evidence() {
+        let authorizer = AuthorizerConfiguration::CustomJwtAuthorizer(
+            aws_sdk_bedrockagentcorecontrol::types::CustomJwtAuthorizerConfiguration::builder()
+                .discovery_url("https://tokens.example.invalid/.well-known/openid-configuration")
+                .allowed_audience("runtime-audience")
+                .build()
+                .expect("authorizer"),
+        );
+        let mut verification = assess_interceptor_verification(
+            "arn:aws:lambda:us-west-2:123456789012:function:example:live",
+            "live",
+            Some("arn:aws:lambda:us-west-2:123456789012:function:example:live"),
+            Some("1"),
+            Some("1"),
+            Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
+            "arn:aws:lambda:us-west-2:123456789012:code-signing-config:example",
+        );
+        verification.run_token_issuer = Some("https://tokens.example.invalid".to_owned());
+        verification.run_token_audiences = vec!["runtime-audience".to_owned()];
+
+        assert_eq!(
+            authorizer_signal(Some(&authorizer), Some(&verification)).status,
+            GovernanceSignalStatus::Pass
+        );
+        verification.run_token_audiences = vec!["other-audience".to_owned()];
+        assert_eq!(
+            authorizer_signal(Some(&authorizer), Some(&verification)).status,
+            GovernanceSignalStatus::Fail
+        );
+        verification.approved = false;
+        assert_eq!(
+            authorizer_signal(Some(&authorizer), Some(&verification)).status,
+            GovernanceSignalStatus::Unreadable
+        );
+    }
+
+    #[test]
+    fn interceptor_settings_and_discovery_share_run_token_vectors() {
+        use crate::run_token_settings::{
+            RUN_TOKEN_ISSUER_ENV, RunTokenSettingsError, parse_run_token_settings,
+        };
+
+        let authorizer = AuthorizerConfiguration::CustomJwtAuthorizer(
+            aws_sdk_bedrockagentcorecontrol::types::CustomJwtAuthorizerConfiguration::builder()
+                .discovery_url("https://tokens.example.invalid/.well-known/openid-configuration")
+                .allowed_audience("runtime-audience")
+                .build()
+                .expect("authorizer"),
+        );
+        let raw_configuration: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/discovery/lambda-configuration-conflicting-audiences.json"
+        ))
+        .expect("raw Lambda configuration");
+        let conflict_variables =
+            serde_json::from_value(raw_configuration["Environment"]["Variables"].clone())
+                .expect("raw Lambda environment variables");
+        fn settings(values: &[(&str, &str)]) -> HashMap<String, String> {
+            let mut settings = HashMap::from([(
+                RUN_TOKEN_ISSUER_ENV.to_owned(),
+                "https://tokens.example.invalid".to_owned(),
+            )]);
+            settings.extend(
+                values
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+            );
+            settings
+        }
+        let cases = [
+            (
+                "valid single",
+                RunTokenAudienceCardinality::Single,
+                settings(&[(RUN_TOKEN_AUDIENCE_ENV, "runtime-audience")]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid plural singleton in single mode",
+                RunTokenAudienceCardinality::Single,
+                settings(&[(RUN_TOKEN_AUDIENCES_ENV, r#"["runtime-audience"]"#)]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid multiple",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(
+                    RUN_TOKEN_AUDIENCES_ENV,
+                    r#"["runtime-audience","tool-audience"]"#,
+                )]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid singular in one-or-more mode",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(RUN_TOKEN_AUDIENCE_ENV, "runtime-audience")]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid identical singular and plural",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[
+                    (RUN_TOKEN_AUDIENCE_ENV, "runtime-audience"),
+                    (RUN_TOKEN_AUDIENCES_ENV, r#"["runtime-audience"]"#),
+                ]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "multiple in single mode",
+                RunTokenAudienceCardinality::Single,
+                settings(&[(
+                    RUN_TOKEN_AUDIENCES_ENV,
+                    r#"["runtime-audience","tool-audience"]"#,
+                )]),
+                Some(RunTokenSettingsError::Invalid),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "empty member",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(RUN_TOKEN_AUDIENCES_ENV, r#"["runtime-audience",""]"#)]),
+                Some(RunTokenSettingsError::Invalid),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "conflict",
+                RunTokenAudienceCardinality::OneOrMore,
+                conflict_variables,
+                Some(RunTokenSettingsError::Conflict),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "missing",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[]),
+                Some(RunTokenSettingsError::Missing),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "malformed",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(RUN_TOKEN_AUDIENCES_ENV, "not-json")]),
+                Some(RunTokenSettingsError::Invalid),
+                GovernanceSignalStatus::Unreadable,
+            ),
+        ];
+
+        for (name, cardinality, variables, expected_error, expected_status) in cases {
+            let parsed =
+                parse_run_token_settings(cardinality, |setting| variables.get(setting).cloned());
+            assert_eq!(
+                parsed.as_ref().err().copied(),
+                expected_error,
+                "{name} parser"
+            );
+
+            let mut verification = assess_interceptor_verification(
+                "arn:aws:lambda:us-west-2:123456789012:function:example:live",
+                "live",
+                Some("arn:aws:lambda:us-west-2:123456789012:function:example:live"),
+                Some("1"),
+                Some("1"),
+                Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
+                "arn:aws:lambda:us-west-2:123456789012:code-signing-config:example",
+            );
+            apply_run_token_environment(&mut verification, cardinality, &variables);
+            let signal = authorizer_signal(Some(&authorizer), Some(&verification));
+            assert_eq!(signal.status, expected_status, "{name} discovery");
+
+            let passing = std::array::from_fn(|_| "pass".to_owned());
+            let mut signals = GovernanceSignals::from_fixture(&passing);
+            signals.runtime_authorizer = signal;
+            let assessment = assess_governance(signals);
+            assert_eq!(
+                assessment.state,
+                if expected_error.is_none() {
+                    "governed"
+                } else {
+                    "ungoverned"
+                },
+                "{name} state"
+            );
+            if name == "conflict" {
+                assert_eq!(
+                    assessment.gaps[0].summary,
+                    "The run-token audience configuration has conflicting singular and plural values."
+                );
+                assert_eq!(
+                    assessment.gaps[0].evidence["conflictingVariables"],
+                    json!([RUN_TOKEN_AUDIENCE_ENV, RUN_TOKEN_AUDIENCES_ENV])
+                );
+            }
+        }
+    }
 
     fn summarize_resource_policy(
         policy: Option<&str>,
@@ -1982,7 +2718,9 @@ mod tests {
                     "agentRuntimeVersion": "1",
                     "status": "READY",
                     "endpoints": [],
-                    "resourcePolicy": { "present": true, "callerRestricted": false }
+                    "resourcePolicy": { "present": true, "callerRestricted": false },
+                    "governanceState": "ungoverned",
+                    "governanceGaps": []
                 }],
                 "gateways": [],
                 "policyEngines": [],

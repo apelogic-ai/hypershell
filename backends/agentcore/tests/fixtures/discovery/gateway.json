@@ -5,9 +5,16 @@
   "updatedAt": "2026-11-30T12:00:00Z",
   "status": "READY",
   "name": "example-gateway",
+  "gatewayUrl": "https://entry.example.invalid",
   "roleArn": "arn:aws:iam::123456789012:role/example-caller",
   "protocolType": "MCP",
   "authorizerType": "CUSTOM_JWT",
+  "authorizerConfiguration": {
+    "customJWTAuthorizer": {
+      "discoveryUrl": "https://tokens.example.invalid/.well-known/openid-configuration",
+      "allowedAudience": ["runtime-audience"]
+    }
+  },
   "interceptorConfigurations": [
     {
       "interceptor": {

@@ -129,6 +129,12 @@ const inventory = {
     status: "READY",
     endpoints: [],
     resourcePolicy: { present: true, callerRestricted: false },
+    governanceState: "ungoverned",
+    governanceGaps: [{
+      kind: "entry-boundary",
+      summary: "The resource policy admits callers outside the governed entry path.",
+      evidence: { present: true, callerRestricted: false },
+    }],
   }],
   gateways: [{
     gatewayArn: "arn:example:gateway/gateway-one",
