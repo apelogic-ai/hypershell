@@ -185,7 +185,10 @@ resource "aws_lambda_invocation" "private_network_check" {
     vpc_id                = local.private_network.vpc_id
   }
 
-  depends_on = [aws_iam_role_policy.execution["governor_renewal"]]
+  depends_on = [
+    time_sleep.renewal_iam_propagation,
+    aws_iam_role_policy.execution["governor_renewal"],
+  ]
 }
 
 resource "aws_route53_resolver_firewall_rule_group_association" "runtime" {

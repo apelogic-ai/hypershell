@@ -326,6 +326,14 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
     )) == 1
     error_message = "The DNS firewall association must wait for the private-network Runtime check."
   }
+
+  assert {
+    condition = length(regexall(
+      "resource\\s+\"aws_lambda_invocation\"\\s+\"private_network_check\"\\s+\\{.*depends_on\\s*=\\s*\\[[^]]*time_sleep\\.renewal_iam_propagation",
+      replace(file("${path.module}/network.tf"), "\n", " ")
+    )) == 1
+    error_message = "The private-network check invokes the renewal role right after its policies change, so it must wait for IAM propagation."
+  }
 }
 
 run "reruns_private_network_check_when_protected_inputs_change" {
