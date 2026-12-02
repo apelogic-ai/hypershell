@@ -95,6 +95,7 @@ fi
                 """#!/bin/sh
 set -eu
 printf 'aws %s\\n' "$*" >>"$STUB_LOG"
+for last in "$@"; do :; done
 case "$*" in
   *"logs describe-log-groups"*) echo '{"logGroups":[{"logGroupName":"/aws/bedrock-agentcore/runtimes/proof_runtime-1/DEFAULT"}]}' ;;
   *"logs filter-log-events"*)
@@ -126,9 +127,9 @@ case "$*" in
       echo '{"ResourceTagMappingList":[]}'
     fi
     ;;
-  *"01-enrollment.json") echo '{"success":true}' >"${!#}" ;;
-  *"03-registration.json") echo '{"backendId":"backend-produced"}' >"${!#}" ;;
-  *"lambda invoke"*) echo '{}' >"${!#}" ;;
+  *"01-enrollment.json") echo '{"success":true}' >"$last" ;;
+  *"03-registration.json") echo '{"backendId":"backend-produced"}' >"$last" ;;
+  *"lambda invoke"*) echo '{}' >"$last" ;;
 esac
 """,
                 encoding="utf-8",
