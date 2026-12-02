@@ -191,7 +191,9 @@ async function catalogSnapshot(): Promise<SchemaSnapshot> {
     FROM pg_constraint cst
     JOIN pg_class relation ON relation.oid = cst.conrelid
     JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
-    WHERE namespace.nspname = 'public' AND relation.relname = ANY($1)
+    WHERE namespace.nspname = 'public'
+      AND relation.relname = ANY($1)
+      AND cst.contype IN ('p', 'u', 'f', 'c')
   `, [tableNames]);
   const indexes = await pool.query<SchemaObjectDefinition>(`
     SELECT relation.relname AS table, index_relation.relname AS name,
