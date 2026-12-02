@@ -31,6 +31,7 @@ class SliceOneProofTests(unittest.TestCase):
         capture_retry_seconds=None,
         expected_backend_id=None,
         expected_runtime_arn=None,
+        expire_portal_token_after_phase=False,
         full_backend_id="PLACEHOLDER_BACKEND_ID",
         grant_backend_id="PLACEHOLDER_BACKEND_ID",
         grant_runtime_arn="PLACEHOLDER_RUNTIME_ARN",
@@ -44,6 +45,7 @@ class SliceOneProofTests(unittest.TestCase):
             inventory_count = root / "inventory-count"
             log_fetch_seen = root / "log-fetch-seen"
             cancel_seen = root / "cancel-seen"
+            portal_token_count = root / "portal-token-count"
             api_destroyed = root / "api-destroyed"
             kit_destroyed = root / "kit-destroyed"
             backend_destroyed = root / "backend-destroyed"
@@ -169,9 +171,18 @@ esac
 set -eu
 printf 'curl %s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
-  *"/api/v1/auth/token"*) echo '{"access_token":"token"}' ;;
+  *"/api/v1/auth/token"*)
+    count=0
+    [ ! -e "$PORTAL_TOKEN_COUNT" ] || count="$(cat "$PORTAL_TOKEN_COUNT")"
+    count=$((count + 1))
+    printf '%s' "$count" >"$PORTAL_TOKEN_COUNT"
+    echo '{"access_token":"token-'"$count"'","expires_in":300}'
+    ;;
   *"/api/v1/backends") echo '{"items":[]}' ;;
   *"/api/v1/agents/agent")
+    if [ "${EXPIRE_PORTAL_TOKEN_AFTER_PHASE-0}" = 1 ] && [ -e "$INVENTORY_COUNT" ] && ! echo "$*" | grep -q 'Authorization: Bearer token-2'; then
+      exit 47
+    fi
     if [ -e "$INVENTORY_COUNT" ]; then
       echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"CUSTOM_JWT","executionRoleArn":"arn:example:role","network":{"mode":"VPC"},"resourcePolicy":{"callerRestricted":true},"governanceState":"governed","governanceGaps":[]}],"gateways":[{"targets":[{"detail":{"kind":"AGENTCORE_RUNTIME","runtimeArn":"arn:example:runtime"}}]}],"credentialProviders":[],"inferenceAccess":[{"executionRoleArn":"arn:example:role","resources":[{"effect":"ALLOW"}]}],"memories":[],"codeInterpreters":[],"browsers":[],"findings":[]}'
     else
@@ -321,6 +332,7 @@ fi
                         "INVENTORY_COUNT": str(inventory_count),
                         "LOG_FETCH_SEEN": str(log_fetch_seen),
                         "CANCEL_SEEN": str(cancel_seen),
+                        "PORTAL_TOKEN_COUNT": str(portal_token_count),
                         "API_DESTROYED": str(api_destroyed),
                         "KIT_DESTROYED": str(kit_destroyed),
                         "BACKEND_DESTROYED": str(backend_destroyed),
@@ -338,6 +350,9 @@ fi
                         "FAIL_TAG_SWEEP": "1" if fail_tag_sweep else "0",
                         "LEFTOVER_RESOURCES": "1" if leftover_resources else "0",
                         "DELAY_LOG_EVENTS": "1" if delayed_log_events else "0",
+                        "EXPIRE_PORTAL_TOKEN_AFTER_PHASE": "1"
+                        if expire_portal_token_after_phase
+                        else "0",
                         "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
                         "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
                     },
@@ -456,6 +471,30 @@ fi
             'flow-grant{"backendRef":{"id":"backend-produced"}', compact
         )
         self.assertIn('"agentRef":{"id":"arn:example:runtime"}', compact)
+
+    def test_remints_the_portal_token_after_the_long_backend_apply(self):
+        result, commands = self.run_stubbed_live_proof(
+            expire_portal_token_after_phase=True
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = commands.splitlines()
+        token_requests = [
+            index
+            for index, line in enumerate(lines)
+            if "/api/v1/auth/token" in line
+        ]
+        full_apply = next(
+            index
+            for index, line in enumerate(lines)
+            if "agentcore apply" in line and "full.tfvars.json" in line
+        )
+        self.assertEqual(len(token_requests), 2)
+        self.assertLess(token_requests[0], full_apply)
+        self.assertLess(full_apply, token_requests[1])
+        self.assertNotIn(
+            "04-portal-token.json", SCRIPT.read_text(encoding="utf-8")
+        )
 
     def test_step_07_refuses_a_lambda_function_error_before_entry_invocation(self):
         result, commands = self.run_stubbed_live_proof(

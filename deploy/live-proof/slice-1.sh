@@ -482,9 +482,14 @@ value = f"{sys.argv[1]}:{pathlib.Path(sys.argv[2]).read_text(encoding='utf-8').s
 print(base64.b64encode(value.encode()).decode())
 PY
 )"
-curl --fail-with-body --silent --show-error -X POST -H "Authorization: Basic $portal_basic" -H 'Content-Type: application/x-www-form-urlencoded' --data 'grant_type=client_credentials' "${API_URL%/}/api/v1/auth/token" >"$evidence_dir/04-portal-token.json"
-portal_token="$(jq -er '.access_token' "$evidence_dir/04-portal-token.json")"
-portal_headers=(-H "Authorization: Bearer $portal_token" -H "X-Acting-User: $ACTING_USER")
+refresh_portal_headers() {
+  local response token
+  response="$(curl --fail-with-body --silent --show-error -X POST -H "Authorization: Basic $portal_basic" -H 'Content-Type: application/x-www-form-urlencoded' --data 'grant_type=client_credentials' "${API_URL%/}/api/v1/auth/token")"
+  token="$(jq -er '.access_token' <<<"$response")"
+  portal_headers=(-H "Authorization: Bearer $token" -H "X-Acting-User: $ACTING_USER")
+}
+
+refresh_portal_headers
 evidence "${labels[3]}" "$evidence_dir/04-inventory.json"
 curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/backends" >"$evidence_dir/04-backends.json"
 curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/agents" >"$evidence_dir/04-agents.json"
@@ -532,6 +537,7 @@ evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
   kit_closed=true
   TF_VAR_governance="$closure_json" TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"
   aws "${aws_args[@]}" lambda invoke --function-name "$GOVERNOR_RENEWAL_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/06-discovery.json"
+  refresh_portal_headers
   curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/agents/$agent_id" >"$evidence_dir/06-inventory.json"
   jq -e --arg arn "$runtime_arn" '
     (.runtimes[] | select(.agentRuntimeArn == $arn)) as $runtime
