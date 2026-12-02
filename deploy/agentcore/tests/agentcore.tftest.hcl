@@ -1924,6 +1924,7 @@ run "plans_entry_admission_and_runtime_closure" {
         qualifier = "DEFAULT"
       }) &&
       length(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role) == 1 &&
+      one(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore" &&
       length(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration) == 0
     )
     error_message = "The entry target must pass through to this Runtime without allowing callers to supply admission-owned headers."
@@ -1998,11 +1999,13 @@ run "governs_two_existing_runtimes_without_creating_one" {
         "/runtimes/first",
       ) &&
       aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "DEFAULT" &&
+      one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore" &&
       endswith(
         aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].endpoint,
         "/runtimes/second",
       ) &&
-      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "LIVE"
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "LIVE" &&
+      one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore"
     )
     error_message = "Each governed Runtime must receive one passthrough entry target with its selected endpoint."
   }
