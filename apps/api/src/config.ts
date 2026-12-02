@@ -1,5 +1,7 @@
 type Environment = Readonly<Record<string, string | undefined>>;
 
+export type DatabaseDriver = "node-postgres";
+
 export interface ServerConfig {
   databaseUrl: string;
   leaseDurationSeconds: number;
@@ -41,6 +43,14 @@ function requiredValue(environment: Environment, name: string): string {
     throw new Error(`${name} is required.`);
   }
   return value;
+}
+
+export function readDatabaseDriver(environment: Environment = process.env): DatabaseDriver {
+  const driver = environment.DATABASE_DRIVER ?? "node-postgres";
+  if (driver !== "node-postgres") {
+    throw new Error("DATABASE_DRIVER must name a supported database driver.");
+  }
+  return driver;
 }
 
 function integer(

@@ -95,28 +95,28 @@ test("Drizzle constraints and indexes match the SQL migrations", async () => {
     references_table: string | null;
     references_columns: string[] | null;
   }>(`
-    SELECT relation.relname AS table_name, constraint.contype AS kind,
-           array_agg(attribute.attname ORDER BY source.ordinality) AS columns,
+    SELECT relation.relname AS table_name, cst.contype AS kind,
+           array_agg(attribute.attname::text ORDER BY source.ordinality)::text[] AS columns,
            foreign_relation.relname AS references_table,
-           CASE WHEN constraint.contype = 'f'
-             THEN array_agg(foreign_attribute.attname ORDER BY source.ordinality)
+           CASE WHEN cst.contype = 'f'
+             THEN array_agg(foreign_attribute.attname::text ORDER BY source.ordinality)::text[]
              ELSE NULL
            END AS references_columns
-    FROM pg_constraint constraint
-    JOIN pg_class relation ON relation.oid = constraint.conrelid
+    FROM pg_constraint cst
+    JOIN pg_class relation ON relation.oid = cst.conrelid
     JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
-    JOIN unnest(constraint.conkey) WITH ORDINALITY AS source(attribute_number, ordinality)
+    JOIN unnest(cst.conkey) WITH ORDINALITY AS source(attribute_number, ordinality)
       ON true
     JOIN pg_attribute attribute
       ON attribute.attrelid = relation.oid AND attribute.attnum = source.attribute_number
-    LEFT JOIN pg_class foreign_relation ON foreign_relation.oid = constraint.confrelid
+    LEFT JOIN pg_class foreign_relation ON foreign_relation.oid = cst.confrelid
     LEFT JOIN pg_attribute foreign_attribute
       ON foreign_attribute.attrelid = foreign_relation.oid
-      AND foreign_attribute.attnum = constraint.confkey[source.ordinality]
+      AND foreign_attribute.attnum = cst.confkey[source.ordinality]
     WHERE namespace.nspname = 'public'
       AND relation.relname = ANY($1)
-      AND constraint.contype IN ('p', 'u', 'f')
-    GROUP BY relation.relname, constraint.oid, constraint.contype, foreign_relation.relname
+      AND cst.contype IN ('p', 'u', 'f')
+    GROUP BY relation.relname, cst.oid, cst.contype, foreign_relation.relname
   `, [tableNames]);
   assert.deepEqual(constraints.rows.sort(compareRecords), expectedConstraints);
 
@@ -128,13 +128,13 @@ test("Drizzle constraints and indexes match the SQL migrations", async () => {
     }));
   }).sort(compareRecords);
   const checks = await pool.query<{ table_name: string; constraint_name: string }>(`
-    SELECT relation.relname AS table_name, constraint.conname AS constraint_name
-    FROM pg_constraint constraint
-    JOIN pg_class relation ON relation.oid = constraint.conrelid
+    SELECT relation.relname AS table_name, cst.conname AS constraint_name
+    FROM pg_constraint cst
+    JOIN pg_class relation ON relation.oid = cst.conrelid
     JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
     WHERE namespace.nspname = 'public'
       AND relation.relname = ANY($1)
-      AND constraint.contype = 'c'
+      AND cst.contype = 'c'
   `, [tableNames]);
   assert.deepEqual(checks.rows.sort(compareRecords), expectedChecks);
 
@@ -157,7 +157,7 @@ test("Drizzle constraints and indexes match the SQL migrations", async () => {
     columns: string[];
   }>(`
     SELECT relation.relname AS table_name, index_relation.relname AS index_name,
-           array_agg(attribute.attname ORDER BY source.ordinality) AS columns
+           array_agg(attribute.attname::text ORDER BY source.ordinality)::text[] AS columns
     FROM pg_index index_data
     JOIN pg_class relation ON relation.oid = index_data.indrelid
     JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace

@@ -21,6 +21,7 @@
     "@types/node": "26.6.11",
     "@types/pg": "8.23.1",
     "openapi-typescript": "7.13.0",
+    "postgres": "4.1.1",
     "typescript": "5.9.3"
   },
   "dependencies": {
@@ -29,7 +30,6 @@
     "canonicalize": "5.1.0",
     "drizzle-orm": "0.45.4",
     "jose": "6.2.18",
-    "pg": "8.23.1",
-    "postgres": "4.1.1"
+    "pg": "8.23.1"
   }
 }

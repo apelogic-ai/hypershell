@@ -6,9 +6,10 @@ import {
   PutSecretValueCommand,
   SecretsManagerClient,
 } from "@aws-sdk/client-secrets-manager";
-import postgres from "postgres";
 
 import { migrateDatabase } from "./api.ts";
+import { readDatabaseDriver, type DatabaseDriver } from "./config.ts";
+import { createDatabase } from "./database.ts";
 import { resolveDatabaseUrl } from "./runtime-secrets.ts";
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -46,8 +47,11 @@ interface SecretsManagerClientLike {
 
 export interface PrivateEnrollmentEnvironmentDependencies {
   createSecretsManagerClient: () => SecretsManagerClientLike;
-  migrateDatabase: (databaseUrl: string) => Promise<void>;
-  createEnrollmentStore: (databaseUrl: string) => StoreEnrollment;
+  migrateDatabase: (databaseUrl: string, databaseDriver?: DatabaseDriver) => Promise<void>;
+  createEnrollmentStore: (
+    databaseUrl: string,
+    databaseDriver?: DatabaseDriver,
+  ) => StoreEnrollment;
   randomSecret: () => string;
   now: () => Date;
 }
@@ -96,11 +100,14 @@ export async function provisionPrivateEnrollment(
   return { success: true };
 }
 
-export function databaseEnrollmentStore(databaseUrl: string): StoreEnrollment {
+export function databaseEnrollmentStore(
+  databaseUrl: string,
+  databaseDriver: DatabaseDriver = "node-postgres",
+): StoreEnrollment {
   return async (record, publish) => {
-    const sql = postgres(databaseUrl, { max: 1 });
+    const database = createDatabase({ driver: databaseDriver, url: databaseUrl, maxConnections: 1 });
     try {
-      await sql.begin(async (transaction) => {
+      await database.begin(async (transaction) => {
         const inserted = await transaction<{ token_id: string }[]>`
           INSERT INTO enrollment_tokens (token_id, tenant_id, secret_digest, expires_at)
           VALUES (${record.tokenId}, ${record.tenantId}, ${record.secretDigest}, ${record.expiresAt})
@@ -111,7 +118,7 @@ export function databaseEnrollmentStore(databaseUrl: string): StoreEnrollment {
         await publish();
       });
     } finally {
-      await sql.end();
+      await database.end();
     }
   };
 }
@@ -147,7 +154,8 @@ export async function provisionPrivateEnrollmentFromEnvironment(
       : Buffer.from(response.SecretBinary).toString("utf8");
   };
   const databaseUrl = await resolveDatabaseUrl(environment, readSecret);
-  await dependencies.migrateDatabase(databaseUrl);
+  const databaseDriver = readDatabaseDriver(environment);
+  await dependencies.migrateDatabase(databaseUrl, databaseDriver);
   const config = {
     credentialSecretArn: required(environment, "GOVERNOR_CREDENTIAL_SECRET_ARN"),
     tenantId: required(environment, "ENROLLMENT_TENANT_ID"),
@@ -156,7 +164,7 @@ export async function provisionPrivateEnrollmentFromEnvironment(
   return provisionPrivateEnrollment(config, {
     randomSecret: dependencies.randomSecret,
     now: dependencies.now,
-    storeEnrollment: dependencies.createEnrollmentStore(databaseUrl),
+    storeEnrollment: dependencies.createEnrollmentStore(databaseUrl, databaseDriver),
     writeSecret: async (secretArn, value) => {
       await client.send(new PutSecretValueCommand({ SecretId: secretArn, SecretString: value }));
     },

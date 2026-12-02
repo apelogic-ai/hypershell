@@ -1,5 +1,5 @@
 import { createApiApplication, migrateDatabase } from "./api.ts";
-import { readServerConfig } from "./config.ts";
+import { readDatabaseDriver, readServerConfig } from "./config.ts";
 import { prepareRuntimeSecrets } from "./runtime-secrets.ts";
 
 await prepareRuntimeSecrets();
@@ -22,10 +22,12 @@ const {
   portalTokenAudience,
   portalTokenValidForSeconds,
 } = readServerConfig();
+const databaseDriver = readDatabaseDriver();
 
-await migrateDatabase(databaseUrl);
+await migrateDatabase(databaseUrl, databaseDriver);
 const application = createApiApplication({
   databaseUrl,
+  databaseDriver,
   leaseDurationSeconds,
   authoritySigningPrivateKeyFile,
   authoritySigningKeyId,
