@@ -348,6 +348,8 @@ fn inventory(healthy: bool) -> AgentInventory {
                 present: healthy,
                 caller_restricted: healthy,
             },
+            governance_state: "ungoverned".to_owned(),
+            governance_gaps: vec![],
             workload_identity_arn: None,
         }],
         gateways: vec![AgentInventoryGateway {
@@ -572,6 +574,8 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
                     "targetVersion": "1"
                 }],
                 "resourcePolicy": { "present": true, "callerRestricted": true },
+                "governanceState": "governed",
+                "governanceGaps": [],
                 "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/runtime"
             }],
             "gateways": [{

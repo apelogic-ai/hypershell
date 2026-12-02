@@ -31,6 +31,7 @@ class SliceOneProofTests(unittest.TestCase):
             bin_dir.mkdir()
             log = root / "commands.log"
             closure_attempt = root / "closure-attempt"
+            inventory_count = root / "inventory-count"
 
             terraform = bin_dir / "terraform"
             terraform.write_text(
@@ -104,7 +105,14 @@ printf 'curl %s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
   *"/api/v1/auth/token"*) echo '{"access_token":"token"}' ;;
   *"/api/v1/backends") echo '{"items":[]}' ;;
-  *"/api/v1/agents/agent") echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","resourcePolicy":{"callerRestricted":true}}],"findings":[{}]}' ;;
+  *"/api/v1/agents/agent")
+    if [ -e "$INVENTORY_COUNT" ]; then
+      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","resourcePolicy":{"callerRestricted":true},"governanceState":"governed","governanceGaps":[]}],"findings":[]}'
+    else
+      : >"$INVENTORY_COUNT"
+      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","resourcePolicy":{"callerRestricted":false},"governanceState":"ungoverned","governanceGaps":[{"kind":"entry-boundary","summary":"The entry boundary is incomplete.","evidence":{"callerRestricted":false}}]}],"findings":[{}]}'
+    fi
+    ;;
   *"/api/v1/agents") echo '{"items":[{"agentRuntimeArn":"arn:example:runtime","agentRuntimeId":"agent"}]}' ;;
   *"/api/v1/authority/flow-grants")
     [ "${FAIL_FLOW_GRANT-0}" != 1 ] || exit 44
@@ -229,6 +237,7 @@ fi
                         "PATH": f"{bin_dir}:{os.environ['PATH']}",
                         "STUB_LOG": str(log),
                         "CLOSURE_ATTEMPT": str(closure_attempt),
+                        "INVENTORY_COUNT": str(inventory_count),
                         "FAIL_BACKEND_DESTROY": "1" if fail_backend_destroy else "0",
                         "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
                         "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
@@ -355,6 +364,12 @@ fi
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--approve-aws-writes", result.stderr)
+
+    def test_inventory_records_the_governance_transition(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+
+        self.assertIn('.governanceState == "ungoverned"', source)
+        self.assertIn('.governanceState == "governed"', source)
 
     def test_teardown_failure_is_reported_after_later_cleanup_steps_run(self):
         result, commands = self.run_stubbed_live_proof(fail_backend_destroy=True)

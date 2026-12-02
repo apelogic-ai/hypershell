@@ -299,7 +299,11 @@ curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}
 curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/agents" >"$evidence_dir/04-agents.json"
 agent_id="$(jq -er --arg arn "$runtime_arn" '.items[] | select(.agentRuntimeArn == $arn) | .agentRuntimeId' "$evidence_dir/04-agents.json")"
 curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/agents/$agent_id" >"$evidence_dir/04-inventory.json"
-jq -e --arg arn "$runtime_arn" '(.runtimes | any(.agentRuntimeArn == $arn)) and (.findings | type == "array" and length > 0)' "$evidence_dir/04-inventory.json" >/dev/null
+jq -e --arg arn "$runtime_arn" '
+  .runtimes[]
+  | select(.agentRuntimeArn == $arn)
+  | .governanceState == "ungoverned" and (.governanceGaps | length > 0)
+' "$evidence_dir/04-inventory.json" >/dev/null
 
 evidence "${labels[4]}" "$evidence_dir/05-backend.txt"
 governed_runtimes_json="$(jq -cn --arg arn "$runtime_arn" --arg endpoint "$GOVERNED_ENDPOINT_NAME" '[{arn: $arn, endpoint_name: $endpoint}]')"
@@ -326,7 +330,13 @@ evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
   TF_VAR_governance="$closure_json" TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"
   aws "${aws_args[@]}" lambda invoke --function-name "$GOVERNOR_RENEWAL_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/06-discovery.json"
   curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/agents/$agent_id" >"$evidence_dir/06-inventory.json"
-  jq -e --arg arn "$runtime_arn" '.runtimes[] | select(.agentRuntimeArn == $arn) | .resourcePolicy.callerRestricted == true' "$evidence_dir/06-inventory.json" >/dev/null
+  jq -e --arg arn "$runtime_arn" '
+    .runtimes[]
+    | select(.agentRuntimeArn == $arn)
+    | .resourcePolicy.callerRestricted == true
+      and .governanceState == "governed"
+      and .governanceGaps == []
+  ' "$evidence_dir/06-inventory.json" >/dev/null
 } >"$evidence_dir/06-closure.txt" 2>&1
 
 evidence "${labels[6]}" "$evidence_dir/07-grant.json"
