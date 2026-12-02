@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,15 @@ import {
   type BackendResource,
   hashSecret,
 } from "../src/api.ts";
+import type { components } from "../src/generated/governor.ts";
 import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
+
+type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
+
+const canonicalInventory = JSON.parse(readFileSync(new URL(
+  "../../../contract/governor/v0/examples/agent-inventory.valid.json",
+  import.meta.url,
+), "utf8")) as AgentInventory;
 
 const keyDirectory = mkdtempSync(join(tmpdir(), "hypershell-portal-"));
 const authorityKeyFile = join(keyDirectory, "authority.pem");
@@ -144,6 +152,10 @@ const inventory = {
       name: "Target One",
       status: "READY",
       targetType: "runtime",
+      detail: {
+        kind: "runtime",
+        runtimeArn: "arn:example:runtime/agent-one",
+      },
     }],
     interceptors: [],
   }],
@@ -328,7 +340,14 @@ test("keeps backend inventory and agent reads inside the credential tenant", asy
     headers: portalHeaders(firstToken),
   });
   assert.equal(detail.status, 200);
-  assert.deepEqual(await detail.json(), inventory);
+  assert.deepEqual(await detail.json(), {
+    ...inventory,
+    credentialProviders: [],
+    inferenceAccess: [],
+    memories: [],
+    codeInterpreters: [],
+    browsers: [],
+  });
 
   const hiddenAgent = await fetch(`${baseUrl}/api/v1/agents/agent-one`, {
     headers: portalHeaders(secondToken),
@@ -353,6 +372,90 @@ test("keeps backend inventory and agent reads inside the credential tenant", asy
     SELECT acting_user, operation FROM portal_read_audit ORDER BY created_at
   `;
   assert.ok(audits.some((row) => row.acting_user === "user-one" && row.operation === "agents.list"));
+});
+
+test("stores the canonical inventory and returns its agent-linked sections", async () => {
+  const backend = await insertBackend("tenant-one");
+  const response = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ inventory: canonicalInventory }),
+  });
+  assert.equal(response.status, 204);
+
+  const rows = await sql<{ inventory: AgentInventory }[]>`
+    SELECT inventory FROM backend_inventories WHERE backend_id = ${backend.backendId}
+  `;
+  assert.deepEqual(rows[0]?.inventory, canonicalInventory);
+
+  const runtime = canonicalInventory.runtimes[0]!;
+  const detail = await fetch(`${baseUrl}/api/v1/agents/${runtime.agentRuntimeId}`, {
+    headers: portalHeaders(await tokenFor(0)),
+  });
+  assert.equal(detail.status, 200);
+  assert.deepEqual(await detail.json(), {
+    runtimes: [runtime],
+    gateways: canonicalInventory.gateways,
+    policyEngines: canonicalInventory.policyEngines,
+    workloadIdentities: canonicalInventory.workloadIdentities,
+    credentialProviders: canonicalInventory.credentialProviders,
+    inferenceAccess: canonicalInventory.inferenceAccess,
+    memories: canonicalInventory.memories,
+    codeInterpreters: [],
+    browsers: [],
+    findings: canonicalInventory.findings,
+  });
+});
+
+test("excludes inventory sections linked to a different agent", async () => {
+  const inventoryWithOtherLinks = structuredClone(canonicalInventory);
+  const runtime = inventoryWithOtherLinks.runtimes[0]!;
+  inventoryWithOtherLinks.credentialProviders!.push({
+    credentialProviderArn: "arn:example:credential-provider/other",
+    name: "Other provider",
+    type: "API_KEY",
+    targetRefs: ["arn:example:gateway/other/target/other"],
+  });
+  inventoryWithOtherLinks.inferenceAccess!.push({
+    executionRoleArn: "arn:example:role/other",
+    resources: [],
+  });
+  inventoryWithOtherLinks.memories!.push({
+    resourceArn: "arn:example:memory/other",
+    resourceId: "other-memory",
+    status: "ACTIVE",
+    managedByResourceArn: "arn:example:runtime/other",
+  });
+  inventoryWithOtherLinks.codeInterpreters!.push({
+    resourceArn: "arn:example:code-interpreter/linked",
+    resourceId: "linked-code-interpreter",
+    status: "READY",
+    managedByResourceArn: runtime.agentRuntimeArn,
+  });
+  inventoryWithOtherLinks.browsers!.push({
+    resourceArn: "arn:example:browser/linked",
+    resourceId: "linked-browser",
+    status: "READY",
+    managedByResourceArn: runtime.agentRuntimeArn,
+  });
+
+  const backend = await insertBackend("tenant-one");
+  const report = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ inventory: inventoryWithOtherLinks }),
+  });
+  assert.equal(report.status, 204);
+  const detail = await fetch(`${baseUrl}/api/v1/agents/${runtime.agentRuntimeId}`, {
+    headers: portalHeaders(await tokenFor(0)),
+  });
+  assert.equal(detail.status, 200);
+  const body = await detail.json() as AgentInventory;
+  assert.deepEqual(body.credentialProviders, canonicalInventory.credentialProviders);
+  assert.deepEqual(body.inferenceAccess, canonicalInventory.inferenceAccess);
+  assert.deepEqual(body.memories, canonicalInventory.memories);
+  assert.deepEqual(body.codeInterpreters, [inventoryWithOtherLinks.codeInterpreters!.at(-1)]);
+  assert.deepEqual(body.browsers, [inventoryWithOtherLinks.browsers!.at(-1)]);
 });
 
 test("runs a tenant-scoped discovery request through Governor inventory and status operations", async () => {

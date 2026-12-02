@@ -1304,14 +1304,22 @@ class PortalStore {
           ...(runtime.workloadIdentityArn === undefined ? [] : [runtime.workloadIdentityArn]),
           ...runtime.endpoints.map((endpoint) => endpoint.agentRuntimeEndpointArn),
         ]);
-        const gateways = row.inventory.gateways;
+        const gateways = row.inventory.gateways.filter((gateway) =>
+          gateway.targets.some((target) => target.detail?.runtimeArn === runtime.agentRuntimeArn)
+        );
+        const gatewayTargetRefs = new Set<string>();
         for (const gateway of gateways) {
           references.add(gateway.gatewayArn);
           if (gateway.workloadIdentityArn !== undefined) {
             references.add(gateway.workloadIdentityArn);
           }
           if (gateway.policyEngine !== undefined) references.add(gateway.policyEngine.arn);
-          for (const target of gateway.targets) references.add(target.targetId);
+          for (const target of gateway.targets) {
+            references.add(target.targetId);
+            const targetRef = `${gateway.gatewayArn}/target/${target.targetId}`;
+            references.add(targetRef);
+            gatewayTargetRefs.add(targetRef);
+          }
         }
         await this.audit(transaction, identity, "agents.read", agentId);
         return {
@@ -1322,6 +1330,22 @@ class PortalStore {
           ),
           workloadIdentities: row.inventory.workloadIdentities.filter((workload) =>
             references.has(workload.workloadIdentityArn)
+          ),
+          credentialProviders: (row.inventory.credentialProviders ?? []).filter((provider) =>
+            provider.targetRefs.some((targetRef) => gatewayTargetRefs.has(targetRef))
+          ),
+          inferenceAccess: (row.inventory.inferenceAccess ?? []).filter((access) =>
+            runtime.executionRoleArn !== undefined &&
+            access.executionRoleArn === runtime.executionRoleArn
+          ),
+          memories: (row.inventory.memories ?? []).filter((resource) =>
+            resource.managedByResourceArn === runtime.agentRuntimeArn
+          ),
+          codeInterpreters: (row.inventory.codeInterpreters ?? []).filter((resource) =>
+            resource.managedByResourceArn === runtime.agentRuntimeArn
+          ),
+          browsers: (row.inventory.browsers ?? []).filter((resource) =>
+            resource.managedByResourceArn === runtime.agentRuntimeArn
           ),
           findings: row.inventory.findings.filter((finding) => references.has(finding.resourceRef)),
         };
