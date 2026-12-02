@@ -1,0 +1,43 @@
+# HyperShell web
+
+A minimal sign-in page for HyperShell. The web app is a first-party portal client of the API:
+
+1. A person chooses an identity provider on the sign-in page.
+2. The web server runs an OpenID Connect authorization code flow with PKCE, a state and a nonce.
+3. It redeems the code at the provider.
+4. It exchanges the person's ID token for a HyperShell user token through the API's RFC 8693 token exchange on `/api/v1/auth/token`.
+
+The web app keeps only a sealed session cookie with the user id, tenant, provider and display names. No provider or HyperShell token reaches the browser, and none is logged.
+
+## Configuration
+
+| Variable | Meaning |
+| --- | --- |
+| `WEB_APP_ORIGIN` | The HTTPS origin the site is served from. |
+| `WEB_API_BASE_URL` | The HTTPS origin of the HyperShell API. |
+| `WEB_PORTAL_CLIENT_ID`, `WEB_PORTAL_CLIENT_SECRET` | The web app's portal service client at the API. The client's tenant is the tenant people sign in to. |
+| `WEB_SESSION_SECRET` | At least 32 random bytes, base64-encoded, used to seal cookies. |
+| `WEB_SESSION_TTL_SECONDS` | Session lifetime, from 60 through 86400. Defaults to 3600. |
+| `WEB_IDENTITY_PROVIDERS_JSON` | The sign-in providers, in button order. |
+
+Each provider has:
+- `id`: lowercase letters, digits and hyphens. It forms the callback path `/auth/<id>/callback`.
+- `label`;
+- `issuer`: HTTPS. Its OpenID configuration supplies the authorization and token endpoints.
+- `clientId`, and `clientSecret` for confidential clients;
+- optional `scopes` (default `openid email profile`) and `authorizationParams`, for example a hosted-domain hint.
+
+The JSON can carry client secrets, so treat it as a secret.
+
+The API must trust each provider's issuer, with the provider's `clientId` as the audience, for the portal client's tenant (`TRUSTED_IDENTITY_PROVIDERS_JSON`).
+
+## Commands
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+`Dockerfile.web` at the repository root builds the production image. The image runs the standalone server on port 3000 behind the Lambda Web Adapter, with `/health` as its readiness path.
