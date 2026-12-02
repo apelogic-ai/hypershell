@@ -2331,12 +2331,36 @@ mod tests {
                 GovernanceSignalStatus::Pass,
             ),
             (
+                "valid plural singleton in single mode",
+                RunTokenAudienceCardinality::Single,
+                settings(&[(RUN_TOKEN_AUDIENCES_ENV, r#"["runtime-audience"]"#)]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
                 "valid multiple",
                 RunTokenAudienceCardinality::OneOrMore,
                 settings(&[(
                     RUN_TOKEN_AUDIENCES_ENV,
                     r#"["runtime-audience","tool-audience"]"#,
                 )]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid singular in one-or-more mode",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(RUN_TOKEN_AUDIENCE_ENV, "runtime-audience")]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid identical singular and plural",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[
+                    (RUN_TOKEN_AUDIENCE_ENV, "runtime-audience"),
+                    (RUN_TOKEN_AUDIENCES_ENV, r#"["runtime-audience"]"#),
+                ]),
                 None,
                 GovernanceSignalStatus::Pass,
             ),
