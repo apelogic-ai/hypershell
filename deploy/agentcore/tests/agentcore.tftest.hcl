@@ -1924,6 +1924,7 @@ run "plans_entry_admission_and_runtime_closure" {
         qualifier = "DEFAULT"
       }) &&
       length(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role) == 1 &&
+      one(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore" &&
       length(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration) == 0
     )
     error_message = "The entry target must pass through to this Runtime without allowing callers to supply admission-owned headers."
@@ -1962,6 +1963,14 @@ run "plans_entry_admission_and_runtime_closure" {
     )
     error_message = "The live handoff outputs must expose only the deployed invocation coordinates."
   }
+
+  assert {
+    condition = length(regexall(
+      "resource\\s+\"aws_lambda_invocation\"\\s+\"initial_grant_sync\"\\s+\\{.*depends_on\\s*=\\s*\\[[^]]*aws_bedrockagentcore_gateway_target\\.entry,[^]]*aws_bedrockagentcore_gateway_target\\.governed,",
+      replace(file("${path.module}/main.tf"), "\n", " ")
+    )) == 1
+    error_message = "The initial grant sync must wait for every entry Gateway target."
+  }
 }
 
 run "governs_two_existing_runtimes_without_creating_one" {
@@ -1998,11 +2007,13 @@ run "governs_two_existing_runtimes_without_creating_one" {
         "/runtimes/first",
       ) &&
       aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "DEFAULT" &&
+      one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore" &&
       endswith(
         aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].endpoint,
         "/runtimes/second",
       ) &&
-      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "LIVE"
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "LIVE" &&
+      one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore"
     )
     error_message = "Each governed Runtime must receive one passthrough entry target with its selected endpoint."
   }
@@ -2351,9 +2362,22 @@ run "grants_each_admission_action_to_only_its_role" {
           for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
         ]
       ])) == toset([
+      "bedrock-agentcore:CreateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
+      "bedrock-agentcore:GetGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
       "bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
+      "iam:PassRole|${aws_iam_role.execution["entry_gateway"].arn}",
     ])
     error_message = "Renewal may use only its registration, discovery, entry response, local grant-snapshot, decryption, and logging calls."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.governor_renewal_entry_gateway[0].policy).Statement : statement
+      if toset(statement.Action) == toset(["iam:PassRole"]) &&
+      statement.Resource == [aws_iam_role.execution["entry_gateway"].arn] &&
+      statement.Condition.StringEquals["iam:PassedToService"] == "bedrock-agentcore.amazonaws.com"
+    ]) != null
+    error_message = "Renewal may pass only the entry Gateway role and only to the AgentCore service."
   }
 }
 

@@ -181,7 +181,11 @@ resource "aws_lambda_invocation" "initial_grant_sync" {
   input           = jsonencode({})
   lifecycle_scope = "CREATE_ONLY"
 
-  depends_on = [aws_iam_role_policy.execution["governor_renewal"]]
+  depends_on = [
+    aws_bedrockagentcore_gateway_target.entry,
+    aws_bedrockagentcore_gateway_target.governed,
+    aws_iam_role_policy.execution["governor_renewal"],
+  ]
 }
 
 resource "aws_cloudwatch_event_rule" "governor_renewal" {

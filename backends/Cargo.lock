@@ -221,9 +221,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-bedrockagentcorecontrol"
-version = "1.107.0"
+version = "1.108.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e951697a7e4b42cfd8e32dddc609d13afe08ea9886e3a93ecbdb26e202795780"
+checksum = "bcd75c887acb9a2d9919311b4adae283f09864756f7a6ef77e2fb5bc9a83017d"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
