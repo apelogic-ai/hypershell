@@ -11,8 +11,6 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 
 import canonicalize from "canonicalize";
-import postgres from "postgres";
-
 import {
   authorityDigest,
   createApiApplication,
@@ -20,11 +18,8 @@ import {
   signAuthorityPayload,
   type ApiApplication,
 } from "../src/api.ts";
+import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
 
-const databaseUrl =
-  process.env.TEST_DATABASE_URL ??
-  "postgres://postgres:postgres@127.0.0.1:5432/hypershell";
-const sql = postgres(databaseUrl, { max: 1 });
 const admissionToken = "admission-token-for-tests";
 const authorityKeyId = "authority-key-1";
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -197,7 +192,7 @@ async function insertBackend(backend: typeof backends.first): Promise<void> {
 
 before(async () => {
   application = createApiApplication({
-    databaseUrl,
+    ...integrationApiDatabase,
     leaseDurationSeconds: 90,
     authoritySigningPrivateKeyFile: privateKeyFile,
     authoritySigningKeyId: authorityKeyId,

@@ -10,7 +10,12 @@ output "discovery_url" {
 
 output "database_secret_arn" {
   description = "RDS-managed database credential secret used by the API."
-  value       = aws_db_instance.api.master_user_secret[0].secret_arn
+  value       = local.database_secret_arn
+}
+
+output "database_resource_arn" {
+  description = "Aurora cluster ARN used by the Data API option, or null for node-postgres."
+  value       = local.database_resource_arn
 }
 
 output "private_enrollment_function_name" {

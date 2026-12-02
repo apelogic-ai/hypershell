@@ -21,6 +21,16 @@ mock_provider "aws" {
       port    = 5432
     }
   }
+  mock_resource "aws_rds_cluster" {
+    defaults = {
+      arn = "arn:aws:rds:us-east-2:123456789012:cluster:example-api-db"
+      master_user_secret = [{
+        kms_key_id    = "arn:aws:kms:us-east-2:123456789012:key/database"
+        secret_arn    = "arn:aws:secretsmanager:us-east-2:123456789012:secret:data-api-database"
+        secret_status = "active"
+      }]
+    }
+  }
   mock_resource "aws_cloudwatch_log_group" {
     defaults = {
       arn = "arn:aws:logs:us-east-2:123456789012:log-group:/aws/lambda/example-api"
@@ -90,7 +100,7 @@ run "hosts_the_api_with_managed_credentials" {
   command = plan
 
   override_resource {
-    target          = aws_db_instance.api
+    target          = aws_db_instance.api[0]
     override_during = plan
     values = {
       master_user_secret = [{
@@ -104,7 +114,7 @@ run "hosts_the_api_with_managed_credentials" {
   }
 
   override_resource {
-    target          = aws_security_group.lambda
+    target          = aws_security_group.lambda[0]
     override_during = plan
     values          = { id = "sg-lambda" }
   }
@@ -159,10 +169,10 @@ run "hosts_the_api_with_managed_credentials" {
 
   assert {
     condition = (
-      aws_db_instance.api.manage_master_user_password &&
-      aws_db_instance.api.storage_encrypted &&
-      !aws_db_instance.api.publicly_accessible &&
-      aws_db_instance.api.engine == "postgres"
+      aws_db_instance.api[0].manage_master_user_password &&
+      aws_db_instance.api[0].storage_encrypted &&
+      !aws_db_instance.api[0].publicly_accessible &&
+      aws_db_instance.api[0].engine == "postgres"
     )
     error_message = "PostgreSQL must use an RDS-managed password, encrypted storage, and no public endpoint."
   }
@@ -216,12 +226,12 @@ run "hosts_the_api_with_managed_credentials" {
 
   assert {
     condition = (
-      aws_vpc_security_group_ingress_rule.database_lambda.from_port == 5432 &&
-      aws_vpc_security_group_ingress_rule.database_lambda.to_port == 5432 &&
-      aws_vpc_security_group_egress_rule.lambda_database.from_port == 5432 &&
-      aws_vpc_security_group_egress_rule.lambda_database.to_port == 5432 &&
-      aws_vpc_security_group_egress_rule.lambda_https.from_port == 443 &&
-      aws_vpc_security_group_egress_rule.lambda_https.to_port == 443
+      aws_vpc_security_group_ingress_rule.database_lambda[0].from_port == 5432 &&
+      aws_vpc_security_group_ingress_rule.database_lambda[0].to_port == 5432 &&
+      aws_vpc_security_group_egress_rule.lambda_database[0].from_port == 5432 &&
+      aws_vpc_security_group_egress_rule.lambda_database[0].to_port == 5432 &&
+      aws_vpc_security_group_egress_rule.lambda_https[0].from_port == 443 &&
+      aws_vpc_security_group_egress_rule.lambda_https[0].to_port == 443
     )
     error_message = "The database must accept PostgreSQL only from Lambda, whose only public egress rule is HTTPS."
   }
@@ -379,6 +389,137 @@ run "hosts_the_api_with_managed_credentials" {
 
 }
 
+run "hosts_the_api_over_the_data_api_without_runtime_networking" {
+  command = plan
+
+  variables {
+    database_driver                 = "aws-data-api"
+    database_credential_kms_key_arn = "arn:aws:kms:us-east-2:123456789012:key/database"
+    network                         = null
+    managed_egress                  = null
+  }
+
+  override_resource {
+    target          = aws_rds_cluster.api[0]
+    override_during = plan
+    values = {
+      arn = "arn:aws:rds:us-east-2:123456789012:cluster:example-api-db"
+      master_user_secret = [{
+        kms_key_id    = "arn:aws:kms:us-east-2:123456789012:key/database"
+        secret_arn    = "arn:aws:secretsmanager:us-east-2:123456789012:secret:data-api-database"
+        secret_status = "active"
+      }]
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_db_instance.api) == 0 &&
+      length(aws_rds_cluster.api) == 1 &&
+      length(aws_rds_cluster_instance.api) == 1 &&
+      length(aws_security_group.lambda) == 0 &&
+      length(aws_security_group.database) == 0 &&
+      length(aws_db_subnet_group.api) == 0 &&
+      length(aws_lambda_function.api.vpc_config) == 0 &&
+      length(aws_lambda_function.private_enrollment.vpc_config) == 0 &&
+      length(aws_subnet.api_private) == 0 &&
+      length(aws_eip.api) == 0 &&
+      length(aws_nat_gateway.api) == 0 &&
+      length(aws_route_table.api_private) == 0
+    )
+    error_message = "The Data API option must run both Lambda functions without VPC attachment or managed NAT resources."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.api.timeout == 60 &&
+      aws_lambda_function.private_enrollment.timeout == 60
+    )
+    error_message = "Data API callers must allow the documented 45-second statement timeout plus SDK response time."
+  }
+
+  assert {
+    condition = (
+      aws_rds_cluster.api[0].engine == "aurora-postgresql" &&
+      aws_rds_cluster.api[0].engine_mode == "provisioned" &&
+      aws_rds_cluster.api[0].enable_http_endpoint &&
+      aws_rds_cluster.api[0].storage_encrypted &&
+      aws_rds_cluster.api[0].deletion_protection == var.data_api_database.deletion_protection &&
+      aws_rds_cluster.api[0].backup_retention_period == var.data_api_database.backup_retention_days &&
+      aws_rds_cluster.api[0].master_user_secret_kms_key_id == var.database_credential_kms_key_arn &&
+      aws_rds_cluster_instance.api[0].instance_class == "db.serverless" &&
+      !aws_rds_cluster_instance.api[0].publicly_accessible
+    )
+    error_message = "The Data API database must be private, encrypted Aurora Serverless v2 with configurable protection and backups."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.api.environment[0].variables["DATABASE_DRIVER"] == "aws-data-api" &&
+      aws_lambda_function.api.environment[0].variables["DATABASE_RESOURCE_ARN"] == "arn:aws:rds:us-east-2:123456789012:cluster:example-api-db" &&
+      aws_lambda_function.api.environment[0].variables["DATABASE_SECRET_ARN"] == "arn:aws:secretsmanager:us-east-2:123456789012:secret:data-api-database" &&
+      aws_lambda_function.api.environment[0].variables["DATABASE_NAME"] == var.database_name &&
+      !contains(keys(aws_lambda_function.api.environment[0].variables), "DATABASE_HOST") &&
+      !contains(keys(aws_lambda_function.api.environment[0].variables), "DATABASE_PORT") &&
+      aws_lambda_function.private_enrollment.environment[0].variables["DATABASE_DRIVER"] == "aws-data-api" &&
+      aws_lambda_function.private_enrollment.environment[0].variables["DATABASE_RESOURCE_ARN"] == "arn:aws:rds:us-east-2:123456789012:cluster:example-api-db" &&
+      !contains(keys(aws_lambda_function.private_enrollment.environment[0].variables), "DATABASE_HOST") &&
+      !contains(keys(aws_lambda_function.private_enrollment.environment[0].variables), "DATABASE_PORT")
+    )
+    error_message = "Both Lambda functions must receive only the Data API coordinates."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.api.policy).Statement : statement.Resource
+      if toset(statement.Action) == toset([
+        "rds-data:BeginTransaction",
+        "rds-data:CommitTransaction",
+        "rds-data:ExecuteStatement",
+        "rds-data:RollbackTransaction",
+      ])
+    ]) == ["arn:aws:rds:us-east-2:123456789012:cluster:example-api-db"]
+    error_message = "The API role must use only the exact four transactional Data API actions on its cluster."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.api.policy).Statement : statement
+      if toset(statement.Action) == toset(["kms:Decrypt"]) && can(statement.Condition)
+      ]) == {
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [var.database_credential_kms_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+        }
+      }
+    }
+    error_message = "The API role must decrypt the database credential only with its exact key through regional Secrets Manager."
+  }
+
+  assert {
+    condition = (
+      length(flatten([
+        for statement in jsondecode(aws_iam_role_policy.api.policy).Statement : [
+          for action in statement.Action : action if startswith(action, "ec2:")
+        ]
+      ])) == 0 &&
+      one([
+        for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement.Resource
+        if toset(statement.Action) == toset([
+          "rds-data:BeginTransaction",
+          "rds-data:CommitTransaction",
+          "rds-data:ExecuteStatement",
+          "rds-data:RollbackTransaction",
+        ])
+      ]) == ["arn:aws:rds:us-east-2:123456789012:cluster:example-api-db"]
+    )
+    error_message = "Data API roles must have no VPC actions and private enrollment must use only the selected cluster."
+  }
+}
+
 run "omits_private_enrollment_kms_without_a_customer_key" {
   command = plan
 
@@ -466,7 +607,7 @@ run "creates_opt_in_managed_egress" {
   }
 
   override_resource {
-    target          = aws_db_instance.api
+    target          = aws_db_instance.api[0]
     override_during = plan
     values = {
       master_user_secret = [{
@@ -561,11 +702,11 @@ run "creates_opt_in_managed_egress" {
     condition = (
       toset(aws_lambda_function.api.vpc_config[0].subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
       toset(aws_lambda_function.private_enrollment.vpc_config[0].subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
-      toset(aws_db_subnet_group.api.subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
+      toset(aws_db_subnet_group.api[0].subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
       !contains(aws_lambda_function.api.vpc_config[0].subnet_ids, var.managed_egress.public_subnet_id) &&
       !contains(aws_lambda_function.private_enrollment.vpc_config[0].subnet_ids, var.managed_egress.public_subnet_id) &&
-      !contains(aws_db_subnet_group.api.subnet_ids, var.managed_egress.public_subnet_id) &&
-      !aws_db_instance.api.publicly_accessible
+      !contains(aws_db_subnet_group.api[0].subnet_ids, var.managed_egress.public_subnet_id) &&
+      !aws_db_instance.api[0].publicly_accessible
     )
     error_message = "Both Lambda functions and RDS must use only the created private subnets, and RDS must remain private."
   }
@@ -612,7 +753,7 @@ run "refuses_a_public_runtime_subnet" {
   }
 
   expect_failures = [
-    aws_db_subnet_group.api,
+    aws_db_subnet_group.api[0],
   ]
 }
 

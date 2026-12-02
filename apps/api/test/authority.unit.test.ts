@@ -188,7 +188,10 @@ test("verifyAuthorityResource refuses a tampered grant", () => {
 test("API startup refuses a missing authority signing key file", () => {
   assert.throws(
     () => createApiApplication({
-      databaseUrl: "postgres://postgres:postgres@127.0.0.1:5432/postgres",
+      database: {
+        driver: "node-postgres",
+        url: "postgres://postgres:postgres@127.0.0.1:5432/postgres",
+      },
       leaseDurationSeconds: 90,
       authoritySigningPrivateKeyFile: "/path/that/does/not/exist.pem",
       authoritySigningKeyId: "authority-key-1",

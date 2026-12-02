@@ -7,8 +7,6 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 
 import { importJWK, jwtVerify } from "jose";
-import postgres from "postgres";
-
 import {
   authorityDigest,
   createApiApplication,
@@ -16,11 +14,8 @@ import {
   type ApiApplication,
   type CiIdentityVerifier,
 } from "../src/api.ts";
+import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
 
-const databaseUrl =
-  process.env.TEST_DATABASE_URL ??
-  "postgres://postgres:postgres@127.0.0.1:5432/hypershell";
-const sql = postgres(databaseUrl, { max: 1 });
 const keyDirectory = mkdtempSync(join(tmpdir(), "hypershell-runs-"));
 const authorityKeyFile = join(keyDirectory, "authority.pem");
 const runTokenKeyFile = join(keyDirectory, "run-token.pem");
@@ -183,7 +178,7 @@ function events(runId: string) {
 
 before(async () => {
   application = createApiApplication({
-    databaseUrl,
+    ...integrationApiDatabase,
     leaseDurationSeconds: 90,
     authoritySigningPrivateKeyFile: authorityKeyFile,
     authoritySigningKeyId: authorityKeyId,

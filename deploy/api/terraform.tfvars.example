@@ -3,6 +3,13 @@ container_image_uri = "123456789012.dkr.ecr.us-east-2.amazonaws.com/example-api@
 database_name       = "example_api"
 database_username   = "example_admin"
 
+# Keep node-postgres for the private RDS option. To use Aurora over the Data API,
+# set database_driver = "aws-data-api" and network = null.
+database_driver = "node-postgres"
+
+# Set this when the RDS-managed database credential uses a customer-managed key.
+# database_credential_kms_key_arn = "arn:aws:kms:us-east-2:123456789012:key/example-database"
+
 names = {
   function                = "example-api"
   role                    = "example-api-role"

@@ -1,16 +1,29 @@
 import { readFile } from "node:fs/promises";
 
+import { RDSDataClient, type ColumnMetadata } from "@aws-sdk/client-rds-data";
 import { sql, type SQL } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
+import { drizzle as dataApiDrizzle } from "drizzle-orm/aws-data-api/pg";
+import { drizzle as nodePostgresDrizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 
 import { apiSchema } from "./schema.ts";
 
-export interface DatabaseConfiguration {
-  driver: string;
+export interface NodePostgresDatabaseConfiguration {
+  driver: "node-postgres";
   url: string;
   maxConnections?: number;
 }
+
+export interface DataApiDatabaseConfiguration {
+  driver: "aws-data-api";
+  resourceArn: string;
+  secretArn: string;
+  database: string;
+}
+
+export type DatabaseConfiguration =
+  | NodePostgresDatabaseConfiguration
+  | DataApiDatabaseConfiguration;
 
 export interface DatabaseSession {
   <T>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T>;
@@ -31,7 +44,7 @@ const dateTypeIds = new Set([
   pg.types.builtins.TIMESTAMPTZ,
 ]);
 
-function resultRows(result: pg.QueryResult): unknown[] {
+function nodePostgresRows(result: pg.QueryResult): unknown[] {
   for (const field of result.fields) {
     if (!dateTypeIds.has(field.dataTypeID)) continue;
     const parse = pg.types.getTypeParser(field.dataTypeID);
@@ -43,35 +56,225 @@ function resultRows(result: pg.QueryResult): unknown[] {
   return result.rows;
 }
 
+function dataApiRows(result: {
+  columnMetadata?: ColumnMetadata[];
+  rows: Record<string, unknown>[];
+}): unknown[] {
+  const metadata = new Map(
+    (result.columnMetadata ?? []).flatMap((column) =>
+      column.name === undefined ? [] : [[column.name, column.typeName?.toLowerCase()]]
+    ),
+  );
+  for (const row of result.rows) {
+    for (const [name, value] of Object.entries(row)) {
+      const type = metadata.get(name);
+      if (typeof value === "string" && (type === "json" || type === "jsonb")) {
+        row[name] = JSON.parse(value) as unknown;
+      } else if (
+        typeof value === "string" &&
+        (type === "date" || type === "timestamp" || type === "timestamptz")
+      ) {
+        row[name] = new Date(value);
+      } else if (typeof value === "number" && (type === "int8" || type === "bigint")) {
+        row[name] = String(value);
+      } else if (value instanceof Uint8Array && !Buffer.isBuffer(value)) {
+        row[name] = Buffer.from(value);
+      }
+    }
+  }
+  return result.rows;
+}
+
+function parameter(value: unknown): unknown {
+  return Buffer.isBuffer(value) ? sql`decode(${value.toString("hex")}, 'hex')` : value;
+}
+
 function session(execute: Execute): DatabaseSession {
   const query = async <T>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T> => {
-    return await execute(sql(strings, ...values)) as T;
+    return await execute(sql(strings, ...values.map(parameter))) as T;
   };
   query.json = (value: unknown): SQL => sql`${JSON.stringify(value)}::jsonb`;
   return query;
 }
 
-export function createDatabase(configuration: DatabaseConfiguration): Database {
-  if (configuration.driver !== "node-postgres") {
-    throw new Error(`Database driver "${configuration.driver}" is not supported.`);
+function leadingSql(statement: string): string {
+  let remaining = statement.trimStart();
+  while (true) {
+    if (remaining.startsWith("--")) {
+      const newline = remaining.indexOf("\n");
+      remaining = newline === -1 ? "" : remaining.slice(newline + 1).trimStart();
+      continue;
+    }
+    if (remaining.startsWith("/*")) {
+      const end = remaining.indexOf("*/", 2);
+      if (end === -1) return remaining;
+      remaining = remaining.slice(end + 2).trimStart();
+      continue;
+    }
+    return remaining;
   }
-  const pool = new pg.Pool({
-    connectionString: configuration.url,
-    max: configuration.maxConnections ?? 10,
-  });
-  const database = drizzle(pool, { schema: apiSchema });
-  const connection = session(async (query) => resultRows(await database.execute(query)));
-  return Object.assign(connection, {
-    begin<T>(operation: (transaction: DatabaseSession) => Promise<T>): Promise<T> {
-      return database.transaction((transaction) => operation(
-        session(async (query) => resultRows(await transaction.execute(query))),
-      ));
-    },
-    async file(path: string): Promise<void> {
-      await database.execute(sql.raw(await readFile(path, "utf8")));
-    },
-    end(): Promise<void> {
-      return pool.end();
-    },
-  });
+}
+
+export function assertTransactionalStatement(statement: string): void {
+  const value = leadingSql(statement);
+  const disallowed = [
+    /^(?:begin|commit|end|rollback|savepoint|release)\b/iu,
+    /^(?:vacuum|checkpoint|alter\s+system)\b/iu,
+    /^(?:create|drop)\s+(?:database|tablespace)\b/iu,
+    /^(?:create|drop|reindex)\s+(?:unique\s+)?index\s+concurrently\b/iu,
+    /^refresh\s+materialized\s+view\s+concurrently\b/iu,
+    /^prepare\s+transaction\b/iu,
+  ];
+  if (disallowed.some((pattern) => pattern.test(value))) {
+    throw new Error("The SQL statement cannot run in the migration transaction.");
+  }
+}
+
+export function splitSqlStatements(source: string): string[] {
+  const statements: string[] = [];
+  let start = 0;
+  let singleQuoted = false;
+  let escapedString = false;
+  let doubleQuoted = false;
+  let lineComment = false;
+  let blockCommentDepth = 0;
+  let dollarQuote: string | undefined;
+
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index]!;
+    const next = source[index + 1];
+    if (lineComment) {
+      if (character === "\n") lineComment = false;
+      continue;
+    }
+    if (blockCommentDepth > 0) {
+      if (character === "/" && next === "*") {
+        blockCommentDepth += 1;
+        index += 1;
+      } else if (character === "*" && next === "/") {
+        blockCommentDepth -= 1;
+        index += 1;
+      }
+      continue;
+    }
+    if (dollarQuote !== undefined) {
+      if (source.startsWith(dollarQuote, index)) {
+        index += dollarQuote.length - 1;
+        dollarQuote = undefined;
+      }
+      continue;
+    }
+    if (singleQuoted) {
+      if (character === "'" && next === "'") {
+        index += 1;
+      } else if (escapedString && character === "\\") {
+        index += 1;
+      } else if (character === "'") {
+        singleQuoted = false;
+        escapedString = false;
+      }
+      continue;
+    }
+    if (doubleQuoted) {
+      if (character === '"' && next === '"') {
+        index += 1;
+      } else if (character === '"') {
+        doubleQuoted = false;
+      }
+      continue;
+    }
+    if (character === "-" && next === "-") {
+      lineComment = true;
+      index += 1;
+    } else if (character === "/" && next === "*") {
+      blockCommentDepth = 1;
+      index += 1;
+    } else if (character === "'") {
+      singleQuoted = true;
+      const prefix = source.slice(Math.max(0, index - 2), index).toLowerCase();
+      const beforePrefix = source[index - (prefix === "u&" ? 3 : 2)];
+      escapedString = (
+        source[index - 1]?.toLowerCase() === "e" || prefix === "u&"
+      ) && (beforePrefix === undefined || !/[A-Za-z0-9_$]/u.test(beforePrefix));
+    } else if (character === '"') {
+      doubleQuoted = true;
+    } else if (character === "$") {
+      const match = source.slice(index).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/u);
+      if (
+        match !== null &&
+        (index === 0 || !/[A-Za-z0-9_$]/u.test(source[index - 1]!))
+      ) {
+        dollarQuote = match[0];
+        index += dollarQuote.length - 1;
+      }
+    } else if (character === ";") {
+      const statement = source.slice(start, index).trim();
+      if (statement.length > 0) statements.push(statement);
+      start = index + 1;
+    }
+  }
+  if (singleQuoted || doubleQuoted || blockCommentDepth > 0 || dollarQuote !== undefined) {
+    throw new Error("The migration SQL contains an unterminated quote or comment.");
+  }
+  const statement = source.slice(start).trim();
+  if (statement.length > 0) statements.push(statement);
+  return statements;
+}
+
+export function createDatabase(
+  configuration: DatabaseConfiguration,
+  dataApiClient?: RDSDataClient,
+): Database {
+  if (configuration.driver === "node-postgres") {
+    const pool = new pg.Pool({
+      connectionString: configuration.url,
+      max: configuration.maxConnections ?? 10,
+    });
+    const database = nodePostgresDrizzle(pool, { schema: apiSchema });
+    const connection = session(async (query) => nodePostgresRows(await database.execute(query)));
+    return Object.assign(connection, {
+      begin<T>(operation: (transaction: DatabaseSession) => Promise<T>): Promise<T> {
+        return database.transaction((transaction) => operation(
+          session(async (query) => nodePostgresRows(await transaction.execute(query))),
+        ));
+      },
+      async file(path: string): Promise<void> {
+        const statements = splitSqlStatements(await readFile(path, "utf8"));
+        statements.forEach(assertTransactionalStatement);
+        await database.transaction(async (transaction) => {
+          for (const statement of statements) await transaction.execute(sql.raw(statement));
+        });
+      },
+      end(): Promise<void> {
+        return pool.end();
+      },
+    });
+  }
+  if (configuration.driver === "aws-data-api") {
+    const database = dataApiDrizzle({
+      client: dataApiClient ?? new RDSDataClient({}),
+      resourceArn: configuration.resourceArn,
+      secretArn: configuration.secretArn,
+      database: configuration.database,
+      schema: apiSchema,
+    });
+    const connection = session(async (query) => dataApiRows(await database.execute(query)));
+    return Object.assign(connection, {
+      begin<T>(operation: (transaction: DatabaseSession) => Promise<T>): Promise<T> {
+        return database.transaction((transaction) => operation(
+          session(async (query) => dataApiRows(await transaction.execute(query))),
+        ));
+      },
+      async file(path: string): Promise<void> {
+        const statements = splitSqlStatements(await readFile(path, "utf8"));
+        statements.forEach(assertTransactionalStatement);
+        await database.transaction(async (transaction) => {
+          for (const statement of statements) await transaction.execute(sql.raw(statement));
+        });
+      },
+      async end(): Promise<void> {},
+    });
+  }
+  const unsupported = configuration as { driver: string };
+  throw new Error(`Database driver "${unsupported.driver}" is not supported.`);
 }

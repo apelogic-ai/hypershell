@@ -1,8 +1,10 @@
 locals {
-  managed_private_subnets = var.managed_egress == null ? {} : {
+  node_postgres = var.database_driver == "node-postgres"
+  data_api      = var.database_driver == "aws-data-api"
+  managed_private_subnets = !local.node_postgres || var.managed_egress == null ? {} : {
     for subnet in var.managed_egress.private_subnets : subnet.name => subnet
   }
-  api_private_subnet_ids = var.managed_egress == null ? var.network.private_subnet_ids : [
+  api_private_subnet_ids = !local.node_postgres ? [] : var.managed_egress == null ? var.network.private_subnet_ids : [
     for subnet in var.managed_egress.private_subnets : aws_subnet.api_private[subnet.name].id
   ]
 }
@@ -18,7 +20,7 @@ resource "aws_subnet" "api_private" {
 }
 
 resource "aws_eip" "api" {
-  count = var.managed_egress == null ? 0 : 1
+  count = local.node_postgres && var.managed_egress != null ? 1 : 0
 
   domain = "vpc"
   tags = merge(var.tags, {
@@ -27,7 +29,7 @@ resource "aws_eip" "api" {
 }
 
 resource "aws_nat_gateway" "api" {
-  count = var.managed_egress == null ? 0 : 1
+  count = local.node_postgres && var.managed_egress != null ? 1 : 0
 
   allocation_id = aws_eip.api[0].id
   subnet_id     = var.managed_egress == null ? "" : var.managed_egress.public_subnet_id
@@ -37,7 +39,7 @@ resource "aws_nat_gateway" "api" {
 }
 
 resource "aws_route_table" "api_private" {
-  count = var.managed_egress == null ? 0 : 1
+  count = local.node_postgres && var.managed_egress != null ? 1 : 0
 
   vpc_id = var.network.vpc_id
   tags = merge(var.tags, {
@@ -46,7 +48,7 @@ resource "aws_route_table" "api_private" {
 }
 
 resource "aws_route" "api_nat" {
-  count = var.managed_egress == null ? 0 : 1
+  count = local.node_postgres && var.managed_egress != null ? 1 : 0
 
   route_table_id         = aws_route_table.api_private[0].id
   destination_cidr_block = "0.0.0.0/0"

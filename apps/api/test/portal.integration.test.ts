@@ -7,18 +7,14 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 
 import { SignJWT } from "jose";
-import postgres from "postgres";
-
 import {
   createApiApplication,
   type ApiApplication,
   type BackendResource,
   hashSecret,
 } from "../src/api.ts";
+import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
 
-const databaseUrl = process.env.TEST_DATABASE_URL ??
-  "postgres://postgres:postgres@127.0.0.1:5432/hypershell";
-const sql = postgres(databaseUrl, { max: 1 });
 const keyDirectory = mkdtempSync(join(tmpdir(), "hypershell-portal-"));
 const authorityKeyFile = join(keyDirectory, "authority.pem");
 const tokenKeyFile = join(keyDirectory, "token.pem");
@@ -167,7 +163,7 @@ const inventory = {
 
 before(async () => {
   application = createApiApplication({
-    databaseUrl,
+    ...integrationApiDatabase,
     leaseDurationSeconds: 90,
     authoritySigningPrivateKeyFile: authorityKeyFile,
     authoritySigningKeyId: "authority-key-one",

@@ -1,11 +1,18 @@
 # API hosting module
 
-This module hosts the API container behind a public Lambda Function URL and
-creates a small private RDS PostgreSQL instance. Application routes enforce
-their own authentication; the public URL is also the origin for OIDC discovery
-and JWKS documents consumed by run-token verifiers.
+This module hosts the API container behind a public Lambda Function URL.
+Application routes enforce their own authentication; the public URL is also the
+origin for OIDC discovery and JWKS documents consumed by run-token verifiers.
 
-By default, the module creates no VPC, subnets, NAT gateway, routes, signing
+The default `node-postgres` database option creates a small private RDS
+PostgreSQL instance and attaches both Lambda functions to the supplied VPC. Set
+`database_driver = "aws-data-api"` to create Aurora Serverless v2 with its Data
+API endpoint enabled instead. In that mode both Lambda functions stay outside
+the VPC, and the module creates no subnets, NAT gateway, routes, database
+security groups, or network interfaces. Aurora uses the account's default DB
+subnet group and has no public endpoint.
+
+For `node-postgres`, the module creates no VPC, subnets, NAT gateway, routes, signing
 keys, or container image. Supply existing private subnets whose declared egress
 path can reach GitHub OIDC/JWKS and AWS Secrets Manager over HTTPS. The database
 is reachable only from the Lambda security group.
@@ -21,6 +28,12 @@ RDS manages the database password in Secrets Manager. The two supplied signing
 secrets must each contain a PEM PKCS#8 private key as their complete string
 value: Ed25519 for signed authority and P-256 for run tokens. Lambda receives
 only secret ARNs and reads the values during startup.
+
+Set `database_credential_kms_key_arn` when the RDS-managed database credential
+uses a customer-managed key. The Lambda roles can decrypt with exactly that key
+and only through Secrets Manager in the configured region. Data API access is
+limited to `BeginTransaction`, `CommitTransaction`, `ExecuteStatement`, and
+`RollbackTransaction` on the created cluster.
 
 The module also creates a private, one-shot enrollment function from the same
 container image. Supply `private_enrollment.credential_secret_arn` for an
@@ -53,6 +66,38 @@ cd deploy/api
 terraform init -backend=false
 terraform test
 ```
+
+## Data API compatibility check
+
+The database adapter sends one SQL statement per Data API request. Migration
+files are parsed with quoted strings, quoted identifiers, nested comments, and
+dollar-quoted bodies preserved; their statements execute serially in one
+transaction per file. Transaction-control commands and PostgreSQL operations
+that cannot run in a transaction are refused before execution.
+
+AWS currently limits a normal Data API response to 1 MiB and cancels a statement
+that has not completed within 45 seconds. A transaction can run for one hour but
+is rolled back after three minutes without a call using its transaction ID.
+Both Lambda functions therefore use at least a 60-second timeout, and the
+adapter awaits every statement serially. Queries are never silently truncated:
+if a result exceeds the service's 1 MiB limit, the Data API returns an error.
+See the AWS documentation for [Data API limits](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/data-api.limitations.html),
+[timeouts](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/data-api-timeouts.html),
+and [transaction lifetime](https://docs.aws.amazon.com/rdsdataservice/latest/APIReference/API_BeginTransaction.html).
+
+Run the unchanged API integration suite against a disposable Aurora cluster.
+The suite truncates API tables and must not target a shared database:
+
+```console
+export DATABASE_DRIVER=aws-data-api
+export DATABASE_RESOURCE_ARN=arn:aws:rds:REGION:ACCOUNT:cluster:EXAMPLE
+export DATABASE_SECRET_ARN=arn:aws:secretsmanager:REGION:ACCOUNT:secret:EXAMPLE
+export DATABASE_NAME=example_api
+corepack pnpm api:test:integration
+```
+
+The caller needs the same four Data API actions and access to the named secret.
+No database URL, VPC attachment, or connection pool is used for this check.
 
 Runs are admitted only with the configured GitHub OIDC audience. A scheduled
 workflow uses the same identity path as any other CI workflow; there is no

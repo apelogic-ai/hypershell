@@ -2,18 +2,16 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { after, beforeEach, test } from "node:test";
 
-import postgres from "postgres";
-
 import {
   databaseEnrollmentStore,
   PrivateEnrollmentAlreadyProvisionedError,
   provisionPrivateEnrollment,
 } from "../src/private-enrollment.ts";
+import {
+  integrationDatabaseConfiguration,
+  integrationDatabase as sql,
+} from "./integration-database.ts";
 
-const databaseUrl =
-  process.env.TEST_DATABASE_URL ??
-  "postgres://postgres:postgres@127.0.0.1:5432/hypershell";
-const sql = postgres(databaseUrl, { max: 1 });
 const credentialSecretArn =
   "arn:aws:secretsmanager:us-east-2:123456789012:secret:governor-credential";
 
@@ -30,7 +28,7 @@ test("commits one private enrollment and refuses a second secret write", async (
   const dependencies = {
     randomSecret: () => "integration-test-secret",
     now: () => new Date("2026-11-30T00:00:00.000Z"),
-    storeEnrollment: databaseEnrollmentStore(databaseUrl),
+    storeEnrollment: databaseEnrollmentStore(integrationDatabaseConfiguration),
     writeSecret: async (_secretArn: string, value: string) => {
       writes.push(value);
     },
