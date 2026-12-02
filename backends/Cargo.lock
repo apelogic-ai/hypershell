@@ -270,6 +270,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-ec2"
+version = "1.286.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "044a94c5abdb80490f7b7646c19a83908ad8c5d1266a57bd990a5e0d1737e8b8"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-query",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
+ "aws-types",
+ "fastrand",
+ "http 1.5.0",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-kms"
 version = "1.134.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1503,6 +1529,7 @@ dependencies = [
  "aws-sdk-bedrockagentcore",
  "aws-sdk-bedrockagentcorecontrol",
  "aws-sdk-dynamodb",
+ "aws-sdk-ec2",
  "aws-sdk-kms",
  "aws-sdk-lambda",
  "aws-sdk-secretsmanager",

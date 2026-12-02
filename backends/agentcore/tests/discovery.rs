@@ -2,12 +2,14 @@ use aws_sdk_bedrockagentcorecontrol::{
     Client as ControlClient,
     config::{Credentials, Region},
 };
+use aws_sdk_ec2::Client as Ec2Client;
 use aws_sdk_lambda::Client as LambdaClient;
 use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
 use aws_smithy_types::body::SdkBody;
 use http::{Request, Response};
 use hypershell_agentcore::discovery::{
-    AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, evaluate_findings,
+    AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, PrivateNetworkBoundary,
+    evaluate_findings,
 };
 use hypershell_agentcore::{
     discovery::{
@@ -648,6 +650,74 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
     lambda_http.relaxed_requests_match();
 }
 
+#[tokio::test]
+async fn private_network_check_resolves_runtime_subnets_to_their_vpc() {
+    let control_http = StaticReplayClient::new(vec![
+        event("POST", "/runtimes", "", fixture("runtimes-1.json")),
+        event(
+            "POST",
+            "/runtimes?nextToken=runtimes-2",
+            "",
+            fixture("runtimes-2.json"),
+        ),
+        event(
+            "GET",
+            "/runtimes/example?version=1",
+            "",
+            fixture("runtime.json"),
+        ),
+    ]);
+    let control_client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(control_http.clone())
+            .build(),
+    );
+    let lambda_http = StaticReplayClient::new(Vec::new());
+    let lambda_client = LambdaClient::from_conf(
+        aws_sdk_lambda::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://lambda.invalid")
+            .http_client(lambda_http.clone())
+            .build(),
+    );
+    let ec2_http = StaticReplayClient::new(vec![ec2_event(
+        "Action=DescribeSubnets&Version=2016-11-15&SubnetId.1=subnet-example",
+        r#"<DescribeSubnetsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+<requestId>request-example</requestId>
+<subnetSet><item><subnetId>subnet-example</subnetId><vpcId>vpc-example</vpcId></item></subnetSet>
+</DescribeSubnetsResponse>"#,
+    )]);
+    let ec2_client = Ec2Client::from_conf(
+        aws_sdk_ec2::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://ec2.invalid")
+            .http_client(ec2_http.clone())
+            .build(),
+    );
+
+    let error = AwsDiscoveryScanner::new(control_client, lambda_client)
+        .with_private_network(
+            PrivateNetworkBoundary::new("vpc-example", Vec::new()),
+            ec2_client,
+        )
+        .validate_private_network()
+        .await
+        .expect_err("an ungoverned runtime in the governed VPC must be refused");
+
+    assert_eq!(
+        error.to_string(),
+        "The governed private network is also used by ungoverned AgentCore runtimes: example-runtime."
+    );
+    control_http.relaxed_requests_match();
+    lambda_http.relaxed_requests_match();
+    ec2_http.relaxed_requests_match();
+}
+
 #[test]
 fn scanner_and_deployment_policy_share_the_exact_read_action_set() {
     let manifest: Vec<String> = serde_json::from_str(include_str!(
@@ -727,6 +797,21 @@ fn event(method: &str, path: &str, body: &str, response: &str) -> ReplayEvent {
             .status(200)
             .header("content-type", "application/json")
             .body(SdkBody::from(response.as_bytes().to_vec()))
+            .expect("response"),
+    )
+}
+
+fn ec2_event(body: &str, response: &str) -> ReplayEvent {
+    ReplayEvent::new(
+        Request::builder()
+            .method("POST")
+            .uri("https://ec2.invalid/")
+            .body(SdkBody::from(body))
+            .expect("request"),
+        Response::builder()
+            .status(200)
+            .header("content-type", "text/xml")
+            .body(SdkBody::from(response))
             .expect("response"),
     )
 }

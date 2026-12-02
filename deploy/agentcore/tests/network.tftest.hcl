@@ -290,6 +290,11 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
 
   assert {
     condition = (
+      aws_lambda_invocation.private_network_check[0].function_name == aws_lambda_function.governor_renewal.function_name &&
+      jsondecode(aws_lambda_invocation.private_network_check[0].input) == {
+        operation = "validatePrivateNetwork"
+      } &&
+      aws_lambda_invocation.private_network_check[0].lifecycle_scope == "CREATE_ONLY" &&
       toset(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains) == setunion(var.private_network.allowed_dns_domains, toset([
         "api.ecr.${var.aws_region}.amazonaws.com",
         "*.dkr.ecr.${var.aws_region}.amazonaws.com",
@@ -310,6 +315,14 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
       aws_route53_resolver_firewall_rule_group_association.runtime[0].mutation_protection == "ENABLED"
     )
     error_message = "The Runtime VPC must allow only required and declared domains before blocking every other query."
+  }
+
+  assert {
+    condition = length(regexall(
+      "resource\\s+\"aws_route53_resolver_firewall_rule_group_association\"\\s+\"runtime\"\\s+\\{.*depends_on\\s*=\\s*\\[[^]]*aws_lambda_invocation\\.private_network_check",
+      replace(file("${path.module}/network.tf"), "\n", " ")
+    )) == 1
+    error_message = "The DNS firewall association must wait for the private-network Runtime check."
   }
 }
 
@@ -373,6 +386,7 @@ run "allows_discovery_only_without_private_network_inputs" {
       length(aws_bedrockagentcore_agent_runtime.agent) == 0 &&
       length(aws_iam_role_policy.runtime_network_boundary) == 0 &&
       length(aws_route53_resolver_firewall_rule_group.runtime) == 0 &&
+      length(aws_lambda_invocation.private_network_check) == 0 &&
       length(aws_wafv2_web_acl.entry) == 0 &&
       length(aws_vpc_endpoint.runtime_interface) == 0 &&
       length(aws_vpc_endpoint.runtime_s3) == 0

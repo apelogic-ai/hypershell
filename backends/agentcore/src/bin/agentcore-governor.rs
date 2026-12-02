@@ -2,6 +2,7 @@ use aws_config::BehaviorVersion;
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcorecontrol::Client as ControlClient;
 use aws_sdk_dynamodb::Client as DynamoClient;
+use aws_sdk_ec2::Client as Ec2Client;
 use aws_sdk_lambda::Client as LambdaClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
@@ -12,7 +13,7 @@ use hypershell_agentcore::{
     },
     discovery::{
         AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, HttpDiscoveryControl,
-        run_discovery,
+        PrivateNetworkBoundary, run_discovery,
     },
     governor::{RunInput, execute_durably},
     grant_sync::{HttpFlowGrantClient, sync_flow_grants},
@@ -39,6 +40,14 @@ const ADMISSION_INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_ADMISSION_INTERCEPTOR_AR
 const ENTRY_GATEWAY_ID_ENV: &str = "HYPERSHELL_ENTRY_GATEWAY_ID";
 const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const GRANT_SNAPSHOT_VALID_FOR_ENV: &str = "HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS";
+const PRIVATE_NETWORK_VPC_ENV: &str = "HYPERSHELL_PRIVATE_NETWORK_VPC_ID";
+const VALIDATE_PRIVATE_NETWORK_OPERATION: &str = "validatePrivateNetwork";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RenewalOperation {
+    Renew,
+    ValidatePrivateNetwork,
+}
 
 #[derive(Clone)]
 struct RenewalDiscovery {
@@ -108,11 +117,15 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             ControlClient::new(&sdk_config),
             expected_admission_interceptor_arn.as_deref(),
         )?;
+        let mut scanner = AwsDiscoveryScanner::new(
+            ControlClient::new(&sdk_config),
+            LambdaClient::new(&sdk_config),
+        );
+        if let Some(private_network) = renewal_private_network()? {
+            scanner = scanner.with_private_network(private_network, Ec2Client::new(&sdk_config));
+        }
         let discovery = RenewalDiscovery {
-            scanner: AwsDiscoveryScanner::new(
-                ControlClient::new(&sdk_config),
-                LambdaClient::new(&sdk_config),
-            ),
+            scanner,
             control: HttpDiscoveryControl::new(api_url.clone()),
             schedule: Arc::new(Mutex::new(DiscoverySchedule::new(interval_minutes))),
             process_started: Instant::now(),
@@ -120,12 +133,13 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             grant_sync,
             entry_gateway,
         };
-        return lambda_runtime::run(service_fn(move |_: LambdaEvent<Value>| {
+        return lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
             invoke_renew(
                 startup.clone(),
                 secret_store.clone(),
                 api_url.clone(),
                 discovery.clone(),
+                event.payload,
             )
         }))
         .await;
@@ -174,7 +188,12 @@ async fn invoke_renew(
     secret_store: SecretsManagerCredentialSource,
     api_url: String,
     discovery: RenewalDiscovery,
+    invocation: Value,
 ) -> Result<(), lambda_runtime::Error> {
+    if renewal_operation(&invocation) == RenewalOperation::ValidatePrivateNetwork {
+        discovery.scanner.validate_private_network().await?;
+        return Ok(());
+    }
     let stored = load_registration_credential(&startup, secret_store).await?;
     let registration = RegistrationSecret::from_json(&stored)?;
     if let Err(error) = renew_registration(&registration, HttpLeaseClient::new(api_url)).await {
@@ -212,6 +231,43 @@ async fn invoke_renew(
     )
     .await?;
     Ok(())
+}
+
+fn renewal_operation(invocation: &Value) -> RenewalOperation {
+    if invocation.get("operation").and_then(Value::as_str)
+        == Some(VALIDATE_PRIVATE_NETWORK_OPERATION)
+    {
+        RenewalOperation::ValidatePrivateNetwork
+    } else {
+        RenewalOperation::Renew
+    }
+}
+
+fn renewal_private_network() -> Result<Option<PrivateNetworkBoundary>, io::Error> {
+    let vpc_id = env::var(PRIVATE_NETWORK_VPC_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let runtime_arns = optional_json_string_list(RUNTIME_ARNS_ENV)?;
+    match (vpc_id, runtime_arns) {
+        (None, None) => Ok(None),
+        (Some(vpc_id), Some(runtime_arns)) if !runtime_arns.is_empty() => {
+            Ok(Some(PrivateNetworkBoundary::new(vpc_id, runtime_arns)))
+        }
+        _ => Err(io::Error::other(
+            "Private network runtime check configuration is invalid.",
+        )),
+    }
+}
+
+fn optional_json_string_list(name: &str) -> Result<Option<Vec<String>>, io::Error> {
+    let Some(value) = env::var(name).ok().filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    serde_json::from_str::<Vec<String>>(&value)
+        .ok()
+        .filter(|values| values.iter().all(|value| !value.is_empty()))
+        .map(Some)
+        .ok_or_else(|| io::Error::other("Private network runtime check configuration is invalid."))
 }
 
 fn renewal_entry_gateway(
@@ -275,4 +331,27 @@ fn required_env(name: &str) -> Result<String, io::Error> {
         .ok()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| io::Error::other("Required Governor configuration is missing."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_only_the_private_network_check_operation() {
+        assert_eq!(
+            renewal_operation(&serde_json::json!({
+                "operation": "validatePrivateNetwork"
+            })),
+            RenewalOperation::ValidatePrivateNetwork
+        );
+        assert_eq!(
+            renewal_operation(&serde_json::json!({})),
+            RenewalOperation::Renew
+        );
+        assert_eq!(
+            renewal_operation(&serde_json::json!({ "operation": "unknown" })),
+            RenewalOperation::Renew
+        );
+    }
 }
