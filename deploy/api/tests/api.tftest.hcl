@@ -124,18 +124,6 @@ run "hosts_the_api_with_managed_credentials" {
     values          = { id = "sg-lambda" }
   }
 
-  override_resource {
-    target          = aws_iam_role_policy.api
-    override_during = plan
-    values          = { id = "api-policy" }
-  }
-
-  override_resource {
-    target          = aws_iam_role_policy.private_enrollment
-    override_during = plan
-    values          = { id = "private-enrollment-policy" }
-  }
-
   assert {
     condition     = aws_lambda_function.api.package_type == "Image" && aws_lambda_function.api.image_uri == var.container_image_uri
     error_message = "The API must use the supplied immutable container image."
@@ -170,10 +158,10 @@ run "hosts_the_api_with_managed_credentials" {
     condition = (
       time_sleep.iam_propagation.create_duration == "15s" &&
       length(time_sleep.iam_propagation.triggers) == 2 &&
-      time_sleep.iam_propagation.triggers["api_policy_id"] == "api-policy" &&
-      time_sleep.iam_propagation.triggers["private_enrollment_policy_id"] == "private-enrollment-policy"
+      time_sleep.iam_propagation.triggers["api_policy_sha256"] == sha256(aws_iam_role_policy.api.policy) &&
+      time_sleep.iam_propagation.triggers["private_enrollment_policy_sha256"] == sha256(aws_iam_role_policy.private_enrollment.policy)
     )
-    error_message = "Lambda creation must wait after both role policies are attached."
+    error_message = "Lambda creation must wait after both role policies are attached, and any change to either policy document must restart that wait."
   }
 
   assert {
