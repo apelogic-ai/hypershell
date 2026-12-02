@@ -20,6 +20,8 @@ class SliceOneProofTests(unittest.TestCase):
         fail_closure_apply=False,
         fail_flow_grant=False,
         fail_log_fetch=False,
+        fail_tag_sweep=False,
+        leftover_resources=False,
         delayed_log_events=False,
         capture_evidence=False,
         capture_timeout_seconds=None,
@@ -105,6 +107,14 @@ case "$*" in
     fi
     ;;
   *"dynamodb scan"*) echo '{"Items":[{"run_id":{"S":"run-1"}}]}' ;;
+  *"resourcegroupstaggingapi get-resources"*)
+    [ "${FAIL_TAG_SWEEP-0}" != 1 ] || exit 45
+    if [ "${LEFTOVER_RESOURCES-0}" = 1 ]; then
+      echo '{"ResourceTagMappingList":[{"ResourceARN":"arn:aws:s3:::proof-run-token","Tags":[{"Key":"Service","Value":"proof"}]}]}'
+    else
+      echo '{"ResourceTagMappingList":[]}'
+    fi
+    ;;
   *"01-enrollment.json") echo '{"success":true}' >"${!#}" ;;
   *"03-registration.json") echo '{"backendId":"backend-produced"}' >"${!#}" ;;
   *"lambda invoke"*) echo '{}' >"${!#}" ;;
@@ -174,12 +184,15 @@ fi
 
             files = {}
             for name, content in {
-                "api.tfvars.json": "{}",
-                "discovery.tfvars.json": '{"handler_contract":{}}',
+                "api.tfvars.json": '{"tags":{"Service":"proof"}}',
+                "discovery.tfvars.json": '{"handler_contract":{},"tags":{"Service":"proof"}}',
                 "full.tfvars.json": json.dumps(
-                    {"handler_contract": {"backend_id": full_backend_id}}
+                    {
+                        "handler_contract": {"backend_id": full_backend_id},
+                        "tags": {"Service": "proof"},
+                    }
                 ),
-                "kit.tfvars.json": "{}",
+                "kit.tfvars.json": 'tags = { Service = "kit-proof" }\n',
                 "portal-secret": "secret",
                 "admission-bearer": "bearer",
                 "flow-grant.json": json.dumps(
@@ -264,6 +277,8 @@ fi
                         "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
                         "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
                         "FAIL_LOG_FETCH": "1" if fail_log_fetch else "0",
+                        "FAIL_TAG_SWEEP": "1" if fail_tag_sweep else "0",
+                        "LEFTOVER_RESOURCES": "1" if leftover_resources else "0",
                         "DELAY_LOG_EVENTS": "1" if delayed_log_events else "0",
                         "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
                         "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
@@ -274,8 +289,12 @@ fi
                 )
                 snapshot = {
                     path.name: path.read_text(encoding="utf-8")
-                    for path in pathlib.Path(evidence).glob("failure-log-*")
+                    for path in pathlib.Path(evidence).iterdir()
                     if path.is_file()
+                    and (
+                        path.name.startswith("failure-log-")
+                        or path.name.startswith("11-leftover-resources")
+                    )
                 }
             output = log.read_text(encoding="utf-8") if log.exists() else ""
             if capture_evidence:
@@ -468,6 +487,38 @@ fi
         api = commands.index("deploy/api destroy")
         self.assertLess(backend, kit)
         self.assertLess(kit, api)
+
+    def test_leftover_tagged_resources_are_listed_after_teardown(self):
+        clean, _ = self.run_stubbed_live_proof()
+        result, commands, evidence = self.run_stubbed_live_proof(
+            leftover_resources=True, capture_evidence=True
+        )
+
+        self.assertEqual(result.returncode, clean.returncode)
+        api_destroy = commands.index("deploy/api destroy")
+        sweep = commands.index("resourcegroupstaggingapi get-resources", api_destroy)
+        self.assertIn("--tag-filters Key=Service,Values=proof", commands[sweep:])
+        self.assertEqual(commands.count("resourcegroupstaggingapi get-resources"), 1)
+        self.assertIn("LEFTOVER arn:aws:s3:::proof-run-token", result.stdout)
+        self.assertIn(
+            "arn:aws:s3:::proof-run-token",
+            evidence["11-leftover-resources.json"],
+        )
+        self.assertIn("kit.tfvars.json", evidence["11-leftover-resources.skipped"])
+
+    def test_clean_teardown_lists_no_leftovers(self):
+        result, commands = self.run_stubbed_live_proof()
+
+        self.assertIn("resourcegroupstaggingapi get-resources", commands)
+        self.assertNotIn("LEFTOVER", result.stdout)
+
+    def test_leftover_sweep_failure_never_changes_the_run_result(self):
+        clean, _ = self.run_stubbed_live_proof()
+        result, commands = self.run_stubbed_live_proof(fail_tag_sweep=True)
+
+        self.assertEqual(result.returncode, clean.returncode)
+        self.assertIn("resourcegroupstaggingapi get-resources", commands)
+        self.assertIn("leftover sweep failed", result.stdout)
 
     def test_partial_closure_apply_is_removed_during_teardown(self):
         result, commands = self.run_stubbed_live_proof(fail_closure_apply=True)

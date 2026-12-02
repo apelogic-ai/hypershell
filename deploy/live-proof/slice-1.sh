@@ -227,6 +227,35 @@ capture_failure_logs() {
   done <"$entries"
 }
 
+# List-only: the tagging API can briefly return deleted resources, so leftovers never change the run result.
+sweep_leftover_resources() {
+  local output="$evidence_dir/11-leftover-resources.json"
+  local skipped="$evidence_dir/11-leftover-resources.skipped"
+  local tag_sets="$evidence_dir/11-leftover-resources.tags"
+  local file
+  local filters
+  local tags
+  : >"$skipped"
+  : >"$tag_sets"
+  for file in "$API_TFVARS" "$KIT_TFVARS" "$DISCOVERY_TFVARS" "$FULL_TFVARS"; do
+    jq -ce '.tags | select(type == "object" and length > 0)' "$file" >>"$tag_sets" 2>/dev/null ||
+      printf '%s\n' "$file" >>"$skipped"
+  done
+  echo '[]' >"$output"
+  while IFS= read -r tags; do
+    filters=()
+    while IFS= read -r filter; do filters+=("$filter"); done < <(jq -r 'to_entries[] | "Key=\(.key),Values=\(.value)"' <<<"$tags")
+    if aws "${aws_args[@]}" resourcegroupstaggingapi get-resources --tag-filters "${filters[@]}" |
+      jq -c --argjson existing "$(cat "$output")" '$existing + [.ResourceTagMappingList[].ResourceARN] | unique' >"$output.next"; then
+      mv "$output.next" "$output"
+    else
+      echo "WARNING: leftover sweep failed for tags $tags; check the account by hand."
+      rm -f "$output.next"
+    fi
+  done < <(sort -u "$tag_sets")
+  jq -r '.[] | "LEFTOVER \(.)"' "$output"
+}
+
 teardown() {
   local status=$?
   local cleanup_failed=0
@@ -259,6 +288,7 @@ teardown() {
       TF_DATA_DIR="$api_data" terraform -chdir="$api_root" destroy -auto-approve -input=false -state="$api_state" -var-file="$API_TFVARS" || cleanup_failed=1
     fi
   } >"$evidence_dir/11-teardown.txt" 2>&1
+  sweep_leftover_resources || echo "WARNING: leftover sweep failed; check the account by hand."
   if ((cleanup_failed)); then
     status=1
   fi
