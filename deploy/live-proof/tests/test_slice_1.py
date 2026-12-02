@@ -19,6 +19,7 @@ class SliceOneProofTests(unittest.TestCase):
         fail_backend_destroy=False,
         fail_closure_apply=False,
         fail_flow_grant=False,
+        fail_sync_function_error=False,
         fail_log_fetch=False,
         fail_protection_disable=False,
         without_firewall_association=False,
@@ -129,6 +130,15 @@ case "$*" in
     ;;
   *"01-enrollment.json") echo '{"success":true}' >"$last" ;;
   *"03-registration.json") echo '{"backendId":"backend-produced"}' >"$last" ;;
+  *"07-sync.json")
+    if [ "${FAIL_SYNC_FUNCTION_ERROR-0}" = 1 ]; then
+      echo '{"errorMessage":"sync failed"}' >"$last"
+      echo '{"StatusCode":200,"FunctionError":"Unhandled"}'
+    else
+      echo '{}' >"$last"
+      echo '{"StatusCode":200}'
+    fi
+    ;;
   *"lambda invoke"*) echo '{}' >"$last" ;;
 esac
 """,
@@ -297,6 +307,9 @@ fi
                         "FAIL_BACKEND_DESTROY": "1" if fail_backend_destroy else "0",
                         "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
                         "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
+                        "FAIL_SYNC_FUNCTION_ERROR": "1"
+                        if fail_sync_function_error
+                        else "0",
                         "FAIL_LOG_FETCH": "1" if fail_log_fetch else "0",
                         "FAIL_PROTECTION_DISABLE": "1" if fail_protection_disable else "0",
                         "WITHOUT_FIREWALL_ASSOCIATION": "1"
@@ -423,6 +436,16 @@ fi
             'flow-grant{"backendRef":{"id":"backend-produced"}', compact
         )
         self.assertIn('"agentRef":{"id":"arn:example:runtime"}', compact)
+
+    def test_step_07_refuses_a_lambda_function_error_before_entry_invocation(self):
+        result, commands = self.run_stubbed_live_proof(
+            fail_sync_function_error=True
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("authority sync function returned an application error", result.stderr)
+        self.assertNotIn("caller.py invoke", commands)
+        self.assertIn(" destroy ", commands)
 
     def test_conflicting_prefilled_backend_or_runtime_is_refused(self):
         cases = (
