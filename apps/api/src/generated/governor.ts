@@ -1810,8 +1810,8 @@ export interface components {
             endpoints: components["schemas"]["runtimeEndpoint"][];
             resourcePolicy: components["schemas"]["resourcePolicySummary"];
             /** @description Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states. */
-            governanceState: string;
-            governanceGaps: components["schemas"]["governanceGap"][];
+            governanceState?: string;
+            governanceGaps?: components["schemas"]["governanceGap"][];
             workloadIdentityArn?: string;
         };
         gatewayTarget: {
@@ -1897,8 +1897,8 @@ export interface components {
                     endpoints: components["schemas"]["runtimeEndpoint"][];
                     resourcePolicy: components["schemas"]["resourcePolicySummary"];
                     /** @description Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states. */
-                    governanceState: string;
-                    governanceGaps: components["schemas"]["governanceGap"][];
+                    governanceState?: string;
+                    governanceGaps?: components["schemas"]["governanceGap"][];
                     workloadIdentityArn?: string;
                 };
                 gatewayTarget: {

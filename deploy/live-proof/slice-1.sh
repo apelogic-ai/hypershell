@@ -335,7 +335,7 @@ evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
     | select(.agentRuntimeArn == $arn)
     | .resourcePolicy.callerRestricted == true
       and .governanceState == "governed"
-      and .governanceGaps == []
+      and (.governanceGaps // []) == []
   ' "$evidence_dir/06-inventory.json" >/dev/null
 } >"$evidence_dir/06-closure.txt" 2>&1
 

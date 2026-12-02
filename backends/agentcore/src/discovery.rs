@@ -809,7 +809,7 @@ impl AwsDiscoveryScanner {
                 status: runtime.status().as_str().to_owned(),
                 endpoints,
                 resource_policy: assessment.summary,
-                governance_state: "ungoverned".to_owned(),
+                governance_state: Some("ungoverned".to_owned()),
                 governance_gaps: Vec::new(),
                 workload_identity_arn: details
                     .workload_identity_details()
@@ -952,7 +952,7 @@ impl AwsDiscoveryScanner {
                 network: evidence.network,
                 credentials,
             });
-            runtime.governance_state = governance.state;
+            runtime.governance_state = Some(governance.state);
             runtime.governance_gaps = governance.gaps;
         }
 

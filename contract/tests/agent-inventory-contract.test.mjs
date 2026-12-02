@@ -110,8 +110,6 @@ test("AgentInventory documents its required discovery fields and known finding c
     "status",
     "endpoints",
     "resourcePolicy",
-    "governanceState",
-    "governanceGaps",
   ]);
   assert.equal(schema.$defs.runtime.properties.governanceState.type, "string");
   assert.equal(
@@ -131,6 +129,16 @@ test("AgentInventory documents its required discovery fields and known finding c
     "targets",
     "interceptors",
   ]);
+});
+
+test("AgentInventory accepts the previous runtime shape without governance fields", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  assert.ok(validate);
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  delete inventory.runtimes[0].governanceState;
+  delete inventory.runtimes[0].governanceGaps;
+
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
 });
 
 test("AgentInventory accepts future fields and finding codes", async () => {

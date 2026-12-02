@@ -76,9 +76,7 @@
         "agentRuntimeVersion",
         "status",
         "endpoints",
-        "resourcePolicy",
-        "governanceState",
-        "governanceGaps"
+        "resourcePolicy"
       ],
       "properties": {
         "agentRuntimeArn": { "type": "string", "minLength": 1 },
