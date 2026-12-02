@@ -1,6 +1,7 @@
 locals {
-  discovery_read_actions = jsondecode(file("${path.module}/discovery-read-actions.json"))
-  create_install_runtime = !var.discovery_only && var.runtime != null
+  discovery_read_actions       = jsondecode(file("${path.module}/discovery-read-actions.json"))
+  entry_gateway_update_actions = jsondecode(file("${path.module}/entry-gateway-update-actions.json"))
+  create_install_runtime       = !var.discovery_only && var.runtime != null
   existing_governed_runtimes = {
     for runtime in var.governed_runtimes : runtime.arn => {
       arn           = runtime.arn
@@ -538,10 +539,22 @@ resource "aws_iam_role_policy" "governor_renewal_entry_gateway" {
   role = aws_iam_role.execution["governor_renewal"].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = jsondecode(file("${path.module}/entry-gateway-update-actions.json"))
-      Resource = [aws_bedrockagentcore_gateway.entry[0].gateway_arn]
-    }]
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = local.entry_gateway_update_actions.gateway
+        Resource = [aws_bedrockagentcore_gateway.entry[0].gateway_arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = [local.entry_gateway_update_actions.passRole.action]
+        Resource = [aws_iam_role.execution["entry_gateway"].arn]
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = local.entry_gateway_update_actions.passRole.passedToService
+          }
+        }
+      },
+    ]
   })
 }

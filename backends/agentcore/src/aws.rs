@@ -16,8 +16,8 @@ use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcore::operation::invoke_agent_runtime::InvokeAgentRuntimeError;
 use aws_sdk_bedrockagentcorecontrol::Client as ControlClient;
 use aws_sdk_bedrockagentcorecontrol::types::{
-    GatewayInterceptionPoint, GatewayInterceptorConfiguration, InterceptorConfiguration,
-    ResponseInterceptionMode, ResponseStreamingConfiguration,
+    GatewayInterceptionPoint, GatewayInterceptorConfiguration, GatewayProtocolType,
+    InterceptorConfiguration, ResponseInterceptionMode, ResponseStreamingConfiguration,
 };
 use aws_sdk_dynamodb::{
     Client as DynamoClient,
@@ -29,13 +29,28 @@ use aws_sdk_kms::{
     types::{MessageType, SigningAlgorithmSpec},
 };
 use aws_sdk_secretsmanager::Client as SecretsClient;
-use aws_smithy_runtime_api::client::{orchestrator::HttpResponse, result::SdkError};
+use aws_smithy_runtime_api::{
+    box_error::BoxError,
+    client::{
+        interceptors::{Intercept, context::BeforeDeserializationInterceptorContextRef},
+        orchestrator::HttpResponse,
+        result::SdkError,
+        runtime_components::RuntimeComponents,
+    },
+};
 use aws_smithy_types::Blob;
+use aws_smithy_types::config_bag::ConfigBag;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use http::{HeaderName, HeaderValue};
 use reqwest::Client as HttpClient;
 use serde_json::Value;
-use std::future::Future;
+use std::{
+    future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 
 pub const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
 
@@ -118,6 +133,52 @@ impl std::fmt::Display for GatewayUpdateError {
 
 impl std::error::Error for GatewayUpdateError {}
 
+#[derive(Clone, Debug, Default)]
+struct ProtocolTypePresence(Arc<AtomicU8>);
+
+impl ProtocolTypePresence {
+    const ABSENT: u8 = 1;
+    const PRESENT: u8 = 2;
+
+    fn preserved(
+        &self,
+        protocol_type: &GatewayProtocolType,
+    ) -> Result<Option<GatewayProtocolType>, GatewayUpdateError> {
+        match self.0.load(Ordering::Relaxed) {
+            Self::ABSENT => Ok(None),
+            Self::PRESENT => Ok(Some(protocol_type.clone())),
+            _ => Err(GatewayUpdateError::configuration()),
+        }
+    }
+}
+
+impl Intercept for ProtocolTypePresence {
+    fn name(&self) -> &'static str {
+        "ProtocolTypePresence"
+    }
+
+    fn read_before_deserialization(
+        &self,
+        context: &BeforeDeserializationInterceptorContextRef<'_>,
+        _runtime_components: &RuntimeComponents,
+        _cfg: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        let body = context
+            .response()
+            .body()
+            .bytes()
+            .ok_or_else(|| std::io::Error::other("Gateway response body was not buffered"))?;
+        let response: Value = serde_json::from_slice(body)?;
+        let state = if response.get("protocolType").is_some() {
+            Self::PRESENT
+        } else {
+            Self::ABSENT
+        };
+        self.0.store(state, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct EntryGatewayUpdater {
     client: ControlClient,
@@ -127,8 +188,10 @@ impl EntryGatewayUpdater {
     #[must_use]
     pub const fn required_iam_actions() -> &'static [&'static str] {
         &[
+            "bedrock-agentcore:CreateGateway",
             "bedrock-agentcore:GetGateway",
             "bedrock-agentcore:UpdateGateway",
+            "iam:PassRole",
         ]
     }
 
@@ -142,13 +205,17 @@ impl EntryGatewayUpdater {
         gateway_id: &str,
         interceptor_arn: &str,
     ) -> Result<(), GatewayUpdateError> {
+        let protocol_type_presence = ProtocolTypePresence::default();
         let gateway = self
             .client
             .get_gateway()
             .gateway_identifier(gateway_id)
+            .customize()
+            .interceptor(protocol_type_presence.clone())
             .send()
             .await
             .map_err(|error| GatewayUpdateError::from_sdk(&error))?;
+        let protocol_type = protocol_type_presence.preserved(gateway.protocol_type())?;
         let interceptors = streaming_interceptor_configurations(
             gateway.interceptor_configurations(),
             interceptor_arn,
@@ -162,7 +229,7 @@ impl EntryGatewayUpdater {
             .name(gateway.name())
             .set_description(gateway.description().map(str::to_owned))
             .set_role_arn(gateway.role_arn().map(str::to_owned))
-            .protocol_type(gateway.protocol_type().clone())
+            .set_protocol_type(protocol_type)
             .set_protocol_configuration(gateway.protocol_configuration().cloned())
             .authorizer_type(gateway.authorizer_type().clone())
             .set_authorizer_configuration(gateway.authorizer_configuration().cloned())

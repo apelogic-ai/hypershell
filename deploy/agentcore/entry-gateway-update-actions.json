@@ -1,4 +1,11 @@
-[
-  "bedrock-agentcore:GetGateway",
-  "bedrock-agentcore:UpdateGateway"
-]
+{
+  "gateway": [
+    "bedrock-agentcore:CreateGateway",
+    "bedrock-agentcore:GetGateway",
+    "bedrock-agentcore:UpdateGateway"
+  ],
+  "passRole": {
+    "action": "iam:PassRole",
+    "passedToService": "bedrock-agentcore.amazonaws.com"
+  }
+}

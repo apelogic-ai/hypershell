@@ -2362,10 +2362,22 @@ run "grants_each_admission_action_to_only_its_role" {
           for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
         ]
       ])) == toset([
+      "bedrock-agentcore:CreateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
       "bedrock-agentcore:GetGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
       "bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
+      "iam:PassRole|${aws_iam_role.execution["entry_gateway"].arn}",
     ])
     error_message = "Renewal may use only its registration, discovery, entry response, local grant-snapshot, decryption, and logging calls."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.governor_renewal_entry_gateway[0].policy).Statement : statement
+      if toset(statement.Action) == toset(["iam:PassRole"]) &&
+      statement.Resource == [aws_iam_role.execution["entry_gateway"].arn] &&
+      statement.Condition.StringEquals["iam:PassedToService"] == "bedrock-agentcore.amazonaws.com"
+    ]) != null
+    error_message = "Renewal may pass only the entry Gateway role and only to the AgentCore service."
   }
 }
 

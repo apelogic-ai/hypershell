@@ -74,12 +74,23 @@ fn entry_response_interception_is_atomic_and_streaming() {
 
 #[test]
 fn gateway_updater_and_deployment_policy_share_the_exact_action_set() {
-    let manifest: Vec<String> = serde_json::from_str(include_str!(
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(
         "../../../deploy/agentcore/entry-gateway-update-actions.json"
     ))
     .expect("entry Gateway update action manifest");
+    let actions = manifest["gateway"]
+        .as_array()
+        .expect("Gateway actions")
+        .iter()
+        .chain(std::iter::once(&manifest["passRole"]["action"]))
+        .map(|action| action.as_str().expect("IAM action"))
+        .collect::<Vec<_>>();
 
-    assert_eq!(manifest, EntryGatewayUpdater::required_iam_actions());
+    assert_eq!(actions, EntryGatewayUpdater::required_iam_actions());
+    assert_eq!(
+        manifest["passRole"]["passedToService"],
+        "bedrock-agentcore.amazonaws.com"
+    );
 }
 
 #[tokio::test]
@@ -141,6 +152,123 @@ async fn gateway_update_failure_keeps_only_the_aws_error_code() {
         "The entry Gateway response interceptor could not be configured (AWS error code: ValidationException)."
     );
     assert!(!diagnostic.contains("Response detail"));
+}
+
+#[tokio::test]
+async fn gateway_updater_preserves_an_absent_http_protocol_type() {
+    let body =
+        successful_gateway_update_request(include_str!("fixtures/gateway-update-http.json")).await;
+
+    assert_eq!(
+        body,
+        json!({
+            "name": "example-gateway",
+            "description": "Example gateway",
+            "roleArn": "arn:aws:iam::123456789012:role/example-caller",
+            "authorizerType": "NONE",
+            "interceptorConfigurations": [{
+                "interceptor": {
+                    "lambda": {
+                        "arn": "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live"
+                    }
+                },
+                "interceptionPoints": ["REQUEST", "RESPONSE"],
+                "inputConfiguration": {
+                    "passRequestHeaders": true
+                },
+                "responseInterceptionMode": "STREAM",
+                "responseStreamingConfiguration": {
+                    "maxEventsPerInvocation": 10
+                }
+            }],
+            "wafConfiguration": {
+                "failureMode": "FAIL_CLOSE"
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn gateway_updater_preserves_an_explicit_mcp_protocol_type() {
+    let body =
+        successful_gateway_update_request(include_str!("fixtures/discovery/gateway.json")).await;
+
+    assert_eq!(
+        body,
+        json!({
+            "name": "example-gateway",
+            "roleArn": "arn:aws:iam::123456789012:role/example-caller",
+            "protocolType": "MCP",
+            "authorizerType": "CUSTOM_JWT",
+            "interceptorConfigurations": [{
+                "interceptor": {
+                    "lambda": {
+                        "arn": "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live"
+                    }
+                },
+                "interceptionPoints": ["REQUEST", "RESPONSE"],
+                "responseInterceptionMode": "STREAM",
+                "responseStreamingConfiguration": {
+                    "maxEventsPerInvocation": 10
+                }
+            }],
+            "policyEngineConfiguration": {
+                "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
+                "mode": "ENFORCE"
+            }
+        })
+    );
+}
+
+async fn successful_gateway_update_request(gateway: &str) -> serde_json::Value {
+    let events = [
+        ReplayEvent::new(
+            Request::builder()
+                .method("GET")
+                .uri("https://control.invalid/gateways/example")
+                .body(SdkBody::empty())
+                .expect("get request"),
+            Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(SdkBody::from(gateway.as_bytes().to_vec()))
+                .expect("get response"),
+        ),
+        ReplayEvent::new(
+            Request::builder()
+                .method("PUT")
+                .uri("https://control.invalid/gateways/example")
+                .body(SdkBody::empty())
+                .expect("update request"),
+            Response::builder()
+                .status(202)
+                .header("content-type", "application/json")
+                .body(SdkBody::from(gateway.as_bytes().to_vec()))
+                .expect("update response"),
+        ),
+    ];
+    let http = StaticReplayClient::new(events.into());
+    let client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+
+    EntryGatewayUpdater::new(client)
+        .enable_streaming_responses(
+            "example",
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live",
+        )
+        .await
+        .expect("gateway update succeeds");
+
+    let requests = http.actual_requests().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2);
+    serde_json::from_slice(requests[1].body().bytes().expect("update request body"))
+        .expect("update request JSON")
 }
 
 fn effects(response: Option<Response<SdkBody>>) -> (AwsGovernorEffects, CaptureRequestReceiver) {
