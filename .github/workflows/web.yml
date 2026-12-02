@@ -1,0 +1,63 @@
+name: Web
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.9
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check TypeScript
+        run: pnpm typecheck
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Build the production web image
+        working-directory: .
+        run: docker build -f Dockerfile.web -t hypershell-web-smoke .
+
+      - name: Smoke-test the web entrypoint
+        working-directory: .
+        run: |
+          docker run -d --rm --name web-smoke -p 3000:3000 \
+            -e WEB_APP_ORIGIN=https://portal.example.test \
+            -e WEB_API_BASE_URL=https://api.example.test \
+            -e WEB_PORTAL_CLIENT_ID=smoke-client \
+            -e WEB_PORTAL_CLIENT_SECRET=smoke-secret \
+            -e WEB_SESSION_SECRET="$(head -c 32 /dev/urandom | base64)" \
+            -e 'WEB_IDENTITY_PROVIDERS_JSON=[{"id":"smoke","label":"Smoke","issuer":"https://directory.example.test","clientId":"smoke"}]' \
+            hypershell-web-smoke
+          for attempt in $(seq 1 30); do
+            curl --silent --fail --output /dev/null http://127.0.0.1:3000/health && break
+            sleep 1
+          done
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/health)" = 204
+          curl --silent --fail http://127.0.0.1:3000/ | grep -q 'login?provider=smoke'
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' 'http://127.0.0.1:3000/login?provider=unknown')" = 400
+          docker stop web-smoke
