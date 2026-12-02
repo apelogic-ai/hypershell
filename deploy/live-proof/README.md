@@ -171,12 +171,13 @@ issue, or comment.
 
 If a phase fails, the helper uses the still-present Terraform states to find
 the run's CloudWatch log groups before teardown. It also looks up the kit
-Runtime log group under that Runtime's narrow name prefix. The previous 40
-minutes are saved as numbered `failure-log-*.json` files with a local manifest.
-Collection is best effort: lookup or read errors are recorded locally and never
-delay reverse-order teardown. Only the services' own redacted log output is
-read; the helper does not print environment values, configuration, credentials,
-or secret files.
+Runtime log group under that Runtime's narrow name prefix. Events since the run
+started are saved as numbered `failure-log-*.json` files with a local manifest
+and the contributing stream names. To allow for log delivery lag, unresolved
+groups are retried for about 60 seconds before reverse-order teardown begins.
+Collection is best effort: lookup or read errors are recorded locally. Only the
+services' own redacted log output is read; the helper does not print environment
+values, configuration, credentials, or secret files.
 
 ## Order and teardown
 
