@@ -47,3 +47,24 @@ test("text-parameter compatibility rejects an uncast JSONB value", {
     ),
   );
 });
+
+test("text-parameter compatibility covers transaction clients", {
+  skip: process.env.TEST_NODE_POSTGRES_TEXT_PARAMETERS !== "true",
+}, async () => {
+  await sql`CREATE TEMP TABLE data_api_transaction_probe (document jsonb NOT NULL)`;
+  await sql.begin(async (transaction) => {
+    await assert.rejects(
+      transaction`
+        INSERT INTO data_api_transaction_probe (document)
+        VALUES (${JSON.stringify({ active: true })})
+      `,
+      (error) => (
+        error instanceof Error &&
+        error.cause instanceof Error &&
+        /column "document" is of type jsonb but expression is of type text/u.test(
+          error.cause.message,
+        )
+      ),
+    );
+  });
+});
