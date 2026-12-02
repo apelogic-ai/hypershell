@@ -78,6 +78,9 @@ function providers(source: string): WebProvider[] {
     if (typeof input.clientId !== "string" || input.clientId.length === 0) {
       throw new Error("Each web identity provider must have a clientId.");
     }
+    if (input.clientSecretArn !== undefined) {
+      throw new Error("A web identity provider clientSecretArn must be resolved before the configuration is read.");
+    }
     if (input.clientSecret !== undefined && (typeof input.clientSecret !== "string" || input.clientSecret === "")) {
       throw new Error("A web identity provider clientSecret must be a non-empty string.");
     }
