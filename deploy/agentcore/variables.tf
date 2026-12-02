@@ -263,11 +263,39 @@ variable "handler_contract" {
 }
 
 variable "governor_credential_secret" {
-  description = "Existing Secrets Manager secret and optional customer key used by the Governor at runtime."
+  description = "Existing Secrets Manager secret, optional customer key, and optional hosted enrollment role used by the Governor."
   type = object({
-    secret_arn  = string
-    kms_key_arn = optional(string)
+    secret_arn                 = string
+    kms_key_arn                = optional(string)
+    hosted_enrollment_role_arn = optional(string)
   })
+
+  validation {
+    condition = (
+      var.governor_credential_secret.hosted_enrollment_role_arn == null ||
+      (
+        can(regex(
+          "^arn:[a-z0-9-]+:iam::[0-9]{12}:role/([!-~]{1,510}/)?[A-Za-z0-9+=,.@_-]{1,64}$",
+          var.governor_credential_secret.hosted_enrollment_role_arn
+        )) &&
+        var.governor_credential_secret.hosted_enrollment_role_arn == trimspace(var.governor_credential_secret.hosted_enrollment_role_arn) &&
+        !strcontains(var.governor_credential_secret.hosted_enrollment_role_arn, "*") &&
+        !strcontains(var.governor_credential_secret.hosted_enrollment_role_arn, "?") &&
+        var.governor_credential_secret.secret_arn == trimspace(var.governor_credential_secret.secret_arn) &&
+        can(regex(
+          "^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[^*?]+$",
+          var.governor_credential_secret.secret_arn
+        )) &&
+        var.governor_credential_secret.kms_key_arn != null &&
+        var.governor_credential_secret.kms_key_arn == trimspace(var.governor_credential_secret.kms_key_arn) &&
+        can(regex(
+          "^arn:[a-z0-9-]+:kms:[a-z0-9-]+:[0-9]{12}:key/[^*?]+$",
+          var.governor_credential_secret.kms_key_arn
+        ))
+      )
+    )
+    error_message = "Hosted enrollment requires exact role, credential secret, and customer-managed key ARNs without wildcards."
+  }
 }
 
 variable "run_token_authorizer" {

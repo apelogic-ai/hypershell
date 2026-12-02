@@ -166,6 +166,49 @@ snapshot rows in the grant table. The bootstrap role additionally needs
 its in-memory session credential over HTTPS and requires no additional IAM
 action. No other role may write the grant table.
 
+## Enrollment from another account
+
+A hosted control plane can place the one-use enrollment token directly in a
+Governor credential secret in another account:
+
+1. In the backend account, create the credential secret with a
+   customer-managed KMS key.
+2. Set `governor_credential_secret.secret_arn`, `kms_key_arn`, and
+   `hosted_enrollment_role_arn` in `deploy/agentcore`. The module attaches a
+   secret resource policy that permits only that role to call
+   `secretsmanager:PutSecretValue` on that secret.
+3. Add this statement to the customer-managed key policy, replacing the example
+   role ARN and region. In a KMS key policy, `Resource: "*"` means the key to
+   which the policy is attached.
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Principal": {
+       "AWS": "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+     },
+     "Action": [
+       "kms:GenerateDataKey",
+       "kms:Encrypt"
+     ],
+     "Resource": "*",
+     "Condition": {
+       "StringEquals": {
+         "kms:ViaService": "secretsmanager.us-east-2.amazonaws.com"
+       }
+     }
+   }
+   ```
+
+4. In `deploy/api`, set `private_enrollment.credential_secret_arn` and
+   `credential_kms_key_arn` to those exact cross-account resources. Invoke the
+   private enrollment function normally; its behavior is unchanged.
+
+Enabling `hosted_enrollment_role_arn` makes `deploy/agentcore` the owner of the
+secret's complete resource policy and replaces any existing policy. If other
+statements must remain, leave this input unset and manage a combined secret
+policy outside this module instead.
+
 ## Packaging
 
 With `cargo-lambda` and `zip` installed, run:
