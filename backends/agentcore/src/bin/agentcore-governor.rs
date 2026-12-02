@@ -1,7 +1,9 @@
 use aws_config::BehaviorVersion;
+use aws_sdk_bedrock::Client as BedrockClient;
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcorecontrol::Client as ControlClient;
 use aws_sdk_dynamodb::Client as DynamoClient;
+use aws_sdk_iam::Client as IamClient;
 use aws_sdk_lambda::Client as LambdaClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
@@ -112,6 +114,8 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             scanner: AwsDiscoveryScanner::new(
                 ControlClient::new(&sdk_config),
                 LambdaClient::new(&sdk_config),
+                IamClient::new(&sdk_config),
+                BedrockClient::new(&sdk_config),
             ),
             control: HttpDiscoveryControl::new(api_url.clone()),
             schedule: Arc::new(Mutex::new(DiscoverySchedule::new(interval_minutes))),

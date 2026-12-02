@@ -3,6 +3,7 @@ use crate::run_token_settings::{
     RunTokenSettingsError, parse_run_token_settings,
 };
 use crate::startup::RegistrationSecret;
+use aws_sdk_bedrock::Client as BedrockClient;
 use aws_sdk_bedrockagentcorecontrol::{
     Client as ControlClient,
     types::{
@@ -11,14 +12,18 @@ use aws_sdk_bedrockagentcorecontrol::{
         NetworkConfiguration, TargetConfiguration,
     },
 };
+use aws_sdk_iam::Client as IamClient;
 use aws_sdk_lambda::Client as LambdaClient;
 use hypershell_governor_core::generated::{
-    AgentInventory, AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
+    AgentInventory, AgentInventoryAgentCoreResource, AgentInventoryCredentialProvider,
+    AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
     AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget,
-    AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap, AgentInventoryPolicyEngine,
-    AgentInventoryResourcePolicySummary, AgentInventoryRuntime, AgentInventoryRuntimeEndpoint,
-    AgentInventoryRuntimeNetwork, AgentInventoryWorkloadIdentity, DiscoveryRequest,
-    DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate, StatusUpdateStatus,
+    AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap,
+    AgentInventoryInferenceResourceAccess, AgentInventoryPolicyEngine,
+    AgentInventoryResourcePolicySummary, AgentInventoryRoleInferenceAccess, AgentInventoryRuntime,
+    AgentInventoryRuntimeEndpoint, AgentInventoryRuntimeNetwork, AgentInventoryWorkloadIdentity,
+    DiscoveryRequest, DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate,
+    StatusUpdateStatus,
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
@@ -34,6 +39,7 @@ pub const GATEWAY_POLICY_ENFORCEMENT_EVIDENCE_MISSING: &str =
     "gateway.policy-enforcement.evidence-missing";
 pub const POLICY_ENFORCEMENT_LOG_ONLY: &str = "policy.enforcement.log-only";
 pub const POLICY_ENFORCEMENT_EVIDENCE_MISSING: &str = "policy.enforcement.evidence-missing";
+pub const INVENTORY_EVIDENCE_MISSING: &str = "inventory.evidence-missing";
 
 const POLICY_MISSING: &str = "The resource policy is missing.";
 const POLICY_UNPARSEABLE: &str = "The resource policy could not be evaluated unambiguously.";
@@ -233,6 +239,17 @@ fn target_detail(
         _ => {}
     }
     Some(detail)
+}
+
+fn credential_provider_arn(
+    provider: &aws_sdk_bedrockagentcorecontrol::types::CredentialProvider,
+) -> Option<&str> {
+    use aws_sdk_bedrockagentcorecontrol::types::CredentialProvider;
+    match provider {
+        CredentialProvider::ApiKeyCredentialProvider(provider) => Some(provider.provider_arn()),
+        CredentialProvider::OauthCredentialProvider(provider) => Some(provider.provider_arn()),
+        _ => None,
+    }
 }
 
 fn assess_governance(signals: GovernanceSignals) -> GovernanceAssessment {
@@ -591,14 +608,24 @@ pub trait DiscoveryControl: Send + Sync {
 
 #[derive(Clone)]
 pub struct AwsDiscoveryScanner {
+    bedrock_client: BedrockClient,
     client: ControlClient,
+    iam_client: IamClient,
     lambda_client: LambdaClient,
 }
 
 struct GatewayTargets {
+    credential_provider_refs: Vec<(String, String)>,
     inventory: Vec<AgentInventoryGatewayTarget>,
     runtime_arns: Vec<String>,
     credential_provider_types: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct InferenceResource {
+    arn: String,
+    id: String,
+    type_: String,
 }
 
 struct InterceptorVerification {
@@ -887,9 +914,16 @@ impl DiscoveryControl for HttpDiscoveryControl {
 
 impl AwsDiscoveryScanner {
     #[must_use]
-    pub fn new(client: ControlClient, lambda_client: LambdaClient) -> Self {
+    pub fn new(
+        client: ControlClient,
+        lambda_client: LambdaClient,
+        iam_client: IamClient,
+        bedrock_client: BedrockClient,
+    ) -> Self {
         Self {
+            bedrock_client,
             client,
+            iam_client,
             lambda_client,
         }
     }
@@ -903,11 +937,24 @@ impl AwsDiscoveryScanner {
             "bedrock-agentcore:GetResourcePolicy",
             "bedrock-agentcore:ListAgentRuntimeEndpoints",
             "bedrock-agentcore:ListAgentRuntimes",
+            "bedrock-agentcore:ListApiKeyCredentialProviders",
+            "bedrock-agentcore:ListBrowsers",
+            "bedrock-agentcore:ListCodeInterpreters",
             "bedrock-agentcore:ListGatewayTargets",
             "bedrock-agentcore:ListGateways",
+            "bedrock-agentcore:ListMemories",
+            "bedrock-agentcore:ListOauth2CredentialProviders",
+            "bedrock-agentcore:ListPaymentCredentialProviders",
             "bedrock-agentcore:ListPolicyEngines",
             "bedrock-agentcore:ListPolicies",
             "bedrock-agentcore:ListWorkloadIdentities",
+            "bedrock:ListFoundationModels",
+            "bedrock:ListInferenceProfiles",
+            "iam:GetPolicy",
+            "iam:GetPolicyVersion",
+            "iam:GetRolePolicy",
+            "iam:ListAttachedRolePolicies",
+            "iam:ListRolePolicies",
             "lambda:GetAlias",
             "lambda:GetFunctionCodeSigningConfig",
             "lambda:GetFunctionConfiguration",
@@ -988,6 +1035,7 @@ impl AwsDiscoveryScanner {
             )
             .await?;
         let mut gateways = Vec::new();
+        let mut credential_provider_targets: HashMap<String, Vec<String>> = HashMap::new();
         let mut gateway_governance = Vec::new();
         let mut runtime_entry_roles: HashMap<String, Vec<String>> = HashMap::new();
         for gateway in self.list_gateways().await? {
@@ -998,7 +1046,15 @@ impl AwsDiscoveryScanner {
                 .send()
                 .await
                 .map_err(|_| DiscoveryError)?;
-            let targets = self.list_gateway_targets(gateway.gateway_id()).await?;
+            let targets = self
+                .list_gateway_targets(gateway.gateway_id(), details.gateway_arn())
+                .await?;
+            for (provider_arn, target_ref) in &targets.credential_provider_refs {
+                credential_provider_targets
+                    .entry(provider_arn.clone())
+                    .or_default()
+                    .push(target_ref.clone());
+            }
             let interceptors = details
                 .interceptor_configurations()
                 .iter()
@@ -1122,9 +1178,82 @@ impl AwsDiscoveryScanner {
 
         let policy_engines = self.list_policy_engines().await?;
         supplemental_findings.extend(self.list_policy_findings(&policy_engines).await?);
+        let credential_providers = match self
+            .list_credential_providers(&credential_provider_targets)
+            .await
+        {
+            Ok(providers) => providers,
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "credentialProviders",
+                    &[
+                        "bedrock-agentcore:ListApiKeyCredentialProviders",
+                        "bedrock-agentcore:ListOauth2CredentialProviders",
+                        "bedrock-agentcore:ListPaymentCredentialProviders",
+                    ],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
+        let memories = match self.list_memories().await {
+            Ok(memories) => memories,
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "memories",
+                    &["bedrock-agentcore:ListMemories"],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
+        let code_interpreters = match self.list_code_interpreters().await {
+            Ok(code_interpreters) => code_interpreters,
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "codeInterpreters",
+                    &["bedrock-agentcore:ListCodeInterpreters"],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
+        let browsers = match self.list_browsers().await {
+            Ok(browsers) => browsers,
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "browsers",
+                    &["bedrock-agentcore:ListBrowsers"],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
+        let inference_access = match self.list_inference_access(&runtimes).await {
+            Ok((access, findings)) => {
+                supplemental_findings.extend(findings);
+                access
+            }
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "inferenceAccess",
+                    &[
+                        "bedrock:ListFoundationModels",
+                        "bedrock:ListInferenceProfiles",
+                    ],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
         let mut inventory = AgentInventory {
+            browsers: Some(browsers),
+            code_interpreters: Some(code_interpreters),
+            credential_providers: Some(credential_providers),
             runtimes,
             gateways,
+            inference_access: Some(inference_access),
+            memories: Some(memories),
             policy_engines,
             workload_identities: self.list_workload_identities().await?,
             findings: Vec::new(),
@@ -1255,6 +1384,7 @@ impl AwsDiscoveryScanner {
     async fn list_gateway_targets(
         &self,
         gateway_id: &str,
+        gateway_arn: &str,
     ) -> Result<GatewayTargets, DiscoveryError> {
         let mut items = Vec::new();
         let mut next_token = None;
@@ -1285,6 +1415,7 @@ impl AwsDiscoveryScanner {
             }
         }
         let mut runtime_arns = Vec::new();
+        let mut credential_provider_refs = Vec::new();
         let mut credential_provider_types = Vec::new();
         for target in &mut items {
             let details = self
@@ -1303,6 +1434,16 @@ impl AwsDiscoveryScanner {
                         configuration.credential_provider_type().as_str().to_owned()
                     }),
             );
+            let target_ref = format!("{gateway_arn}/target/{}", target.target_id);
+            credential_provider_refs.extend(
+                details
+                    .credential_provider_configurations()
+                    .iter()
+                    .filter_map(|configuration| {
+                        credential_provider_arn(configuration.credential_provider()?)
+                            .map(|arn| (arn.to_owned(), target_ref.clone()))
+                    }),
+            );
             target.detail = target_detail(details.target_configuration());
             if let Some(runtime_arn) = target
                 .detail
@@ -1313,6 +1454,7 @@ impl AwsDiscoveryScanner {
             }
         }
         Ok(GatewayTargets {
+            credential_provider_refs,
             inventory: items,
             runtime_arns,
             credential_provider_types,
@@ -1492,6 +1634,371 @@ impl AwsDiscoveryScanner {
             }
         }
     }
+
+    async fn list_credential_providers(
+        &self,
+        target_refs: &HashMap<String, Vec<String>>,
+    ) -> Result<Vec<AgentInventoryCredentialProvider>, DiscoveryError> {
+        let mut providers = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_api_key_credential_providers()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            providers.extend(output.credential_providers().iter().map(|provider| {
+                AgentInventoryCredentialProvider {
+                    credential_provider_arn: provider.credential_provider_arn().to_owned(),
+                    name: provider.name().to_owned(),
+                    target_refs: provider_target_refs(
+                        target_refs,
+                        provider.credential_provider_arn(),
+                    ),
+                    type_: "API_KEY".to_owned(),
+                    vendor: None,
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_oauth2_credential_providers()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            providers.extend(output.credential_providers().iter().map(|provider| {
+                AgentInventoryCredentialProvider {
+                    credential_provider_arn: provider.credential_provider_arn().to_owned(),
+                    name: provider.name().to_owned(),
+                    target_refs: provider_target_refs(
+                        target_refs,
+                        provider.credential_provider_arn(),
+                    ),
+                    type_: "OAUTH2".to_owned(),
+                    vendor: Some(provider.credential_provider_vendor().as_str().to_owned()),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_payment_credential_providers()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            providers.extend(output.credential_providers().iter().map(|provider| {
+                AgentInventoryCredentialProvider {
+                    credential_provider_arn: provider.credential_provider_arn().to_owned(),
+                    name: provider.name().to_owned(),
+                    target_refs: provider_target_refs(
+                        target_refs,
+                        provider.credential_provider_arn(),
+                    ),
+                    type_: "PAYMENT".to_owned(),
+                    vendor: Some(provider.credential_provider_vendor().as_str().to_owned()),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        providers.sort_by(|left, right| {
+            left.credential_provider_arn
+                .cmp(&right.credential_provider_arn)
+        });
+        Ok(providers)
+    }
+
+    async fn list_memories(&self) -> Result<Vec<AgentInventoryAgentCoreResource>, DiscoveryError> {
+        let mut resources = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_memories()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            for resource in output.memories() {
+                resources.push(AgentInventoryAgentCoreResource {
+                    managed_by_resource_arn: resource.managed_by_resource_arn().map(str::to_owned),
+                    name: None,
+                    resource_arn: resource.arn().ok_or(DiscoveryError)?.to_owned(),
+                    resource_id: resource.id().ok_or(DiscoveryError)?.to_owned(),
+                    status: resource.status().ok_or(DiscoveryError)?.as_str().to_owned(),
+                });
+            }
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(resources);
+            }
+        }
+    }
+
+    async fn list_code_interpreters(
+        &self,
+    ) -> Result<Vec<AgentInventoryAgentCoreResource>, DiscoveryError> {
+        let mut resources = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_code_interpreters()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            resources.extend(output.code_interpreter_summaries().iter().map(|resource| {
+                AgentInventoryAgentCoreResource {
+                    managed_by_resource_arn: None,
+                    name: resource.name().map(str::to_owned),
+                    resource_arn: resource.code_interpreter_arn().to_owned(),
+                    resource_id: resource.code_interpreter_id().to_owned(),
+                    status: resource.status().as_str().to_owned(),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(resources);
+            }
+        }
+    }
+
+    async fn list_browsers(&self) -> Result<Vec<AgentInventoryAgentCoreResource>, DiscoveryError> {
+        let mut resources = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_browsers()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            resources.extend(output.browser_summaries().iter().map(|resource| {
+                AgentInventoryAgentCoreResource {
+                    managed_by_resource_arn: None,
+                    name: resource.name().map(str::to_owned),
+                    resource_arn: resource.browser_arn().to_owned(),
+                    resource_id: resource.browser_id().to_owned(),
+                    status: resource.status().as_str().to_owned(),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(resources);
+            }
+        }
+    }
+
+    async fn list_inference_access(
+        &self,
+        runtimes: &[AgentInventoryRuntime],
+    ) -> Result<
+        (
+            Vec<AgentInventoryRoleInferenceAccess>,
+            Vec<AgentInventoryFinding>,
+        ),
+        DiscoveryError,
+    > {
+        let resources = self.list_inference_resources().await?;
+        let mut role_arns = runtimes
+            .iter()
+            .filter_map(|runtime| runtime.execution_role_arn.clone())
+            .collect::<Vec<_>>();
+        role_arns.sort();
+        role_arns.dedup();
+        let mut access = Vec::new();
+        let mut findings = Vec::new();
+        for role_arn in role_arns {
+            match self.role_policy_documents(&role_arn).await {
+                Ok(documents) => {
+                    match inference_access_from_policy_documents(&role_arn, &documents, &resources)
+                    {
+                        Ok(role_access) => access.push(role_access),
+                        Err(_) => findings.push(inventory_evidence_missing(
+                            "inferenceAccess",
+                            &[
+                                "iam:GetPolicy",
+                                "iam:GetPolicyVersion",
+                                "iam:GetRolePolicy",
+                                "iam:ListAttachedRolePolicies",
+                                "iam:ListRolePolicies",
+                            ],
+                            &role_arn,
+                        )),
+                    }
+                }
+                Err(_) => findings.push(inventory_evidence_missing(
+                    "inferenceAccess",
+                    &[
+                        "iam:GetPolicy",
+                        "iam:GetPolicyVersion",
+                        "iam:GetRolePolicy",
+                        "iam:ListAttachedRolePolicies",
+                        "iam:ListRolePolicies",
+                    ],
+                    &role_arn,
+                )),
+            }
+        }
+        Ok((access, findings))
+    }
+
+    async fn list_inference_resources(&self) -> Result<Vec<InferenceResource>, DiscoveryError> {
+        let models = self
+            .bedrock_client
+            .list_foundation_models()
+            .send()
+            .await
+            .map_err(|_| DiscoveryError)?;
+        let mut resources = models
+            .model_summaries()
+            .iter()
+            .map(|model| InferenceResource {
+                arn: model.model_arn().to_owned(),
+                id: model.model_id().to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            })
+            .collect::<Vec<_>>();
+        let mut next_token = None;
+        loop {
+            let profiles = self
+                .bedrock_client
+                .list_inference_profiles()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            resources.extend(
+                profiles
+                    .inference_profile_summaries()
+                    .iter()
+                    .map(|profile| InferenceResource {
+                        arn: profile.inference_profile_arn().to_owned(),
+                        id: profile.inference_profile_id().to_owned(),
+                        type_: "INFERENCE_PROFILE".to_owned(),
+                    }),
+            );
+            next_token = profiles.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        resources.sort_by(|left, right| left.arn.cmp(&right.arn));
+        resources.dedup_by(|left, right| left.arn == right.arn);
+        Ok(resources)
+    }
+
+    async fn role_policy_documents(&self, role_arn: &str) -> Result<Vec<String>, DiscoveryError> {
+        let role_name = role_arn
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .ok_or(DiscoveryError)?;
+        let mut documents = Vec::new();
+        let mut marker = None;
+        loop {
+            let output = self
+                .iam_client
+                .list_role_policies()
+                .role_name(role_name)
+                .set_marker(marker)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            for policy_name in output.policy_names() {
+                let policy = self
+                    .iam_client
+                    .get_role_policy()
+                    .role_name(role_name)
+                    .policy_name(policy_name)
+                    .send()
+                    .await
+                    .map_err(|_| DiscoveryError)?;
+                let document = policy.policy_document();
+                documents.push(
+                    decode_iam_policy_document(document).unwrap_or_else(|| document.to_owned()),
+                );
+            }
+            marker = output.marker().map(str::to_owned);
+            if marker.is_none() {
+                break;
+            }
+        }
+        let mut marker = None;
+        loop {
+            let output = self
+                .iam_client
+                .list_attached_role_policies()
+                .role_name(role_name)
+                .set_marker(marker)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            for attached in output.attached_policies() {
+                let policy_arn = attached.policy_arn().ok_or(DiscoveryError)?;
+                let policy = self
+                    .iam_client
+                    .get_policy()
+                    .policy_arn(policy_arn)
+                    .send()
+                    .await
+                    .map_err(|_| DiscoveryError)?;
+                let version_id = policy
+                    .policy()
+                    .and_then(|policy| policy.default_version_id())
+                    .ok_or(DiscoveryError)?;
+                let version = self
+                    .iam_client
+                    .get_policy_version()
+                    .policy_arn(policy_arn)
+                    .version_id(version_id)
+                    .send()
+                    .await
+                    .map_err(|_| DiscoveryError)?;
+                let document = version
+                    .policy_version()
+                    .and_then(|version| version.document())
+                    .ok_or(DiscoveryError)?;
+                documents.push(
+                    decode_iam_policy_document(document).unwrap_or_else(|| document.to_owned()),
+                );
+            }
+            marker = output.marker().map(str::to_owned);
+            if marker.is_none() {
+                break;
+            }
+        }
+        Ok(documents)
+    }
+}
+
+fn provider_target_refs(
+    target_refs: &HashMap<String, Vec<String>>,
+    provider_arn: &str,
+) -> Vec<String> {
+    let mut refs = target_refs.get(provider_arn).cloned().unwrap_or_default();
+    refs.sort();
+    refs.dedup();
+    refs
 }
 
 fn apply_run_token_environment(
@@ -2177,6 +2684,92 @@ fn wildcard_matches(pattern: &str, value: &str) -> bool {
     pattern_index == pattern.len()
 }
 
+fn decode_iam_policy_document(document: &str) -> Option<String> {
+    let url = Url::parse(&format!("https://policy.invalid/?document={document}")).ok()?;
+    url.query_pairs()
+        .find(|(name, _)| name == "document")
+        .map(|(_, value)| value.into_owned())
+}
+
+fn inference_access_from_policy_documents(
+    execution_role_arn: &str,
+    documents: &[String],
+    resources: &[InferenceResource],
+) -> Result<AgentInventoryRoleInferenceAccess, DiscoveryError> {
+    let mut access = Vec::new();
+    for document in documents {
+        let policy = serde_json::from_str::<Value>(document).map_err(|_| DiscoveryError)?;
+        for statement in policy
+            .get("Statement")
+            .map(value_as_slice)
+            .unwrap_or_default()
+        {
+            let Some(effect) = statement.get("Effect").and_then(Value::as_str) else {
+                continue;
+            };
+            if !effect.eq_ignore_ascii_case("allow") && !effect.eq_ignore_ascii_case("deny") {
+                continue;
+            }
+            let mut actions = statement
+                .get("Action")
+                .map(value_as_slice)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(Value::as_str)
+                .filter(|action| {
+                    iam_action_matches(action, "bedrock:InvokeModel")
+                        || iam_action_matches(action, "bedrock:InvokeModelWithResponseStream")
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            actions.sort();
+            actions.dedup();
+            if actions.is_empty() || statement.get("NotResource").is_some() {
+                continue;
+            }
+            let resource_patterns = statement
+                .get("Resource")
+                .map(value_as_slice)
+                .unwrap_or_default();
+            for resource in resources.iter().filter(|resource| {
+                resource_patterns
+                    .iter()
+                    .filter_map(|value| value.as_str())
+                    .any(|pattern| wildcard_matches(pattern, &resource.arn))
+            }) {
+                access.push(AgentInventoryInferenceResourceAccess {
+                    actions: actions.clone(),
+                    effect: effect.to_ascii_uppercase(),
+                    resource_arn: resource.arn.clone(),
+                    resource_id: resource.id.clone(),
+                    resource_type: resource.type_.clone(),
+                });
+            }
+        }
+    }
+    access.sort_by(|left, right| {
+        left.effect
+            .cmp(&right.effect)
+            .then(left.resource_arn.cmp(&right.resource_arn))
+            .then(left.actions.cmp(&right.actions))
+    });
+    access.dedup_by(|left, right| {
+        left.effect == right.effect
+            && left.resource_arn == right.resource_arn
+            && left.actions == right.actions
+    });
+    Ok(AgentInventoryRoleInferenceAccess {
+        execution_role_arn: execution_role_arn.to_owned(),
+        resources: access,
+    })
+}
+
+fn value_as_slice(value: &Value) -> Vec<&Value> {
+    value
+        .as_array()
+        .map_or_else(|| vec![value], |values| values.iter().collect())
+}
+
 fn public_network_finding(
     runtime_arn: &str,
     network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
@@ -2325,6 +2918,19 @@ fn sort_findings(findings: &mut [AgentInventoryFinding]) {
     });
 }
 
+fn inventory_evidence_missing(
+    read_family: &str,
+    actions: &[&str],
+    resource_ref: &str,
+) -> AgentInventoryFinding {
+    finding(
+        "tools",
+        INVENTORY_EVIDENCE_MISSING,
+        resource_ref.to_owned(),
+        json!({ "readFamily": read_family, "actions": actions }),
+    )
+}
+
 fn finding(
     topic: &'static str,
     code: &'static str,
@@ -2342,7 +2948,11 @@ fn finding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_sdk_bedrockagentcorecontrol::config::{Credentials, Region};
     use aws_sdk_bedrockagentcorecontrol::types as control_types;
+    use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
+    use aws_smithy_types::body::SdkBody;
+    use http::{Request, Response};
     use serde::Deserialize;
 
     const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example";
@@ -3246,5 +3856,195 @@ mod tests {
         let finding = unapproved_interceptor_finding("gateway/example", &verification)
             .expect("unapproved finding");
         assert_eq!(finding.code, GATEWAY_INTERCEPTOR_UNAPPROVED);
+    }
+
+    #[test]
+    fn inference_policy_records_inline_and_managed_allow_and_explicit_deny() {
+        let resources = vec![
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2::foundation-model/example-model".to_owned(),
+                id: "example-model".to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            },
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2:123456789012:inference-profile/example-profile"
+                    .to_owned(),
+                id: "example-profile".to_owned(),
+                type_: "INFERENCE_PROFILE".to_owned(),
+            },
+        ];
+        let documents = vec![
+            json!({
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": ["bedrock:InvokeModel", "logs:CreateLogStream"],
+                    "Resource": "arn:aws:bedrock:us-west-2::foundation-model/*"
+                }]
+            })
+            .to_string(),
+            json!({
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": "bedrock:InvokeModel*",
+                    "Resource": "*"
+                }]
+            })
+            .to_string(),
+        ];
+
+        let access = inference_access_from_policy_documents(
+            "arn:aws:iam::123456789012:role/example-runtime",
+            &documents,
+            &resources,
+        )
+        .expect("policy access");
+
+        assert_eq!(access.resources.len(), 3);
+        assert_eq!(access.resources[0].effect, "ALLOW");
+        assert_eq!(access.resources[0].resource_id, "example-model");
+        assert_eq!(
+            access.resources[0].actions,
+            vec!["bedrock:InvokeModel".to_owned()]
+        );
+        assert_eq!(access.resources[1].effect, "DENY");
+        assert_eq!(access.resources[2].effect, "DENY");
+    }
+
+    #[test]
+    fn inference_policy_ignores_unrelated_actions_and_resources() {
+        let resources = vec![InferenceResource {
+            arn: "arn:aws:bedrock:us-west-2::foundation-model/example-model".to_owned(),
+            id: "example-model".to_owned(),
+            type_: "FOUNDATION_MODEL".to_owned(),
+        }];
+        let documents = vec![
+            json!({
+                "Statement": [
+                    { "Effect": "Allow", "Action": "bedrock:ListFoundationModels", "Resource": "*" },
+                    { "Effect": "Allow", "Action": "bedrock:InvokeModel", "Resource": "arn:aws:bedrock:us-east-1::foundation-model/*" }
+                ]
+            })
+            .to_string(),
+        ];
+
+        let access = inference_access_from_policy_documents("role/example", &documents, &resources)
+            .expect("policy access");
+
+        assert!(access.resources.is_empty());
+    }
+
+    #[test]
+    fn malformed_inference_policy_is_unreadable_evidence() {
+        assert!(
+            inference_access_from_policy_documents("role/example", &["not-json".to_owned()], &[])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn iam_policy_documents_are_url_decoded_before_evaluation() {
+        let encoded = "%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%7D%5D%7D";
+
+        assert_eq!(
+            decode_iam_policy_document(encoded),
+            Some(r#"{"Statement":[{"Effect":"Allow"}]}"#.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn role_policy_reads_include_inline_and_attached_managed_documents() {
+        fn iam_event(response: &'static str) -> ReplayEvent {
+            ReplayEvent::new(
+                Request::builder()
+                    .method("POST")
+                    .uri("https://iam.invalid/")
+                    .body(SdkBody::empty())
+                    .expect("request"),
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "text/xml")
+                    .body(SdkBody::from(response))
+                    .expect("response"),
+            )
+        }
+        let iam_http = StaticReplayClient::new(vec![
+            iam_event(
+                r#"<ListRolePoliciesResponse><ListRolePoliciesResult><PolicyNames><member>inline-access</member></PolicyNames><IsTruncated>false</IsTruncated></ListRolePoliciesResult></ListRolePoliciesResponse>"#,
+            ),
+            iam_event(
+                r#"<GetRolePolicyResponse><GetRolePolicyResult><RoleName>example-runtime</RoleName><PolicyName>inline-access</PolicyName><PolicyDocument>%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Action%22%3A%22bedrock%3AInvokeModel%22%2C%22Resource%22%3A%22%2A%22%7D%5D%7D</PolicyDocument></GetRolePolicyResult></GetRolePolicyResponse>"#,
+            ),
+            iam_event(
+                r#"<ListAttachedRolePoliciesResponse><ListAttachedRolePoliciesResult><AttachedPolicies><member><PolicyName>managed-access</PolicyName><PolicyArn>arn:aws:iam::123456789012:policy/managed-access</PolicyArn></member></AttachedPolicies><IsTruncated>false</IsTruncated></ListAttachedRolePoliciesResult></ListAttachedRolePoliciesResponse>"#,
+            ),
+            iam_event(
+                r#"<GetPolicyResponse><GetPolicyResult><Policy><PolicyName>managed-access</PolicyName><Arn>arn:aws:iam::123456789012:policy/managed-access</Arn><DefaultVersionId>v1</DefaultVersionId></Policy></GetPolicyResult></GetPolicyResponse>"#,
+            ),
+            iam_event(
+                r#"<GetPolicyVersionResponse><GetPolicyVersionResult><PolicyVersion><Document>%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Deny%22%2C%22Action%22%3A%22bedrock%3AInvokeModel%2A%22%2C%22Resource%22%3A%22%2A%22%7D%5D%7D</Document><VersionId>v1</VersionId><IsDefaultVersion>true</IsDefaultVersion></PolicyVersion></GetPolicyVersionResult></GetPolicyVersionResponse>"#,
+            ),
+        ]);
+        let credentials = Credentials::new("test", "test", None, None, "test");
+        let scanner = AwsDiscoveryScanner::new(
+            ControlClient::from_conf(
+                aws_sdk_bedrockagentcorecontrol::Config::builder()
+                    .region(Region::new("us-west-2"))
+                    .credentials_provider(credentials.clone())
+                    .endpoint_url("https://control.invalid")
+                    .http_client(StaticReplayClient::new(Vec::new()))
+                    .build(),
+            ),
+            LambdaClient::from_conf(
+                aws_sdk_lambda::Config::builder()
+                    .region(Region::new("us-west-2"))
+                    .credentials_provider(credentials.clone())
+                    .endpoint_url("https://lambda.invalid")
+                    .http_client(StaticReplayClient::new(Vec::new()))
+                    .build(),
+            ),
+            IamClient::from_conf(
+                aws_sdk_iam::Config::builder()
+                    .region(Region::new("us-west-2"))
+                    .credentials_provider(credentials.clone())
+                    .endpoint_url("https://iam.invalid")
+                    .http_client(iam_http.clone())
+                    .build(),
+            ),
+            BedrockClient::from_conf(
+                aws_sdk_bedrock::Config::builder()
+                    .region(Region::new("us-west-2"))
+                    .credentials_provider(credentials)
+                    .endpoint_url("https://bedrock.invalid")
+                    .http_client(StaticReplayClient::new(Vec::new()))
+                    .build(),
+            ),
+        );
+
+        let documents = scanner
+            .role_policy_documents("arn:aws:iam::123456789012:role/example-runtime")
+            .await
+            .expect("role policies");
+
+        assert_eq!(documents.len(), 2);
+        assert!(documents[0].contains(r#""Effect":"Allow""#));
+        assert!(documents[1].contains(r#""Effect":"Deny""#));
+        let request_bodies = iam_http
+            .actual_requests()
+            .map(|request| {
+                String::from_utf8_lossy(request.body().bytes().unwrap_or_default()).into_owned()
+            })
+            .collect::<Vec<_>>();
+        for action in [
+            "Action=ListRolePolicies",
+            "Action=GetRolePolicy",
+            "Action=ListAttachedRolePolicies",
+            "Action=GetPolicy",
+            "Action=GetPolicyVersion",
+        ] {
+            assert!(
+                request_bodies.iter().any(|body| body.contains(action)),
+                "{action}"
+            );
+        }
     }
 }

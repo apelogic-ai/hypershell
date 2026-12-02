@@ -1854,6 +1854,15 @@ export interface components {
             arn: string;
             mode: string;
         };
+        inferenceResourceAccess: {
+            /** @description Known effects include ALLOW and DENY; consumers must handle unknown effects. */
+            effect: string;
+            resourceArn: string;
+            /** @description Known types include FOUNDATION_MODEL and INFERENCE_PROFILE; consumers must handle unknown types. */
+            resourceType: string;
+            resourceId: string;
+            actions: string[];
+        };
         gateway: {
             gatewayArn: string;
             gatewayId: string;
@@ -1875,10 +1884,29 @@ export interface components {
             workloadIdentityArn: string;
             name: string;
         };
+        credentialProvider: {
+            credentialProviderArn: string;
+            name: string;
+            /** @description Known types include API_KEY, OAUTH2, and PAYMENT; consumers must handle unknown types. */
+            type: string;
+            vendor?: string;
+            targetRefs: string[];
+        };
+        roleInferenceAccess: {
+            executionRoleArn: string;
+            resources: components["schemas"]["inferenceResourceAccess"][];
+        };
+        agentCoreResource: {
+            resourceArn: string;
+            resourceId: string;
+            name?: string;
+            status: string;
+            managedByResourceArn?: string;
+        };
         finding: {
             /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
             topic: string;
-            /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, and policy.enforcement.evidence-missing; consumers must handle unknown codes. */
+            /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
             code: string;
             resourceRef: string;
             evidence: {
@@ -1891,6 +1919,11 @@ export interface components {
             gateways: components["schemas"]["gateway"][];
             policyEngines: components["schemas"]["policyEngine"][];
             workloadIdentities: components["schemas"]["workloadIdentity"][];
+            credentialProviders?: components["schemas"]["credentialProvider"][];
+            inferenceAccess?: components["schemas"]["roleInferenceAccess"][];
+            memories?: components["schemas"]["agentCoreResource"][];
+            codeInterpreters?: components["schemas"]["agentCoreResource"][];
+            browsers?: components["schemas"]["agentCoreResource"][];
             findings: components["schemas"]["finding"][];
             $defs: {
                 runtimeEndpoint: {
@@ -1988,10 +2021,38 @@ export interface components {
                     workloadIdentityArn: string;
                     name: string;
                 };
+                credentialProvider: {
+                    credentialProviderArn: string;
+                    name: string;
+                    /** @description Known types include API_KEY, OAUTH2, and PAYMENT; consumers must handle unknown types. */
+                    type: string;
+                    vendor?: string;
+                    targetRefs: string[];
+                };
+                inferenceResourceAccess: {
+                    /** @description Known effects include ALLOW and DENY; consumers must handle unknown effects. */
+                    effect: string;
+                    resourceArn: string;
+                    /** @description Known types include FOUNDATION_MODEL and INFERENCE_PROFILE; consumers must handle unknown types. */
+                    resourceType: string;
+                    resourceId: string;
+                    actions: string[];
+                };
+                roleInferenceAccess: {
+                    executionRoleArn: string;
+                    resources: components["schemas"]["inferenceResourceAccess"][];
+                };
+                agentCoreResource: {
+                    resourceArn: string;
+                    resourceId: string;
+                    name?: string;
+                    status: string;
+                    managedByResourceArn?: string;
+                };
                 finding: {
                     /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
                     topic: string;
-                    /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, and policy.enforcement.evidence-missing; consumers must handle unknown codes. */
+                    /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
                     code: string;
                     resourceRef: string;
                     evidence: {

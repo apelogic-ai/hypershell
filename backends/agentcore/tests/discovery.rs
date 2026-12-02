@@ -1,7 +1,9 @@
+use aws_sdk_bedrock::Client as BedrockClient;
 use aws_sdk_bedrockagentcorecontrol::{
     Client as ControlClient,
     config::{Credentials, Region},
 };
+use aws_sdk_iam::Client as IamClient;
 use aws_sdk_lambda::Client as LambdaClient;
 use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
 use aws_smithy_types::body::SdkBody;
@@ -336,6 +338,9 @@ fn healthy_tool_and_entry_gateways_do_not_produce_interceptor_findings() {
 
 fn inventory(healthy: bool) -> AgentInventory {
     AgentInventory {
+        browsers: Some(vec![]),
+        code_interpreters: Some(vec![]),
+        credential_providers: Some(vec![]),
         runtimes: vec![AgentInventoryRuntime {
             agent_runtime_arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example"
                 .to_owned(),
@@ -384,6 +389,8 @@ fn inventory(healthy: bool) -> AgentInventory {
             }),
             workload_identity_arn: None,
         }],
+        inference_access: Some(vec![]),
+        memories: Some(vec![]),
         policy_engines: vec![],
         workload_identities: vec![],
         findings: vec![],
@@ -391,7 +398,7 @@ fn inventory(healthy: bool) -> AgentInventory {
 }
 
 #[tokio::test]
-async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
+async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
     let events = vec![
         event("POST", "/runtimes", "", fixture("runtimes-1.json")),
         event(
@@ -481,6 +488,13 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
             "",
             fixture("policies-2.json"),
         ),
+        service_error_event(
+            "POST",
+            "https://control.invalid/identities/ListApiKeyCredentialProviders",
+        ),
+        service_error_event("POST", "https://control.invalid/memories"),
+        service_error_event("POST", "https://control.invalid/code-interpreters"),
+        service_error_event("POST", "https://control.invalid/browsers"),
         event(
             "POST",
             "/identities/ListWorkloadIdentities",
@@ -545,12 +559,39 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
             .build(),
     );
 
-    let inventory = AwsDiscoveryScanner::new(client, lambda_client)
+    let iam_client = IamClient::from_conf(
+        aws_sdk_iam::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://iam.invalid")
+            .http_client(StaticReplayClient::new(Vec::new()))
+            .build(),
+    );
+    let bedrock_http = StaticReplayClient::new(vec![service_error_event(
+        "GET",
+        "https://bedrock.invalid/foundation-models",
+    )]);
+    let bedrock_client = BedrockClient::from_conf(
+        aws_sdk_bedrock::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://bedrock.invalid")
+            .http_client(bedrock_http.clone())
+            .build(),
+    );
+    let inventory = AwsDiscoveryScanner::new(client, lambda_client, iam_client, bedrock_client)
         .scan(&expected_interceptors())
         .await
         .expect("scan succeeds");
 
-    assert!(inventory.findings.is_empty());
+    assert_eq!(
+        inventory
+            .findings
+            .iter()
+            .filter(|finding| finding.code == "inventory.evidence-missing")
+            .count(),
+        5
+    );
     assert_eq!(inventory.runtimes.len(), 1);
     assert_eq!(inventory.runtimes[0].endpoints.len(), 1);
     assert!(inventory.runtimes[0].resource_policy.present);
@@ -563,6 +604,9 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
     assert_eq!(
         serde_json::to_value(&inventory).expect("serialize inventory"),
         serde_json::json!({
+            "browsers": [],
+            "codeInterpreters": [],
+            "credentialProviders": [],
             "runtimes": [{
                 "agentRuntimeArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example",
                 "agentRuntimeId": "example",
@@ -641,11 +685,72 @@ async fn sdk_scan_paginates_real_wire_shapes_and_normalizes_the_contract() {
                 "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/example",
                 "name": "example-identity"
             }],
-            "findings": []
+            "inferenceAccess": [],
+            "memories": [],
+            "findings": [{
+                "topic": "tools",
+                "code": "inventory.evidence-missing",
+                "resourceRef": "inventory",
+                "evidence": {
+                    "readFamily": "credentialProviders",
+                    "actions": [
+                        "bedrock-agentcore:ListApiKeyCredentialProviders",
+                        "bedrock-agentcore:ListOauth2CredentialProviders",
+                        "bedrock-agentcore:ListPaymentCredentialProviders"
+                    ]
+                }
+            }, {
+                "topic": "tools",
+                "code": "inventory.evidence-missing",
+                "resourceRef": "inventory",
+                "evidence": {
+                    "readFamily": "memories",
+                    "actions": ["bedrock-agentcore:ListMemories"]
+                }
+            }, {
+                "topic": "tools",
+                "code": "inventory.evidence-missing",
+                "resourceRef": "inventory",
+                "evidence": {
+                    "readFamily": "codeInterpreters",
+                    "actions": ["bedrock-agentcore:ListCodeInterpreters"]
+                }
+            }, {
+                "topic": "tools",
+                "code": "inventory.evidence-missing",
+                "resourceRef": "inventory",
+                "evidence": {
+                    "readFamily": "browsers",
+                    "actions": ["bedrock-agentcore:ListBrowsers"]
+                }
+            }, {
+                "topic": "tools",
+                "code": "inventory.evidence-missing",
+                "resourceRef": "inventory",
+                "evidence": {
+                    "readFamily": "inferenceAccess",
+                    "actions": [
+                        "bedrock:ListFoundationModels",
+                        "bedrock:ListInferenceProfiles"
+                    ]
+                }
+            }]
         })
     );
-    http.relaxed_requests_match();
+    let control_request_uris = http
+        .actual_requests()
+        .map(|request| request.uri().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        control_request_uris.contains(
+            &"https://control.invalid/identities/ListApiKeyCredentialProviders".to_owned()
+        )
+    );
+    assert!(control_request_uris.contains(&"https://control.invalid/memories".to_owned()));
+    assert!(control_request_uris.contains(&"https://control.invalid/code-interpreters".to_owned()));
+    assert!(control_request_uris.contains(&"https://control.invalid/browsers".to_owned()));
     lambda_http.relaxed_requests_match();
+    bedrock_http.relaxed_requests_match();
 }
 
 #[test]
@@ -727,6 +832,22 @@ fn event(method: &str, path: &str, body: &str, response: &str) -> ReplayEvent {
             .status(200)
             .header("content-type", "application/json")
             .body(SdkBody::from(response.as_bytes().to_vec()))
+            .expect("response"),
+    )
+}
+
+fn service_error_event(method: &str, uri: &str) -> ReplayEvent {
+    ReplayEvent::new(
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(SdkBody::empty())
+            .expect("request"),
+        Response::builder()
+            .status(403)
+            .header("content-type", "application/json")
+            .header("x-amzn-errortype", "AccessDeniedException")
+            .body(SdkBody::from(r#"{"message":"denied"}"#))
             .expect("response"),
     )
 }

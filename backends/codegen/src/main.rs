@@ -156,6 +156,8 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .and_then(|value| value.as_object().cloned())
         .ok_or("Agent inventory schema definitions are missing")?;
     for (source, target) in [
+        ("agentCoreResource", "AgentInventoryAgentCoreResource"),
+        ("credentialProvider", "AgentInventoryCredentialProvider"),
         ("finding", "AgentInventoryFinding"),
         ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
@@ -163,7 +165,12 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
         ("gatewayTarget", "AgentInventoryGatewayTarget"),
         ("gatewayTargetDetail", "AgentInventoryGatewayTargetDetail"),
+        (
+            "inferenceResourceAccess",
+            "AgentInventoryInferenceResourceAccess",
+        ),
         ("policyEngine", "AgentInventoryPolicyEngine"),
+        ("roleInferenceAccess", "AgentInventoryRoleInferenceAccess"),
         (
             "resourcePolicySummary",
             "AgentInventoryResourcePolicySummary",
@@ -191,6 +198,19 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         }
         rewrite_inventory_references(&mut schema);
         definitions.insert(target.to_owned(), schema);
+    }
+    let current_inventory_fields = [
+        "credentialProviders",
+        "inferenceAccess",
+        "memories",
+        "codeInterpreters",
+        "browsers",
+    ];
+    for field in current_inventory_fields {
+        agent_inventory
+            .pointer_mut(&format!("/properties/{field}/type"))
+            .ok_or_else(|| format!("Agent inventory {field} type is missing"))?
+            .clone_from(&json!(["array", "null"]));
     }
     rewrite_inventory_references(&mut agent_inventory);
     definitions.insert("AgentInventory".to_owned(), agent_inventory);
@@ -273,6 +293,8 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
 
 fn rewrite_inventory_references(value: &mut Value) {
     for (source, target) in [
+        ("agentCoreResource", "AgentInventoryAgentCoreResource"),
+        ("credentialProvider", "AgentInventoryCredentialProvider"),
         ("finding", "AgentInventoryFinding"),
         ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
@@ -280,7 +302,12 @@ fn rewrite_inventory_references(value: &mut Value) {
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
         ("gatewayTarget", "AgentInventoryGatewayTarget"),
         ("gatewayTargetDetail", "AgentInventoryGatewayTargetDetail"),
+        (
+            "inferenceResourceAccess",
+            "AgentInventoryInferenceResourceAccess",
+        ),
         ("policyEngine", "AgentInventoryPolicyEngine"),
+        ("roleInferenceAccess", "AgentInventoryRoleInferenceAccess"),
         (
             "resourcePolicySummary",
             "AgentInventoryResourcePolicySummary",
@@ -399,6 +426,8 @@ mod tests {
 
         for name in [
             "AgentInventory",
+            "AgentInventoryAgentCoreResource",
+            "AgentInventoryCredentialProvider",
             "AgentInventoryFinding",
             "AgentInventoryGovernanceGap",
             "AgentInventoryGateway",
@@ -406,11 +435,13 @@ mod tests {
             "AgentInventoryGatewayPolicyEngine",
             "AgentInventoryGatewayTarget",
             "AgentInventoryGatewayTargetDetail",
+            "AgentInventoryInferenceResourceAccess",
             "AgentInventoryPolicyEngine",
             "AgentInventoryResourcePolicySummary",
             "AgentInventoryRuntime",
             "AgentInventoryRuntimeEndpoint",
             "AgentInventoryRuntimeNetwork",
+            "AgentInventoryRoleInferenceAccess",
             "AgentInventoryWorkloadIdentity",
             "DiscoveryRequest",
             "DiscoveryRequestPhase",
@@ -437,6 +468,31 @@ mod tests {
             definitions["AgentInventoryGatewayTarget"]["properties"]["detail"]["$ref"],
             "#/definitions/AgentInventoryGatewayTargetDetail"
         );
+        assert_eq!(
+            definitions["AgentInventory"]["properties"]["credentialProviders"]["items"]["$ref"],
+            "#/definitions/AgentInventoryCredentialProvider"
+        );
+        assert_eq!(
+            definitions["AgentInventory"]["properties"]["inferenceAccess"]["items"]["$ref"],
+            "#/definitions/AgentInventoryRoleInferenceAccess"
+        );
+        assert_eq!(
+            definitions["AgentInventoryRoleInferenceAccess"]["properties"]["resources"]["items"]["$ref"],
+            "#/definitions/AgentInventoryInferenceResourceAccess"
+        );
+        for field in [
+            "credentialProviders",
+            "inferenceAccess",
+            "memories",
+            "codeInterpreters",
+            "browsers",
+        ] {
+            assert_eq!(
+                definitions["AgentInventory"]["properties"][field]["type"],
+                json!(["array", "null"]),
+                "current Rust producer can emit {field} while reading older reports"
+            );
+        }
         let runtime_required = definitions["AgentInventoryRuntime"]["required"]
             .as_array()
             .expect("generated runtime required fields");

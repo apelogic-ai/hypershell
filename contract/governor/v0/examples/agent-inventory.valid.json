@@ -68,6 +68,56 @@
       "name": "example-runtime"
     }
   ],
+  "credentialProviders": [
+    {
+      "credentialProviderArn": "arn:aws:bedrock-agentcore:example-region:example-account:token-vault/default/apikeycredentialprovider/example-provider",
+      "name": "example-provider",
+      "type": "API_KEY",
+      "vendor": "example-vendor",
+      "targetRefs": [
+        "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway/target/example-target"
+      ]
+    }
+  ],
+  "inferenceAccess": [
+    {
+      "executionRoleArn": "arn:aws:iam::example-account:role/example-runtime-role",
+      "resources": [
+        {
+          "effect": "ALLOW",
+          "resourceArn": "arn:aws:bedrock:example-region::foundation-model/example-model",
+          "resourceType": "FOUNDATION_MODEL",
+          "resourceId": "example-model",
+          "actions": ["bedrock:InvokeModel"]
+        }
+      ]
+    }
+  ],
+  "memories": [
+    {
+      "resourceArn": "arn:aws:bedrock-agentcore:example-region:example-account:memory/example-memory",
+      "resourceId": "example-memory",
+      "name": "example-memory",
+      "status": "ACTIVE",
+      "managedByResourceArn": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime"
+    }
+  ],
+  "codeInterpreters": [
+    {
+      "resourceArn": "arn:aws:bedrock-agentcore:example-region:example-account:code-interpreter/example-code-interpreter",
+      "resourceId": "example-code-interpreter",
+      "name": "example-code-interpreter",
+      "status": "READY"
+    }
+  ],
+  "browsers": [
+    {
+      "resourceArn": "arn:aws:bedrock-agentcore:example-region:example-account:browser/example-browser",
+      "resourceId": "example-browser",
+      "name": "example-browser",
+      "status": "READY"
+    }
+  ],
   "findings": [
     {
       "topic": "entry",
