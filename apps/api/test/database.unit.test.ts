@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -141,13 +141,18 @@ test("the Data API driver uses exact coordinates and preserves PostgreSQL values
     database: "example_api",
   }, client);
 
+  const occurredAt = new Date("2026-12-01T12:30:00.000Z");
+  const auditId = "5a875ee4-9b7b-4867-8296-345e431a2569";
   const rows = await database<Array<{
     created_at: Date;
     document: unknown;
     digest: Buffer;
     count: string;
   }>>`
-    SELECT ${Buffer.from([4, 5])} AS digest
+    SELECT ${Buffer.from([4, 5])} AS digest,
+           ${occurredAt} AS occurred_at,
+           ${database.numeric("12")} AS lease_generation,
+           ${database.uuid(auditId)} AS audit_id
   `;
   await database.begin(async (transaction) => {
     await transaction`SELECT ${"inside"} AS value`;
@@ -170,16 +175,32 @@ test("the Data API driver uses exact coordinates and preserves PostgreSQL values
     assert.equal(command.input.database, "example_api");
   }
   const first = commands[0] as ExecuteStatementCommand;
-  assert.match(first.input.sql ?? "", /decode\(:1, 'hex'\)/);
-  assert.deepEqual(first.input.parameters, [{
-    name: "1",
-    value: { stringValue: "0405" },
-    typeHint: undefined,
-  }]);
+  assert.match(
+    first.input.sql ?? "",
+    /decode\(:1, 'hex'\).*:2::timestamptz.*:3::numeric.*:4::uuid/s,
+  );
+  assert.deepEqual(first.input.parameters, [
+    { name: "1", value: { stringValue: "0405" }, typeHint: undefined },
+    {
+      name: "2",
+      value: { stringValue: "2026-12-01T12:30:00.000Z" },
+      typeHint: undefined,
+    },
+    { name: "3", value: { stringValue: "12" }, typeHint: undefined },
+    { name: "4", value: { stringValue: auditId }, typeHint: undefined },
+  ]);
   const transactional = commands[2] as ExecuteStatementCommand;
   const committed = commands[3] as CommitTransactionCommand;
   assert.equal(transactional.input.transactionId, "transaction-1");
   assert.equal(committed.input.transactionId, "transaction-1");
+});
+
+test("production SQL casts ambiguous numeric and UUID parameters", async () => {
+  const source = await readFile(new URL("../src/api.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /\$\{leaseGeneration\}/u);
+  assert.equal(source.match(/\.numeric\(leaseGeneration\)/gu)?.length, 2);
+  const audit = source.match(/INSERT INTO portal_read_audit[\s\S]*?\n\s*`;/u)?.[0] ?? "";
+  assert.match(audit, /\$\{transaction\.uuid\(randomUUID\(\)\)\}/u);
 });
 
 test("a Data API statement failure rolls back the exact transaction and surfaces the error", async () => {

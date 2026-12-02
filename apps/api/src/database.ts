@@ -28,6 +28,8 @@ export type DatabaseConfiguration =
 export interface DatabaseSession {
   <T>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T>;
   json(value: unknown): SQL;
+  numeric(value: string | number): SQL;
+  uuid(value: string): SQL;
 }
 
 export interface Database extends DatabaseSession {
@@ -86,7 +88,9 @@ function dataApiRows(result: {
 }
 
 function parameter(value: unknown): unknown {
-  return Buffer.isBuffer(value) ? sql`decode(${value.toString("hex")}, 'hex')` : value;
+  if (Buffer.isBuffer(value)) return sql`decode(${value.toString("hex")}, 'hex')`;
+  if (value instanceof Date) return sql`${value.toISOString()}::timestamptz`;
+  return value;
 }
 
 function session(execute: Execute): DatabaseSession {
@@ -94,6 +98,8 @@ function session(execute: Execute): DatabaseSession {
     return await execute(sql(strings, ...values.map(parameter))) as T;
   };
   query.json = (value: unknown): SQL => sql`${JSON.stringify(value)}::jsonb`;
+  query.numeric = (value: string | number): SQL => sql`${String(value)}::numeric`;
+  query.uuid = (value: string): SQL => sql`${value}::uuid`;
   return query;
 }
 
