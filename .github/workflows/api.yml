@@ -53,3 +53,8 @@ jobs:
 
       - name: Run the PostgreSQL integration tests
         run: pnpm --offline api:test:integration
+
+      - name: Run integration tests with Data API parameter types
+        run: pnpm --offline api:test:integration
+        env:
+          TEST_NODE_POSTGRES_TEXT_PARAMETERS: "true"

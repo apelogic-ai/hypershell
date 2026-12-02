@@ -29,6 +29,7 @@ export interface DatabaseSession {
   <T>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T>;
   json(value: unknown): SQL;
   numeric(value: string | number): SQL;
+  timestamptz(value: Date | string | null): SQL;
   uuid(value: string): SQL;
 }
 
@@ -99,6 +100,8 @@ function session(execute: Execute): DatabaseSession {
   };
   query.json = (value: unknown): SQL => sql`${JSON.stringify(value)}::jsonb`;
   query.numeric = (value: string | number): SQL => sql`${String(value)}::numeric`;
+  query.timestamptz = (value: Date | string | null): SQL =>
+    sql`${value instanceof Date ? value.toISOString() : value}::timestamptz`;
   query.uuid = (value: string): SQL => sql`${value}::uuid`;
   return query;
 }
@@ -131,6 +134,42 @@ function leadingSql(statement: string): string {
     break;
   }
   return statement.slice(index);
+}
+
+// Test-only compatibility mode: make PostgreSQL see the same text-bound values as the Data API.
+function textBoundParameters(statement: string): string {
+  return statement.replace(
+    /\$([1-9]\d*)\b(?!::text\b)/gu,
+    (_placeholder, index: string) => `$${index}::text`,
+  );
+}
+
+function bindNodePostgresTextParameters<T extends pg.ClientBase | pg.Pool>(target: T): void {
+  const query = target.query.bind(target) as (...arguments_: unknown[]) => unknown;
+  target.query = ((...arguments_: unknown[]) => {
+    const first = arguments_[0];
+    const values = arguments_[1];
+    if (
+      typeof first === "string" &&
+      Array.isArray(values) &&
+      values.length > 0
+    ) {
+      arguments_[0] = textBoundParameters(first);
+    } else if (
+      typeof first === "object" &&
+      first !== null &&
+      "text" in first &&
+      typeof first.text === "string" &&
+      Array.isArray(values) &&
+      values.length > 0
+    ) {
+      arguments_[0] = {
+        ...first,
+        text: textBoundParameters(first.text),
+      };
+    }
+    return query(...arguments_);
+  }) as typeof target.query;
 }
 
 export function assertTransactionalStatement(statement: string): void {
@@ -244,10 +283,13 @@ export function createDatabase(
   dataApiClient?: RDSDataClient,
 ): Database {
   if (configuration.driver === "node-postgres") {
+    const textParameters = process.env.TEST_NODE_POSTGRES_TEXT_PARAMETERS === "true";
     const pool = new pg.Pool({
       connectionString: configuration.url,
       max: configuration.maxConnections ?? 10,
+      onConnect: textParameters ? bindNodePostgresTextParameters : undefined,
     });
+    if (textParameters) bindNodePostgresTextParameters(pool);
     const database = nodePostgresDrizzle(pool, { schema: apiSchema });
     const connection = session(async (query) => nodePostgresRows(await database.execute(query)));
     return Object.assign(connection, {

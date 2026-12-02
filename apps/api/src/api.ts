@@ -1470,7 +1470,7 @@ class PortalStore {
         WHERE backend_id = ${backend.backend_id}
           AND request_id > ${cursor ?? ""}
         ORDER BY request_id
-        LIMIT ${limit + 1}
+        LIMIT ${transaction.numeric(limit + 1)}
       `;
       const page = rows.slice(0, limit);
       return {
@@ -1626,7 +1626,7 @@ class PortalStore {
         UPDATE discovery_requests
         SET resource_version = ${nextVersion}, resource = ${transaction.json(resource)},
             phase = ${phase}, failure_reason = ${failureReason ?? null},
-            inventory_reported_at = ${reportedAt ?? null}, updated_at = ${now}
+            inventory_reported_at = ${transaction.timestamptz(reportedAt ?? null)}, updated_at = ${now}
         WHERE request_id = ${requestId}
       `;
       await transaction`
@@ -2375,7 +2375,7 @@ class RunStore {
         await transaction`
           INSERT INTO run_events (run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at)
           VALUES (
-            ${pathRunId}, ${eventId}, ${event.sequence as number}, ${attemptId},
+            ${pathRunId}, ${eventId}, ${transaction.numeric(event.sequence as number)}, ${attemptId},
             ${hashSecret(canonicalJson(event))}, ${transaction.json(event)}, ${occurredAt}
           )
         `;
