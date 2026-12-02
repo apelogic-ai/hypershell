@@ -955,3 +955,78 @@ run "refuses_an_out_of_range_user_token_lifetime" {
 
   expect_failures = [var.user_token_valid_seconds]
 }
+
+run "refuses_an_identity_provider_issuer_with_user_info" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "https://user:secret@directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_a_bare_or_credentialed_jwks_uri" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "https://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+        jwks_uri    = "https://"
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_an_empty_claim_mapping" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "https://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+        claims      = { email = "" }
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_an_empty_required_claim_value" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id       = "tenant-one"
+        provider_id     = "directory"
+        issuer          = "https://directory.example.test"
+        audiences       = ["portal-client"]
+        algorithms      = ["RS256"]
+        required_claims = { hd = "" }
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}

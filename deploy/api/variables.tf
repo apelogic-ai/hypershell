@@ -322,10 +322,15 @@ variable "trusted_identity_providers" {
       for provider in var.trusted_identity_providers :
       trimspace(provider.tenant_id) != "" &&
       trimspace(provider.provider_id) != "" &&
-      startswith(provider.issuer, "https://") &&
+      can(regex("^https://[^/@[:space:]]+(/[^[:space:]]*)?$", provider.issuer)) &&
       length(provider.audiences) > 0 &&
       alltrue([for audience in provider.audiences : trimspace(audience) != ""]) &&
-      (provider.jwks_uri == null || startswith(coalesce(provider.jwks_uri, "-"), "https://")) &&
+      (provider.jwks_uri == null || can(regex("^https://[^/@[:space:]]+(/[^[:space:]]*)?$", coalesce(provider.jwks_uri, "-")))) &&
+      alltrue([
+        for value in [provider.claims.subject, provider.claims.email, provider.claims.email_verified] :
+        try(trimspace(value) != "", true)
+      ]) &&
+      alltrue([for name, value in provider.required_claims : trimspace(name) != "" && value != ""]) &&
       length(provider.algorithms) > 0 &&
       alltrue([
         for algorithm in provider.algorithms :
@@ -333,7 +338,7 @@ variable "trusted_identity_providers" {
       ]) &&
       contains(["required", "not_required"], provider.email_verification)
     ])
-    error_message = "Each trusted identity provider needs a tenant, a provider id, an HTTPS issuer and JWKS URI, at least one audience, asymmetric algorithms only, and an email_verification of required or not_required."
+    error_message = "Each trusted identity provider needs a tenant, a provider id, an HTTPS issuer and JWKS URI without user info, at least one audience, asymmetric algorithms only, non-empty claim names and required claim values, and an email_verification of required or not_required."
   }
 
   validation {
