@@ -211,7 +211,9 @@ by KMS. Global resources such as CloudFront distributions and IAM roles are
 outside the regional tagging query and are listed in
 `11-global-resources.json` for a separate check. The sweep only reads and
 lists. It never deletes anything or changes the run result, because a service
-can continue reporting a recently deleted resource for a short time.
+can continue reporting a recently deleted resource for a short time. Resources
+that the tagging API does not return, including untagged resources, do not
+appear in the leftover result.
 
 ## AWS resource inventory
 

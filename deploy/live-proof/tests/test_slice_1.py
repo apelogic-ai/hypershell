@@ -43,6 +43,9 @@ class SliceOneProofTests(unittest.TestCase):
             inventory_count = root / "inventory-count"
             log_fetch_seen = root / "log-fetch-seen"
             cancel_seen = root / "cancel-seen"
+            api_destroyed = root / "api-destroyed"
+            kit_destroyed = root / "kit-destroyed"
+            backend_destroyed = root / "backend-destroyed"
 
             terraform = bin_dir / "terraform"
             terraform.write_text(
@@ -57,11 +60,19 @@ case "$*" in
     ;;
 esac
 case "$*" in
-  *"show -json"*"api.tfstate") echo '{"values":{"root_module":{"resources":[{"address":"aws_cloudwatch_log_group.api","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-api","arn":"arn:aws:logs:us-east-1:111122223333:log-group:/aws/lambda/proof-api","tags":{"Service":"proof"}}},{"address":"aws_cloudwatch_log_group.private_enrollment","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-enrollment","arn":"arn:aws:logs:us-east-1:111122223333:log-group:/aws/lambda/proof-enrollment","tags":{"Service":"proof"}}}]}}}' ;;
-  *"show -json"*"kit.tfstate") echo '{"values":{"root_module":{"child_modules":[{"resources":[{"type":"aws_bedrockagentcore_agent_runtime","values":{"agent_runtime_name":"proof_runtime"}}]}]}}}' ;;
+  *"show -json"*"api.tfstate")
+    if [ -e "$API_DESTROYED" ]; then echo '{"values":{"root_module":{"resources":[]}}}'; else echo '{"values":{"root_module":{"resources":[{"address":"aws_cloudwatch_log_group.api","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-api","arn":"arn:aws:logs:us-east-1:111122223333:log-group:/aws/lambda/proof-api","tags":{"Service":"proof"}}},{"address":"aws_cloudwatch_log_group.private_enrollment","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-enrollment","arn":"arn:aws:logs:us-east-1:111122223333:log-group:/aws/lambda/proof-enrollment","tags":{"Service":"proof"}}}]}}}'; fi
+    ;;
+  *"show -json"*"kit.tfstate")
+    if [ -e "$KIT_DESTROYED" ]; then echo '{"values":{"root_module":{"resources":[]}}}'; else echo '{"values":{"root_module":{"child_modules":[{"resources":[{"type":"aws_bedrockagentcore_agent_runtime","values":{"agent_runtime_name":"proof_runtime"}}]}]}}}'; fi
+    ;;
   *"show -json"*"agentcore.tfstate")
-    if [ "${WITHOUT_FIREWALL_ASSOCIATION-0}" = 1 ]; then association=''; else association='{"type":"aws_route53_resolver_firewall_rule_group_association","values":{"id":"rslvr-frgassoc-proof"}},'; fi
-    echo '{"values":{"root_module":{"resources":['"$association"'{"address":"aws_cloudwatch_log_group.governor","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-governor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-renewal"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-interceptor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-admission"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-cancel"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-tool"}},{"address":"aws_dynamodb_table.authority","mode":"managed","type":"aws_dynamodb_table","values":{"arn":"arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority","tags":{"Service":"proof"}}},{"address":"aws_kms_key.run_token[0]","mode":"managed","type":"aws_kms_key","values":{"arn":"arn:aws:kms:us-east-1:111122223333:key/00000000-0000-4000-8000-000000000000","tags":{"Service":"proof"}}},{"address":"aws_cloudfront_distribution.run_token_issuer[0]","mode":"managed","type":"aws_cloudfront_distribution","values":{"arn":"arn:aws:cloudfront::111122223333:distribution/EXAMPLE","tags":{"Service":"proof"}}}]}}}'
+    if [ -e "$BACKEND_DESTROYED" ]; then
+      echo '{"values":{"root_module":{"resources":[]}}}'
+    else
+      if [ "${WITHOUT_FIREWALL_ASSOCIATION-0}" = 1 ]; then association=''; else association='{"type":"aws_route53_resolver_firewall_rule_group_association","values":{"id":"rslvr-frgassoc-proof"}},'; fi
+      echo '{"values":{"root_module":{"resources":['"$association"'{"address":"aws_cloudwatch_log_group.governor","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-governor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-renewal"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-interceptor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-admission"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-cancel"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-tool"}},{"address":"aws_dynamodb_table.authority","mode":"managed","type":"aws_dynamodb_table","values":{"arn":"arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority","tags":{"Service":"proof"}}},{"address":"aws_kms_key.run_token[0]","mode":"managed","type":"aws_kms_key","values":{"arn":"arn:aws:kms:us-east-1:111122223333:key/00000000-0000-4000-8000-000000000000","tags":{"Service":"proof"}}},{"address":"aws_cloudfront_distribution.run_token_issuer[0]","mode":"managed","type":"aws_cloudfront_distribution","values":{"arn":"arn:aws:cloudfront::111122223333:distribution/EXAMPLE","tags":{"Service":"proof"}}}]}}}'
+    fi
     ;;
   *" output "*" -raw function_url") echo 'https://api.example.invalid' ;;
   *" output "*" -raw private_enrollment_function_name") echo 'enrollment' ;;
@@ -85,6 +96,11 @@ fi
 if [ "${FAIL_BACKEND_DESTROY-0}" = 1 ] && echo "$*" | grep -q 'agentcore destroy'; then
   exit 42
 fi
+case "$*" in
+  *"agentcore destroy"*) : >"$BACKEND_DESTROYED" ;;
+  *"live-proof/kit destroy"*) : >"$KIT_DESTROYED" ;;
+  *"deploy/api destroy"*) : >"$API_DESTROYED" ;;
+esac
 """,
                 encoding="utf-8",
             )
@@ -295,6 +311,9 @@ fi
                         "INVENTORY_COUNT": str(inventory_count),
                         "LOG_FETCH_SEEN": str(log_fetch_seen),
                         "CANCEL_SEEN": str(cancel_seen),
+                        "API_DESTROYED": str(api_destroyed),
+                        "KIT_DESTROYED": str(kit_destroyed),
+                        "BACKEND_DESTROYED": str(backend_destroyed),
                         "FAIL_BACKEND_DESTROY": "1" if fail_backend_destroy else "0",
                         "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
                         "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
