@@ -11,8 +11,9 @@ mock_provider "aws" {
 }
 
 variables {
-  name_prefix         = "example"
-  container_image_uri = "123456789012.dkr.ecr.us-east-2.amazonaws.com/example-agent:fixture"
+  name_prefix            = "example"
+  container_image_uri    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/example-agent:fixture"
+  inference_resource_arn = "arn:aws:bedrock:us-east-2::foundation-model/example-model"
 }
 
 run "starts_as_a_plain_kit_owned_runtime" {

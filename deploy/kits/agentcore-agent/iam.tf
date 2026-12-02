@@ -67,7 +67,7 @@ resource "aws_iam_role_policy" "runtime" {
   role = aws_iam_role.runtime.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect   = "Allow"
         Action   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
@@ -117,7 +117,16 @@ resource "aws_iam_role_policy" "runtime" {
           }
         }
       },
-    ]
+      ], var.inference_resource_arn == null ? [] : [
+      {
+        Effect = "Allow"
+        Action = [
+          "bedrock:InvokeModel",
+          "bedrock:InvokeModelWithResponseStream",
+        ]
+        Resource = [var.inference_resource_arn]
+      },
+    ])
   })
 }
 

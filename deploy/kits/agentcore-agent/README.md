@@ -44,6 +44,10 @@ interceptor Lambda.
 For VPC networking, set `network.mode = "VPC"` and provide at least one subnet
 and security group. Public networking is the default.
 
+Set `inference_resource_arn` when the Runtime must invoke one foundation model
+or inference profile. The Runtime role then receives only
+`bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on that ARN.
+
 The caller may supply `runtime_environment`. When a separate governance
 configuration owns the entry boundary, it may also supply
 `runtime_authorizer` with the issuer discovery URL and Runtime audience. The
@@ -56,8 +60,8 @@ the separate Runtime closure module when the caller boundary is ready.
 The first target shape is an MCP server endpoint. Add another target resource
 and a distinct typed input when an onboarding flow needs Lambda, OpenAPI,
 Smithy, HTTP, or credential-provider targets; do not overload the MCP server
-shape with provider-specific fields. Attach additional workload permissions to
-the exported `execution_role_arn` from the calling configuration. Keep
+shape with provider-specific fields. Attach other workload permissions to the
+exported `execution_role_arn` from the calling configuration. Keep
 governance attachments optional so the same module can continue to create the
 plain-agent discovery fixture.
 
