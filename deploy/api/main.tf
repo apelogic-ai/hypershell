@@ -199,11 +199,12 @@ resource "aws_rds_cluster_instance" "api" {
   tags                       = var.tags
 }
 
+# Key on the policy documents, not their IDs, so an in-place policy edit restarts the wait.
 resource "time_sleep" "iam_propagation" {
   create_duration = "15s"
   triggers = {
-    api_policy_id                = aws_iam_role_policy.api.id
-    private_enrollment_policy_id = aws_iam_role_policy.private_enrollment.id
+    api_policy_sha256                = sha256(aws_iam_role_policy.api.policy)
+    private_enrollment_policy_sha256 = sha256(aws_iam_role_policy.private_enrollment.policy)
   }
 }
 
