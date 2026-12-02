@@ -221,6 +221,14 @@ run "hosts_the_api_with_managed_credentials" {
 
   assert {
     condition = (
+      aws_lambda_function.api.environment[0].variables["TRUSTED_IDENTITY_PROVIDERS_JSON"] == "[]" &&
+      aws_lambda_function.api.environment[0].variables["USER_TOKEN_VALID_FOR_SECONDS"] == "300"
+    )
+    error_message = "End-user sign-in must stay unconfigured, with the default user token lifetime, unless providers are given."
+  }
+
+  assert {
+    condition = (
       length(aws_subnet.api_private) == 0 &&
       length(aws_eip.api) == 0 &&
       length(aws_nat_gateway.api) == 0 &&
@@ -793,4 +801,157 @@ run "refuses_an_implicit_egress_path" {
   }
 
   expect_failures = [var.network]
+}
+
+run "passes_trusted_identity_providers_to_the_api" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id          = "tenant-one"
+        provider_id        = "directory"
+        issuer             = "https://directory.example.test"
+        audiences          = ["portal-client"]
+        algorithms         = ["RS256"]
+        email_verification = "not_required"
+        link_by_email      = true
+      },
+      {
+        tenant_id       = "tenant-one"
+        provider_id     = "accounts"
+        issuer          = "https://accounts.example.test"
+        audiences       = ["accounts-client"]
+        jwks_uri        = "https://accounts.example.test/keys"
+        algorithms      = ["RS256", "ES256"]
+        claims          = { email = "mail" }
+        required_claims = { hd = "example.test" }
+      },
+    ]
+    user_token_valid_seconds = 120
+  }
+
+  assert {
+    condition = jsondecode(aws_lambda_function.api.environment[0].variables["TRUSTED_IDENTITY_PROVIDERS_JSON"]) == jsondecode(jsonencode([
+      {
+        tenantId          = "tenant-one"
+        providerId        = "directory"
+        issuer            = "https://directory.example.test"
+        audiences         = ["portal-client"]
+        algorithms        = ["RS256"]
+        claims            = {}
+        requiredClaims    = {}
+        emailVerification = "not_required"
+        linkByEmail       = true
+      },
+      {
+        tenantId          = "tenant-one"
+        providerId        = "accounts"
+        issuer            = "https://accounts.example.test"
+        audiences         = ["accounts-client"]
+        jwksUri           = "https://accounts.example.test/keys"
+        algorithms        = ["RS256", "ES256"]
+        claims            = { email = "mail" }
+        requiredClaims    = { hd = "example.test" }
+        emailVerification = "required"
+        linkByEmail       = false
+      },
+    ]))
+    error_message = "Each trusted identity provider must reach the API with its configured fields and safe defaults."
+  }
+
+  assert {
+    condition     = aws_lambda_function.api.environment[0].variables["USER_TOKEN_VALID_FOR_SECONDS"] == "120"
+    error_message = "The configured user token lifetime must reach the API."
+  }
+}
+
+run "refuses_unsafe_or_ambiguous_identity_providers" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "https://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["HS256"]
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_a_non_https_identity_provider_issuer" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "http://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_one_issuer_and_audience_for_two_providers" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "https://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+      },
+      {
+        tenant_id   = "tenant-two"
+        provider_id = "directory"
+        issuer      = "https://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_an_unknown_email_verification_policy" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id          = "tenant-one"
+        provider_id        = "directory"
+        issuer             = "https://directory.example.test"
+        audiences          = ["portal-client"]
+        algorithms         = ["RS256"]
+        email_verification = "sometimes"
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_an_out_of_range_user_token_lifetime" {
+  command = plan
+
+  variables {
+    user_token_valid_seconds = 0
+  }
+
+  expect_failures = [var.user_token_valid_seconds]
 }

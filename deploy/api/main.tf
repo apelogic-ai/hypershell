@@ -260,6 +260,24 @@ resource "aws_lambda_function" "api" {
       ])
       PORTAL_TOKEN_AUDIENCE          = var.runtime.portal_token_audience
       PORTAL_TOKEN_VALID_FOR_SECONDS = tostring(var.runtime.portal_token_valid_seconds)
+      TRUSTED_IDENTITY_PROVIDERS_JSON = jsonencode([
+        for provider in var.trusted_identity_providers : merge({
+          tenantId   = provider.tenant_id
+          providerId = provider.provider_id
+          issuer     = provider.issuer
+          audiences  = provider.audiences
+          algorithms = provider.algorithms
+          claims = { for name, value in {
+            subject       = provider.claims.subject
+            email         = provider.claims.email
+            emailVerified = provider.claims.email_verified
+          } : name => value if value != null }
+          requiredClaims    = provider.required_claims
+          emailVerification = provider.email_verification
+          linkByEmail       = provider.link_by_email
+        }, provider.jwks_uri == null ? {} : { jwksUri = provider.jwks_uri })
+      ])
+      USER_TOKEN_VALID_FOR_SECONDS = tostring(var.user_token_valid_seconds)
     })
   }
 

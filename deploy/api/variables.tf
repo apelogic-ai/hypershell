@@ -296,3 +296,66 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "trusted_identity_providers" {
+  description = "Identity providers each tenant trusts for end-user sign-in through the API's token exchange. Empty leaves end-user sign-in unconfigured."
+  type = list(object({
+    tenant_id   = string
+    provider_id = string
+    issuer      = string
+    audiences   = list(string)
+    jwks_uri    = optional(string)
+    algorithms  = list(string)
+    claims = optional(object({
+      subject        = optional(string)
+      email          = optional(string)
+      email_verified = optional(string)
+    }), {})
+    required_claims    = optional(map(string), {})
+    email_verification = optional(string, "required")
+    link_by_email      = optional(bool, false)
+  }))
+  default = []
+
+  validation {
+    condition = alltrue([
+      for provider in var.trusted_identity_providers :
+      trimspace(provider.tenant_id) != "" &&
+      trimspace(provider.provider_id) != "" &&
+      startswith(provider.issuer, "https://") &&
+      length(provider.audiences) > 0 &&
+      alltrue([for audience in provider.audiences : trimspace(audience) != ""]) &&
+      (provider.jwks_uri == null || startswith(coalesce(provider.jwks_uri, "-"), "https://")) &&
+      length(provider.algorithms) > 0 &&
+      alltrue([
+        for algorithm in provider.algorithms :
+        contains(["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"], algorithm)
+      ]) &&
+      contains(["required", "not_required"], provider.email_verification)
+    ])
+    error_message = "Each trusted identity provider needs a tenant, a provider id, an HTTPS issuer and JWKS URI, at least one audience, asymmetric algorithms only, and an email_verification of required or not_required."
+  }
+
+  validation {
+    condition = (
+      length(distinct(flatten([
+        for provider in var.trusted_identity_providers : [for audience in provider.audiences : "${provider.issuer} ${audience}"]
+      ]))) == length(flatten([for provider in var.trusted_identity_providers : provider.audiences])) &&
+      length(distinct([
+        for provider in var.trusted_identity_providers : "${provider.tenant_id} ${provider.provider_id}"
+      ])) == length(var.trusted_identity_providers)
+    )
+    error_message = "Each issuer and audience pair must map to one trusted identity provider, and provider ids must be unique within a tenant."
+  }
+}
+
+variable "user_token_valid_seconds" {
+  description = "Lifetime of the user tokens the API issues through token exchange."
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = floor(var.user_token_valid_seconds) == var.user_token_valid_seconds && var.user_token_valid_seconds >= 1 && var.user_token_valid_seconds <= 3600
+    error_message = "user_token_valid_seconds must be a whole number from 1 through 3600."
+  }
+}
