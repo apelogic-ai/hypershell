@@ -1314,7 +1314,10 @@ class PortalStore {
             references.add(gateway.workloadIdentityArn);
           }
           if (gateway.policyEngine !== undefined) references.add(gateway.policyEngine.arn);
-          for (const target of gateway.targets) {
+          const matchingTargets = gateway.targets.filter((target) =>
+            target.detail?.runtimeArn === runtime.agentRuntimeArn
+          );
+          for (const target of matchingTargets) {
             references.add(target.targetId);
             const targetRef = `${gateway.gatewayArn}/target/${target.targetId}`;
             references.add(targetRef);

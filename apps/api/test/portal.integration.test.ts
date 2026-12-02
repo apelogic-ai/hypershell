@@ -410,21 +410,42 @@ test("stores the canonical inventory and returns its agent-linked sections", asy
 test("excludes inventory sections linked to a different agent", async () => {
   const inventoryWithOtherLinks = structuredClone(canonicalInventory);
   const runtime = inventoryWithOtherLinks.runtimes[0]!;
+  const otherRuntime = {
+    ...runtime,
+    agentRuntimeArn: "arn:example:runtime/other",
+    agentRuntimeId: "other-runtime",
+    agentRuntimeName: "Other runtime",
+    executionRoleArn: "arn:example:role/other",
+    endpoints: [],
+    workloadIdentityArn: "arn:example:workload-identity/other",
+  };
+  inventoryWithOtherLinks.runtimes.push(otherRuntime);
+  const gateway = inventoryWithOtherLinks.gateways[0]!;
+  gateway.targets.push({
+    targetId: "other-target",
+    name: "Other target",
+    status: "READY",
+    targetType: "AGENTCORE_RUNTIME",
+    detail: {
+      kind: "AGENTCORE_RUNTIME",
+      runtimeArn: otherRuntime.agentRuntimeArn,
+    },
+  });
   inventoryWithOtherLinks.credentialProviders!.push({
     credentialProviderArn: "arn:example:credential-provider/other",
     name: "Other provider",
     type: "API_KEY",
-    targetRefs: ["arn:example:gateway/other/target/other"],
+    targetRefs: [`${gateway.gatewayArn}/target/other-target`],
   });
   inventoryWithOtherLinks.inferenceAccess!.push({
-    executionRoleArn: "arn:example:role/other",
+    executionRoleArn: otherRuntime.executionRoleArn,
     resources: [],
   });
   inventoryWithOtherLinks.memories!.push({
     resourceArn: "arn:example:memory/other",
     resourceId: "other-memory",
     status: "ACTIVE",
-    managedByResourceArn: "arn:example:runtime/other",
+    managedByResourceArn: otherRuntime.agentRuntimeArn,
   });
   inventoryWithOtherLinks.codeInterpreters!.push({
     resourceArn: "arn:example:code-interpreter/linked",
