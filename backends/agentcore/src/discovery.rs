@@ -3948,6 +3948,39 @@ mod tests {
     }
 
     #[test]
+    fn inference_policy_expands_allow_not_resource_as_the_catalog_complement() {
+        let resources = vec![
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2::foundation-model/excluded-model".to_owned(),
+                id: "excluded-model".to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            },
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2::foundation-model/included-model".to_owned(),
+                id: "included-model".to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            },
+        ];
+        let documents = vec![
+            json!({
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": "bedrock:InvokeModel",
+                    "NotResource": "arn:aws:bedrock:us-west-2::foundation-model/excluded-*"
+                }]
+            })
+            .to_string(),
+        ];
+
+        let access = inference_access_from_policy_documents("role/example", &documents, &resources)
+            .expect("policy access");
+
+        assert_eq!(access.resources.len(), 1);
+        assert_eq!(access.resources[0].effect, "ALLOW");
+        assert_eq!(access.resources[0].resource_id, "included-model");
+    }
+
+    #[test]
     fn inference_policy_ignores_unrelated_actions_and_resources() {
         let resources = vec![InferenceResource {
             arn: "arn:aws:bedrock:us-west-2::foundation-model/example-model".to_owned(),
