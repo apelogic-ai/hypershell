@@ -179,7 +179,7 @@ async function insertBackend(backend: typeof backends.first): Promise<void> {
       backend_id, instance_id, lease_generation, active_session_id,
       resource_version, backend_resource, created_at, updated_at
     ) VALUES (
-      ${backend.id}, ${`instance-${backend.id}`}, ${backend.leaseGeneration},
+      ${backend.id}, ${`instance-${backend.id}`}, ${sql.numeric(backend.leaseGeneration)},
       ${backend.session}, ${document.metadata.resourceVersion}, ${sql.json(document)},
       now(), now()
     )

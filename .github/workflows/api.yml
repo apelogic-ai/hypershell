@@ -31,6 +31,7 @@ jobs:
       ENROLLMENT_TOKEN_TTL_SECONDS: 600
       GOVERNOR_LEASE_DURATION_SECONDS: 90
       TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/hypershell
+      TZ: America/Los_Angeles
     steps:
       - name: Check out the repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -48,8 +49,22 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build the production API image
+        run: docker build -f Dockerfile.api -t hypershell-api-smoke .
+
+      - name: Smoke-test the API entrypoint
+        run: >-
+          docker run --rm --network host --env DATABASE_URL
+          --entrypoint node hypershell-api-smoke
+          apps/api/test/api-container-smoke.mjs
+
       - name: Check generated types, TypeScript, and unit tests
         run: pnpm --offline api:check
 
       - name: Run the PostgreSQL integration tests
         run: pnpm --offline api:test:integration
+
+      - name: Run integration tests with Data API parameter types
+        run: pnpm --offline api:test:integration
+        env:
+          TEST_NODE_POSTGRES_TEXT_PARAMETERS: "true"

@@ -1878,7 +1878,7 @@ export interface components {
         finding: {
             /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
             topic: string;
-            /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, and policy.enforcement.evidence-missing; consumers must handle unknown codes. */
+            /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, and policy.enforcement.evidence-missing; consumers must handle unknown codes. */
             code: string;
             resourceRef: string;
             evidence: {
@@ -1991,7 +1991,7 @@ export interface components {
                 finding: {
                     /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
                     topic: string;
-                    /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, and policy.enforcement.evidence-missing; consumers must handle unknown codes. */
+                    /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, and policy.enforcement.evidence-missing; consumers must handle unknown codes. */
                     code: string;
                     resourceRef: string;
                     evidence: {
