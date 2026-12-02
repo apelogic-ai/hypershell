@@ -48,11 +48,11 @@ Set `inference_resource_arn` when the Runtime must invoke one foundation model
 or inference profile. The Runtime role then receives only
 `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on that ARN.
 
-The caller may supply `runtime_environment`. When a separate governance
-configuration owns the entry boundary, it may also supply
-`runtime_authorizer` with the issuer discovery URL and Runtime audience. The
-module then updates its own Runtime with that JWT authorizer and the
-`Authorization` handoff header. It still creates no resource policy; compose
+The caller may supply `runtime_environment` and a
+`runtime_request_header_allowlist`. A separate governance configuration can
+use the latter to forward its run-token header without changing the Runtime's
+IAM authentication. `runtime_authorizer` remains available for an independent
+JWT-authenticated Runtime. The kit creates no Runtime resource policy; compose
 the separate Runtime closure module when the caller boundary is ready.
 
 ## Extending the kit

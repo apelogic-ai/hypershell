@@ -51,9 +51,9 @@ The kit tfvars configure `deploy/live-proof/kit`, which composes
 `deploy/kits/agentcore-agent` with
 `deploy/agentcore-runtime-closure`. The first apply leaves the Runtime plain
 for discovery. After the full backend exists, the same state applies the
-backend's JWT handoff and caller boundary without transferring Runtime
-ownership. Set `inference_resource_arn` to one foundation model or inference
-profile ARN. The kit Runtime role grants only `bedrock:InvokeModel` and
+backend's custom run-token header and IAM caller boundary without transferring
+Runtime ownership. Set `inference_resource_arn` to one foundation model or
+inference profile ARN. The kit Runtime role grants only `bedrock:InvokeModel` and
 `bedrock:InvokeModelWithResponseStream` on that configured resource so the
 inventory can prove the Runtime's model access.
 

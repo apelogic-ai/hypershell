@@ -120,6 +120,12 @@ authorizer, role, protocol, interceptor-input, and policy-engine configuration.
 
 ## Governed-loop exit artifacts
 
+The entry REQUEST interceptor removes any caller-supplied run-token handoff
+header and replaces it with the token minted for the admitted run. The entry
+Gateway invokes the IAM-authenticated Runtime through its own narrowly scoped
+role, while both the target and Runtime allowlist
+`X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token` for the probe.
+
 The Rust tool target accepts the tool name supplied by AgentCore Lambda client
 context rather than embedding tool names. It requires the interceptor-owned
 `_hypershell.runId`, returns a neutral result naming the invoked tool and run,

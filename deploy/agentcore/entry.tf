@@ -2,6 +2,10 @@ data "aws_iam_session_context" "current" {
   arn = data.aws_caller_identity.current.arn
 }
 
+locals {
+  runtime_run_token_header = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"
+}
+
 resource "aws_kms_key" "run_token" {
   count = var.discovery_only ? 0 : 1
 
@@ -376,6 +380,10 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
     }
   }
 
+  metadata_configuration {
+    allowed_request_headers = [local.runtime_run_token_header]
+  }
+
   target_configuration {
     http {
       passthrough {
@@ -402,6 +410,10 @@ resource "aws_bedrockagentcore_gateway_target" "governed" {
     gateway_iam_role {
       service = "bedrock-agentcore"
     }
+  }
+
+  metadata_configuration {
+    allowed_request_headers = [local.runtime_run_token_header]
   }
 
   target_configuration {

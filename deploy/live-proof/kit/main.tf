@@ -8,7 +8,9 @@ module "agent" {
   gateway                = var.gateway
   tags                   = var.tags
   runtime_environment    = var.runtime_environment
-  runtime_authorizer     = var.governance == null ? null : var.governance.jwt_authorizer
+  runtime_request_header_allowlist = (
+    var.governance == null ? [] : var.governance.request_header_allowlist
+  )
 }
 
 module "runtime_closure" {
@@ -17,5 +19,4 @@ module "runtime_closure" {
 
   runtime_arn            = module.agent.runtime_arn
   entry_gateway_role_arn = var.governance.entry_gateway_role_arn
-  jwt_authorizer         = var.governance.jwt_authorizer
 }

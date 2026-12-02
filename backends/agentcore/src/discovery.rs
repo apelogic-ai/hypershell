@@ -457,6 +457,24 @@ fn authorizer_signal(
     signal
 }
 
+fn runtime_authorizer_signal(
+    authorizer: Option<&AuthorizerConfiguration>,
+    interceptor: Option<&InterceptorVerification>,
+    entry_boundary: &GovernanceSignal,
+) -> GovernanceSignal {
+    if authorizer.is_some() {
+        return authorizer_signal(authorizer, interceptor);
+    }
+    GovernanceSignal::new(
+        entry_boundary.status,
+        json!({
+            "configured": false,
+            "inboundAuthentication": "AWS_IAM",
+            "entryBoundaryApproved": entry_boundary.status == GovernanceSignalStatus::Pass,
+        }),
+    )
+}
+
 fn network_signal(
     network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
 ) -> GovernanceSignal {
@@ -1328,15 +1346,16 @@ impl AwsDiscoveryScanner {
                 .expect("runtime governance evidence");
             let (tool_gateway, tool_authorizer, credentials) =
                 tool_gateway_signals(evidence.tool_gateway_url.as_deref(), &gateway_governance);
+            let entry_boundary =
+                entry_boundary_signal(&runtime.resource_policy, assessment.failure_reason);
+            let runtime_authorizer = runtime_authorizer_signal(
+                evidence.runtime_authorizer.as_ref(),
+                admission_interceptor_verification.as_ref(),
+                &entry_boundary,
+            );
             let governance = assess_governance(GovernanceSignals {
-                entry_boundary: entry_boundary_signal(
-                    &runtime.resource_policy,
-                    assessment.failure_reason,
-                ),
-                runtime_authorizer: authorizer_signal(
-                    evidence.runtime_authorizer.as_ref(),
-                    admission_interceptor_verification.as_ref(),
-                ),
+                entry_boundary,
+                runtime_authorizer,
                 tool_gateway,
                 tool_authorizer,
                 network: evidence.network,
@@ -3952,6 +3971,82 @@ mod tests {
 
         assert!(!assessment.summary.caller_restricted);
         assert_eq!(assessment.failure_reason, Some(POLICY_WRONG_ENTRY_ROLE));
+    }
+
+    #[test]
+    fn iam_runtime_is_governed_only_by_the_exact_entry_role_closure() {
+        let entry_role = "arn:aws:iam::123456789012:role/entry";
+        let closure = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                "Principal": "*",
+                "Resource": RUNTIME_ARN,
+                "Condition": { "ArnNotEquals": { "aws:PrincipalArn": entry_role } }
+            }]
+        });
+        let assessment = assess_runtime_policy(
+            Some(&closure.to_string()),
+            RUNTIME_ARN,
+            &[entry_role.to_owned()],
+        );
+        let entry_boundary = entry_boundary_signal(&assessment.summary, assessment.failure_reason);
+
+        assert_eq!(entry_boundary.status, GovernanceSignalStatus::Pass);
+        assert_eq!(
+            runtime_authorizer_signal(None, None, &entry_boundary).status,
+            GovernanceSignalStatus::Pass
+        );
+    }
+
+    #[test]
+    fn iam_runtime_without_a_resource_policy_keeps_an_entry_gap() {
+        let assessment = assess_runtime_policy(
+            None,
+            RUNTIME_ARN,
+            &["arn:aws:iam::123456789012:role/entry".to_owned()],
+        );
+        let entry_boundary = entry_boundary_signal(&assessment.summary, assessment.failure_reason);
+
+        assert_eq!(entry_boundary.status, GovernanceSignalStatus::Fail);
+        assert_eq!(
+            runtime_authorizer_signal(None, None, &entry_boundary).status,
+            GovernanceSignalStatus::Fail
+        );
+    }
+
+    #[test]
+    fn iam_runtime_closure_refuses_extra_or_wildcard_principal_exceptions() {
+        let entry_role = "arn:aws:iam::123456789012:role/entry";
+        for exception in [
+            json!([entry_role, "arn:aws:iam::123456789012:role/extra"]),
+            json!("*"),
+        ] {
+            let policy = serde_json::json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                    "Principal": "*",
+                    "Resource": RUNTIME_ARN,
+                    "Condition": { "ArnNotEquals": { "aws:PrincipalArn": exception } }
+                }]
+            });
+            let assessment = assess_runtime_policy(
+                Some(&policy.to_string()),
+                RUNTIME_ARN,
+                &[entry_role.to_owned()],
+            );
+            let entry_boundary =
+                entry_boundary_signal(&assessment.summary, assessment.failure_reason);
+
+            assert_eq!(entry_boundary.status, GovernanceSignalStatus::Fail);
+            assert_eq!(
+                runtime_authorizer_signal(None, None, &entry_boundary).status,
+                GovernanceSignalStatus::Fail
+            );
+        }
     }
 
     #[test]
