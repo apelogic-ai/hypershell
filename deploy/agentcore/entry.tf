@@ -88,6 +88,10 @@ resource "aws_cloudfront_distribution" "run_token_issuer" {
 locals {
   run_token_issuer        = var.discovery_only ? "" : "https://${aws_cloudfront_distribution.run_token_issuer[0].domain_name}"
   run_token_discovery_url = var.discovery_only ? "" : "${local.run_token_issuer}/.well-known/openid-configuration"
+  run_token_issuer_object_arns = var.discovery_only ? [] : [
+    "${aws_s3_bucket.run_token_issuer[0].arn}/.well-known/openid-configuration",
+    "${aws_s3_bucket.run_token_issuer[0].arn}/.well-known/jwks.json",
+  ]
   run_token_jwk_metadata = {
     alg = "ES256"
     crv = "P-256"
@@ -115,6 +119,12 @@ resource "aws_s3_bucket_policy" "run_token_issuer" {
         }
       },
       {
+        Effect    = "Allow"
+        Principal = { AWS = data.aws_iam_session_context.current.issuer_arn }
+        Action    = "s3:GetObject"
+        Resource  = local.run_token_issuer_object_arns
+      },
+      {
         Effect    = "Deny"
         Principal = "*"
         Action    = "s3:GetObject"
@@ -123,7 +133,16 @@ resource "aws_s3_bucket_policy" "run_token_issuer" {
           StringNotEquals = {
             "AWS:SourceArn" = aws_cloudfront_distribution.run_token_issuer[0].arn
           }
+          ArnNotEquals = {
+            "aws:PrincipalArn" = data.aws_iam_session_context.current.issuer_arn
+          }
         }
+      },
+      {
+        Effect      = "Deny"
+        Principal   = { AWS = data.aws_iam_session_context.current.issuer_arn }
+        Action      = "s3:GetObject"
+        NotResource = local.run_token_issuer_object_arns
       },
       {
         Effect    = "Deny"
@@ -321,7 +340,6 @@ resource "aws_bedrockagentcore_gateway" "entry" {
 
   authorizer_type = "NONE"
   name            = var.names.entry_gateway
-  protocol_type   = "MCP"
   role_arn        = aws_iam_role.execution["entry_gateway"].arn
   tags            = var.tags
 
