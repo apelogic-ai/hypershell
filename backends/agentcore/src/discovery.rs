@@ -1,3 +1,7 @@
+use crate::run_token_settings::{
+    RUN_TOKEN_AUDIENCE_ENV, RUN_TOKEN_AUDIENCES_ENV, RunTokenAudienceCardinality,
+    RunTokenSettingsError, parse_run_token_settings,
+};
 use crate::startup::RegistrationSecret;
 use aws_sdk_bedrockagentcorecontrol::{
     Client as ControlClient,
@@ -41,9 +45,6 @@ const POLICY_WRONG_ENTRY_ROLE: &str =
 const POLICY_ENTRY_ROLE_UNKNOWN: &str =
     "An entry gateway role targeting this runtime could not be identified.";
 const TOOL_GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
-const RUN_TOKEN_ISSUER_ENV: &str = "HYPERSHELL_RUN_TOKEN_ISSUER";
-const RUN_TOKEN_AUDIENCE_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCE";
-const RUN_TOKEN_AUDIENCES_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCES";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum GovernanceSignalStatus {
@@ -255,13 +256,13 @@ fn authorizer_signal(
                     .any(|actual| actual == expected)
             })
     });
-    let audience_configuration_conflict = interceptor
-        .is_some_and(|verification| verification.run_token_audience_configuration_conflict);
+    let settings_error = interceptor.and_then(|verification| verification.run_token_settings_error);
+    let audience_configuration_conflict = settings_error == Some(RunTokenSettingsError::Conflict);
     let expected_readable = expected_discovery_url.is_some()
         && interceptor.is_some_and(|verification| {
             verification.approved
                 && !verification.run_token_audiences.is_empty()
-                && !verification.run_token_audience_configuration_conflict
+                && verification.run_token_settings_error.is_none()
         });
     let matches_run_tokens = expected_readable
         && expected_discovery_url.as_deref() == Some(jwt.discovery_url())
@@ -280,6 +281,7 @@ fn authorizer_signal(
             "allowedAudienceCount": audience_count,
             "expectedRunTokenConfigurationReadable": expected_readable,
             "matchesRunTokenConfiguration": matches_run_tokens,
+            "settingsError": settings_error.map(RunTokenSettingsError::as_str),
             "conflictingVariables": audience_configuration_conflict.then_some([
                 RUN_TOKEN_AUDIENCE_ENV,
                 RUN_TOKEN_AUDIENCES_ENV,
@@ -469,7 +471,7 @@ struct InterceptorVerification {
     evidence: Value,
     run_token_issuer: Option<String>,
     run_token_audiences: Vec<String>,
-    run_token_audience_configuration_conflict: bool,
+    run_token_settings_error: Option<RunTokenSettingsError>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -836,10 +838,16 @@ impl AwsDiscoveryScanner {
         }
 
         let tool_interceptor_verification = self
-            .verify_expected_interceptor(expected_interceptors.tool.as_deref())
+            .verify_expected_interceptor(
+                expected_interceptors.tool.as_deref(),
+                RunTokenAudienceCardinality::Single,
+            )
             .await?;
         let admission_interceptor_verification = self
-            .verify_expected_interceptor(expected_interceptors.admission.as_deref())
+            .verify_expected_interceptor(
+                expected_interceptors.admission.as_deref(),
+                RunTokenAudienceCardinality::OneOrMore,
+            )
             .await?;
         let mut gateways = Vec::new();
         let mut gateway_governance = Vec::new();
@@ -1232,6 +1240,7 @@ impl AwsDiscoveryScanner {
     async fn verify_expected_interceptor(
         &self,
         expected_interceptor_arn: Option<&str>,
+        audience_cardinality: RunTokenAudienceCardinality,
     ) -> Result<Option<InterceptorVerification>, DiscoveryError> {
         let Some(expected_interceptor_arn) = expected_interceptor_arn else {
             return Ok(None);
@@ -1311,7 +1320,7 @@ impl AwsDiscoveryScanner {
             .environment()
             .and_then(|environment| environment.variables())
         {
-            apply_run_token_environment(&mut verification, variables);
+            apply_run_token_environment(&mut verification, audience_cardinality, variables);
         }
         Ok(Some(verification))
     }
@@ -1345,33 +1354,21 @@ impl AwsDiscoveryScanner {
 
 fn apply_run_token_environment(
     verification: &mut InterceptorVerification,
+    audience_cardinality: RunTokenAudienceCardinality,
     variables: &HashMap<String, String>,
 ) {
-    verification.run_token_issuer = variables
-        .get(RUN_TOKEN_ISSUER_ENV)
-        .filter(|issuer| !issuer.trim().is_empty())
-        .cloned();
-    let singular = variables
-        .get(RUN_TOKEN_AUDIENCE_ENV)
-        .filter(|audience| !audience.trim().is_empty());
-    let plural = variables
-        .get(RUN_TOKEN_AUDIENCES_ENV)
-        .filter(|audiences| !audiences.trim().is_empty())
-        .map(|audiences| serde_json::from_str::<Vec<String>>(audiences));
-    verification.run_token_audience_configuration_conflict = match (singular, &plural) {
-        (Some(singular), Some(Ok(plural))) => {
-            plural.len() != 1 || plural.first().map(String::as_str) != Some(singular.as_str())
+    match parse_run_token_settings(audience_cardinality, |name| variables.get(name).cloned()) {
+        Ok(settings) => {
+            verification.run_token_issuer = Some(settings.issuer);
+            verification.run_token_audiences = settings.audiences;
+            verification.run_token_settings_error = None;
         }
-        (Some(_), Some(Err(_))) => true,
-        _ => false,
-    };
-    verification.run_token_audiences = if verification.run_token_audience_configuration_conflict {
-        Vec::new()
-    } else if let Some(singular) = singular {
-        vec![singular.clone()]
-    } else {
-        plural.and_then(Result::ok).unwrap_or_default()
-    };
+        Err(error) => {
+            verification.run_token_issuer = None;
+            verification.run_token_audiences.clear();
+            verification.run_token_settings_error = Some(error);
+        }
+    }
 }
 
 impl DiscoveryScanner for AwsDiscoveryScanner {
@@ -2132,7 +2129,7 @@ fn assess_interceptor_verification(
         }),
         run_token_issuer: None,
         run_token_audiences: Vec::new(),
-        run_token_audience_configuration_conflict: false,
+        run_token_settings_error: None,
     }
 }
 
@@ -2148,7 +2145,7 @@ fn unverified_interceptor(
         }),
         run_token_issuer: None,
         run_token_audiences: Vec::new(),
-        run_token_audience_configuration_conflict: false,
+        run_token_settings_error: None,
     }
 }
 
@@ -2294,7 +2291,11 @@ mod tests {
     }
 
     #[test]
-    fn raw_lambda_environment_with_conflicting_audiences_does_not_advance_governance() {
+    fn interceptor_settings_and_discovery_share_run_token_vectors() {
+        use crate::run_token_settings::{
+            RUN_TOKEN_ISSUER_ENV, RunTokenSettingsError, parse_run_token_settings,
+        };
+
         let authorizer = AuthorizerConfiguration::CustomJwtAuthorizer(
             aws_sdk_bedrockagentcorecontrol::types::CustomJwtAuthorizerConfiguration::builder()
                 .discovery_url("https://tokens.example.invalid/.well-known/openid-configuration")
@@ -2302,40 +2303,129 @@ mod tests {
                 .build()
                 .expect("authorizer"),
         );
-        let mut verification = assess_interceptor_verification(
-            "arn:aws:lambda:us-west-2:123456789012:function:example:live",
-            "live",
-            Some("arn:aws:lambda:us-west-2:123456789012:function:example:live"),
-            Some("1"),
-            Some("1"),
-            Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
-            "arn:aws:lambda:us-west-2:123456789012:code-signing-config:example",
-        );
         let raw_configuration: Value = serde_json::from_str(include_str!(
             "../tests/fixtures/discovery/lambda-configuration-conflicting-audiences.json"
         ))
         .expect("raw Lambda configuration");
-        let variables =
+        let conflict_variables =
             serde_json::from_value(raw_configuration["Environment"]["Variables"].clone())
                 .expect("raw Lambda environment variables");
-        apply_run_token_environment(&mut verification, &variables);
+        fn settings(values: &[(&str, &str)]) -> HashMap<String, String> {
+            let mut settings = HashMap::from([(
+                RUN_TOKEN_ISSUER_ENV.to_owned(),
+                "https://tokens.example.invalid".to_owned(),
+            )]);
+            settings.extend(
+                values
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+            );
+            settings
+        }
+        let cases = [
+            (
+                "valid single",
+                RunTokenAudienceCardinality::Single,
+                settings(&[(RUN_TOKEN_AUDIENCE_ENV, "runtime-audience")]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid multiple",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(
+                    RUN_TOKEN_AUDIENCES_ENV,
+                    r#"["runtime-audience","tool-audience"]"#,
+                )]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "multiple in single mode",
+                RunTokenAudienceCardinality::Single,
+                settings(&[(
+                    RUN_TOKEN_AUDIENCES_ENV,
+                    r#"["runtime-audience","tool-audience"]"#,
+                )]),
+                Some(RunTokenSettingsError::Invalid),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "empty member",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(RUN_TOKEN_AUDIENCES_ENV, r#"["runtime-audience",""]"#)]),
+                Some(RunTokenSettingsError::Invalid),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "conflict",
+                RunTokenAudienceCardinality::OneOrMore,
+                conflict_variables,
+                Some(RunTokenSettingsError::Conflict),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "missing",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[]),
+                Some(RunTokenSettingsError::Missing),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "malformed",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(RUN_TOKEN_AUDIENCES_ENV, "not-json")]),
+                Some(RunTokenSettingsError::Invalid),
+                GovernanceSignalStatus::Unreadable,
+            ),
+        ];
 
-        let passing = std::array::from_fn(|_| "pass".to_owned());
-        let mut signals = GovernanceSignals::from_fixture(&passing);
-        signals.runtime_authorizer = authorizer_signal(Some(&authorizer), Some(&verification));
-        let assessment = assess_governance(signals);
+        for (name, cardinality, variables, expected_error, expected_status) in cases {
+            let parsed =
+                parse_run_token_settings(cardinality, |setting| variables.get(setting).cloned());
+            assert_eq!(
+                parsed.as_ref().err().copied(),
+                expected_error,
+                "{name} parser"
+            );
 
-        assert_eq!(assessment.state, "ungoverned");
-        assert_eq!(assessment.gaps.len(), 1);
-        assert_eq!(assessment.gaps[0].kind, "runtime-authorizer");
-        assert_eq!(
-            assessment.gaps[0].summary,
-            "The run-token audience configuration has conflicting singular and plural values."
-        );
-        assert_eq!(
-            assessment.gaps[0].evidence["conflictingVariables"],
-            json!([RUN_TOKEN_AUDIENCE_ENV, RUN_TOKEN_AUDIENCES_ENV])
-        );
+            let mut verification = assess_interceptor_verification(
+                "arn:aws:lambda:us-west-2:123456789012:function:example:live",
+                "live",
+                Some("arn:aws:lambda:us-west-2:123456789012:function:example:live"),
+                Some("1"),
+                Some("1"),
+                Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
+                "arn:aws:lambda:us-west-2:123456789012:code-signing-config:example",
+            );
+            apply_run_token_environment(&mut verification, cardinality, &variables);
+            let signal = authorizer_signal(Some(&authorizer), Some(&verification));
+            assert_eq!(signal.status, expected_status, "{name} discovery");
+
+            let passing = std::array::from_fn(|_| "pass".to_owned());
+            let mut signals = GovernanceSignals::from_fixture(&passing);
+            signals.runtime_authorizer = signal;
+            let assessment = assess_governance(signals);
+            assert_eq!(
+                assessment.state,
+                if expected_error.is_none() {
+                    "governed"
+                } else {
+                    "ungoverned"
+                },
+                "{name} state"
+            );
+            if name == "conflict" {
+                assert_eq!(
+                    assessment.gaps[0].summary,
+                    "The run-token audience configuration has conflicting singular and plural values."
+                );
+                assert_eq!(
+                    assessment.gaps[0].evidence["conflictingVariables"],
+                    json!([RUN_TOKEN_AUDIENCE_ENV, RUN_TOKEN_AUDIENCES_ENV])
+                );
+            }
+        }
     }
 
     fn summarize_resource_policy(
