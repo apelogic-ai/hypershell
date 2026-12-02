@@ -289,6 +289,7 @@ resource "aws_lambda_function" "private_enrollment" {
 
   environment {
     variables = merge(local.database_environment, {
+      AWS_LWA_ASYNC_INIT             = "true"
       AWS_LWA_ERROR_STATUS_CODES     = "409,500-599"
       AWS_LWA_PASS_THROUGH_PATH      = "/events"
       AWS_LWA_READINESS_CHECK_PATH   = "/health"

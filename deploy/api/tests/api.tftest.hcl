@@ -291,7 +291,9 @@ run "hosts_the_api_with_managed_credentials" {
       aws_lambda_function.private_enrollment.environment[0].variables["GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.private_enrollment.credential_secret_arn &&
       aws_lambda_function.private_enrollment.environment[0].variables["ENROLLMENT_TENANT_ID"] == var.private_enrollment.tenant_id &&
       aws_lambda_function.private_enrollment.environment[0].variables["ENROLLMENT_TOKEN_TTL_SECONDS"] == tostring(var.private_enrollment.token_ttl_seconds) &&
+      try(aws_lambda_function.private_enrollment.environment[0].variables["AWS_LWA_ASYNC_INIT"], "") == "true" &&
       toset(keys(aws_lambda_function.private_enrollment.environment[0].variables)) == toset([
+        "AWS_LWA_ASYNC_INIT",
         "AWS_LWA_ERROR_STATUS_CODES",
         "AWS_LWA_PASS_THROUGH_PATH",
         "AWS_LWA_READINESS_CHECK_PATH",
