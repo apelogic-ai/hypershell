@@ -19,6 +19,7 @@
   "devDependencies": {
     "@apidevtools/swagger-parser": "13.1.0",
     "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
     "openapi-typescript": "7.13.0",
     "typescript": "5.9.3"
   },
@@ -26,7 +27,9 @@
     "@aws-sdk/client-secrets-manager": "3.1180.0",
     "ajv": "8.20.0",
     "canonicalize": "5.1.0",
+    "drizzle-orm": "0.45.4",
     "jose": "6.2.18",
+    "pg": "8.23.1",
     "postgres": "4.1.1"
   }
 }
