@@ -529,11 +529,12 @@ fn interceptor_events() -> Vec<ReplayEvent> {
 async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
     let mut events = base_scan_events("target.json");
     events.extend([
-        service_error_event(
+        service_error_event_with_body(
             "POST",
             "https://control.invalid/identities/ListApiKeyCredentialProviders",
+            "{}",
         ),
-        service_error_event("POST", "https://control.invalid/memories"),
+        service_error_event_with_body("POST", "https://control.invalid/memories", "{}"),
         service_error_event("POST", "https://control.invalid/code-interpreters"),
         service_error_event("POST", "https://control.invalid/browsers"),
         event(
@@ -1015,6 +1016,123 @@ async fn sdk_scan_normalizes_and_paginates_additional_resource_evidence() {
     lambda_http.relaxed_requests_match();
     iam_http.relaxed_requests_match();
     bedrock_http.relaxed_requests_match();
+}
+
+async fn scan_with_bedrock_catalog_events(bedrock_events: Vec<ReplayEvent>) -> AgentInventory {
+    let mut events = base_scan_events("target.json");
+    events.extend([
+        service_error_event_with_body(
+            "POST",
+            "https://control.invalid/identities/ListApiKeyCredentialProviders",
+            "{}",
+        ),
+        service_error_event_with_body("POST", "https://control.invalid/memories", "{}"),
+        service_error_event("POST", "https://control.invalid/code-interpreters"),
+        service_error_event("POST", "https://control.invalid/browsers"),
+        event(
+            "POST",
+            "/identities/ListWorkloadIdentities",
+            "{}",
+            fixture("workload-identities-1.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListWorkloadIdentities",
+            r#"{"nextToken":"workloads-2"}"#,
+            fixture("workload-identities-2.json"),
+        ),
+    ]);
+    let control_http = StaticReplayClient::new(events);
+    let control_client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(control_http.clone())
+            .build(),
+    );
+    let lambda_http = StaticReplayClient::new(interceptor_events());
+    let lambda_client = LambdaClient::from_conf(
+        aws_sdk_lambda::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://lambda.invalid")
+            .http_client(lambda_http.clone())
+            .build(),
+    );
+    let iam_client = IamClient::from_conf(
+        aws_sdk_iam::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://iam.invalid")
+            .http_client(StaticReplayClient::new(Vec::new()))
+            .build(),
+    );
+    let bedrock_http = StaticReplayClient::new(bedrock_events);
+    let bedrock_client = BedrockClient::from_conf(
+        aws_sdk_bedrock::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://bedrock.invalid")
+            .http_client(bedrock_http.clone())
+            .build(),
+    );
+
+    let inventory =
+        AwsDiscoveryScanner::new(control_client, lambda_client, iam_client, bedrock_client)
+            .scan(&expected_interceptors())
+            .await
+            .expect("catalog refusal does not abort the scan");
+
+    control_http.relaxed_requests_match();
+    lambda_http.relaxed_requests_match();
+    bedrock_http.relaxed_requests_match();
+    inventory
+}
+
+fn assert_catalog_refusal_finding(inventory: &AgentInventory) {
+    let findings = inventory
+        .findings
+        .iter()
+        .filter(|finding| {
+            finding.code == "inventory.evidence-missing"
+                && finding.evidence.get("readFamily") == Some(&serde_json::json!("inferenceAccess"))
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].resource_ref, "inventory");
+    assert_eq!(
+        findings[0].evidence.get("actions"),
+        Some(&serde_json::json!([
+            "bedrock:ListFoundationModels",
+            "bedrock:ListInferenceProfiles"
+        ]))
+    );
+    assert_eq!(inventory.runtimes.len(), 1);
+    assert_eq!(inventory.workload_identities.len(), 1);
+}
+
+#[tokio::test]
+async fn foundation_model_catalog_refusal_records_missing_evidence_and_continues() {
+    let inventory = scan_with_bedrock_catalog_events(vec![service_error_event(
+        "GET",
+        "https://bedrock.invalid/foundation-models",
+    )])
+    .await;
+
+    assert_catalog_refusal_finding(&inventory);
+}
+
+#[tokio::test]
+async fn inference_profile_catalog_refusal_records_missing_evidence_and_continues() {
+    let inventory = scan_with_bedrock_catalog_events(vec![
+        bedrock_event("/foundation-models", fixture("foundation-models.json")),
+        service_error_event("GET", "https://bedrock.invalid/inference-profiles"),
+    ])
+    .await;
+
+    assert_catalog_refusal_finding(&inventory);
 }
 
 #[test]
