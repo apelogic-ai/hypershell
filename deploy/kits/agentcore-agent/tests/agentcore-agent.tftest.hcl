@@ -267,6 +267,27 @@ run "plans_the_no_governance_discovery_posture" {
   }
 }
 
+run "grants_only_configured_inference_access" {
+  command = plan
+
+  variables {
+    inference_resource_arn = "arn:aws:bedrock:us-east-2::foundation-model/example-model"
+  }
+
+  assert {
+    condition = length([
+      for statement in jsondecode(aws_iam_role_policy.runtime.policy).Statement : statement
+      if try(
+        statement.Effect == "Allow" &&
+        statement.Action == ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"] &&
+        statement.Resource == [var.inference_resource_arn],
+        false,
+      )
+    ]) == 1
+    error_message = "The runtime role must grant only the configured inference resource the two model invocation actions."
+  }
+}
+
 run "supports_custom_jwt_and_optional_governance_attachments" {
   command = plan
 

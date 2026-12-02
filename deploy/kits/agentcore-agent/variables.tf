@@ -52,6 +52,13 @@ variable "runtime_environment" {
   sensitive   = true
 }
 
+variable "inference_resource_arn" {
+  description = "Optional foundation model or inference profile ARN the Runtime may invoke."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
 variable "network" {
   description = "Runtime network mode and the VPC coordinates required when mode is VPC."
   type = object({

@@ -8,6 +8,11 @@ variable "container_image_uri" {
   type        = string
 }
 
+variable "inference_resource_arn" {
+  description = "Foundation model or inference profile ARN the proof Runtime may invoke."
+  type        = string
+}
+
 variable "network" {
   description = "Runtime network settings passed to the agent kit."
   type        = any
