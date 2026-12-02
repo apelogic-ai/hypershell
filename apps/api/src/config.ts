@@ -30,7 +30,7 @@ function publicOrigin(environment: Environment): string | undefined {
   try {
     const parsed = new URL(value);
     if (
-      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.protocol !== "https:" ||
       parsed.username !== "" ||
       parsed.password !== "" ||
       value !== parsed.origin
@@ -40,7 +40,7 @@ function publicOrigin(environment: Environment): string | undefined {
     return parsed.origin;
   } catch {
     throw new Error(
-      "PUBLIC_ORIGIN must be an HTTP or HTTPS origin without credentials, path, query, or fragment.",
+      "PUBLIC_ORIGIN must be an HTTPS origin without credentials, path, query, or fragment.",
     );
   }
 }

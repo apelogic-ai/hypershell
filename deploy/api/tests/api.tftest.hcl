@@ -83,7 +83,6 @@ variables {
     portal_token_valid_seconds        = 300
     public_origin                     = "https://api.example.test"
   }
-  log_retention_days = 30
   portal_clients = [{
     tenant_id     = "tenant-one"
     client_id     = "portal-client-one"
@@ -100,6 +99,10 @@ variables {
 
 run "hosts_the_api_with_managed_credentials" {
   command = plan
+
+  variables {
+    log_retention_days = 30
+  }
 
   override_resource {
     target          = aws_db_instance.api[0]
@@ -398,6 +401,18 @@ run "hosts_the_api_with_managed_credentials" {
     error_message = "Private enrollment must never receive wildcard KMS resources."
   }
 
+}
+
+run "preserves_logs_indefinitely_by_default" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.api.retention_in_days == 0 &&
+      aws_cloudwatch_log_group.private_enrollment.retention_in_days == 0
+    )
+    error_message = "Both function log groups must preserve logs indefinitely when retention is not configured."
+  }
 }
 
 run "hosts_the_api_over_the_data_api_without_runtime_networking" {

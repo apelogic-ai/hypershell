@@ -96,6 +96,7 @@ test("server configuration reads an optional canonical public origin", () => {
 test("server configuration refuses a public origin with non-origin URL parts", () => {
   for (const publicOrigin of [
     "not-a-url",
+    "http://api.example.test",
     "https://api.example.test/path",
     "https://user@api.example.test",
   ]) {
@@ -106,7 +107,7 @@ test("server configuration refuses a public origin with non-origin URL parts", (
         PUBLIC_ORIGIN: publicOrigin,
         ...authorityEnvironment,
       }),
-      /PUBLIC_ORIGIN must be an HTTP or HTTPS origin without credentials, path, query, or fragment/,
+      /PUBLIC_ORIGIN must be an HTTPS origin without credentials, path, query, or fragment/,
     );
   }
 });
