@@ -38,16 +38,16 @@ use aws_smithy_runtime_api::{
         runtime_components::RuntimeComponents,
     },
 };
+use aws_smithy_types::Blob;
 use aws_smithy_types::config_bag::ConfigBag;
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
-use aws_smithy_types::{Blob, body::SdkBody};
 use http::{HeaderName, HeaderValue};
 use reqwest::Client as HttpClient;
 use serde_json::Value;
 use std::{
     future::Future,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU8, Ordering},
     },
 };
@@ -134,36 +134,27 @@ impl std::fmt::Display for GatewayUpdateError {
 impl std::error::Error for GatewayUpdateError {}
 
 #[derive(Clone, Debug, Default)]
-struct PreservedGatewayFields {
-    protocol_type_presence: Arc<AtomicU8>,
-    workload_identity_template_arn: Arc<Mutex<Option<String>>>,
-}
+struct ProtocolTypePresence(Arc<AtomicU8>);
 
-impl PreservedGatewayFields {
+impl ProtocolTypePresence {
     const ABSENT: u8 = 1;
     const PRESENT: u8 = 2;
 
     fn preserved(
         &self,
         protocol_type: &GatewayProtocolType,
-    ) -> Result<(Option<GatewayProtocolType>, Option<String>), GatewayUpdateError> {
-        let protocol_type = match self.protocol_type_presence.load(Ordering::Acquire) {
-            Self::ABSENT => None,
-            Self::PRESENT => Some(protocol_type.clone()),
-            _ => return Err(GatewayUpdateError::configuration()),
-        };
-        let workload_identity_template_arn = self
-            .workload_identity_template_arn
-            .lock()
-            .map_err(|_| GatewayUpdateError::configuration())?
-            .clone();
-        Ok((protocol_type, workload_identity_template_arn))
+    ) -> Result<Option<GatewayProtocolType>, GatewayUpdateError> {
+        match self.0.load(Ordering::Acquire) {
+            Self::ABSENT => Ok(None),
+            Self::PRESENT => Ok(Some(protocol_type.clone())),
+            _ => Err(GatewayUpdateError::configuration()),
+        }
     }
 }
 
-impl Intercept for PreservedGatewayFields {
+impl Intercept for ProtocolTypePresence {
     fn name(&self) -> &'static str {
-        "PreservedGatewayFields"
+        "ProtocolTypePresence"
     }
 
     fn read_before_deserialization(
@@ -178,51 +169,14 @@ impl Intercept for PreservedGatewayFields {
             .bytes()
             .ok_or_else(|| std::io::Error::other("Gateway response body was not buffered"))?;
         let response: Value = serde_json::from_slice(body)?;
-        let workload_identity_template_arn = response
-            .get("workloadIdentityTemplateArn")
-            .map(|value| {
-                value.as_str().map(str::to_owned).ok_or_else(|| {
-                    std::io::Error::other("Gateway workload identity template ARN was not a string")
-                })
-            })
-            .transpose()?;
-        *self
-            .workload_identity_template_arn
-            .lock()
-            .map_err(|_| std::io::Error::other("Gateway response capture lock failed"))? =
-            workload_identity_template_arn;
         let state = if response.get("protocolType").is_some() {
             Self::PRESENT
         } else {
             Self::ABSENT
         };
-        self.protocol_type_presence.store(state, Ordering::Release);
+        self.0.store(state, Ordering::Release);
         Ok(())
     }
-}
-
-fn add_workload_identity_template_arn(
-    mut request: aws_smithy_runtime_api::client::orchestrator::HttpRequest,
-    workload_identity_template_arn: &str,
-) -> Result<aws_smithy_runtime_api::client::orchestrator::HttpRequest, std::io::Error> {
-    let body = request
-        .body()
-        .bytes()
-        .ok_or_else(|| std::io::Error::other("Gateway update body was not buffered"))?;
-    let mut body: Value = serde_json::from_slice(body).map_err(std::io::Error::other)?;
-    body.as_object_mut()
-        .ok_or_else(|| std::io::Error::other("Gateway update body was not an object"))?
-        .insert(
-            "workloadIdentityTemplateArn".to_owned(),
-            Value::String(workload_identity_template_arn.to_owned()),
-        );
-    let body = serde_json::to_vec(&body).map_err(std::io::Error::other)?;
-    request
-        .headers_mut()
-        .try_insert("content-length", body.len().to_string())
-        .map_err(std::io::Error::other)?;
-    *request.body_mut() = SdkBody::from(body);
-    Ok(request)
 }
 
 #[derive(Clone)]
@@ -251,18 +205,17 @@ impl EntryGatewayUpdater {
         gateway_id: &str,
         interceptor_arn: &str,
     ) -> Result<(), GatewayUpdateError> {
-        let preserved_fields = PreservedGatewayFields::default();
+        let protocol_type_presence = ProtocolTypePresence::default();
         let gateway = self
             .client
             .get_gateway()
             .gateway_identifier(gateway_id)
             .customize()
-            .interceptor(preserved_fields.clone())
+            .interceptor(protocol_type_presence.clone())
             .send()
             .await
             .map_err(|error| GatewayUpdateError::from_sdk(&error))?;
-        let (protocol_type, workload_identity_template_arn) =
-            preserved_fields.preserved(gateway.protocol_type())?;
+        let protocol_type = protocol_type_presence.preserved(gateway.protocol_type())?;
         let interceptors = streaming_interceptor_configurations(
             gateway.interceptor_configurations(),
             interceptor_arn,
@@ -270,8 +223,7 @@ impl EntryGatewayUpdater {
         if gateway.interceptor_configurations() == interceptors {
             return Ok(());
         }
-        let update = self
-            .client
+        self.client
             .update_gateway()
             .gateway_identifier(gateway.gateway_id())
             .name(gateway.name())
@@ -287,15 +239,10 @@ impl EntryGatewayUpdater {
             .set_policy_engine_configuration(gateway.policy_engine_configuration().cloned())
             .set_exception_level(gateway.exception_level().cloned())
             .set_waf_configuration(gateway.waf_configuration().cloned())
-            .set_domain_override(gateway.domain_override().cloned());
-        let update = update.customize();
-        let update = match workload_identity_template_arn {
-            Some(arn) => {
-                update.map_request(move |request| add_workload_identity_template_arn(request, &arn))
-            }
-            None => update,
-        };
-        update
+            .set_domain_override(gateway.domain_override().cloned())
+            .set_workload_identity_template_arn(
+                gateway.workload_identity_template_arn().map(str::to_owned),
+            )
             .send()
             .await
             .map_err(|error| GatewayUpdateError::from_sdk(&error))?;
