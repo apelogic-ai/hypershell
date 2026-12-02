@@ -2104,7 +2104,9 @@ run "governs_two_existing_runtimes_without_creating_one" {
       ]
       ])) == toset([
       "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
+      "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first/runtime-endpoint/*",
       "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
+      "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second/runtime-endpoint/*",
     ])
     error_message = "Cancellation may stop sessions on every and only declared governed Runtime."
   }
@@ -2371,6 +2373,7 @@ run "grants_each_admission_action_to_only_its_role" {
         ]
       ])) == toset([
       "bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+      "bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
     ])
     error_message = "The run API may only read and update run state, write its logs, and stop this Runtime session."
   }
