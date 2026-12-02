@@ -1,6 +1,7 @@
 import datetime
 import pathlib
 import sys
+import tempfile
 import unittest
 import urllib.parse
 from email.message import Message
@@ -18,6 +19,12 @@ import caller  # noqa: E402
 ENTRY_ARN = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example"
 CREDS = Credentials("access-example", "secret-example", "session-example")
 FIXED_TIME = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+
+
+class FixedDatetime(datetime.datetime):
+    @classmethod
+    def utcnow(cls):
+        return FIXED_TIME.replace(tzinfo=None)
 
 
 class NetworkResponse:
@@ -43,8 +50,8 @@ class RecordingOpener:
 
 
 class CallerExampleTests(unittest.TestCase):
-    @mock.patch("botocore.auth.get_current_datetime", return_value=FIXED_TIME)
-    def test_identity_header_binds_gateway_region_and_sixty_second_expiry(self, _now):
+    @mock.patch("botocore.auth.datetime.datetime", FixedDatetime)
+    def test_identity_header_binds_gateway_region_and_sixty_second_expiry(self):
         headers = caller.entry_headers("us-west-2", ENTRY_ARN, credentials=CREDS)
         other = caller.entry_headers(
             "us-west-2",
@@ -72,9 +79,9 @@ class CallerExampleTests(unittest.TestCase):
             )["X-Amz-Signature"],
         )
 
-    @mock.patch("botocore.auth.get_current_datetime", return_value=FIXED_TIME)
+    @mock.patch("botocore.auth.datetime.datetime", FixedDatetime)
     def test_invocation_uses_the_identity_headers_and_returns_the_session_run_id(
-        self, _now
+        self,
     ):
         opener = RecordingOpener(
             NetworkResponse(
@@ -108,8 +115,8 @@ class CallerExampleTests(unittest.TestCase):
         )
         self.assertIn("/bedrock-agentcore/aws4_request", request.headers["Authorization"])
 
-    @mock.patch("botocore.auth.get_current_datetime", return_value=FIXED_TIME)
-    def test_status_and_cancel_sign_the_exact_run_api_paths_without_aws_calls(self, _now):
+    @mock.patch("botocore.auth.datetime.datetime", FixedDatetime)
+    def test_status_and_cancel_sign_the_exact_run_api_paths_without_aws_calls(self):
         opener = RecordingOpener(NetworkResponse(), NetworkResponse())
 
         caller.read_status(
@@ -150,6 +157,30 @@ class CallerExampleTests(unittest.TestCase):
             with self.subTest(headers=headers):
                 with self.assertRaisesRegex(ValueError, "session header"):
                     caller.run_id(caller.HttpResponse(200, headers, b"{}"))
+
+    def test_http_refusal_body_and_headers_are_preserved(self):
+        response = caller.HttpResponse(
+            403,
+            {"content-type": ["application/json"]},
+            b'{"code":"refused","reason":"The request was not accepted."}',
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            headers_file = root / "headers.json"
+            output = root / "body.json"
+
+            with self.assertRaisesRegex(SystemExit, "status 403"):
+                caller.aws_http.write_response(
+                    response,
+                    headers_file=headers_file,
+                    output=output,
+                )
+
+            self.assertEqual(
+                headers_file.read_text(encoding="utf-8"),
+                '{"content-type": ["application/json"]}',
+            )
+            self.assertEqual(output.read_bytes(), response.body)
 
 
 if __name__ == "__main__":

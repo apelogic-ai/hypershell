@@ -76,6 +76,70 @@ the kit apply; a different concrete binding is refused.
 assertions. Leave them empty for a fresh proof. If either is set, the harness
 requires it to equal the value produced during that run.
 
+## Caller middleware example
+
+[`caller.py`](caller.py) is a small example for invoking a governed agent and
+then using its in-account run API. It uses the same temporary AWS credentials
+for every request and depends only on Python and `botocore` (installed with
+`boto3`). Supply deployment outputs and an agent-specific request body; the
+helper does not embed a payload or resource name.
+
+```console
+python3 deploy/live-proof/caller.py invoke \
+  --region "$AWS_REGION" \
+  --entry-arn "$ENTRY_GATEWAY_ARN" \
+  --entry-url "$ENTRY_GATEWAY_URL" \
+  --invocation-path "$INVOCATION_PATH" \
+  --body-file request.json \
+  --headers-file response-headers.json \
+  --output response.json
+
+RUN_ID="$(python3 deploy/live-proof/caller.py run-id \
+  --headers-file response-headers.json)"
+
+python3 deploy/live-proof/caller.py status \
+  --region "$AWS_REGION" \
+  --run-api-url "$RUN_API_URL" \
+  --run-id "$RUN_ID" \
+  --headers-file status-headers.json \
+  --output status.json
+
+python3 deploy/live-proof/caller.py cancel \
+  --region "$AWS_REGION" \
+  --run-api-url "$RUN_API_URL" \
+  --run-id "$RUN_ID" \
+  --headers-file cancel-headers.json \
+  --output cancel.json
+```
+
+The entry request is a SigV4-signed `POST` to the deployment's invocation
+path. The example creates a 60-second presigned `sts:GetCallerIdentity` URL
+whose signature includes `x-hypershell-entry`, and sends that URL in
+`x-hypershell-aws-identity` together with the entry Gateway ARN. Creating the
+presigned URL does not call STS and needs no additional STS permission. The
+request body is passed through unchanged.
+
+On success, the entry response contains
+`X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`; that value is the run ID. The
+response body is the agent response. Status and cancellation return the
+governance object documented in `contract/run-api/v0/openapi.json`, including
+`runId`, `agentRef`, `state`, `createdAt`, and `updatedAt`.
+
+Admission can instead return an entry refusal with open `code` and `reason`
+strings; the target is not invoked. IAM authentication can return an AWS HTTP
+error before the run API executes, and the run API can return the protocol
+error shape for an unavailable run or caller mismatch. The commands preserve
+every response body and exit unsuccessfully for a non-2xx status. Callers must
+handle unknown refusal codes, governance states, and response fields.
+
+The caller role must be named exactly in the FlowGrant's
+`principal.callerPrincipals`. The entry Gateway uses its presigned identity
+header for admission; this example does not claim an additional Gateway IAM
+action. For the AWS-IAM-authenticated run API Function URL, the caller role
+needs exactly `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` on the run
+API Lambda function ARN. AWS documents both actions in
+[Using the AWS_IAM auth type](https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html#urls-auth-iam).
+
 The entry request enables the test agent's repeating-call mode:
 
 ```json

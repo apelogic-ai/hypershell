@@ -126,9 +126,7 @@ set -eu
 printf 'python3 %s\\n' "$*" >>"$STUB_LOG"
 if [ "${1-}" = - ]; then
   echo 'Y2xpZW50OnNlY3JldA=='
-elif [ "${2-}" = presign-identity ]; then
-  echo 'https://identity.example.invalid'
-elif [ "${2-}" = request ]; then
+elif [ "${2-}" = invoke ] || [ "${2-}" = cancel ]; then
   output=''
   headers=''
   previous=''
@@ -137,7 +135,7 @@ elif [ "${2-}" = request ]; then
     [ "$previous" != --headers-file ] || headers="$argument"
     previous="$argument"
   done
-  if echo "$*" | grep -q '/cancel'; then
+  if [ "${2-}" = cancel ]; then
     printf '%s' '{"state":"cancelled"}' >"$output"
   else
     printf '%s' '{"x-amzn-bedrock-agentcore-runtime-session-id":["run-1"]}' >"$headers"
@@ -390,6 +388,9 @@ fi
         self.assertIn('deploy/agentcore', source)
         self.assertNotIn('POST_CANCEL_PROBE_SCRIPT', source)
         self.assertIn("handler_contract.api_url", source)
+        self.assertIn('"$script_dir/caller.py" invoke', source)
+        self.assertIn('"$script_dir/caller.py" cancel', source)
+        self.assertNotIn('"$script_dir/aws_http.py" presign-identity', source)
         for output_name in (
             "entry_gateway_arn",
             "entry_gateway_url",
