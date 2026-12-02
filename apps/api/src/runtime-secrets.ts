@@ -37,7 +37,7 @@ export async function resolveDatabaseUrl(
   const databaseName = required(environment, "DATABASE_NAME");
   const username = encodeURIComponent(stringField("username"));
   const password = encodeURIComponent(stringField("password"));
-  return `postgres://${username}:${password}@${host}:${port}/${encodeURIComponent(databaseName)}?sslmode=require`;
+  return `postgres://${username}:${password}@${host}:${port}/${encodeURIComponent(databaseName)}?sslmode=verify-full`;
 }
 
 function required(environment: Environment, name: string): string {

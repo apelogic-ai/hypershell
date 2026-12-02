@@ -20,7 +20,7 @@ test("resolves the database without reading signing secrets", async () => {
 
   assert.equal(
     databaseUrl,
-    "postgres://api%20user:secret%2Fvalue@database.example.test:5432/hypershell?sslmode=require",
+    "postgres://api%20user:secret%2Fvalue@database.example.test:5432/hypershell?sslmode=verify-full",
   );
   assert.deepEqual(reads, ["database-secret"]);
 });
@@ -45,7 +45,7 @@ test("resolves the database and signing keys from secret coordinates", async () 
 
   assert.equal(
     resolved.databaseUrl,
-    "postgres://api%20user:secret%2Fvalue@database.example.test:5432/hypershell?sslmode=require",
+    "postgres://api%20user:secret%2Fvalue@database.example.test:5432/hypershell?sslmode=verify-full",
   );
   assert.equal(resolved.authoritySigningPrivateKey, "authority-private-key");
   assert.equal(resolved.runTokenSigningPrivateKey, "run-token-private-key");

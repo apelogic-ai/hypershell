@@ -68,6 +68,20 @@ async function captureAllOutput(operation: () => Promise<void>): Promise<string>
   return output.join("\n");
 }
 
+async function captureErrorOutput(operation: () => Promise<void>): Promise<string> {
+  const output: string[] = [];
+  const original = console.error;
+  console.error = (...values: unknown[]) => {
+    output.push(values.map(String).join(" "));
+  };
+  try {
+    await operation();
+  } finally {
+    console.error = original;
+  }
+  return output.join("\n");
+}
+
 test("stores one digest, writes the raw token only to the credential secret, and returns success", async () => {
   let stored: EnrollmentRecord | undefined;
   const writes: Array<{ secretArn: string; value: string }> = [];
@@ -186,7 +200,7 @@ test("production wiring reads the database, migrates, and writes exactly one cre
   });
 
   const expectedDatabaseUrl =
-    "postgres://api%20user:database%20password@database.example.test:5432/hypershell?sslmode=require";
+    "postgres://api%20user:database%20password@database.example.test:5432/hypershell?sslmode=verify-full";
   assert.deepEqual(result, { success: true });
   const expectedDatabase = {
     driver: "node-postgres",
@@ -268,6 +282,45 @@ test("the invocation endpoint returns only a success marker", async () => {
       server.close((error) => error === undefined ? resolve() : reject(error))
     );
   }
+});
+
+test("the invocation endpoint logs a sanitized error class and message", async () => {
+  const databaseUrl = "postgres://api-user:database-password@database.example.test:5432/example";
+  const secretArn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:database-secret";
+  const enrollmentToken = `enr_${"a".repeat(64)}.raw-enrollment-secret`;
+  let responseStatus: number | undefined;
+  const output = await captureErrorOutput(async () => {
+    const server = createPrivateEnrollmentServer(async () => {
+      throw new TypeError(
+        `Database connection failed at ${databaseUrl} for ${secretArn} using ${enrollmentToken}`,
+      );
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const address = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${address.port}/events`, {
+        method: "POST",
+        body: "{}",
+      });
+      responseStatus = response.status;
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => error === undefined ? resolve() : reject(error))
+      );
+    }
+  });
+
+  assert.equal(responseStatus, 500);
+  assert.match(
+    output,
+    /Private enrollment failed: TypeError: Database connection failed at \[redacted-url\] for \[redacted-arn\] using \[redacted-token\]/,
+  );
+  assert.equal(output.includes("database-password"), false);
+  assert.equal(output.includes(secretArn), false);
+  assert.equal(output.includes(enrollmentToken), false);
 });
 
 test("the invocation endpoint refuses re-invocation without returning data", async () => {
