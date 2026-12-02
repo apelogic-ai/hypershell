@@ -67,6 +67,28 @@
         }
       }
     },
+    "runtimeNetwork": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known modes include PUBLIC and VPC; consumers must handle unknown modes."
+        },
+        "subnetIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "securityGroupIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "requiresServiceS3Endpoint": { "type": "boolean" }
+      }
+    },
     "runtime": {
       "type": "object",
       "required": [
@@ -84,6 +106,13 @@
         "agentRuntimeName": { "type": "string", "minLength": 1 },
         "agentRuntimeVersion": { "type": "string", "minLength": 1 },
         "status": { "type": "string", "minLength": 1 },
+        "authorizerType": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known types include IAM and CUSTOM_JWT; consumers must handle unknown types."
+        },
+        "network": { "$ref": "#/$defs/runtimeNetwork" },
+        "executionRoleArn": { "type": "string", "minLength": 1 },
         "endpoints": {
           "type": "array",
           "items": { "$ref": "#/$defs/runtimeEndpoint" }
@@ -101,6 +130,30 @@
         "workloadIdentityArn": { "type": "string", "minLength": 1 }
       }
     },
+    "gatewayTargetDetail": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds."
+        },
+        "runtimeArn": { "type": "string", "minLength": 1 },
+        "qualifier": { "type": "string", "minLength": 1 },
+        "lambdaArn": { "type": "string", "minLength": 1 },
+        "restApiId": { "type": "string", "minLength": 1 },
+        "stage": { "type": "string", "minLength": 1 },
+        "connectorId": { "type": "string", "minLength": 1 },
+        "connectorVersion": { "type": "string", "minLength": 1 },
+        "endpointHost": { "type": "string", "minLength": 1 },
+        "schemaSource": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known sources include INLINE and S3; consumers must handle unknown sources."
+        }
+      }
+    },
     "gatewayTarget": {
       "type": "object",
       "required": ["targetId", "name", "status", "targetType"],
@@ -108,7 +161,8 @@
         "targetId": { "type": "string", "minLength": 1 },
         "name": { "type": "string", "minLength": 1 },
         "status": { "type": "string", "minLength": 1 },
-        "targetType": { "type": "string", "minLength": 1 }
+        "targetType": { "type": "string", "minLength": 1 },
+        "detail": { "$ref": "#/$defs/gatewayTargetDetail" }
       }
     },
     "gatewayInterceptor": {

@@ -62,12 +62,60 @@ pub struct AgentInventoryGatewayPolicyEngine {
 #[doc = "`AgentInventoryGatewayTarget`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryGatewayTarget {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub detail: ::std::option::Option<AgentInventoryGatewayTargetDetail>,
     pub name: std::string::String,
     pub status: std::string::String,
     #[serde(rename = "targetId")]
     pub target_id: std::string::String,
     #[serde(rename = "targetType")]
     pub target_type: std::string::String,
+}
+#[doc = "`AgentInventoryGatewayTargetDetail`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayTargetDetail {
+    #[serde(
+        rename = "connectorId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub connector_id: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "connectorVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub connector_version: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "endpointHost",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub endpoint_host: ::std::option::Option<std::string::String>,
+    #[doc = "Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds."]
+    pub kind: std::string::String,
+    #[serde(
+        rename = "lambdaArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub lambda_arn: ::std::option::Option<std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub qualifier: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "restApiId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub rest_api_id: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "runtimeArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub runtime_arn: ::std::option::Option<std::string::String>,
+    #[doc = "Known sources include INLINE and S3; consumers must handle unknown sources."]
+    #[serde(
+        rename = "schemaSource",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub schema_source: ::std::option::Option<std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub stage: ::std::option::Option<std::string::String>,
 }
 #[doc = "`AgentInventoryGovernanceGap`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -106,12 +154,25 @@ pub struct AgentInventoryRuntime {
     pub agent_runtime_name: std::string::String,
     #[serde(rename = "agentRuntimeVersion")]
     pub agent_runtime_version: std::string::String,
+    #[doc = "Known types include IAM and CUSTOM_JWT; consumers must handle unknown types."]
+    #[serde(
+        rename = "authorizerType",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub authorizer_type: ::std::option::Option<std::string::String>,
     pub endpoints: ::std::vec::Vec<AgentInventoryRuntimeEndpoint>,
+    #[serde(
+        rename = "executionRoleArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub execution_role_arn: ::std::option::Option<std::string::String>,
     #[serde(rename = "governanceGaps")]
     pub governance_gaps: ::std::vec::Vec<AgentInventoryGovernanceGap>,
     #[doc = "Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states."]
     #[serde(rename = "governanceState")]
     pub governance_state: std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub network: ::std::option::Option<AgentInventoryRuntimeNetwork>,
     #[serde(rename = "resourcePolicy")]
     pub resource_policy: AgentInventoryResourcePolicySummary,
     pub status: std::string::String,
@@ -139,6 +200,27 @@ pub struct AgentInventoryRuntimeEndpoint {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub target_version: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryRuntimeNetwork`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryRuntimeNetwork {
+    #[doc = "Known modes include PUBLIC and VPC; consumers must handle unknown modes."]
+    pub mode: std::string::String,
+    #[serde(
+        rename = "requiresServiceS3Endpoint",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub requires_service_s3_endpoint: ::std::option::Option<bool>,
+    #[serde(
+        rename = "securityGroupIds",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub security_group_ids: ::std::option::Option<::std::vec::Vec<std::string::String>>,
+    #[serde(
+        rename = "subnetIds",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub subnet_ids: ::std::option::Option<::std::vec::Vec<std::string::String>>,
 }
 #[doc = "`AgentInventoryWorkloadIdentity`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

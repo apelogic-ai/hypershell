@@ -1780,6 +1780,13 @@ export interface components {
             requestId?: string;
             details?: Record<string, never>;
         };
+        runtimeNetwork: {
+            /** @description Known modes include PUBLIC and VPC; consumers must handle unknown modes. */
+            mode: string;
+            subnetIds?: string[];
+            securityGroupIds?: string[];
+            requiresServiceS3Endpoint?: boolean;
+        };
         runtimeEndpoint: {
             agentRuntimeEndpointArn: string;
             id: string;
@@ -1807,6 +1814,10 @@ export interface components {
             agentRuntimeName: string;
             agentRuntimeVersion: string;
             status: string;
+            /** @description Known types include IAM and CUSTOM_JWT; consumers must handle unknown types. */
+            authorizerType?: string;
+            network?: components["schemas"]["runtimeNetwork"];
+            executionRoleArn?: string;
             endpoints: components["schemas"]["runtimeEndpoint"][];
             resourcePolicy: components["schemas"]["resourcePolicySummary"];
             /** @description Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states. */
@@ -1814,11 +1825,26 @@ export interface components {
             governanceGaps?: components["schemas"]["governanceGap"][];
             workloadIdentityArn?: string;
         };
+        gatewayTargetDetail: {
+            /** @description Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds. */
+            kind: string;
+            runtimeArn?: string;
+            qualifier?: string;
+            lambdaArn?: string;
+            restApiId?: string;
+            stage?: string;
+            connectorId?: string;
+            connectorVersion?: string;
+            endpointHost?: string;
+            /** @description Known sources include INLINE and S3; consumers must handle unknown sources. */
+            schemaSource?: string;
+        };
         gatewayTarget: {
             targetId: string;
             name: string;
             status: string;
             targetType: string;
+            detail?: components["schemas"]["gatewayTargetDetail"];
         };
         gatewayInterceptor: {
             interceptionPoints: string[];
@@ -1888,12 +1914,23 @@ export interface components {
                         [key: string]: unknown;
                     };
                 };
+                runtimeNetwork: {
+                    /** @description Known modes include PUBLIC and VPC; consumers must handle unknown modes. */
+                    mode: string;
+                    subnetIds?: string[];
+                    securityGroupIds?: string[];
+                    requiresServiceS3Endpoint?: boolean;
+                };
                 runtime: {
                     agentRuntimeArn: string;
                     agentRuntimeId: string;
                     agentRuntimeName: string;
                     agentRuntimeVersion: string;
                     status: string;
+                    /** @description Known types include IAM and CUSTOM_JWT; consumers must handle unknown types. */
+                    authorizerType?: string;
+                    network?: components["schemas"]["runtimeNetwork"];
+                    executionRoleArn?: string;
                     endpoints: components["schemas"]["runtimeEndpoint"][];
                     resourcePolicy: components["schemas"]["resourcePolicySummary"];
                     /** @description Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states. */
@@ -1901,11 +1938,26 @@ export interface components {
                     governanceGaps?: components["schemas"]["governanceGap"][];
                     workloadIdentityArn?: string;
                 };
+                gatewayTargetDetail: {
+                    /** @description Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds. */
+                    kind: string;
+                    runtimeArn?: string;
+                    qualifier?: string;
+                    lambdaArn?: string;
+                    restApiId?: string;
+                    stage?: string;
+                    connectorId?: string;
+                    connectorVersion?: string;
+                    endpointHost?: string;
+                    /** @description Known sources include INLINE and S3; consumers must handle unknown sources. */
+                    schemaSource?: string;
+                };
                 gatewayTarget: {
                     targetId: string;
                     name: string;
                     status: string;
                     targetType: string;
+                    detail?: components["schemas"]["gatewayTargetDetail"];
                 };
                 gatewayInterceptor: {
                     interceptionPoints: string[];

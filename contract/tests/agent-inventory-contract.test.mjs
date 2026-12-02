@@ -141,6 +141,58 @@ test("AgentInventory accepts the previous runtime shape without governance field
   assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
 });
 
+test("AgentInventory documents runtime and gateway target detail from existing reads", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  assert.equal(schema.$defs.runtime.properties.authorizerType.type, "string");
+  assert.equal(schema.$defs.runtime.properties.executionRoleArn.type, "string");
+  assert.equal(schema.$defs.runtime.properties.network.$ref, "#/$defs/runtimeNetwork");
+  assert.deepEqual(schema.$defs.runtimeNetwork.required, ["mode"]);
+  assert.deepEqual(
+    Object.keys(schema.$defs.runtimeNetwork.properties),
+    ["mode", "subnetIds", "securityGroupIds", "requiresServiceS3Endpoint"],
+  );
+  assert.equal(
+    schema.$defs.gatewayTarget.properties.detail.$ref,
+    "#/$defs/gatewayTargetDetail",
+  );
+  assert.deepEqual(schema.$defs.gatewayTargetDetail.required, ["kind"]);
+  assert.deepEqual(
+    Object.keys(schema.$defs.gatewayTargetDetail.properties),
+    [
+      "kind",
+      "runtimeArn",
+      "qualifier",
+      "lambdaArn",
+      "restApiId",
+      "stage",
+      "connectorId",
+      "connectorVersion",
+      "endpointHost",
+      "schemaSource",
+    ],
+  );
+
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+  assert.equal(inventory.runtimes[0].authorizerType, "IAM");
+  assert.equal(inventory.runtimes[0].network.mode, "PUBLIC");
+  assert.ok(inventory.runtimes[0].executionRoleArn);
+  assert.equal(inventory.gateways[0].targets[0].detail.kind, "AGENTCORE_RUNTIME");
+  assert.ok(inventory.gateways[0].targets[0].detail.runtimeArn);
+});
+
+test("AgentInventory still accepts reports that predate runtime and target detail", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  delete inventory.runtimes[0].authorizerType;
+  delete inventory.runtimes[0].network;
+  delete inventory.runtimes[0].executionRoleArn;
+  delete inventory.gateways[0].targets[0].detail;
+
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+});
+
 test("AgentInventory accepts future fields and finding codes", async () => {
   const schema = await readJson("agent-inventory.schema.json");
   const closedObjects = [];
@@ -164,7 +216,10 @@ test("AgentInventory accepts future fields and finding codes", async () => {
     evidence: { futureEvidence: true },
     futureField: true,
   }];
+  inventory.runtimes[0].network.futureField = true;
   inventory.runtimes[0].endpoints[0].futureField = true;
+  inventory.gateways[0].targets[0].detail.kind = "future-target-kind";
+  inventory.gateways[0].targets[0].detail.futureField = true;
   inventory.findings[0].futureField = true;
   inventory.findings[0].topic = "future-topic";
   inventory.findings[0].code = "future.finding.code";

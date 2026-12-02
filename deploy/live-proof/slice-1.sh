@@ -302,7 +302,11 @@ curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}
 jq -e --arg arn "$runtime_arn" '
   .runtimes[]
   | select(.agentRuntimeArn == $arn)
-  | .governanceState == "ungoverned" and (.governanceGaps | length > 0)
+  | .governanceState == "ungoverned"
+    and (.governanceGaps | length > 0)
+    and (.authorizerType | type == "string" and length > 0)
+    and (.executionRoleArn | type == "string" and length > 0)
+    and (.network.mode | type == "string" and length > 0)
 ' "$evidence_dir/04-inventory.json" >/dev/null
 
 evidence "${labels[4]}" "$evidence_dir/05-backend.txt"
@@ -336,6 +340,14 @@ evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
     | .resourcePolicy.callerRestricted == true
       and .governanceState == "governed"
       and (.governanceGaps // []) == []
+      and (.authorizerType | type == "string" and length > 0)
+      and (.executionRoleArn | type == "string" and length > 0)
+      and (.network.mode | type == "string" and length > 0)
+  ' "$evidence_dir/06-inventory.json" >/dev/null
+  jq -e --arg arn "$runtime_arn" '
+    any(.gateways[]?.targets[]?;
+      .detail.kind == "AGENTCORE_RUNTIME" and .detail.runtimeArn == $arn
+    )
   ' "$evidence_dir/06-inventory.json" >/dev/null
 } >"$evidence_dir/06-closure.txt" 2>&1
 
