@@ -47,13 +47,24 @@ const dateTypeIds = new Set([
   pg.types.builtins.TIMESTAMPTZ,
 ]);
 
-function nodePostgresRows(result: pg.QueryResult): unknown[] {
+function dataApiDate(value: string): Date {
+  const isoValue = value.replace(" ", "T");
+  const hasTimeZone = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/u.test(isoValue);
+  return new Date(hasTimeZone ? isoValue : `${isoValue}Z`);
+}
+
+function nodePostgresRows(result: pg.QueryResult, dataApiTimestamps = false): unknown[] {
   for (const field of result.fields) {
     if (!dateTypeIds.has(field.dataTypeID)) continue;
     const parse = pg.types.getTypeParser(field.dataTypeID);
     for (const row of result.rows as Record<string, unknown>[]) {
       const value = row[field.name];
-      if (typeof value === "string") row[field.name] = parse(value);
+      if (typeof value === "string") {
+        const source = dataApiTimestamps && field.dataTypeID === pg.types.builtins.TIMESTAMPTZ
+          ? value.replace(/(?:Z|[+-]\d{2}(?::?\d{2})?)$/u, "")
+          : value;
+        row[field.name] = dataApiTimestamps ? dataApiDate(source) : parse(source);
+      }
     }
   }
   return result.rows;
@@ -77,7 +88,7 @@ function dataApiRows(result: {
         typeof value === "string" &&
         (type === "date" || type === "timestamp" || type === "timestamptz")
       ) {
-        row[name] = new Date(value);
+        row[name] = dataApiDate(value);
       } else if (typeof value === "number" && (type === "int8" || type === "bigint")) {
         row[name] = String(value);
       } else if (value instanceof Uint8Array && !Buffer.isBuffer(value)) {
@@ -291,11 +302,15 @@ export function createDatabase(
     });
     if (textParameters) bindNodePostgresTextParameters(pool);
     const database = nodePostgresDrizzle(pool, { schema: apiSchema });
-    const connection = session(async (query) => nodePostgresRows(await database.execute(query)));
+    const connection = session(async (query) =>
+      nodePostgresRows(await database.execute(query), textParameters)
+    );
     return Object.assign(connection, {
       begin<T>(operation: (transaction: DatabaseSession) => Promise<T>): Promise<T> {
         return database.transaction((transaction) => operation(
-          session(async (query) => nodePostgresRows(await transaction.execute(query))),
+          session(async (query) =>
+            nodePostgresRows(await transaction.execute(query), textParameters)
+          ),
         ));
       },
       async file(path: string): Promise<void> {

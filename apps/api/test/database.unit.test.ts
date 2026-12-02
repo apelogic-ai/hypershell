@@ -124,7 +124,7 @@ test("the Data API driver uses exact coordinates and preserves PostgreSQL values
             { name: "count", typeName: "int8" },
           ],
           records: [[
-            { stringValue: "2026-12-01 12:30:00+00" },
+            { stringValue: "2026-12-01 12:30:00.000" },
             { stringValue: '{"ready":true}' },
             { blobValue: new Uint8Array([1, 2, 3]) },
             { longValue: 42 },
