@@ -41,6 +41,46 @@ export interface Database extends DatabaseSession {
 
 type Execute = (query: SQL) => Promise<unknown[]>;
 
+export interface DataApiRetryOptions {
+  resumeRetryDelaysMs?: readonly number[];
+  sleep?: (milliseconds: number) => Promise<void>;
+}
+
+// An auto-paused Aurora Serverless v2 instance typically resumes in about 15 seconds, and in 30 seconds
+// or longer after a deep sleep; the Data API answers DatabaseResumingException until then.
+export const DEFAULT_RESUME_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000];
+
+export function isDatabaseResuming(error: unknown): boolean {
+  for (let current = error, depth = 0; current instanceof Error && depth < 8; depth += 1) {
+    if (current.name === "DatabaseResumingException") return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+// Every Data API call goes through this client, so one wrapper covers startup, requests and transactions.
+function retryWhileResuming(client: RDSDataClient, options: DataApiRetryOptions): RDSDataClient {
+  const delays = options.resumeRetryDelaysMs ?? DEFAULT_RESUME_RETRY_DELAYS_MS;
+  const sleep = options.sleep ?? ((milliseconds: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
+  const send = client.send.bind(client) as (...args: unknown[]) => Promise<unknown>;
+  const retryingSend = async (...args: unknown[]): Promise<unknown> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await send(...args);
+      } catch (error) {
+        if (!isDatabaseResuming(error) || attempt >= delays.length) throw error;
+        await sleep(delays[attempt]!);
+      }
+    }
+  };
+  return new Proxy(client, {
+    get(target, property, receiver) {
+      return property === "send" ? retryingSend : Reflect.get(target, property, receiver);
+    },
+  });
+}
+
 const dateTypeIds = new Set([
   pg.types.builtins.DATE,
   pg.types.builtins.TIMESTAMP,
@@ -292,6 +332,7 @@ export function splitSqlStatements(source: string): string[] {
 export function createDatabase(
   configuration: DatabaseConfiguration,
   dataApiClient?: RDSDataClient,
+  dataApiRetry: DataApiRetryOptions = {},
 ): Database {
   if (configuration.driver === "node-postgres") {
     const textParameters = process.env.TEST_NODE_POSTGRES_TEXT_PARAMETERS === "true";
@@ -327,7 +368,7 @@ export function createDatabase(
   }
   if (configuration.driver === "aws-data-api") {
     const database = dataApiDrizzle({
-      client: dataApiClient ?? new RDSDataClient({}),
+      client: retryWhileResuming(dataApiClient ?? new RDSDataClient({}), dataApiRetry),
       resourceArn: configuration.resourceArn,
       secretArn: configuration.secretArn,
       database: configuration.database,

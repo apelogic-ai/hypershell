@@ -19,8 +19,11 @@ import canonicalize from "canonicalize";
 import Ajv2020Module from "ajv/dist/2020.js";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
 
+import type { RDSDataClient } from "@aws-sdk/client-rds-data";
+
 import {
   createDatabase,
+  isDatabaseResuming,
   type Database as Sql,
   type DatabaseConfiguration,
   type DatabaseSession as TransactionSql,
@@ -80,7 +83,26 @@ export interface ApiConfig {
   portalTokenValidForSeconds?: number;
   supportedProtocolVersions?: readonly string[];
   supportedResourceApiVersions?: readonly string[];
+  // Resolves once the database is ready (for example, after startup migration); requests that use
+  // the database wait for it and receive a retryable 503 while it fails.
+  databaseReady?: () => Promise<void>;
+  dataApiClient?: RDSDataClient;
+  databaseResumeRetryDelaysMs?: readonly number[];
 }
+
+// Runs the operation on first use, shares it while it runs, and runs it again on the next use after a failure.
+export function createDatabaseGate(operation: () => Promise<void>): () => Promise<void> {
+  let pending: Promise<void> | undefined;
+  return () => {
+    pending ??= operation().catch((error: unknown) => {
+      pending = undefined;
+      throw error;
+    });
+    return pending;
+  };
+}
+
+const DATABASE_RETRY_AFTER_SECONDS = "5";
 
 export interface CiIdentity {
   repositoryId: string;
@@ -2553,7 +2575,11 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   if (ciIdentityVerifier === undefined) {
     throw new Error("GitHub OIDC issuer and audience are required.");
   }
-  const sql = createDatabase(config.database);
+  const sql = createDatabase(config.database, config.dataApiClient, {
+    ...(config.databaseResumeRetryDelaysMs === undefined
+      ? {}
+      : { resumeRetryDelaysMs: config.databaseResumeRetryDelaysMs }),
+  });
   const store = new RegistrationStore(sql, config);
   const authorities = new AuthorityStore(sql, config, authorityRuntime);
   const runs = new RunStore(sql, config, runTokenRuntime);
@@ -2580,6 +2606,13 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           "cache-control": "public, max-age=300",
         });
         return;
+      }
+      if (config.databaseReady !== undefined) {
+        try {
+          await config.databaseReady();
+        } catch {
+          throw new ApiError(503, "SERVICE_UNAVAILABLE", "The database is not ready. Retry shortly.");
+        }
       }
       if (request.method === "POST" && url.pathname === "/api/v1/auth/token") {
         const form = await readForm(request);
@@ -2866,8 +2899,15 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
     } catch (error) {
       const apiError = error instanceof ApiError
         ? error
+        : isDatabaseResuming(error)
+        ? new ApiError(503, "SERVICE_UNAVAILABLE", "The database is resuming. Retry shortly.")
         : new ApiError(500, "INTERNAL_ERROR", "The operation could not be completed.");
-      sendJson(response, apiError.status, errorBody(apiError, requestId));
+      sendJson(
+        response,
+        apiError.status,
+        errorBody(apiError, requestId),
+        apiError.status === 503 ? { "retry-after": DATABASE_RETRY_AFTER_SECONDS } : {},
+      );
     }
   });
 
