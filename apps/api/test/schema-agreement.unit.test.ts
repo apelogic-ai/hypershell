@@ -8,6 +8,11 @@ import {
 
 const matching: SchemaSnapshot = {
   tables: ["widgets"],
+  columns: [{
+    table: "widgets",
+    name: "value",
+    definition: "integer; not null; no default",
+  }],
   constraints: [{
     table: "widgets",
     name: "widgets_value_check",
@@ -38,6 +43,18 @@ test("schema agreement refuses a table present only in Drizzle", () => {
   const schema = structuredClone(matching);
   schema.tables.push("drizzle_only");
   assert.throws(() => assertSchemaAgreement(schema, matching), /tables do not match/);
+});
+
+test("schema agreement refuses SQL NOT NULL when Drizzle is nullable", () => {
+  const schema = structuredClone(matching);
+  schema.columns![0]!.definition = "integer; nullable; no default";
+  assert.throws(() => assertSchemaAgreement(schema, matching), /columns do not match/);
+});
+
+test("schema agreement refuses SQL nullable when Drizzle is NOT NULL", () => {
+  const catalog = structuredClone(matching);
+  catalog.columns![0]!.definition = "integer; nullable; no default";
+  assert.throws(() => assertSchemaAgreement(matching, catalog), /columns do not match/);
 });
 
 test("schema agreement refuses a same-name check with a different expression", () => {
