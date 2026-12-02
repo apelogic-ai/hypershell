@@ -178,6 +178,19 @@ function nodePostgresConfiguration(
   return { driver: "node-postgres", url: databaseUrl, maxConnections: 1 };
 }
 
+function sanitizedError(error: unknown): string {
+  const name = error instanceof Error && error.name.length > 0 ? error.name : "Error";
+  const message = error instanceof Error && error.message.length > 0
+    ? error.message
+    : "Unknown private enrollment failure.";
+  const sanitized = message
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/giu, "[redacted-url]")
+    .replace(/\barn:[^\s]+/gu, "[redacted-arn]")
+    .replace(/\benr_[0-9a-f]{64}\.[A-Za-z0-9_-]+\b/gu, "[redacted-token]")
+    .replace(/[\r\n]+/gu, " ");
+  return `${name.replace(/[\r\n]+/gu, " ")}: ${sanitized}`;
+}
+
 export function createPrivateEnrollmentServer(
   provision: () => Promise<PrivateEnrollmentResult>,
 ): Server {
@@ -199,7 +212,12 @@ export function createPrivateEnrollmentServer(
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify(result));
     } catch (error) {
-      response.statusCode = error instanceof PrivateEnrollmentAlreadyProvisionedError ? 409 : 500;
+      if (error instanceof PrivateEnrollmentAlreadyProvisionedError) {
+        response.statusCode = 409;
+      } else {
+        console.error(`Private enrollment failed: ${sanitizedError(error)}`);
+        response.statusCode = 500;
+      }
       response.end();
     }
   });

@@ -1,5 +1,19 @@
 import { spawn } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+
+const extraCaFile = process.env.NODE_EXTRA_CA_CERTS;
+if (extraCaFile === undefined) {
+  throw new Error("NODE_EXTRA_CA_CERTS must identify the pinned RDS trust bundle.");
+}
+const extraCa = await readFile(extraCaFile, "utf8");
+const certificates = extraCa.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/gu) ?? [];
+if (!certificates.some((certificate) =>
+  new X509Certificate(certificate).subject.includes("OU=Amazon RDS")
+)) {
+  throw new Error("The configured trust bundle must contain Amazon RDS roots.");
+}
 
 const port = 18080;
 const child = spawn(process.execPath, ["apps/api/src/private-enrollment-server.ts"], {
