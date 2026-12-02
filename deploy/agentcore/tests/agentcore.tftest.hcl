@@ -1369,7 +1369,6 @@ run "enforces_sensitive_role_permissions" {
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
-            "Allow|dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
@@ -1548,7 +1547,6 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
-            "Allow|dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
           interceptor = [
@@ -2412,7 +2410,6 @@ run "grants_each_admission_action_to_only_its_role" {
       "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
-      "dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
       "lambda:GetAlias|*",
       "lambda:GetFunctionCodeSigningConfig|*",
       "lambda:GetFunctionConfiguration|*",
