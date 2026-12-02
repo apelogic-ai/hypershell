@@ -4,6 +4,7 @@ import type { WebConfig, WebProvider } from "./config.ts";
 import type { Session } from "./session.ts";
 import { safeReturnPath } from "./sign-in-return.ts";
 
+const CLOCK_SKEW_SECONDS = 60;
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ID_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id_token";
 
@@ -43,6 +44,7 @@ export type SignInFailureReason =
   | "code_missing"
   | "provider_refused"
   | "nonce_mismatch"
+  | "token_invalid"
   | "api_refused"
   | "api_unreachable";
 
@@ -212,6 +214,7 @@ export async function completeSignIn(
   const idToken = await redeemCode(config, provider, input.code, transaction.codeVerifier, dependencies);
   const claims = jwtClaims(idToken);
   if (claims?.nonce !== transaction.nonce) throw new SignInFailure("nonce_mismatch");
+  if (!issuedForThisAttempt(claims, provider, dependencies.now())) throw new SignInFailure("token_invalid");
   const { userId, tenantId } = await exchangeAtApi(config, idToken, dependencies);
   return {
     userId,
@@ -221,6 +224,19 @@ export async function completeSignIn(
     ...(typeof claims.name === "string" ? { name: claims.name } : {}),
     expiresAt: dependencies.now() + config.sessionTtlSeconds,
   };
+}
+
+// The token came straight from this provider's token endpoint over TLS, and the API verifies its
+// signature. These checks bind it to the provider and client this attempt started with, so a token
+// from another provider the tenant trusts cannot complete this sign-in.
+function issuedForThisAttempt(claims: Record<string, unknown>, provider: WebProvider, now: number): boolean {
+  const audiences = typeof claims.aud === "string"
+    ? [claims.aud]
+    : Array.isArray(claims.aud) ? claims.aud.filter((item): item is string => typeof item === "string") : [];
+  return claims.iss === provider.issuer &&
+    audiences.includes(provider.clientId) &&
+    (audiences.length === 1 || claims.azp === provider.clientId) &&
+    typeof claims.exp === "number" && claims.exp > now - CLOCK_SKEW_SECONDS;
 }
 
 export function decodeTransaction(value: unknown): Transaction | undefined {

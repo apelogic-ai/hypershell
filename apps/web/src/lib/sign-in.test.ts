@@ -80,10 +80,14 @@ function dependencies(options: {
       });
       if (url.endsWith("/token") && !url.startsWith(config.apiBaseUrl)) {
         return Response.json({
-          id_token: unsignedJwt(options.idTokenClaims ?? {
+          id_token: unsignedJwt({
+            iss: "https://directory.example.test",
+            aud: "directory-client",
+            exp: 1_000_000 + 300,
             nonce: "expected-nonce",
             email: "person@example.test",
             name: "Person Example",
+            ...options.idTokenClaims,
           }),
           access_token: "provider-access-token",
         });
@@ -239,6 +243,27 @@ test("an ID token for another sign-in attempt is refused before the API exchange
     pathProviderId: "okta", code: "c", state: "expected-state", transaction,
   }, dependencies({ calls, idTokenClaims: { nonce: "other-nonce" } }))), "nonce_mismatch");
   assert.equal(calls.filter((call) => call.url.startsWith(config.apiBaseUrl)).length, 0);
+});
+
+test("an ID token for another provider, another client or already expired is refused before the API exchange", async () => {
+  for (const claims of [
+    { iss: "https://accounts.example.test" },
+    { aud: "accounts-client" },
+    { aud: ["directory-client", "accounts-client"] },
+    { aud: ["directory-client", "accounts-client"], azp: "accounts-client" },
+    { exp: 1_000_000 - 120 },
+    { exp: undefined },
+  ]) {
+    const calls: Recorded[] = [];
+    assert.equal(await failure(completeSignIn(config, {
+      pathProviderId: "okta", code: "c", state: "expected-state", transaction,
+    }, dependencies({ calls, idTokenClaims: claims }))), "token_invalid", JSON.stringify(claims));
+    assert.equal(calls.filter((call) => call.url.startsWith(config.apiBaseUrl)).length, 0);
+  }
+  const session = await completeSignIn(config, {
+    pathProviderId: "okta", code: "c", state: "expected-state", transaction,
+  }, dependencies({ idTokenClaims: { aud: ["directory-client", "other"], azp: "directory-client" } }));
+  assert.equal(session.userId, "user-one");
 });
 
 test("an API refusal fails the sign-in without a session", async () => {
