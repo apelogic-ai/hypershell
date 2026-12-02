@@ -444,6 +444,10 @@ fi
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("authority sync function returned an application error", result.stderr)
+        sync_command = next(
+            line for line in commands.splitlines() if "07-sync.json" in line
+        )
+        self.assertIn("--output json", sync_command)
         self.assertNotIn("caller.py invoke", commands)
         self.assertIn(" destroy ", commands)
 

@@ -480,7 +480,7 @@ evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
 evidence "${labels[6]}" "$evidence_dir/07-grant.json"
 admission_token="$(<"$ADMISSION_BEARER_FILE")"
 curl --fail-with-body --silent --show-error -X POST -H "Authorization: Bearer $admission_token" -H 'Content-Type: application/json' -H "Idempotency-Key: slice-1-$BACKEND_ID" --data-binary "@$flow_grant_request" "${API_URL%/}/api/v1/authority/flow-grants" >"$evidence_dir/07-grant.json"
-aws "${aws_args[@]}" lambda invoke --function-name "$GOVERNOR_RENEWAL_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/07-sync.json" >"$evidence_dir/07-sync.txt"
+aws "${aws_args[@]}" --output json lambda invoke --function-name "$GOVERNOR_RENEWAL_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/07-sync.json" >"$evidence_dir/07-sync.txt"
 if jq -e 'has("FunctionError")' "$evidence_dir/07-sync.txt" >/dev/null; then
   echo "The step 07 authority sync function returned an application error; see 07-sync.txt and 07-sync.json." >&2
   exit 1
