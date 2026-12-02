@@ -115,8 +115,11 @@ establishes the relationship to the tool catalog:
 - each granted tool resolves to exactly one connection through the flow and
   catalog binding;
 - the matching `scopeByStep` step and connection exist;
-- every container type that the tool can touch has a non-empty scope value;
-  and
+- every container type that the tool can touch has a non-empty identifier list
+  or `all` at that type or at one of its ancestors in the connector
+  description;
+- an ancestor scope covers its descendants, while a value declared for a
+  descendant type narrows inherited coverage at and below that type; and
 - a list uses the connector's stable identifier syntax, or the value is
   exactly `all`. This is format validation and does not require a live vendor
   lookup when the grant is created.
@@ -244,7 +247,8 @@ Grant creation and contract tests cover:
 - a granted step missing its scope entry;
 - a used connection missing from that step;
 - an empty connection scope or empty identifier list;
-- a required container type missing even when another type is present;
+- a required container type with scope at neither that type nor any ancestor;
+- an unrelated container type not satisfying a required type's scope;
 - a pattern or wildcard used instead of stable identifiers or `all`;
 - different scope for the same connection in two steps, with no cross-step
   borrowing;
@@ -259,6 +263,7 @@ Interceptor tests cover:
 - an out-of-scope argument refused before the connector call;
 - a call touching multiple containers where one is out of scope;
 - descendant access through an in-scope ancestor;
+- descendant scope narrowing access inherited from an ancestor;
 - an existing-object write using the current container rather than a stale or
   caller-supplied container;
 - refusal when the current-container lookup fails or resolves out of scope;
