@@ -334,9 +334,8 @@ admission_token="$(<"$ADMISSION_BEARER_FILE")"
 curl --fail-with-body --silent --show-error -X POST -H "Authorization: Bearer $admission_token" -H 'Content-Type: application/json' -H "Idempotency-Key: slice-1-$BACKEND_ID" --data-binary "@$flow_grant_request" "${API_URL%/}/api/v1/authority/flow-grants" >"$evidence_dir/07-grant.json"
 aws "${aws_args[@]}" lambda invoke --function-name "$GOVERNOR_RENEWAL_FUNCTION" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/07-sync.json" >"$evidence_dir/07-sync.txt"
 
-identity_url="$(python3 "$script_dir/aws_http.py" presign-identity --region "$AWS_REGION" --entry-arn "$ENTRY_GATEWAY_ARN")"
 evidence "${labels[7]}" "$evidence_dir/08-entry-body.json"
-python3 "$script_dir/aws_http.py" request --region "$AWS_REGION" --service bedrock-agentcore --method POST --url "${ENTRY_GATEWAY_URL%/}$invocation_path" --header "x-hypershell-entry:$ENTRY_GATEWAY_ARN" --header "x-hypershell-aws-identity:$identity_url" --body-file "$ENTRY_REQUEST_FILE" --headers-file "$evidence_dir/08-entry-headers.json" --output "$evidence_dir/08-entry-body.json" &
+python3 "$script_dir/caller.py" invoke --region "$AWS_REGION" --entry-arn "$ENTRY_GATEWAY_ARN" --entry-url "$ENTRY_GATEWAY_URL" --invocation-path "$invocation_path" --body-file "$ENTRY_REQUEST_FILE" --headers-file "$evidence_dir/08-entry-headers.json" --output "$evidence_dir/08-entry-body.json" &
 entry_pid=$!
 jq -cn --arg runtime "$runtime_arn" '{":runtime": {S: $runtime}}' >"$evidence_dir/08-authority-values.json"
 run_id=""
@@ -354,7 +353,7 @@ printf '%s' "$run_id" >"$evidence_dir/08-run-id.txt"
 
 sleep "$CANCEL_AFTER_SECONDS"
 evidence "${labels[8]}" "$evidence_dir/09-cancel.json"
-python3 "$script_dir/aws_http.py" request --region "$AWS_REGION" --service lambda --method POST --url "${CANCEL_URL%/}/api/v1/runs/$run_id/cancel" --headers-file "$evidence_dir/09-cancel-headers.json" --output "$evidence_dir/09-cancel.json"
+python3 "$script_dir/caller.py" cancel --region "$AWS_REGION" --run-api-url "$CANCEL_URL" --run-id "$run_id" --headers-file "$evidence_dir/09-cancel-headers.json" --output "$evidence_dir/09-cancel.json"
 jq -e '.state == "cancelled"' "$evidence_dir/09-cancel.json" >/dev/null
 wait "$entry_pid"
 entry_pid=""
