@@ -92,6 +92,21 @@ The full profile invokes renewal once when it is first created and then on the
 configured renewal schedule. Admission refuses a missing or stale snapshot;
 the deployment keeps snapshots fresh for twice the renewal interval.
 
+## Private network ownership
+
+The governed private network must use a dedicated VPC. Its DNS firewall is
+associated with the whole VPC, so sharing that VPC with unrelated workloads
+would apply the governed DNS policy to those workloads too.
+
+Before Terraform associates the DNS firewall, the renewal function lists the
+account's AgentCore Runtimes, reads their network configuration, and resolves
+their subnets to VPCs. The apply refuses with a plain list of runtime names when
+an ungoverned Runtime resolves to the governed VPC, including when it uses
+different subnets. Discovery reports the same condition as a network finding
+for the configured VPC. AgentCore does not inventory arbitrary VPC workloads,
+so the install cannot prove that other services are absent; the dedicated-VPC
+requirement remains mandatory.
+
 The tool and entry Gateways each invoke a stable Lambda alias rather than an
 unqualified interceptor function ARN. Each normal apply publishes the
 code-signed ZIP and moves both aliases to their new immutable versions. The

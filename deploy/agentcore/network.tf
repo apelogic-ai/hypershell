@@ -174,6 +174,20 @@ resource "aws_route53_resolver_firewall_rule" "runtime_blocked" {
   priority                = 200
 }
 
+resource "aws_lambda_invocation" "private_network_check" {
+  count = local.private_network_enabled ? 1 : 0
+
+  function_name   = aws_lambda_function.governor_renewal.function_name
+  input           = jsonencode({ operation = "validatePrivateNetwork" })
+  lifecycle_scope = "CREATE_ONLY"
+  triggers = {
+    governed_runtime_arns = jsonencode(local.governed_runtime_arns)
+    vpc_id                = local.private_network.vpc_id
+  }
+
+  depends_on = [aws_iam_role_policy.execution["governor_renewal"]]
+}
+
 resource "aws_route53_resolver_firewall_rule_group_association" "runtime" {
   count = local.private_network_enabled ? 1 : 0
 
@@ -183,6 +197,8 @@ resource "aws_route53_resolver_firewall_rule_group_association" "runtime" {
   priority               = 101
   vpc_id                 = local.private_network.vpc_id
   tags                   = var.tags
+
+  depends_on = [aws_lambda_invocation.private_network_check]
 }
 
 resource "aws_wafv2_ip_set" "entry" {

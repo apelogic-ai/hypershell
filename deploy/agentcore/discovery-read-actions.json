@@ -10,6 +10,7 @@
   "bedrock-agentcore:ListPolicyEngines",
   "bedrock-agentcore:ListPolicies",
   "bedrock-agentcore:ListWorkloadIdentities",
+  "ec2:DescribeSubnets",
   "lambda:GetAlias",
   "lambda:GetFunctionCodeSigningConfig",
   "lambda:GetFunctionConfiguration"

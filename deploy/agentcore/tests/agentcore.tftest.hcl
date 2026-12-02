@@ -1597,7 +1597,7 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 10 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 11 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew" &&
@@ -1607,6 +1607,7 @@ run "schedules_lease_renewal" {
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ENTRY_GATEWAY_ID"] == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
       jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"]) == [aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn] &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_PRIVATE_NETWORK_VPC_ID"] == var.private_network.vpc_id &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS"] == "600"
     )
     error_message = "The renewal function must receive only its renewal, discovery, entry response, and local grant-sync coordinates."
@@ -1673,6 +1674,7 @@ run "grants_only_the_discovery_reads_used_by_the_scanner" {
         "bedrock-agentcore:ListPolicyEngines",
         "bedrock-agentcore:ListPolicies",
         "bedrock-agentcore:ListWorkloadIdentities",
+        "ec2:DescribeSubnets",
         "lambda:GetAlias",
         "lambda:GetFunctionCodeSigningConfig",
         "lambda:GetFunctionConfiguration",
@@ -2349,6 +2351,7 @@ run "grants_each_admission_action_to_only_its_role" {
       "bedrock-agentcore:ListPolicies|*",
       "bedrock-agentcore:ListPolicyEngines|*",
       "bedrock-agentcore:ListWorkloadIdentities|*",
+      "ec2:DescribeSubnets|*",
       "dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",

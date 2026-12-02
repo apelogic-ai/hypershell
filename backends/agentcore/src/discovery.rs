@@ -11,6 +11,7 @@ use aws_sdk_bedrockagentcorecontrol::{
         NetworkConfiguration, TargetConfiguration,
     },
 };
+use aws_sdk_ec2::Client as Ec2Client;
 use aws_sdk_lambda::Client as LambdaClient;
 use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
@@ -22,13 +23,20 @@ use hypershell_governor_core::generated::{
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, error::Error, fmt, future::Future, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fmt,
+    future::Future,
+    time::Duration,
+};
 
 pub const GATEWAY_INTERCEPTOR_UNAPPROVED: &str = "gateway.interceptor.unapproved";
 pub const GATEWAY_AUTHORIZER_NONE: &str = "gateway.authorizer.none";
 pub const RUNTIME_RESOURCE_POLICY_UNRESTRICTED: &str = "runtime.resource-policy.unrestricted";
 pub const RUNTIME_NETWORK_PUBLIC: &str = "runtime.network.public";
 pub const RUNTIME_NETWORK_EVIDENCE_MISSING: &str = "runtime.network.evidence-missing";
+pub const RUNTIME_NETWORK_SHARED_GOVERNED_VPC: &str = "runtime.network.shared-governed-vpc";
 pub const GATEWAY_POLICY_ENFORCEMENT_LOG_ONLY: &str = "gateway.policy-enforcement.log-only";
 pub const GATEWAY_POLICY_ENFORCEMENT_EVIDENCE_MISSING: &str =
     "gateway.policy-enforcement.evidence-missing";
@@ -593,6 +601,13 @@ pub trait DiscoveryControl: Send + Sync {
 pub struct AwsDiscoveryScanner {
     client: ControlClient,
     lambda_client: LambdaClient,
+    private_network: Option<PrivateNetworkDiscovery>,
+}
+
+#[derive(Clone)]
+struct PrivateNetworkDiscovery {
+    boundary: PrivateNetworkBoundary,
+    ec2_client: Ec2Client,
 }
 
 struct GatewayTargets {
@@ -614,6 +629,130 @@ pub struct ExpectedInterceptors {
     tool: Option<String>,
     admission: Option<String>,
 }
+
+#[derive(Clone, Debug)]
+pub struct PrivateNetworkBoundary {
+    vpc_id: String,
+    governed_runtime_arns: HashSet<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SharedPrivateNetworkRuntime {
+    arn: String,
+    name: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrivateNetworkBoundaryError {
+    runtimes: Vec<SharedPrivateNetworkRuntime>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RuntimeVpcEvidenceError {
+    NetworkConfiguration,
+    VpcConfiguration,
+    VpcSubnetConfiguration,
+    VpcSubnetEvidence,
+}
+
+impl RuntimeVpcEvidenceError {
+    const fn evidence(self) -> &'static str {
+        match self {
+            Self::NetworkConfiguration => "network configuration",
+            Self::VpcConfiguration => "VPC configuration",
+            Self::VpcSubnetConfiguration => "VPC subnet configuration",
+            Self::VpcSubnetEvidence => "VPC subnet evidence",
+        }
+    }
+}
+
+impl PrivateNetworkBoundary {
+    #[must_use]
+    pub fn new(
+        vpc_id: impl Into<String>,
+        governed_runtime_arns: impl IntoIterator<Item = String>,
+    ) -> Self {
+        Self {
+            vpc_id: vpc_id.into(),
+            governed_runtime_arns: governed_runtime_arns.into_iter().collect(),
+        }
+    }
+
+    fn shared_runtime(
+        &self,
+        runtime_arn: &str,
+        runtime_name: &str,
+        vpc_id: Option<&str>,
+    ) -> Option<SharedPrivateNetworkRuntime> {
+        if self.governed_runtime_arns.contains(runtime_arn) {
+            return None;
+        }
+        (vpc_id == Some(self.vpc_id.as_str())).then(|| SharedPrivateNetworkRuntime {
+            arn: runtime_arn.to_owned(),
+            name: runtime_name.to_owned(),
+        })
+    }
+
+    fn validate(
+        &self,
+        runtimes: &[SharedPrivateNetworkRuntime],
+    ) -> Result<(), PrivateNetworkBoundaryError> {
+        if runtimes.is_empty() {
+            Ok(())
+        } else {
+            Err(PrivateNetworkBoundaryError {
+                runtimes: sorted_shared_runtimes(runtimes),
+            })
+        }
+    }
+
+    fn finding(&self, runtimes: &[SharedPrivateNetworkRuntime]) -> Option<AgentInventoryFinding> {
+        let runtimes = sorted_shared_runtimes(runtimes);
+        (!runtimes.is_empty()).then(|| {
+            finding(
+                "network",
+                RUNTIME_NETWORK_SHARED_GOVERNED_VPC,
+                self.vpc_id.clone(),
+                json!({
+                    "ungovernedRuntimes": runtimes
+                        .iter()
+                        .map(|runtime| json!({ "arn": runtime.arn, "name": runtime.name }))
+                        .collect::<Vec<_>>()
+                }),
+            )
+        })
+    }
+}
+
+fn sorted_shared_runtimes(
+    runtimes: &[SharedPrivateNetworkRuntime],
+) -> Vec<SharedPrivateNetworkRuntime> {
+    let mut runtimes = runtimes.to_vec();
+    runtimes.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.arn.cmp(&right.arn))
+    });
+    runtimes.dedup_by(|left, right| left.arn == right.arn);
+    runtimes
+}
+
+impl fmt::Display for PrivateNetworkBoundaryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self
+            .runtimes
+            .iter()
+            .map(|runtime| runtime.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        write!(
+            formatter,
+            "The governed private network is also used by ungoverned AgentCore runtimes: {names}."
+        )
+    }
+}
+
+impl Error for PrivateNetworkBoundaryError {}
 
 impl ExpectedInterceptors {
     #[must_use]
@@ -891,7 +1030,21 @@ impl AwsDiscoveryScanner {
         Self {
             client,
             lambda_client,
+            private_network: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_private_network(
+        mut self,
+        private_network: PrivateNetworkBoundary,
+        ec2_client: Ec2Client,
+    ) -> Self {
+        self.private_network = Some(PrivateNetworkDiscovery {
+            boundary: private_network,
+            ec2_client,
+        });
+        self
     }
 
     #[must_use]
@@ -908,6 +1061,7 @@ impl AwsDiscoveryScanner {
             "bedrock-agentcore:ListPolicyEngines",
             "bedrock-agentcore:ListPolicies",
             "bedrock-agentcore:ListWorkloadIdentities",
+            "ec2:DescribeSubnets",
             "lambda:GetAlias",
             "lambda:GetFunctionCodeSigningConfig",
             "lambda:GetFunctionConfiguration",
@@ -922,6 +1076,7 @@ impl AwsDiscoveryScanner {
         let mut runtime_policies = HashMap::new();
         let mut runtime_governance = HashMap::new();
         let mut supplemental_findings = Vec::new();
+        let mut shared_private_network_runtimes = Vec::new();
         for runtime in self.list_runtimes().await? {
             let details = self
                 .client
@@ -956,6 +1111,21 @@ impl AwsDiscoveryScanner {
                 runtime.agent_runtime_arn(),
                 details.network_configuration(),
             ));
+            if let Some(private_network) = &self.private_network {
+                let vpc_id = Self::runtime_vpc_id(
+                    &private_network.ec2_client,
+                    details.network_configuration(),
+                )
+                .await
+                .map_err(|_| DiscoveryError)?;
+                if let Some(shared) = private_network.boundary.shared_runtime(
+                    runtime.agent_runtime_arn(),
+                    runtime.agent_runtime_name(),
+                    vpc_id.as_deref(),
+                ) {
+                    shared_private_network_runtimes.push(shared);
+                }
+            }
             runtimes.push(AgentInventoryRuntime {
                 agent_runtime_arn: runtime.agent_runtime_arn().to_owned(),
                 agent_runtime_id: runtime.agent_runtime_id().to_owned(),
@@ -1122,6 +1292,13 @@ impl AwsDiscoveryScanner {
 
         let policy_engines = self.list_policy_engines().await?;
         supplemental_findings.extend(self.list_policy_findings(&policy_engines).await?);
+        if let Some(finding) = self.private_network.as_ref().and_then(|private_network| {
+            private_network
+                .boundary
+                .finding(&shared_private_network_runtimes)
+        }) {
+            supplemental_findings.push(finding);
+        }
         let mut inventory = AgentInventory {
             runtimes,
             gateways,
@@ -1153,6 +1330,95 @@ impl AwsDiscoveryScanner {
         inventory.findings.extend(supplemental_findings);
         sort_findings(&mut inventory.findings);
         Ok(inventory)
+    }
+
+    pub async fn validate_private_network(&self) -> Result<(), PrivateNetworkCheckError> {
+        let Some(private_network) = &self.private_network else {
+            return Ok(());
+        };
+        let mut shared = Vec::new();
+        for runtime in self
+            .list_runtimes()
+            .await
+            .map_err(|_| PrivateNetworkCheckError::Discovery)?
+        {
+            let details = self
+                .client
+                .get_agent_runtime()
+                .agent_runtime_id(runtime.agent_runtime_id())
+                .agent_runtime_version(runtime.agent_runtime_version())
+                .send()
+                .await
+                .map_err(|_| PrivateNetworkCheckError::MissingEvidence {
+                    runtime_name: runtime.agent_runtime_name().to_owned(),
+                    evidence: "runtime detail",
+                })?;
+            let vpc_id =
+                Self::runtime_vpc_id(&private_network.ec2_client, details.network_configuration())
+                    .await
+                    .map_err(|error| PrivateNetworkCheckError::MissingEvidence {
+                        runtime_name: runtime.agent_runtime_name().to_owned(),
+                        evidence: error.evidence(),
+                    })?;
+            if let Some(runtime) = private_network.boundary.shared_runtime(
+                runtime.agent_runtime_arn(),
+                runtime.agent_runtime_name(),
+                vpc_id.as_deref(),
+            ) {
+                shared.push(runtime);
+            }
+        }
+        private_network
+            .boundary
+            .validate(&shared)
+            .map_err(PrivateNetworkCheckError::Shared)
+    }
+
+    async fn runtime_vpc_id(
+        ec2_client: &Ec2Client,
+        network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
+    ) -> Result<Option<String>, RuntimeVpcEvidenceError> {
+        let network = network.ok_or(RuntimeVpcEvidenceError::NetworkConfiguration)?;
+        if network.network_mode().as_str() == "PUBLIC" {
+            return Ok(None);
+        }
+        if network.network_mode().as_str() != "VPC" {
+            return Err(RuntimeVpcEvidenceError::NetworkConfiguration);
+        }
+        let config = network
+            .network_mode_config()
+            .ok_or(RuntimeVpcEvidenceError::VpcConfiguration)?;
+        let expected_subnets = config
+            .subnets()
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        if expected_subnets.is_empty() {
+            return Err(RuntimeVpcEvidenceError::VpcSubnetConfiguration);
+        }
+        let output = ec2_client
+            .describe_subnets()
+            .set_subnet_ids(Some(config.subnets().to_vec()))
+            .send()
+            .await
+            .map_err(|_| RuntimeVpcEvidenceError::VpcSubnetEvidence)?;
+        let resolved_subnets = output
+            .subnets()
+            .iter()
+            .filter_map(|subnet| subnet.subnet_id())
+            .collect::<HashSet<_>>();
+        if resolved_subnets != expected_subnets {
+            return Err(RuntimeVpcEvidenceError::VpcSubnetEvidence);
+        }
+        let vpc_ids = output
+            .subnets()
+            .iter()
+            .filter_map(|subnet| subnet.vpc_id())
+            .collect::<HashSet<_>>();
+        if vpc_ids.len() != 1 {
+            return Err(RuntimeVpcEvidenceError::VpcSubnetEvidence);
+        }
+        Ok(vpc_ids.into_iter().next().map(str::to_owned))
     }
 
     async fn list_runtimes(
@@ -1534,6 +1800,36 @@ impl fmt::Display for DiscoveryError {
 }
 
 impl Error for DiscoveryError {}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PrivateNetworkCheckError {
+    Discovery,
+    MissingEvidence {
+        runtime_name: String,
+        evidence: &'static str,
+    },
+    Shared(PrivateNetworkBoundaryError),
+}
+
+impl fmt::Display for PrivateNetworkCheckError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Discovery => formatter.write_str(
+                "The governed private network could not be checked against AgentCore runtimes.",
+            ),
+            Self::MissingEvidence {
+                runtime_name,
+                evidence,
+            } => write!(
+                formatter,
+                "The governed private network could not be checked because AgentCore Runtime {runtime_name} has no readable {evidence}."
+            ),
+            Self::Shared(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for PrivateNetworkCheckError {}
 
 #[derive(Clone, Debug)]
 pub struct DiscoverySchedule {
@@ -3074,6 +3370,67 @@ mod tests {
             .expect("network configuration");
 
         assert!(public_network_finding(RUNTIME_ARN, Some(&network)).is_none());
+    }
+
+    #[test]
+    fn private_network_boundary_names_ungoverned_runtimes_and_reports_the_shared_vpc() {
+        let boundary = PrivateNetworkBoundary::new("vpc-example", [RUNTIME_ARN.to_owned()]);
+        let shared = [
+            boundary.shared_runtime(RUNTIME_ARN, "governed", Some("vpc-example")),
+            boundary.shared_runtime(
+                "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/unrelated",
+                "unrelated",
+                Some("vpc-other"),
+            ),
+            boundary.shared_runtime(
+                "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/other",
+                "other-runtime",
+                Some("vpc-example"),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+
+        let error = boundary
+            .validate(&shared)
+            .expect_err("the ungoverned runtime must block the association");
+        assert_eq!(
+            error.to_string(),
+            "The governed private network is also used by ungoverned AgentCore runtimes: other-runtime."
+        );
+        let finding = boundary.finding(&shared).expect("shared VPC finding");
+        assert_eq!(finding.topic, "network");
+        assert_eq!(finding.code, RUNTIME_NETWORK_SHARED_GOVERNED_VPC);
+        assert_eq!(finding.resource_ref, "vpc-example");
+        assert_eq!(
+            finding.evidence["ungovernedRuntimes"],
+            json!([{
+                "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/other",
+                "name": "other-runtime"
+            }])
+        );
+    }
+
+    #[test]
+    fn private_network_boundary_allows_only_governed_or_unrelated_runtimes() {
+        let boundary = PrivateNetworkBoundary::new("vpc-example", [RUNTIME_ARN.to_owned()]);
+        let shared = [
+            boundary.shared_runtime(RUNTIME_ARN, "governed", Some("vpc-example")),
+            boundary.shared_runtime(
+                "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/unrelated",
+                "unrelated",
+                Some("vpc-other"),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+
+        boundary
+            .validate(&shared)
+            .expect("governed-only VPC is accepted");
+        assert!(boundary.finding(&shared).is_none());
     }
 
     #[test]
