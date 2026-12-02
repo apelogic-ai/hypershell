@@ -11,6 +11,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -172,6 +173,28 @@ export const portalReadAudit = pgTable("portal_read_audit", {
   createdAt: timestampWithTimezone("created_at").notNull(),
 });
 
+export const endUsers = pgTable("end_users", {
+  userId: uuid("user_id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  linkEmail: text("link_email"),
+  createdAt: timestampWithTimezone("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("end_users_tenant_link_email_key")
+    .on(table.tenantId, table.linkEmail)
+    .where(sql`(link_email IS NOT NULL)`),
+]);
+
+export const endUserIdentities = pgTable("end_user_identities", {
+  tenantId: text("tenant_id").notNull(),
+  issuer: text("issuer").notNull(),
+  subject: text("subject").notNull(),
+  userId: uuid("user_id").notNull().references(() => endUsers.userId),
+  providerId: text("provider_id").notNull(),
+  createdAt: timestampWithTimezone("created_at").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.tenantId, table.issuer, table.subject] }),
+]);
+
 export const apiSchema = {
   enrollmentTokens,
   backendRegistrations,
@@ -188,4 +211,6 @@ export const apiSchema = {
   discoveryStatusUpdates,
   backendInventories,
   portalReadAudit,
+  endUsers,
+  endUserIdentities,
 };

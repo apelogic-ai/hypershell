@@ -59,9 +59,10 @@ test("portal token and inventory read operations are internal", () => {
   const token = openApi.paths["/api/v1/auth/token"].post;
   assert.equal(token["x-hypershell-stability"], "internal");
   assert.deepEqual(token.security, [{ PortalClientCredentials: [] }]);
-  assert.equal(
-    token.requestBody.content["application/x-www-form-urlencoded"].schema.properties.grant_type.const,
-    "client_credentials",
+  assert.deepEqual(
+    token.requestBody.content["application/x-www-form-urlencoded"].schema.oneOf
+      .map((grant) => grant.properties.grant_type.const),
+    ["client_credentials", "urn:ietf:params:oauth:grant-type:token-exchange"],
   );
   assert.ok(!token.parameters?.some(
     (parameter) => parameter.$ref === "#/components/parameters/ActingUser",

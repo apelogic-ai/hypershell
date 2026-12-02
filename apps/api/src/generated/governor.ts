@@ -87,7 +87,7 @@ export interface paths {
         put?: never;
         /**
          * Issue a tenant-bound portal access token
-         * @description Authenticates a configured portal service client with OAuth client credentials. The tenant is derived from the client credential.
+         * @description Authenticates a configured portal service client with OAuth client credentials. The tenant is derived from the client credential. With the client_credentials grant, the token represents the service client. With the RFC 8693 token-exchange grant, the client also presents a signed-in user's ID token from an identity provider its tenant trusts, and the token represents that user.
          */
         post: {
             parameters: {
@@ -101,6 +101,13 @@ export interface paths {
                     "application/x-www-form-urlencoded": {
                         /** @constant */
                         grant_type: "client_credentials";
+                    } | {
+                        /** @constant */
+                        grant_type: "urn:ietf:params:oauth:grant-type:token-exchange";
+                        /** @description The signed-in user's ID token from a trusted identity provider. */
+                        subject_token: string;
+                        /** @constant */
+                        subject_token_type: "urn:ietf:params:oauth:token-type:id_token";
                     };
                 };
             };
@@ -1500,6 +1507,8 @@ export interface components {
             /** @constant */
             token_type: "Bearer";
             expires_in: number;
+            /** @description Present for token exchange; the RFC 8693 type of the issued token. */
+            issued_token_type?: string;
         };
         AgentList: {
             items: components["schemas"]["runtime"][];

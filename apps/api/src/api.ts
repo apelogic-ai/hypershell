@@ -29,6 +29,14 @@ import {
   type DatabaseSession as TransactionSql,
 } from "./database.ts";
 import type { components } from "./generated/governor.ts";
+import {
+  IdentityRefused,
+  remoteProviderKeys,
+  resolveUser,
+  verifyProviderToken,
+  type IdentityProvider,
+  type ProviderKeys,
+} from "./identity.ts";
 
 const contractDirectory = new URL("../../../contract/governor/v0/", import.meta.url);
 const runEventAjv = new Ajv2020Module.default({
@@ -86,6 +94,9 @@ export interface ApiConfig {
   // Resolves once the database is ready (for example, after startup migration); requests that use
   // the database wait for it and receive a retryable 503 while it fails.
   databaseReady?: () => Promise<void>;
+  trustedIdentityProviders?: readonly IdentityProvider[];
+  userTokenValidForSeconds?: number;
+  identityProviderKeys?: ProviderKeys;
   dataApiClient?: RDSDataClient;
   databaseResumeRetryDelaysMs?: readonly number[];
 }
@@ -103,6 +114,9 @@ export function createDatabaseGate(operation: () => Promise<void>): () => Promis
 }
 
 const DATABASE_RETRY_AFTER_SECONDS = "5";
+const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
+const ID_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id_token";
+const ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
 
 export interface CiIdentity {
   repositoryId: string;
@@ -1181,6 +1195,7 @@ class PortalStore {
   private readonly sql: Sql;
   private readonly config: ApiConfig;
   private readonly tokenRuntime: RunTokenRuntime;
+  private readonly providerKeys: ProviderKeys;
 
   constructor(
     sql: Sql,
@@ -1190,6 +1205,58 @@ class PortalStore {
     this.sql = sql;
     this.config = config;
     this.tokenRuntime = tokenRuntime;
+    this.providerKeys = config.identityProviderKeys ?? remoteProviderKeys();
+  }
+
+  private authenticateClient(clientId: string, secret: string): PortalClient {
+    const client = this.config.portalClients?.find((candidate) => candidate.clientId === clientId);
+    const valid = verifySecret(secret, client?.secretDigest ?? defaultDigest);
+    if (client === undefined || !valid) {
+      throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+    }
+    return client;
+  }
+
+  // RFC 8693 exchange: the portal client fixes the tenant, the user's ID token must
+  // come from a provider that tenant trusts, and the result is a short-lived user token.
+  async exchangeToken(clientId: string, secret: string, subjectToken: string, issuer: string): Promise<{
+    access_token: string;
+    token_type: "Bearer";
+    expires_in: number;
+    issued_token_type: string;
+  }> {
+    const client = this.authenticateClient(clientId, secret);
+    let identity: Awaited<ReturnType<typeof verifyProviderToken>>;
+    try {
+      identity = await verifyProviderToken(
+        subjectToken,
+        client.tenantId,
+        this.config.trustedIdentityProviders ?? [],
+        this.providerKeys,
+      );
+    } catch (error) {
+      if (error instanceof IdentityRefused) {
+        throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+      }
+      throw error;
+    }
+    const userId = await resolveUser(this.sql, identity);
+    const validForSeconds = this.config.userTokenValidForSeconds ?? 300;
+    const token = await mintEs256Token(
+      this.tokenRuntime,
+      this.config.runTokenSigningKeyId,
+      issuer,
+      this.config.portalTokenAudience ?? "portal",
+      validForSeconds,
+      { tenant_id: client.tenantId, client_id: client.clientId, user_id: userId },
+      userId,
+    );
+    return {
+      access_token: token,
+      token_type: "Bearer",
+      expires_in: validForSeconds,
+      issued_token_type: ACCESS_TOKEN_TYPE,
+    };
   }
 
   async issueToken(clientId: string, secret: string, issuer: string): Promise<{
@@ -1197,11 +1264,7 @@ class PortalStore {
     token_type: "Bearer";
     expires_in: number;
   }> {
-    const client = this.config.portalClients?.find((candidate) => candidate.clientId === clientId);
-    const valid = verifySecret(secret, client?.secretDigest ?? defaultDigest);
-    if (client === undefined || !valid) {
-      throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
-    }
+    const client = this.authenticateClient(clientId, secret);
     const validForSeconds = this.config.portalTokenValidForSeconds ?? 300;
     const token = await mintEs256Token(
       this.tokenRuntime,
@@ -1236,6 +1299,21 @@ class PortalStore {
       )
     ) {
       throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+    }
+    if (payload.user_id !== undefined) {
+      const userId = payload.user_id;
+      if (typeof userId !== "string" || userId.length === 0 || payload.sub !== userId) {
+        throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+      }
+      const named = header(request, "x-acting-user");
+      if (named !== undefined && named !== userId) {
+        throw new ApiError(
+          403,
+          "PERMISSION_DENIED",
+          "X-Acting-User must name the user the access token was issued for.",
+        );
+      }
+      return { tenantId, clientId, actingUser: userId };
     }
     return {
       tenantId,
@@ -2616,19 +2694,43 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
       }
       if (request.method === "POST" && url.pathname === "/api/v1/auth/token") {
         const form = await readForm(request);
+        const issuer = config.publicOrigin ?? requestOrigin(request);
+        if (form.get("grant_type") === TOKEN_EXCHANGE_GRANT) {
+          const fields = ["grant_type", "subject_token", "subject_token_type"];
+          if (
+            [...form.keys()].some((key) => !fields.includes(key)) ||
+            fields.some((field) => form.getAll(field).length !== 1) ||
+            form.get("subject_token_type") !== ID_TOKEN_TYPE
+          ) {
+            throw new ApiError(
+              400,
+              "INVALID_REQUEST",
+              "Token exchange requires one subject_token of the ID token type.",
+            );
+          }
+          const credentials = clientCredentials(request);
+          const result = await portal.exchangeToken(
+            credentials.clientId,
+            credentials.secret,
+            form.get("subject_token")!,
+            issuer,
+          );
+          sendJson(response, 200, result, { "cache-control": "no-store" });
+          return;
+        }
         if (
           form.get("grant_type") !== "client_credentials" ||
           [...form.keys()].some((key) => key !== "grant_type") ||
           form.getAll("grant_type").length !== 1
         ) {
-          throw new ApiError(400, "INVALID_REQUEST", "Only the client_credentials grant is supported.");
+          throw new ApiError(
+            400,
+            "INVALID_REQUEST",
+            "Only the client_credentials and token-exchange grants are supported.",
+          );
         }
         const credentials = clientCredentials(request);
-        const result = await portal.issueToken(
-          credentials.clientId,
-          credentials.secret,
-          config.publicOrigin ?? requestOrigin(request),
-        );
+        const result = await portal.issueToken(credentials.clientId, credentials.secret, issuer);
         sendJson(response, 200, result, { "cache-control": "no-store" });
         return;
       }
@@ -2933,6 +3035,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/002_authority.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/003_runs.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/004_portal_inventory.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/005_end_user_identity.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

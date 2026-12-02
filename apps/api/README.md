@@ -16,6 +16,18 @@ requires `AUTHORITY_SIGNING_PRIVATE_KEY_FILE`, `AUTHORITY_SIGNING_KEY_ID`,
 `clientId`, and `secretSha256` fields; the secret digest is lowercase
 hexadecimal. `PORT` is optional and defaults to `3000`.
 
+End-user sign-in is optional. `TRUSTED_IDENTITY_PROVIDERS_JSON` lists the
+identity providers each tenant trusts. A portal client then exchanges a
+signed-in user's ID token for a short-lived user token on `/api/v1/auth/token`
+with the RFC 8693 token-exchange grant. Each provider has `tenantId`,
+`providerId`, an HTTPS `issuer`, `audiences`, and asymmetric signature
+`algorithms`. It may also set `jwksUri`, which otherwise comes from the
+issuer's OpenID configuration, plus `claims`, `requiredClaims`,
+`emailVerification` (`required` by default, or `not_required`) and
+`linkByEmail`. Each issuer and audience pair must map to one provider.
+`USER_TOKEN_VALID_FOR_SECONDS` sets the user token lifetime and defaults to
+`300`. See `docs/design/end-user-identity.md` for the linking rule.
+
 Apply the forward-only plain SQL migrations:
 
 ```sh
