@@ -60,6 +60,19 @@ identifiers, and SHA-256 digests of their client secrets. The API never receives
 or stores those raw client secrets. Portal tokens use the existing P-256 signing
 key and the audience and lifetime declared in `runtime`.
 
+To let people sign in through a portal, set `trusted_identity_providers`, the
+identity providers each tenant trusts for the API's token exchange (see
+`docs/design/end-user-identity.md`). Each provider has:
+- a tenant, a provider id, an HTTPS issuer, its audiences, and asymmetric
+  signature algorithms;
+- optionally a JWKS URI, a claim mapping, required claims,
+  `email_verification` (`required` by default), and `link_by_email`.
+
+Each issuer and audience pair must map to one provider.
+`user_token_valid_seconds` sets the lifetime of the issued user tokens and
+defaults to 300. Leaving `trusted_identity_providers` empty keeps end-user
+sign-in unconfigured.
+
 Build the container from the repository root:
 
 ```console
