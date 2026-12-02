@@ -175,6 +175,17 @@ resource "aws_lambda_function" "governor_renewal" {
   ]
 }
 
+# IAM role policy changes are eventually consistent; the first sync calls UpdateGateway with them seconds after creation.
+resource "time_sleep" "renewal_iam_propagation" {
+  count = var.discovery_only ? 0 : 1
+
+  create_duration = "60s"
+  triggers = {
+    renewal_policy_id               = aws_iam_role_policy.execution["governor_renewal"].id
+    renewal_entry_gateway_policy_id = aws_iam_role_policy.governor_renewal_entry_gateway[0].id
+  }
+}
+
 resource "aws_lambda_invocation" "initial_grant_sync" {
   count = var.discovery_only ? 0 : 1
 
@@ -185,6 +196,7 @@ resource "aws_lambda_invocation" "initial_grant_sync" {
   depends_on = [
     aws_bedrockagentcore_gateway_target.entry,
     aws_bedrockagentcore_gateway_target.governed,
+    time_sleep.renewal_iam_propagation,
     aws_iam_role_policy.execution["governor_renewal"],
   ]
 }

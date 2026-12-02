@@ -1622,6 +1622,21 @@ run "schedules_lease_renewal" {
   }
 
   assert {
+    condition = (
+      time_sleep.renewal_iam_propagation[0].create_duration == "60s" &&
+      length(regexall(
+        "resource\\s+\"time_sleep\"\\s+\"renewal_iam_propagation\"\\s+\\{[^}]*triggers\\s*=\\s*\\{[^}]*aws_iam_role_policy\\.execution\\[\"governor_renewal\"\\]\\.id[^}]*aws_iam_role_policy\\.governor_renewal_entry_gateway\\[0\\]\\.id",
+        replace(file("${path.module}/main.tf"), "\n", " ")
+      )) == 1 &&
+      length(regexall(
+        "resource\\s+\"aws_lambda_invocation\"\\s+\"initial_grant_sync\"\\s+\\{.*depends_on\\s*=\\s*\\[[^]]*time_sleep\\.renewal_iam_propagation",
+        replace(file("${path.module}/main.tf"), "\n", " ")
+      )) == 1
+    )
+    error_message = "The first grant sync must wait for both renewal role policies to propagate, because the renewal calls UpdateGateway with them seconds after creation."
+  }
+
+  assert {
     condition     = aws_lambda_function.governor_renewal.timeout >= 120
     error_message = "The renewal function timeout must cover a paginated discovery scan."
   }
