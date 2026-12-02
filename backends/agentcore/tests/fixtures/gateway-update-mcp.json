@@ -1,0 +1,35 @@
+{
+  "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
+  "gatewayId": "example",
+  "createdAt": "2026-11-30T11:00:00Z",
+  "updatedAt": "2026-11-30T12:00:00Z",
+  "status": "READY",
+  "name": "example-gateway",
+  "gatewayUrl": "https://entry.example.invalid",
+  "roleArn": "arn:aws:iam::123456789012:role/example-caller",
+  "protocolType": "MCP",
+  "authorizerType": "CUSTOM_JWT",
+  "authorizerConfiguration": {
+    "customJWTAuthorizer": {
+      "discoveryUrl": "https://tokens.example.invalid/.well-known/openid-configuration",
+      "allowedAudience": ["runtime-audience"]
+    }
+  },
+  "interceptorConfigurations": [
+    {
+      "interceptor": {
+        "lambda": {
+          "arn": "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live"
+        }
+      },
+      "interceptionPoints": ["REQUEST"]
+    }
+  ],
+  "policyEngineConfiguration": {
+    "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
+    "mode": "ENFORCE"
+  },
+  "workloadIdentityDetails": {
+    "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/gateway"
+  }
+}

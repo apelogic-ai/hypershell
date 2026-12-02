@@ -192,7 +192,7 @@ async fn gateway_updater_preserves_an_absent_http_protocol_type() {
 #[tokio::test]
 async fn gateway_updater_preserves_an_explicit_mcp_protocol_type() {
     let body =
-        successful_gateway_update_request(include_str!("fixtures/discovery/gateway.json")).await;
+        successful_gateway_update_request(include_str!("fixtures/gateway-update-mcp.json")).await;
 
     assert_eq!(
         body,
@@ -201,6 +201,12 @@ async fn gateway_updater_preserves_an_explicit_mcp_protocol_type() {
             "roleArn": "arn:aws:iam::123456789012:role/example-caller",
             "protocolType": "MCP",
             "authorizerType": "CUSTOM_JWT",
+            "authorizerConfiguration": {
+                "customJWTAuthorizer": {
+                    "discoveryUrl": "https://tokens.example.invalid/.well-known/openid-configuration",
+                    "allowedAudience": ["runtime-audience"]
+                }
+            },
             "interceptorConfigurations": [{
                 "interceptor": {
                     "lambda": {
