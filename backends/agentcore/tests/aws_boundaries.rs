@@ -78,10 +78,11 @@ fn gateway_updater_and_deployment_policy_share_the_exact_action_set() {
         "../../../deploy/agentcore/entry-gateway-update-actions.json"
     ))
     .expect("entry Gateway update action manifest");
-    let actions = manifest["gateway"]
+    let actions = manifest["resourceless"]
         .as_array()
-        .expect("Gateway actions")
+        .expect("resource-less Gateway actions")
         .iter()
+        .chain(manifest["gateway"].as_array().expect("Gateway actions"))
         .chain(std::iter::once(&manifest["passRole"]["action"]))
         .map(|action| action.as_str().expect("IAM action"))
         .collect::<Vec<_>>();
