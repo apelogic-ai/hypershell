@@ -1,0 +1,11 @@
+{
+  "inferenceProfileSummaries": [{
+    "inferenceProfileName": "profile-one",
+    "inferenceProfileArn": "arn:aws:bedrock:us-west-2:123456789012:inference-profile/profile-one",
+    "models": [],
+    "inferenceProfileId": "profile-one",
+    "status": "ACTIVE",
+    "type": "APPLICATION"
+  }],
+  "nextToken": "inference-profiles-2"
+}

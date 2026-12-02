@@ -2724,18 +2724,22 @@ fn inference_access_from_policy_documents(
                 .collect::<Vec<_>>();
             actions.sort();
             actions.dedup();
-            if actions.is_empty() || statement.get("NotResource").is_some() {
+            if actions.is_empty() {
                 continue;
             }
-            let resource_patterns = statement
-                .get("Resource")
-                .map(value_as_slice)
-                .unwrap_or_default();
             for resource in resources.iter().filter(|resource| {
-                resource_patterns
-                    .iter()
-                    .filter_map(|value| value.as_str())
-                    .any(|pattern| wildcard_matches(pattern, &resource.arn))
+                if let Some(patterns) = statement.get("Resource") {
+                    return value_as_slice(patterns)
+                        .iter()
+                        .filter_map(|value| value.as_str())
+                        .any(|pattern| wildcard_matches(pattern, &resource.arn));
+                }
+                statement.get("NotResource").is_some_and(|patterns| {
+                    !value_as_slice(patterns)
+                        .iter()
+                        .filter_map(|value| value.as_str())
+                        .any(|pattern| wildcard_matches(pattern, &resource.arn))
+                })
             }) {
                 access.push(AgentInventoryInferenceResourceAccess {
                     actions: actions.clone(),
@@ -3908,6 +3912,39 @@ mod tests {
         );
         assert_eq!(access.resources[1].effect, "DENY");
         assert_eq!(access.resources[2].effect, "DENY");
+    }
+
+    #[test]
+    fn inference_policy_expands_not_resource_as_the_catalog_complement() {
+        let resources = vec![
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2::foundation-model/allowed-model".to_owned(),
+                id: "allowed-model".to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            },
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2::foundation-model/denied-model".to_owned(),
+                id: "denied-model".to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            },
+        ];
+        let documents = vec![
+            json!({
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": "bedrock:InvokeModel*",
+                    "NotResource": "arn:aws:bedrock:us-west-2::foundation-model/allowed-*"
+                }]
+            })
+            .to_string(),
+        ];
+
+        let access = inference_access_from_policy_documents("role/example", &documents, &resources)
+            .expect("policy access");
+
+        assert_eq!(access.resources.len(), 1);
+        assert_eq!(access.resources[0].effect, "DENY");
+        assert_eq!(access.resources[0].resource_id, "denied-model");
     }
 
     #[test]

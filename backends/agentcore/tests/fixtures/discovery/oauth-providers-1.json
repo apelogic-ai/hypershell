@@ -1,0 +1,10 @@
+{
+  "credentialProviders": [{
+    "name": "oauth-provider-one",
+    "credentialProviderVendor": "GoogleOauth2",
+    "credentialProviderArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:token-vault/default/oauth2credentialprovider/oauth-provider-one",
+    "createdTime": 1796036400,
+    "lastUpdatedTime": 1796040000
+  }],
+  "nextToken": "oauth-providers-2"
+}

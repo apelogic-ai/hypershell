@@ -397,9 +397,8 @@ fn inventory(healthy: bool) -> AgentInventory {
     }
 }
 
-#[tokio::test]
-async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
-    let events = vec![
+fn base_scan_events(target_fixture: &'static str) -> Vec<ReplayEvent> {
+    vec![
         event("POST", "/runtimes", "", fixture("runtimes-1.json")),
         event(
             "POST",
@@ -455,7 +454,7 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
             "GET",
             "/gateways/example/targets/example-target",
             "",
-            fixture("target.json"),
+            fixture(target_fixture),
         ),
         event("GET", "/gateways/tools", "", fixture("gateway-tools.json")),
         event(
@@ -488,36 +487,11 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
             "",
             fixture("policies-2.json"),
         ),
-        service_error_event(
-            "POST",
-            "https://control.invalid/identities/ListApiKeyCredentialProviders",
-        ),
-        service_error_event("POST", "https://control.invalid/memories"),
-        service_error_event("POST", "https://control.invalid/code-interpreters"),
-        service_error_event("POST", "https://control.invalid/browsers"),
-        event(
-            "POST",
-            "/identities/ListWorkloadIdentities",
-            "{}",
-            fixture("workload-identities-1.json"),
-        ),
-        event(
-            "POST",
-            "/identities/ListWorkloadIdentities",
-            r#"{"nextToken":"workloads-2"}"#,
-            fixture("workload-identities-2.json"),
-        ),
-    ];
-    let http = StaticReplayClient::new(events);
-    let client = ControlClient::from_conf(
-        aws_sdk_bedrockagentcorecontrol::Config::builder()
-            .region(Region::new("us-west-2"))
-            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
-            .endpoint_url("https://control.invalid")
-            .http_client(http.clone())
-            .build(),
-    );
-    let lambda_events = vec![
+    ]
+}
+
+fn interceptor_events() -> Vec<ReplayEvent> {
+    vec![
         lambda_event(
             "GET",
             "/2015-03-31/functions/governor-interceptor/aliases/live",
@@ -548,8 +522,43 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
             "/2020-06-30/functions/governor-admission/code-signing-config",
             fixture("lambda-code-signing.json"),
         ),
-    ];
-    let lambda_http = StaticReplayClient::new(lambda_events);
+    ]
+}
+
+#[tokio::test]
+async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
+    let mut events = base_scan_events("target.json");
+    events.extend([
+        service_error_event(
+            "POST",
+            "https://control.invalid/identities/ListApiKeyCredentialProviders",
+        ),
+        service_error_event("POST", "https://control.invalid/memories"),
+        service_error_event("POST", "https://control.invalid/code-interpreters"),
+        service_error_event("POST", "https://control.invalid/browsers"),
+        event(
+            "POST",
+            "/identities/ListWorkloadIdentities",
+            "{}",
+            fixture("workload-identities-1.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListWorkloadIdentities",
+            r#"{"nextToken":"workloads-2"}"#,
+            fixture("workload-identities-2.json"),
+        ),
+    ]);
+    let http = StaticReplayClient::new(events);
+    let client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+    let lambda_http = StaticReplayClient::new(interceptor_events());
     let lambda_client = LambdaClient::from_conf(
         aws_sdk_lambda::Config::builder()
             .region(Region::new("us-west-2"))
@@ -559,18 +568,27 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
             .build(),
     );
 
+    let iam_http = StaticReplayClient::new(vec![service_error_event_with_body(
+        "POST",
+        "https://iam.invalid/",
+        "Action=ListRolePolicies&Version=2010-05-08&RoleName=example-runtime",
+    )]);
     let iam_client = IamClient::from_conf(
         aws_sdk_iam::Config::builder()
             .region(Region::new("us-west-2"))
             .credentials_provider(Credentials::new("test", "test", None, None, "test"))
             .endpoint_url("https://iam.invalid")
-            .http_client(StaticReplayClient::new(Vec::new()))
+            .http_client(iam_http.clone())
             .build(),
     );
-    let bedrock_http = StaticReplayClient::new(vec![service_error_event(
-        "GET",
-        "https://bedrock.invalid/foundation-models",
-    )]);
+    let bedrock_http = StaticReplayClient::new(vec![
+        bedrock_event("/foundation-models", fixture("foundation-models.json")),
+        bedrock_event("/inference-profiles", fixture("inference-profiles-1.json")),
+        bedrock_event(
+            "/inference-profiles?nextToken=inference-profiles-2",
+            fixture("inference-profiles-2.json"),
+        ),
+    ]);
     let bedrock_client = BedrockClient::from_conf(
         aws_sdk_bedrock::Config::builder()
             .region(Region::new("us-west-2"))
@@ -690,6 +708,20 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
             "findings": [{
                 "topic": "tools",
                 "code": "inventory.evidence-missing",
+                "resourceRef": "arn:aws:iam::123456789012:role/example-runtime",
+                "evidence": {
+                    "readFamily": "inferenceAccess",
+                    "actions": [
+                        "iam:GetPolicy",
+                        "iam:GetPolicyVersion",
+                        "iam:GetRolePolicy",
+                        "iam:ListAttachedRolePolicies",
+                        "iam:ListRolePolicies"
+                    ]
+                }
+            }, {
+                "topic": "tools",
+                "code": "inventory.evidence-missing",
                 "resourceRef": "inventory",
                 "evidence": {
                     "readFamily": "credentialProviders",
@@ -723,17 +755,6 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
                     "readFamily": "browsers",
                     "actions": ["bedrock-agentcore:ListBrowsers"]
                 }
-            }, {
-                "topic": "tools",
-                "code": "inventory.evidence-missing",
-                "resourceRef": "inventory",
-                "evidence": {
-                    "readFamily": "inferenceAccess",
-                    "actions": [
-                        "bedrock:ListFoundationModels",
-                        "bedrock:ListInferenceProfiles"
-                    ]
-                }
             }]
         })
     );
@@ -750,6 +771,249 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
     assert!(control_request_uris.contains(&"https://control.invalid/code-interpreters".to_owned()));
     assert!(control_request_uris.contains(&"https://control.invalid/browsers".to_owned()));
     lambda_http.relaxed_requests_match();
+    iam_http.relaxed_requests_match();
+    bedrock_http.relaxed_requests_match();
+}
+
+#[tokio::test]
+async fn sdk_scan_normalizes_and_paginates_additional_resource_evidence() {
+    let mut events = base_scan_events("target-credential.json");
+    events.extend([
+        event(
+            "POST",
+            "/identities/ListApiKeyCredentialProviders",
+            "{}",
+            fixture("api-key-providers-1.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListApiKeyCredentialProviders",
+            r#"{"nextToken":"api-providers-2"}"#,
+            fixture("api-key-providers-2.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListOauth2CredentialProviders",
+            "{}",
+            fixture("oauth-providers-1.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListOauth2CredentialProviders",
+            r#"{"nextToken":"oauth-providers-2"}"#,
+            fixture("oauth-providers-2.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListPaymentCredentialProviders",
+            "{}",
+            fixture("payment-providers-1.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListPaymentCredentialProviders",
+            r#"{"nextToken":"payment-providers-2"}"#,
+            fixture("payment-providers-2.json"),
+        ),
+        event("POST", "/memories", "{}", fixture("memories-1.json")),
+        event(
+            "POST",
+            "/memories",
+            r#"{"nextToken":"memories-2"}"#,
+            fixture("memories-2.json"),
+        ),
+        event(
+            "POST",
+            "/code-interpreters",
+            "",
+            fixture("code-interpreters-1.json"),
+        ),
+        event(
+            "POST",
+            "/code-interpreters?nextToken=code-interpreters-2",
+            "",
+            fixture("code-interpreters-2.json"),
+        ),
+        event("POST", "/browsers", "", fixture("browsers-1.json")),
+        event(
+            "POST",
+            "/browsers?nextToken=browsers-2",
+            "",
+            fixture("browsers-2.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListWorkloadIdentities",
+            "{}",
+            fixture("workload-identities-1.json"),
+        ),
+        event(
+            "POST",
+            "/identities/ListWorkloadIdentities",
+            r#"{"nextToken":"workloads-2"}"#,
+            fixture("workload-identities-2.json"),
+        ),
+    ]);
+    let control_http = StaticReplayClient::new(events);
+    let control_client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(control_http.clone())
+            .build(),
+    );
+    let lambda_http = StaticReplayClient::new(interceptor_events());
+    let lambda_client = LambdaClient::from_conf(
+        aws_sdk_lambda::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://lambda.invalid")
+            .http_client(lambda_http.clone())
+            .build(),
+    );
+    let iam_http = StaticReplayClient::new(vec![
+        iam_event(
+            "Action=ListRolePolicies&Version=2010-05-08&RoleName=example-runtime",
+            r#"<ListRolePoliciesResponse><ListRolePoliciesResult><PolicyNames><member>inline-model</member></PolicyNames><IsTruncated>true</IsTruncated><Marker>inline-2</Marker></ListRolePoliciesResult></ListRolePoliciesResponse>"#,
+        ),
+        iam_event(
+            "Action=GetRolePolicy&Version=2010-05-08&RoleName=example-runtime&PolicyName=inline-model",
+            r#"<GetRolePolicyResponse><GetRolePolicyResult><RoleName>example-runtime</RoleName><PolicyName>inline-model</PolicyName><PolicyDocument>%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Action%22%3A%22bedrock%3AInvokeModel%22%2C%22Resource%22%3A%22arn%3Aaws%3Abedrock%3Aus-west-2%3A%3Afoundation-model%2F%2A%22%7D%5D%7D</PolicyDocument></GetRolePolicyResult></GetRolePolicyResponse>"#,
+        ),
+        iam_event(
+            "Action=ListRolePolicies&Version=2010-05-08&RoleName=example-runtime&Marker=inline-2",
+            r#"<ListRolePoliciesResponse><ListRolePoliciesResult><PolicyNames><member>inline-deny</member></PolicyNames><IsTruncated>false</IsTruncated></ListRolePoliciesResult></ListRolePoliciesResponse>"#,
+        ),
+        iam_event(
+            "Action=GetRolePolicy&Version=2010-05-08&RoleName=example-runtime&PolicyName=inline-deny",
+            r#"<GetRolePolicyResponse><GetRolePolicyResult><RoleName>example-runtime</RoleName><PolicyName>inline-deny</PolicyName><PolicyDocument>%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Deny%22%2C%22Action%22%3A%22bedrock%3AInvokeModel%2A%22%2C%22NotResource%22%3A%22arn%3Aaws%3Abedrock%3Aus-west-2%3A123456789012%3Ainference-profile%2Fprofile-one%22%7D%5D%7D</PolicyDocument></GetRolePolicyResult></GetRolePolicyResponse>"#,
+        ),
+        iam_event(
+            "Action=ListAttachedRolePolicies&Version=2010-05-08&RoleName=example-runtime",
+            r#"<ListAttachedRolePoliciesResponse><ListAttachedRolePoliciesResult><AttachedPolicies><member><PolicyName>managed-profile-one</PolicyName><PolicyArn>arn:aws:iam::123456789012:policy/managed-profile-one</PolicyArn></member></AttachedPolicies><IsTruncated>true</IsTruncated><Marker>attached-2</Marker></ListAttachedRolePoliciesResult></ListAttachedRolePoliciesResponse>"#,
+        ),
+        iam_event(
+            "Action=GetPolicy&Version=2010-05-08&PolicyArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Apolicy%2Fmanaged-profile-one",
+            r#"<GetPolicyResponse><GetPolicyResult><Policy><PolicyName>managed-profile-one</PolicyName><Arn>arn:aws:iam::123456789012:policy/managed-profile-one</Arn><DefaultVersionId>v1</DefaultVersionId></Policy></GetPolicyResult></GetPolicyResponse>"#,
+        ),
+        iam_event(
+            "Action=GetPolicyVersion&Version=2010-05-08&PolicyArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Apolicy%2Fmanaged-profile-one&VersionId=v1",
+            r#"<GetPolicyVersionResponse><GetPolicyVersionResult><PolicyVersion><Document>%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Action%22%3A%22bedrock%3AInvokeModel%22%2C%22Resource%22%3A%22arn%3Aaws%3Abedrock%3Aus-west-2%3A123456789012%3Ainference-profile%2Fprofile-one%22%7D%5D%7D</Document><VersionId>v1</VersionId><IsDefaultVersion>true</IsDefaultVersion></PolicyVersion></GetPolicyVersionResult></GetPolicyVersionResponse>"#,
+        ),
+        iam_event(
+            "Action=ListAttachedRolePolicies&Version=2010-05-08&RoleName=example-runtime&Marker=attached-2",
+            r#"<ListAttachedRolePoliciesResponse><ListAttachedRolePoliciesResult><AttachedPolicies><member><PolicyName>managed-profile-two</PolicyName><PolicyArn>arn:aws:iam::123456789012:policy/managed-profile-two</PolicyArn></member></AttachedPolicies><IsTruncated>false</IsTruncated></ListAttachedRolePoliciesResult></ListAttachedRolePoliciesResponse>"#,
+        ),
+        iam_event(
+            "Action=GetPolicy&Version=2010-05-08&PolicyArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Apolicy%2Fmanaged-profile-two",
+            r#"<GetPolicyResponse><GetPolicyResult><Policy><PolicyName>managed-profile-two</PolicyName><Arn>arn:aws:iam::123456789012:policy/managed-profile-two</Arn><DefaultVersionId>v1</DefaultVersionId></Policy></GetPolicyResult></GetPolicyResponse>"#,
+        ),
+        iam_event(
+            "Action=GetPolicyVersion&Version=2010-05-08&PolicyArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Apolicy%2Fmanaged-profile-two&VersionId=v1",
+            r#"<GetPolicyVersionResponse><GetPolicyVersionResult><PolicyVersion><Document>%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Action%22%3A%22bedrock%3AInvokeModelWithResponseStream%22%2C%22Resource%22%3A%22arn%3Aaws%3Abedrock%3Aus-west-2%3A123456789012%3Ainference-profile%2Fprofile-two%22%7D%5D%7D</Document><VersionId>v1</VersionId><IsDefaultVersion>true</IsDefaultVersion></PolicyVersion></GetPolicyVersionResult></GetPolicyVersionResponse>"#,
+        ),
+    ]);
+    let iam_client = IamClient::from_conf(
+        aws_sdk_iam::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://iam.invalid")
+            .http_client(iam_http.clone())
+            .build(),
+    );
+    let bedrock_http = StaticReplayClient::new(vec![
+        bedrock_event("/foundation-models", fixture("foundation-models.json")),
+        bedrock_event("/inference-profiles", fixture("inference-profiles-1.json")),
+        bedrock_event(
+            "/inference-profiles?nextToken=inference-profiles-2",
+            fixture("inference-profiles-2.json"),
+        ),
+    ]);
+    let bedrock_client = BedrockClient::from_conf(
+        aws_sdk_bedrock::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://bedrock.invalid")
+            .http_client(bedrock_http.clone())
+            .build(),
+    );
+
+    let inventory =
+        AwsDiscoveryScanner::new(control_client, lambda_client, iam_client, bedrock_client)
+            .scan(&expected_interceptors())
+            .await
+            .expect("scan succeeds");
+
+    assert!(
+        inventory
+            .findings
+            .iter()
+            .all(|finding| finding.code != "inventory.evidence-missing"),
+        "{:?}",
+        inventory.findings
+    );
+    let providers = inventory.credential_providers.as_ref().expect("providers");
+    assert_eq!(providers.len(), 6);
+    assert_eq!(providers[0].type_, "API_KEY");
+    assert_eq!(
+        providers[0].target_refs,
+        vec![
+            "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example/target/example-target"
+        ]
+    );
+    assert_eq!(providers[2].type_, "OAUTH2");
+    assert_eq!(providers[2].vendor.as_deref(), Some("GoogleOauth2"));
+    assert_eq!(providers[4].type_, "PAYMENT");
+    assert_eq!(providers[4].vendor.as_deref(), Some("Stripe"));
+    let memories = inventory.memories.as_ref().expect("memories");
+    assert_eq!(memories.len(), 2);
+    assert_eq!(memories[0].resource_id, "memory-one");
+    assert_eq!(
+        memories[0].managed_by_resource_arn.as_deref(),
+        Some("arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example")
+    );
+    assert_eq!(
+        inventory.code_interpreters.as_ref().expect("interpreters")[1]
+            .name
+            .as_deref(),
+        Some("code-two")
+    );
+    assert_eq!(
+        inventory.browsers.as_ref().expect("browsers")[1].resource_id,
+        "browser-two"
+    );
+    let inference = inventory
+        .inference_access
+        .as_ref()
+        .expect("inference access");
+    assert_eq!(inference.len(), 1);
+    assert_eq!(inference[0].resources.len(), 5);
+    assert!(inference[0].resources.iter().any(|resource| {
+        resource.effect == "ALLOW"
+            && resource.resource_type == "FOUNDATION_MODEL"
+            && resource.resource_id == "example-model"
+    }));
+    assert!(inference[0].resources.iter().any(|resource| {
+        resource.effect == "ALLOW"
+            && resource.resource_type == "INFERENCE_PROFILE"
+            && resource.resource_id == "profile-two"
+    }));
+    assert!(
+        inference[0]
+            .resources
+            .iter()
+            .any(|resource| { resource.effect == "DENY" && resource.resource_id == "profile-two" })
+    );
+    assert!(
+        !inference[0]
+            .resources
+            .iter()
+            .any(|resource| { resource.effect == "DENY" && resource.resource_id == "profile-one" })
+    );
+    control_http.relaxed_requests_match();
+    lambda_http.relaxed_requests_match();
+    iam_http.relaxed_requests_match();
     bedrock_http.relaxed_requests_match();
 }
 
@@ -778,6 +1042,7 @@ fn fixture(name: &str) -> &'static str {
         "targets-1.json" => include_str!("fixtures/discovery/targets-1.json"),
         "targets-2.json" => include_str!("fixtures/discovery/targets-2.json"),
         "target.json" => include_str!("fixtures/discovery/target.json"),
+        "target-credential.json" => include_str!("fixtures/discovery/target-credential.json"),
         "targets-empty.json" => include_str!("fixtures/discovery/targets-empty.json"),
         "policy-engines-1.json" => include_str!("fixtures/discovery/policy-engines-1.json"),
         "policy-engines-2.json" => include_str!("fixtures/discovery/policy-engines-2.json"),
@@ -802,6 +1067,37 @@ fn fixture(name: &str) -> &'static str {
         "workload-identities-2.json" => {
             include_str!("fixtures/discovery/workload-identities-2.json")
         }
+        "api-key-providers-1.json" => {
+            include_str!("fixtures/discovery/api-key-providers-1.json")
+        }
+        "api-key-providers-2.json" => {
+            include_str!("fixtures/discovery/api-key-providers-2.json")
+        }
+        "oauth-providers-1.json" => include_str!("fixtures/discovery/oauth-providers-1.json"),
+        "oauth-providers-2.json" => include_str!("fixtures/discovery/oauth-providers-2.json"),
+        "payment-providers-1.json" => {
+            include_str!("fixtures/discovery/payment-providers-1.json")
+        }
+        "payment-providers-2.json" => {
+            include_str!("fixtures/discovery/payment-providers-2.json")
+        }
+        "memories-1.json" => include_str!("fixtures/discovery/memories-1.json"),
+        "memories-2.json" => include_str!("fixtures/discovery/memories-2.json"),
+        "code-interpreters-1.json" => {
+            include_str!("fixtures/discovery/code-interpreters-1.json")
+        }
+        "code-interpreters-2.json" => {
+            include_str!("fixtures/discovery/code-interpreters-2.json")
+        }
+        "browsers-1.json" => include_str!("fixtures/discovery/browsers-1.json"),
+        "browsers-2.json" => include_str!("fixtures/discovery/browsers-2.json"),
+        "foundation-models.json" => include_str!("fixtures/discovery/foundation-models.json"),
+        "inference-profiles-1.json" => {
+            include_str!("fixtures/discovery/inference-profiles-1.json")
+        }
+        "inference-profiles-2.json" => {
+            include_str!("fixtures/discovery/inference-profiles-2.json")
+        }
         _ => panic!("unknown fixture"),
     }
 }
@@ -816,6 +1112,36 @@ fn lambda_event(method: &str, path: &str, response: &str) -> ReplayEvent {
         Response::builder()
             .status(200)
             .header("content-type", "application/json")
+            .body(SdkBody::from(response.as_bytes().to_vec()))
+            .expect("response"),
+    )
+}
+
+fn bedrock_event(path: &str, response: &str) -> ReplayEvent {
+    ReplayEvent::new(
+        Request::builder()
+            .method("GET")
+            .uri(format!("https://bedrock.invalid{path}"))
+            .body(SdkBody::empty())
+            .expect("request"),
+        Response::builder()
+            .status(200)
+            .header("content-type", "application/json")
+            .body(SdkBody::from(response.as_bytes().to_vec()))
+            .expect("response"),
+    )
+}
+
+fn iam_event(body: &str, response: &str) -> ReplayEvent {
+    ReplayEvent::new(
+        Request::builder()
+            .method("POST")
+            .uri("https://iam.invalid/")
+            .body(SdkBody::from(body.as_bytes().to_vec()))
+            .expect("request"),
+        Response::builder()
+            .status(200)
+            .header("content-type", "text/xml")
             .body(SdkBody::from(response.as_bytes().to_vec()))
             .expect("response"),
     )
@@ -837,11 +1163,15 @@ fn event(method: &str, path: &str, body: &str, response: &str) -> ReplayEvent {
 }
 
 fn service_error_event(method: &str, uri: &str) -> ReplayEvent {
+    service_error_event_with_body(method, uri, "")
+}
+
+fn service_error_event_with_body(method: &str, uri: &str, body: &str) -> ReplayEvent {
     ReplayEvent::new(
         Request::builder()
             .method(method)
             .uri(uri)
-            .body(SdkBody::empty())
+            .body(SdkBody::from(body.as_bytes().to_vec()))
             .expect("request"),
         Response::builder()
             .status(403)
