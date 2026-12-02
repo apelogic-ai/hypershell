@@ -32,3 +32,15 @@ resource "aws_bedrockagentcore_agent_runtime" "example" {
   }
 }
 ```
+
+## Residual trust boundary
+
+IAM authenticates the entry Gateway role at the Runtime; the Runtime no longer
+validates the run token itself. Admission therefore also depends on the entry
+Gateway keeping its verified request interceptor attached. A principal that
+can update that Gateway, or create another Gateway target while passing the
+same entry role, could invoke the Runtime without admission. Discovery reports
+a missing or unapproved admission interceptor, but that detection is not a
+preventive control. Keep `UpdateGateway`, Gateway creation and target creation,
+and `iam:PassRole` for the entry role narrowly assigned. For defense in depth,
+the agent may also verify the forwarded run token against the published JWKS.

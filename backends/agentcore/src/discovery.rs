@@ -461,16 +461,28 @@ fn runtime_authorizer_signal(
     authorizer: Option<&AuthorizerConfiguration>,
     interceptor: Option<&InterceptorVerification>,
     entry_boundary: &GovernanceSignal,
+    entry_roles: &[String],
 ) -> GovernanceSignal {
     if authorizer.is_some() {
         return authorizer_signal(authorizer, interceptor);
     }
+    let admission_interceptor_approved =
+        interceptor.is_some_and(|verification| verification.approved);
+    let status = match entry_boundary.status {
+        GovernanceSignalStatus::Pass if admission_interceptor_approved => {
+            GovernanceSignalStatus::Pass
+        }
+        GovernanceSignalStatus::Pass => GovernanceSignalStatus::Unreadable,
+        status => status,
+    };
     GovernanceSignal::new(
-        entry_boundary.status,
+        status,
         json!({
             "configured": false,
             "inboundAuthentication": "AWS_IAM",
             "entryBoundaryApproved": entry_boundary.status == GovernanceSignalStatus::Pass,
+            "admissionInterceptorApproved": admission_interceptor_approved,
+            "entryGatewayRoleArns": entry_roles,
         }),
     )
 }
@@ -1352,6 +1364,7 @@ impl AwsDiscoveryScanner {
                 evidence.runtime_authorizer.as_ref(),
                 admission_interceptor_verification.as_ref(),
                 &entry_boundary,
+                entry_roles,
             );
             let governance = assess_governance(GovernanceSignals {
                 entry_boundary,
@@ -3992,10 +4005,44 @@ mod tests {
             &[entry_role.to_owned()],
         );
         let entry_boundary = entry_boundary_signal(&assessment.summary, assessment.failure_reason);
+        let admission_interceptor = InterceptorVerification {
+            approved: true,
+            evidence: json!({}),
+            run_token_issuer: None,
+            run_token_audiences: Vec::new(),
+            run_token_settings_error: None,
+        };
 
         assert_eq!(entry_boundary.status, GovernanceSignalStatus::Pass);
         assert_eq!(
-            runtime_authorizer_signal(None, None, &entry_boundary).status,
+            runtime_authorizer_signal(
+                None,
+                Some(&admission_interceptor),
+                &entry_boundary,
+                &[entry_role.to_owned()],
+            )
+            .status,
+            GovernanceSignalStatus::Pass
+        );
+    }
+
+    #[test]
+    fn iam_runtime_refuses_a_missing_or_unapproved_admission_interceptor() {
+        let entry_boundary = GovernanceSignal::new(GovernanceSignalStatus::Pass, json!({}));
+        let unapproved = InterceptorVerification {
+            approved: false,
+            evidence: json!({}),
+            run_token_issuer: None,
+            run_token_audiences: Vec::new(),
+            run_token_settings_error: None,
+        };
+
+        assert_ne!(
+            runtime_authorizer_signal(None, None, &entry_boundary, &[]).status,
+            GovernanceSignalStatus::Pass
+        );
+        assert_ne!(
+            runtime_authorizer_signal(None, Some(&unapproved), &entry_boundary, &[]).status,
             GovernanceSignalStatus::Pass
         );
     }
@@ -4011,7 +4058,7 @@ mod tests {
 
         assert_eq!(entry_boundary.status, GovernanceSignalStatus::Fail);
         assert_eq!(
-            runtime_authorizer_signal(None, None, &entry_boundary).status,
+            runtime_authorizer_signal(None, None, &entry_boundary, &[]).status,
             GovernanceSignalStatus::Fail
         );
     }
@@ -4043,7 +4090,7 @@ mod tests {
 
             assert_eq!(entry_boundary.status, GovernanceSignalStatus::Fail);
             assert_eq!(
-                runtime_authorizer_signal(None, None, &entry_boundary).status,
+                runtime_authorizer_signal(None, None, &entry_boundary, &[]).status,
                 GovernanceSignalStatus::Fail
             );
         }
