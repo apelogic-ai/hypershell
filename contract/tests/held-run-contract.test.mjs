@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import { readdir, readFile } from "node:fs/promises";
+import test from "node:test";
+
+import Ajv2020 from "ajv/dist/2020.js";
+
+import {
+  canonicalizeAuthority,
+  validateAuthorityResource,
+} from "../validate-authority.mjs";
+import { createHash } from "node:crypto";
+
+const contract = new URL("../governor/v0/", import.meta.url);
+const vectors = new URL("../governor/v0/vectors/authority/", import.meta.url);
+
+async function readJson(url) {
+  return JSON.parse(await readFile(url, "utf8"));
+}
+
+async function validator(schema) {
+  const ajv = new Ajv2020({
+    allErrors: true,
+    strict: true,
+    strictRequired: false,
+    validateFormats: false,
+  });
+  for (const entry of (await readdir(contract)).filter((name) => name.endsWith(".schema.json"))) {
+    ajv.addSchema(await readJson(new URL(entry, contract)));
+  }
+  const validate = ajv.getSchema(schema);
+  assert.ok(validate, `${schema} is registered`);
+  return validate;
+}
+
+const example = (name) => readJson(new URL(`examples/${name}`, contract));
+const openApi = await readJson(new URL("openapi.json", contract));
+const vectorPublicKeys = await readJson(new URL("public-keys.json", vectors));
+
+test("a held-run report refuses task content and undeclared fields at the top level", async () => {
+  const validate = await validator("held-run-report.schema.json");
+  const report = await example("held-run-report.valid.json");
+  assert.equal(validate(report), true, JSON.stringify(validate.errors));
+
+  for (const field of ["task", "inputs", "prompt", "messages", "tenantRef", "backendRef", "channel", "metadata"]) {
+    assert.equal(
+      validate({ ...report, [field]: "anything" }),
+      false,
+      `${field} must be refused`,
+    );
+  }
+});
+
+test("a held-run report refuses content hidden in its nested objects", async () => {
+  const validate = await validator("held-run-report.schema.json");
+  const report = await example("held-run-report.valid.json");
+
+  assert.equal(validate({ ...report, agentRef: { ...report.agentRef, task: "text" } }), false);
+  assert.equal(validate({ ...report, caller: { ...report.caller, inputs: { text: "x" } } }), false);
+  const [difference] = report.differences;
+  assert.equal(
+    validate({ ...report, differences: [{ ...difference, inputs: "text" }] }),
+    false,
+  );
+  assert.equal(
+    validate({
+      ...report,
+      differences: [{ ...difference, grant: { ...difference.grant, note: "text" } }],
+    }),
+    false,
+  );
+});
+
+test("a held-run report keeps parameter names, units, values and classifications open", async () => {
+  const validate = await validator("held-run-report.schema.json");
+  const report = await example("held-run-report.valid.json");
+  const evolved = {
+    ...report,
+    caller: { principal: "user-7", harness: "any-harness" },
+    differences: [{
+      parameter: "x-new-parameter",
+      requested: { kind: "quantity", value: "3", unit: "x-new-unit" },
+      allowed: { kind: "quantity", value: "1", unit: "x-new-unit" },
+      ceiling: { kind: "quantity", value: "5", unit: "x-new-unit" },
+      classification: "x-new-classification",
+      approvers: ["user-7"],
+      grant: { kind: "quantity", value: "3", unit: "x-new-unit" },
+    }],
+  };
+  assert.equal(validate(evolved), true, JSON.stringify(validate.errors));
+});
+
+test("held-run report digests and value kinds are checked for shape", async () => {
+  const validate = await validator("held-run-report.schema.json");
+  const report = await example("held-run-report.valid.json");
+  const [difference] = report.differences;
+
+  for (const requestDigest of [
+    `sha256:${"A".repeat(64)}`,
+    `sha256:${"a".repeat(63)}`,
+    `sha512:${"a".repeat(64)}`,
+    "a".repeat(64),
+  ]) {
+    assert.equal(validate({ ...report, requestDigest }), false, requestDigest);
+  }
+  assert.equal(
+    validate({
+      ...report,
+      differences: [{ ...difference, requested: { kind: "range", value: "1" } }],
+    }),
+    false,
+  );
+  assert.equal(
+    validate({
+      ...report,
+      differences: [{
+        ...difference,
+        requested: { kind: "quantity", value: "1e3", unit: "USD" },
+      }],
+    }),
+    false,
+  );
+  assert.equal(
+    validate({
+      ...report,
+      differences: [{ ...difference, requested: { kind: "set", values: ["a", "a"] } }],
+    }),
+    false,
+  );
+});
+
+test("the Governor reports a held run idempotently by run ID", () => {
+  const operation = openApi.paths["/api/v1/governor/runs/{run_id}/hold"]?.put;
+  assert.ok(operation, "PUT /api/v1/governor/runs/{run_id}/hold exists");
+  assert.equal(operation["x-hypershell-stability"], "internal");
+  assert.deepEqual(
+    operation.parameters.map((parameter) => parameter.$ref).sort(),
+    ["#/components/parameters/RunId", "#/components/parameters/XRequestId"],
+  );
+  assert.deepEqual(operation.security, [{
+    GovernorCredential: [],
+    GovernorSession: [],
+    GovernorLeaseGeneration: [],
+  }]);
+  assert.equal(
+    operation.requestBody.content["application/json"].schema.$ref,
+    "#/components/schemas/HeldRunReport",
+  );
+  assert.deepEqual(
+    Object.keys(operation.responses).sort(),
+    ["200", "201", "409", "default"],
+  );
+  assert.equal(
+    openApi.components.schemas.HeldRunReport.$ref,
+    "./held-run-report.schema.json",
+  );
+});
+
+test("signed-in users list the held runs they can decide", () => {
+  const operation = openApi.paths["/api/v1/held-runs"]?.get;
+  assert.ok(operation, "GET /api/v1/held-runs exists");
+  assert.equal(operation["x-hypershell-stability"], "internal");
+  assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
+  assert.deepEqual(
+    operation.parameters.map((parameter) => parameter.$ref),
+    ["#/components/parameters/ActingUser"],
+  );
+  assert.equal(
+    operation.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/HeldRunList",
+  );
+  const list = openApi.components.schemas.HeldRunList;
+  const view = openApi.components.schemas.HeldRunView;
+  assert.notEqual(list.additionalProperties, false);
+  assert.notEqual(view.additionalProperties, false);
+  assert.equal(list.properties.items.items.$ref, "#/components/schemas/HeldRunView");
+  assert.equal(view.properties.report.$ref, "#/components/schemas/HeldRunReport");
+});
+
+test("an existing decision-request approval stays valid without the held-run group", async () => {
+  const validate = await validator("approval-record.schema.json");
+  const approval = await example("approval-record.valid.json");
+  assert.equal(approval.spec.signed.heldRun, undefined);
+  assert.equal(validate(approval), true, JSON.stringify(validate.errors));
+});
+
+test("a held-run approval must carry the whole held-run group", async () => {
+  const validate = await validator("approval-record.schema.json");
+  const approval = await example("approval-record.held-run.valid.json");
+  assert.equal(validate(approval), true, JSON.stringify(validate.errors));
+
+  for (const field of ["requestDigest", "grantedDifferences", "approverRef", "useBy", "singleUse"]) {
+    const { [field]: _removed, ...partial } = approval.spec.signed.heldRun;
+    const document = structuredClone(approval);
+    document.spec.signed.heldRun = partial;
+    assert.equal(validate(document), false, `${field} is required in the held-run group`);
+  }
+});
+
+test("a held-run approval is explicitly single-use and a denial carries no grant", async () => {
+  const validate = await validator("approval-record.schema.json");
+  const approval = await example("approval-record.held-run.valid.json");
+
+  const reusable = structuredClone(approval);
+  reusable.spec.signed.heldRun.singleUse = false;
+  assert.equal(validate(reusable), false);
+
+  const deniedWithGrant = structuredClone(approval);
+  deniedWithGrant.spec.signed.decision = "denied";
+  assert.equal(validate(deniedWithGrant), false);
+
+  const denied = structuredClone(approval);
+  denied.spec.signed.decision = "denied";
+  denied.spec.signed.heldRun.grantedDifferences = [];
+  assert.equal(validate(denied), true, JSON.stringify(validate.errors));
+
+  const undeclared = structuredClone(approval);
+  undeclared.spec.signed.heldRun.note = "text";
+  assert.equal(validate(undeclared), false);
+});
+
+test("the held-run approval vector signs canonical bytes that TS verifies and tampering breaks", async () => {
+  const validate = await validator("approval-record.schema.json");
+  const vector = await readJson(new URL("held-run-approval-record.json", vectors));
+  const digests = await readJson(new URL("digests.json", vectors));
+  assert.equal(validate(vector), true, JSON.stringify(validate.errors));
+
+  const digest = `sha256:${createHash("sha256")
+    .update(canonicalizeAuthority(vector.spec.signed), "utf8")
+    .digest("hex")}`;
+  assert.equal(digest, digests["held-run-approval-record.json"]);
+
+  const options = {
+    now: new Date("2026-11-10T00:00:00Z"),
+    backendId: "backend-vector",
+    pathRunId: "vector-held-run",
+    publicKeys: vectorPublicKeys,
+  };
+  assert.doesNotThrow(() => validateAuthorityResource(vector, options));
+
+  const tampered = structuredClone(vector);
+  tampered.spec.signed.heldRun.grantedDifferences[0].grant.value = "999.00";
+  assert.throws(() => validateAuthorityResource(tampered, options), /signature/);
+});
