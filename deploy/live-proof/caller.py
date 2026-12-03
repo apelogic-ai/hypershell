@@ -45,6 +45,34 @@ def invoke_entry(
     )
 
 
+def invoke_runtime(
+    *,
+    region,
+    runtime_arn,
+    qualifier,
+    body,
+    credentials=None,
+    opener=None,
+    timeout=None,
+):
+    escaped_arn = urllib.parse.quote(runtime_arn, safe="")
+    query = urllib.parse.urlencode({"qualifier": qualifier})
+    return aws_http.signed_request(
+        region=region,
+        service="bedrock-agentcore",
+        method="POST",
+        url=(
+            f"https://bedrock-agentcore.{region}.amazonaws.com/"
+            f"runtimes/{escaped_arn}/invocations?{query}"
+        ),
+        headers={"content-type": "application/json", "accept": "application/json"},
+        body=body,
+        credentials=credentials,
+        opener=opener,
+        timeout=timeout,
+    )
+
+
 def run_id(response):
     values = response.headers.get(SESSION_HEADER, [])
     if len(values) != 1 or not values[0]:
@@ -96,6 +124,24 @@ def invoke_command(args):
     )
 
 
+def runtime_command(args):
+    with open(args.body_file, "rb") as source:
+        body = source.read()
+    response = invoke_runtime(
+        region=args.region,
+        runtime_arn=args.runtime_arn,
+        qualifier=args.qualifier,
+        body=body,
+        timeout=args.timeout_seconds,
+    )
+    with open(args.headers_file, "w", encoding="utf-8") as destination:
+        json.dump(response.headers, destination, sort_keys=True)
+    with open(args.output, "wb") as destination:
+        destination.write(response.body)
+    with open(args.status_file, "w", encoding="utf-8") as destination:
+        destination.write(str(response.status))
+
+
 def run_id_command(args):
     with open(args.headers_file, encoding="utf-8") as source:
         headers = json.load(source)
@@ -145,6 +191,16 @@ def parser():
     invoke.add_argument("--body-file", required=True)
     add_response_files(invoke)
     invoke.set_defaults(run=invoke_command)
+
+    runtime = subparsers.add_parser("runtime")
+    runtime.add_argument("--region", required=True)
+    runtime.add_argument("--runtime-arn", required=True)
+    runtime.add_argument("--qualifier", required=True)
+    runtime.add_argument("--body-file", required=True)
+    runtime.add_argument("--timeout-seconds", required=True, type=int)
+    runtime.add_argument("--status-file", required=True)
+    add_response_files(runtime)
+    runtime.set_defaults(run=runtime_command)
 
     run_id_parser = subparsers.add_parser("run-id")
     run_id_parser.add_argument("--headers-file", required=True)

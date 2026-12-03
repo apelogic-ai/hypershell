@@ -98,6 +98,11 @@ The governed private network must use a dedicated VPC. Its DNS firewall is
 associated with the whole VPC, so sharing that VPC with unrelated workloads
 would apply the governed DNS policy to those workloads too.
 
+The full profile gives that VPC private endpoint paths for the AgentCore tool
+Gateway, both ECR APIs used to retrieve the Runtime image, CloudWatch Logs, and
+the regional S3 service used for image layers. The DNS firewall allows those
+regional service names before blocking other queries.
+
 Before Terraform associates the DNS firewall, the renewal function lists the
 account's AgentCore Runtimes, reads their network configuration, and resolves
 their subnets to VPCs. The apply refuses with a plain list of runtime names when

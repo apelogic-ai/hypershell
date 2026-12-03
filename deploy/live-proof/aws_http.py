@@ -37,7 +37,16 @@ def presign_identity(region, entry_arn, *, credentials=None):
 
 
 def signed_request(
-    *, region, service, method, url, headers=None, body=b"", credentials=None, opener=None
+    *,
+    region,
+    service,
+    method,
+    url,
+    headers=None,
+    body=b"",
+    credentials=None,
+    opener=None,
+    timeout=None,
 ):
     signed = AWSRequest(
         method=method,
@@ -54,7 +63,12 @@ def signed_request(
         headers=dict(prepared.headers),
     )
     try:
-        response = (opener or urllib.request.urlopen)(outgoing)
+        open_request = opener or urllib.request.urlopen
+        response = (
+            open_request(outgoing)
+            if timeout is None
+            else open_request(outgoing, timeout=timeout)
+        )
     except urllib.error.HTTPError as error:
         response = error
     response_headers = {

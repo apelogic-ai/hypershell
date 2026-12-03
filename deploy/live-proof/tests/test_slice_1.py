@@ -38,6 +38,14 @@ class SliceOneProofTests(unittest.TestCase):
         discovery_max_attempts="3",
         discovery_timeout_seconds="5",
         discovery_retry_seconds="1",
+        readiness_cold_start_attempts=1,
+        readiness_never_ready=False,
+        readiness_nonretryable=False,
+        readiness_max_attempts="3",
+        readiness_timeout_seconds="5",
+        readiness_retry_seconds="1",
+        post_closure_status=403,
+        post_closure_error_type="AccessDeniedException",
         missing_botocore=False,
         full_backend_id="PLACEHOLDER_BACKEND_ID",
         grant_backend_id="PLACEHOLDER_BACKEND_ID",
@@ -49,6 +57,8 @@ class SliceOneProofTests(unittest.TestCase):
             bin_dir.mkdir()
             log = root / "commands.log"
             closure_attempt = root / "closure-attempt"
+            closure_applied = root / "closure-applied"
+            readiness_count = root / "readiness-count"
             inventory_count = root / "inventory-count"
             discovery_request_count = root / "discovery-request-count"
             log_fetch_seen = root / "log-fetch-seen"
@@ -98,10 +108,11 @@ case "$*" in
   *" output "*" -raw authority_table_name") echo 'authority' ;;
   *" output "*" -json governed_runtime_targets") echo '{"arn:example:runtime":{"invocation_path":"/invoke"}}' ;;
 esac
-if [ "${FAIL_CLOSURE_APPLY-0}" = 1 ] && [ "${TF_VAR_governance-unset}" = '{}' ] && echo "$*" | grep -q ' apply '; then
-  if [ ! -e "$CLOSURE_ATTEMPT" ]; then
-    : >"$CLOSURE_ATTEMPT"
-    exit 41
+if [ "${TF_VAR_governance-unset}" = '{}' ] && echo "$*" | grep -q ' apply '; then
+  : >"$CLOSURE_APPLIED"
+  if [ "${FAIL_CLOSURE_APPLY-0}" = 1 ] && [ ! -e "$CLOSURE_ATTEMPT" ]; then
+      : >"$CLOSURE_ATTEMPT"
+      exit 41
   fi
 fi
 if [ "${FAIL_BACKEND_DESTROY-0}" = 1 ] && echo "$*" | grep -q 'agentcore destroy'; then
@@ -244,6 +255,45 @@ if [ "${1-}" = -c ] && [ "${2-}" = 'import botocore' ]; then
   [ "${MISSING_BOTOCORE-0}" != 1 ] || exit 1
 elif [ "${1-}" = - ]; then
   echo 'Y2xpZW50OnNlY3JldA=='
+elif [ "${2-}" = runtime ]; then
+  output=''
+  headers=''
+  status_file=''
+  previous=''
+  for argument in "$@"; do
+    [ "$previous" != --output ] || output="$argument"
+    [ "$previous" != --headers-file ] || headers="$argument"
+    [ "$previous" != --status-file ] || status_file="$argument"
+    previous="$argument"
+  done
+  if [ -e "$CLOSURE_APPLIED" ]; then
+    status="$POST_CLOSURE_STATUS"
+    error_type="$POST_CLOSURE_ERROR_TYPE"
+    body='{"message":"The runtime request was refused."}'
+  else
+    count=0
+    [ ! -e "$READINESS_COUNT" ] || count="$(cat "$READINESS_COUNT")"
+    count=$((count + 1))
+    printf '%s' "$count" >"$READINESS_COUNT"
+    if [ "${READINESS_NON_RETRYABLE-0}" = 1 ]; then
+      status=500
+      error_type=InternalServerException
+      body='{"message":"The Runtime request failed."}'
+    elif [ "${READINESS_NEVER_READY-0}" = 1 ] || [ "$count" -le "${READINESS_COLD_START_ATTEMPTS-0}" ]; then
+      status=424
+      error_type=RuntimeClientError
+      body='{"message":"Runtime health check failed or timed out."}'
+    else
+      status=400
+      error_type=''
+      body='{"error":"The handed-over run token is invalid."}'
+    fi
+  fi
+  printf '%s' "$status" >"$status_file"
+  printf '%s' "$body" >"$output"
+  printf '%s' '{"content-type":["application/json"]' >"$headers"
+  [ -z "$error_type" ] || printf ',"x-amzn-errortype":["%s"]' "$error_type" >>"$headers"
+  printf '%s' '}' >>"$headers"
 elif [ "${2-}" = invoke ] || [ "${2-}" = cancel ]; then
   output=''
   headers=''
@@ -362,6 +412,8 @@ fi
                         "PATH": f"{bin_dir}:{os.environ['PATH']}",
                         "STUB_LOG": str(log),
                         "CLOSURE_ATTEMPT": str(closure_attempt),
+                        "CLOSURE_APPLIED": str(closure_applied),
+                        "READINESS_COUNT": str(readiness_count),
                         "INVENTORY_COUNT": str(inventory_count),
                         "DISCOVERY_REQUEST_COUNT": str(discovery_request_count),
                         "LOG_FETCH_SEEN": str(log_fetch_seen),
@@ -397,6 +449,16 @@ fi
                         "DISCOVERY_CONVERGENCE_MAX_ATTEMPTS": discovery_max_attempts,
                         "DISCOVERY_CONVERGENCE_TIMEOUT_SECONDS": discovery_timeout_seconds,
                         "DISCOVERY_CONVERGENCE_RETRY_SECONDS": discovery_retry_seconds,
+                        "RUNTIME_READINESS_MAX_ATTEMPTS": readiness_max_attempts,
+                        "RUNTIME_READINESS_TIMEOUT_SECONDS": readiness_timeout_seconds,
+                        "RUNTIME_READINESS_RETRY_SECONDS": readiness_retry_seconds,
+                        "READINESS_COLD_START_ATTEMPTS": str(readiness_cold_start_attempts),
+                        "READINESS_NEVER_READY": "1" if readiness_never_ready else "0",
+                        "READINESS_NON_RETRYABLE": "1"
+                        if readiness_nonretryable
+                        else "0",
+                        "POST_CLOSURE_STATUS": str(post_closure_status),
+                        "POST_CLOSURE_ERROR_TYPE": post_closure_error_type,
                         "MISSING_BOTOCORE": "1" if missing_botocore else "0",
                         "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
                         "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
@@ -412,6 +474,8 @@ fi
                     and (
                         path.name.startswith("failure-log-")
                         or path.name.startswith("11-")
+                        or path.name.startswith("05-readiness")
+                        or path.name.startswith("06-direct-refusal")
                         or path.name == "06-inventory.json"
                     )
                 }
@@ -504,6 +568,31 @@ fi
                 self.assertIn("Failure-log capture timing", result.stderr)
                 self.assertEqual(commands, "")
 
+    def test_runtime_readiness_timing_is_bounded(self):
+        cases = (
+            ("0", "5", "1"),
+            ("not-a-number", "5", "1"),
+            ("2", "0", "1"),
+            ("2", "not-a-number", "1"),
+            ("2", "5", "0"),
+            ("2", "5", "not-a-number"),
+            ("2", "5", "6"),
+        )
+        for attempts, timeout_seconds, retry_seconds in cases:
+            with self.subTest(
+                attempts=attempts,
+                timeout_seconds=timeout_seconds,
+                retry_seconds=retry_seconds,
+            ):
+                result, commands = self.run_stubbed_live_proof(
+                    readiness_max_attempts=attempts,
+                    readiness_timeout_seconds=timeout_seconds,
+                    readiness_retry_seconds=retry_seconds,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Runtime readiness", result.stderr)
+                self.assertEqual(commands, "")
+
     def test_produced_backend_and_runtime_bind_the_full_profile_and_grant(self):
         result, commands = self.run_stubbed_live_proof()
 
@@ -517,6 +606,90 @@ fi
             'flow-grant{"backendRef":{"id":"backend-produced"}', compact
         )
         self.assertIn('"agentRef":{"id":"arn:example:runtime"}', compact)
+
+    def test_runtime_is_ready_before_closure_and_direct_access_is_then_refused(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            capture_evidence=True
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = commands.splitlines()
+        direct_calls = [
+            index
+            for index, line in enumerate(lines)
+            if "caller.py runtime" in line
+        ]
+        closure = next(
+            index
+            for index, line in enumerate(lines)
+            if "terraform governance={} " in line and " apply " in line
+        )
+        self.assertEqual(len(direct_calls), 3)
+        self.assertLess(direct_calls[0], direct_calls[1])
+        self.assertLess(direct_calls[1], closure)
+        self.assertLess(closure, direct_calls[2])
+
+        summary = json.loads(evidence["05-readiness.json"])
+        self.assertEqual(summary["maximumAttempts"], 3)
+        self.assertEqual(summary["timeoutSeconds"], 5)
+        self.assertEqual(summary["attempts"], 2)
+        self.assertGreaterEqual(summary["elapsedSeconds"], 0)
+        self.assertEqual(summary["status"], "ready")
+
+        refusal = json.loads(evidence["06-direct-refusal.json"])
+        self.assertEqual(refusal["statusCode"], 403)
+        self.assertEqual(refusal["errorType"], "AccessDeniedException")
+
+    def test_runtime_readiness_stops_at_the_attempt_bound_before_closure(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            readiness_never_ready=True,
+            readiness_max_attempts="2",
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not become ready after 2 attempts", result.stderr)
+        summary = json.loads(evidence["05-readiness.json"])
+        self.assertEqual(summary["maximumAttempts"], 2)
+        self.assertEqual(summary["attempts"], 2)
+        self.assertEqual(summary["status"], "not-ready")
+        self.assertNotIn("terraform governance={} ", commands)
+
+    def test_runtime_readiness_does_not_retry_other_errors(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            readiness_nonretryable=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not become ready after 1 attempt", result.stderr)
+        self.assertEqual(commands.count("caller.py runtime"), 1)
+        summary = json.loads(evidence["05-readiness.json"])
+        self.assertEqual(summary["attempts"], 1)
+        self.assertEqual(summary["statusCode"], 500)
+        self.assertEqual(summary["errorType"], "InternalServerException")
+        self.assertEqual(summary["status"], "not-ready")
+        self.assertNotIn("terraform governance={} ", commands)
+
+    def test_post_closure_direct_call_must_be_the_exact_aws_refusal(self):
+        cases = (
+            (400, ""),
+            (403, "OtherException"),
+        )
+        for status, error_type in cases:
+            with self.subTest(status=status, error_type=error_type):
+                result, commands, evidence = self.run_stubbed_live_proof(
+                    post_closure_status=status,
+                    post_closure_error_type=error_type,
+                    capture_evidence=True,
+                )
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("was not refused after closure", result.stderr)
+                refusal = json.loads(evidence["06-direct-refusal.json"])
+                self.assertEqual(refusal["statusCode"], status)
+                self.assertEqual(refusal["errorType"], error_type or None)
+                self.assertNotIn("/api/v1/authority/flow-grants", commands)
 
     def test_remints_the_portal_token_after_the_long_backend_apply(self):
         result, commands = self.run_stubbed_live_proof(
