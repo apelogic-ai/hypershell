@@ -223,6 +223,98 @@ fn unit_and_type_mismatches_are_retained_above_ceiling() {
 }
 
 #[test]
+fn inconsistent_envelope_ranges_fail_closed_with_each_difference_retained() {
+    let envelope = parameters([
+        (
+            "descending",
+            parameter(
+                quantity("10", "credits"),
+                quantity("5", "credits"),
+                &["reviewer"],
+            ),
+        ),
+        (
+            "unit-mismatch",
+            parameter(
+                quantity("10", "credits"),
+                quantity("20", "seconds"),
+                &["reviewer"],
+            ),
+        ),
+        (
+            "type-mismatch",
+            parameter(quantity("10", "credits"), set(&["ten"]), &["reviewer"]),
+        ),
+    ]);
+    let requested = request([
+        ("descending", quantity("4", "credits")),
+        ("unit-mismatch", quantity("5", "credits")),
+        ("type-mismatch", quantity("5", "credits")),
+    ]);
+
+    let comparison = compare_request_to_envelope(&requested, &envelope);
+
+    assert_eq!(comparison.outcome, ComparisonOutcome::AboveCeiling);
+    assert_eq!(comparison.differences.len(), 3);
+    assert!(comparison.differences.iter().all(|difference| {
+        difference.classification == DifferenceClassification::AboveCeiling
+            && difference.allowed.is_some()
+            && difference.ceiling.is_some()
+            && difference.approvers.is_empty()
+            && difference.grant.is_none()
+    }));
+}
+
+#[test]
+fn malformed_quantities_are_retained_above_ceiling() {
+    let envelope = parameters([(
+        "quantity",
+        parameter(
+            quantity("1000", "credits"),
+            quantity("2000", "credits"),
+            &["reviewer"],
+        ),
+    )]);
+
+    for malformed in ["1e3", "-1", "01", "1."] {
+        let requested = request([("quantity", quantity(malformed, "credits"))]);
+
+        let comparison = compare_request_to_envelope(&requested, &envelope);
+
+        assert_eq!(comparison.outcome, ComparisonOutcome::AboveCeiling);
+        assert_eq!(comparison.differences.len(), 1);
+        assert_eq!(
+            comparison.differences[0].requested,
+            quantity(malformed, "credits")
+        );
+        assert_eq!(
+            comparison.differences[0].classification,
+            DifferenceClassification::AboveCeiling
+        );
+    }
+}
+
+#[test]
+fn an_empty_approver_set_cannot_make_a_difference_approvable() {
+    let envelope = parameters([(
+        "quantity",
+        parameter(quantity("1", "credits"), quantity("2", "credits"), &[]),
+    )]);
+    let requested = request([("quantity", quantity("2", "credits"))]);
+
+    let comparison = compare_request_to_envelope(&requested, &envelope);
+
+    assert_eq!(comparison.outcome, ComparisonOutcome::AboveCeiling);
+    assert_eq!(comparison.differences.len(), 1);
+    assert_eq!(
+        comparison.differences[0].classification,
+        DifferenceClassification::AboveCeiling
+    );
+    assert!(comparison.differences[0].approvers.is_empty());
+    assert_eq!(comparison.differences[0].grant, None);
+}
+
+#[test]
 fn comparison_results_round_trip_through_json() {
     let envelope = parameters([(
         "budget",
