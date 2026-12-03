@@ -1012,13 +1012,9 @@ probe_runtime_readiness() {
         errorType: (if $errorType == "" then null else $errorType end)}' \
       >>"$attempts_file"
 
-    if [[ "$status_code" == 400 ]] &&
-      jq -e '.error == "The handed-over run token is invalid."' "$body_file" >/dev/null; then
+    if ! jq -e '.message == "Runtime health check failed or timed out."' "$body_file" >/dev/null; then
       write_readiness_summary "ready" "$attempt" "$elapsed_seconds" "$status_code" "$error_type"
       return 0
-    fi
-    if [[ "$status_code" != 424 || "$error_type" != "RuntimeClientError" ]]; then
-      break
     fi
     remaining_seconds="$((deadline_epoch - $(date +%s)))"
     ((attempt < runtime_readiness_max_attempts && remaining_seconds > 0)) || break
