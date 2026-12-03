@@ -12,7 +12,8 @@
     "requestDigest": { "$ref": "#/$defs/requestDigest" },
     "differences": {
       "type": "array",
-      "description": "Each way the start request goes beyond the envelope, in the Governor's order.",
+      "minItems": 1,
+      "description": "Each way the start request goes beyond the envelope, in the Governor's order. A run is held only when every difference is approvable; a request with any difference above the ceiling is refused, not held.",
       "items": { "$ref": "#/$defs/difference" }
     },
     "holdExpiresAt": { "type": "string", "format": "date-time" }
@@ -35,7 +36,7 @@
       "type": "object",
       "additionalProperties": false,
       "description": "Strict because the grant is signed unchanged into an ApprovalRecord and applied by the Governor.",
-      "required": ["parameter", "requested", "allowed", "ceiling", "classification", "approvers"],
+      "required": ["parameter", "requested", "allowed", "ceiling", "classification", "approvers", "grant"],
       "properties": {
         "parameter": {
           "type": "string",
@@ -48,16 +49,18 @@
         "classification": {
           "type": "string",
           "minLength": 1,
-          "description": "Known values: approvable, above_ceiling. Clients handle unknown values."
+          "description": "Known values: approvable, aboveCeiling. A held run reports only approvable differences. Clients handle unknown values."
         },
         "approvers": {
           "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
           "description": "Stable control-plane user IDs the envelope names as approvers for this difference.",
           "items": { "type": "string", "minLength": 1 }
         },
         "grant": {
           "$ref": "#/$defs/value",
-          "description": "The exact exception an approval would add for this difference; for an approvable difference, the requested value. The control plane signs it unchanged."
+          "description": "The exact exception an approval adds for this difference: the requested value. The control plane signs it unchanged."
         }
       }
     },

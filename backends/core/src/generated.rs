@@ -816,11 +816,10 @@ pub struct HeldRunDifference {
     #[doc = "Stable control-plane user IDs the envelope names as approvers for this difference."]
     pub approvers: ::std::vec::Vec<std::string::String>,
     pub ceiling: HeldRunValue,
-    #[doc = "Known values: approvable, above_ceiling. Clients handle unknown values."]
+    #[doc = "Known values: approvable, aboveCeiling. A held run reports only approvable differences. Clients handle unknown values."]
     pub classification: std::string::String,
-    #[doc = "The exact exception an approval would add for this difference; for an approvable difference, the requested value. The control plane signs it unchanged."]
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub grant: ::std::option::Option<HeldRunValue>,
+    #[doc = "The exact exception an approval adds for this difference: the requested value. The control plane signs it unchanged."]
+    pub grant: HeldRunValue,
     #[doc = "The envelope parameter name. Open: parameters are declared by the envelope."]
     pub parameter: std::string::String,
     pub requested: HeldRunValue,
@@ -890,7 +889,7 @@ pub struct HeldRunReport {
     #[serde(rename = "agentRef")]
     pub agent_ref: StrictObjectReference,
     pub caller: HeldRunCaller,
-    #[doc = "Each way the start request goes beyond the envelope, in the Governor's order."]
+    #[doc = "Each way the start request goes beyond the envelope, in the Governor's order. A run is held only when every difference is approvable; a request with any difference above the ceiling is refused, not held."]
     pub differences: ::std::vec::Vec<HeldRunDifference>,
     #[serde(rename = "holdExpiresAt")]
     pub hold_expires_at: std::string::String,
