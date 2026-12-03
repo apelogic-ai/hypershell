@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "held-run-report.schema.json",
+  "title": "HeldRunReport",
+  "type": "object",
+  "additionalProperties": false,
+  "description": "Strict because no task content, tenant, backend, channel or other undeclared data may ride along with a held-run report. The run ID in the request path is the idempotency key; the tenant and backend come only from the authenticated Governor session.",
+  "required": ["agentRef", "caller", "requestDigest", "differences", "holdExpiresAt"],
+  "properties": {
+    "agentRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
+    "caller": { "$ref": "#/$defs/caller" },
+    "requestDigest": { "$ref": "#/$defs/requestDigest" },
+    "differences": {
+      "type": "array",
+      "description": "Each way the start request goes beyond the envelope, in the Governor's order.",
+      "items": { "$ref": "#/$defs/difference" }
+    },
+    "holdExpiresAt": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "caller": {
+      "type": "object",
+      "description": "Harness-neutral identity and reference fields of the caller that started the run. Known field: principal. Values are flat strings so no structured task content can be carried.",
+      "properties": {
+        "principal": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": { "type": "string" }
+    },
+    "requestDigest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "SHA-256 of the held start request, as lowercase hex."
+    },
+    "difference": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Strict because the grant is signed unchanged into an ApprovalRecord and applied by the Governor.",
+      "required": ["parameter", "requested", "allowed", "ceiling", "classification", "approvers"],
+      "properties": {
+        "parameter": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The envelope parameter name. Open: parameters are declared by the envelope."
+        },
+        "requested": { "$ref": "#/$defs/value" },
+        "allowed": { "$ref": "#/$defs/value" },
+        "ceiling": { "$ref": "#/$defs/value" },
+        "classification": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known values: approvable, above_ceiling. Clients handle unknown values."
+        },
+        "approvers": {
+          "type": "array",
+          "description": "Stable control-plane user IDs the envelope names as approvers for this difference.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "grant": {
+          "$ref": "#/$defs/value",
+          "description": "The exact exception an approval would add for this difference; for an approvable difference, the requested value. The control plane signs it unchanged."
+        }
+      }
+    },
+    "value": {
+      "oneOf": [
+        { "$ref": "#/$defs/quantity" },
+        { "$ref": "#/$defs/set" }
+      ]
+    },
+    "quantity": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Strict because unknown fields would change the meaning of a signed grant.",
+      "required": ["kind", "value", "unit"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["quantity"],
+          "description": "Strict because the kind selects how the value is compared with the envelope."
+        },
+        "value": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "description": "A non-negative decimal represented as a string without exponent notation."
+        },
+        "unit": { "type": "string", "minLength": 1, "description": "Open unit name, such as a currency code." }
+      }
+    },
+    "set": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Strict because unknown fields would change the meaning of a signed grant.",
+      "required": ["kind", "values"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["set"],
+          "description": "Strict because the kind selects how the value is compared with the envelope."
+        },
+        "values": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

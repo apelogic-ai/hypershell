@@ -42,7 +42,47 @@
           "enum": ["approved", "denied"],
           "description": "Strict because any other decision value would change signed approval authority."
         },
-        "notAfter": { "type": "string", "format": "date-time" }
+        "notAfter": { "type": "string", "format": "date-time" },
+        "heldRun": { "$ref": "#/$defs/heldRun" }
+      }
+    },
+    "heldRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Strict because unknown fields would change signed approval authority. Present only on a decision about a held run; every field is then required. A denial must grant nothing: authority validation refuses a denied record with granted differences.",
+      "required": ["requestDigest", "grantedDifferences", "approverRef", "useBy", "singleUse"],
+      "properties": {
+        "requestDigest": { "$ref": "held-run-report.schema.json#/$defs/requestDigest" },
+        "grantedDifferences": {
+          "type": "array",
+          "description": "The exact exceptions granted beyond the envelope, each copied unchanged from the held-run report's grant.",
+          "items": { "$ref": "#/$defs/grantedDifference" }
+        },
+        "approverRef": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The stable control-plane user ID of the deciding user."
+        },
+        "useBy": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The time by which the Governor must apply the approval to the held run."
+        },
+        "singleUse": {
+          "type": "boolean",
+          "const": true,
+          "description": "Strict because a held-run approval applies to exactly one start of the held run."
+        }
+      }
+    },
+    "grantedDifference": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Strict because unknown fields would change signed approval authority.",
+      "required": ["parameter", "grant"],
+      "properties": {
+        "parameter": { "type": "string", "minLength": 1 },
+        "grant": { "$ref": "held-run-report.schema.json#/$defs/value" }
       }
     }
   }

@@ -1,0 +1,60 @@
+{
+  "apiVersion": "v0",
+  "kind": "ApprovalRecord",
+  "metadata": {
+    "id": "vector-held-run-approval-record",
+    "generation": 1,
+    "resourceVersion": "vector-held-run-approval-record-version-1",
+    "createdAt": "2026-11-29T00:00:00.000Z",
+    "updatedAt": "2026-11-29T00:00:00.000Z"
+  },
+  "spec": {
+    "signed": {
+      "approvalId": "vector-held-run-approval-record",
+      "backendRef": {
+        "id": "backend-vector"
+      },
+      "runRef": {
+        "id": "vector-held-run"
+      },
+      "decisionRequestId": "vector-held-run-decision-request",
+      "subjectRef": "vector-held-run-hold",
+      "decision": "approved",
+      "notAfter": "2099-01-01T00:00:00Z",
+      "heldRun": {
+        "requestDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "grantedDifferences": [
+          {
+            "parameter": "budget",
+            "grant": {
+              "kind": "quantity",
+              "value": "25.00",
+              "unit": "USD"
+            }
+          },
+          {
+            "parameter": "tools",
+            "grant": {
+              "kind": "set",
+              "values": [
+                "deploy"
+              ]
+            }
+          }
+        ],
+        "approverRef": "vector-approver",
+        "useBy": "2099-01-01T00:00:00Z",
+        "singleUse": true
+      }
+    },
+    "signature": {
+      "algorithm": "Ed25519",
+      "keyId": "authority-vector-test-key",
+      "value": "f40ysR1DHuUdCtq7Ndqo7JE3LXMo_86DLyAw5ir-M9u7bgBaKEJ4ssX873TEqvj64bNWHUr8Vk6bXEX3UKFJBA"
+    }
+  },
+  "status": {
+    "observedGeneration": 0,
+    "conditions": []
+  }
+}

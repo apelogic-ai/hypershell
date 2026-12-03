@@ -8,7 +8,7 @@ import {
   canonicalizeAuthority,
   validateAuthorityResource,
 } from "../validate-authority.mjs";
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, sign } from "node:crypto";
 
 const contract = new URL("../governor/v0/", import.meta.url);
 const vectors = new URL("../governor/v0/vectors/authority/", import.meta.url);
@@ -196,7 +196,7 @@ test("a held-run approval must carry the whole held-run group", async () => {
   }
 });
 
-test("a held-run approval is explicitly single-use and a denial carries no grant", async () => {
+test("a held-run approval is explicitly single-use and closed", async () => {
   const validate = await validator("approval-record.schema.json");
   const approval = await example("approval-record.held-run.valid.json");
 
@@ -204,18 +204,48 @@ test("a held-run approval is explicitly single-use and a denial carries no grant
   reusable.spec.signed.heldRun.singleUse = false;
   assert.equal(validate(reusable), false);
 
-  const deniedWithGrant = structuredClone(approval);
-  deniedWithGrant.spec.signed.decision = "denied";
-  assert.equal(validate(deniedWithGrant), false);
-
-  const denied = structuredClone(approval);
-  denied.spec.signed.decision = "denied";
-  denied.spec.signed.heldRun.grantedDifferences = [];
-  assert.equal(validate(denied), true, JSON.stringify(validate.errors));
-
   const undeclared = structuredClone(approval);
   undeclared.spec.signed.heldRun.note = "text";
   assert.equal(validate(undeclared), false);
+
+  const undeclaredGrant = structuredClone(approval);
+  undeclaredGrant.spec.signed.heldRun.grantedDifferences[0].note = "text";
+  assert.equal(validate(undeclaredGrant), false);
+});
+
+test("a correctly signed denial that grants a difference is refused", async () => {
+  const approval = await example("approval-record.held-run.valid.json");
+  const key = createPrivateKey(await readFile(new URL("test-only-private-key.pem", vectors)));
+  const resign = (signed) => {
+    const document = structuredClone(approval);
+    document.spec.signed = signed;
+    document.spec.signature.value = sign(
+      null,
+      Buffer.from(canonicalizeAuthority(signed), "utf8"),
+      key,
+    ).toString("base64url");
+    return document;
+  };
+  const options = {
+    now: new Date("2026-11-10T00:00:00Z"),
+    backendId: "backend-1",
+    pathRunId: "run-1",
+    publicKeys: vectorPublicKeys,
+  };
+
+  const deniedWithGrant = resign({ ...approval.spec.signed, decision: "denied" });
+  assert.equal((await validator("approval-record.schema.json"))(deniedWithGrant), true);
+  assert.throws(
+    () => validateAuthorityResource(deniedWithGrant, options),
+    /must not grant/,
+  );
+
+  const denied = resign({
+    ...approval.spec.signed,
+    decision: "denied",
+    heldRun: { ...approval.spec.signed.heldRun, grantedDifferences: [] },
+  });
+  assert.doesNotThrow(() => validateAuthorityResource(denied, options));
 });
 
 test("the held-run approval vector signs canonical bytes that TS verifies and tampering breaks", async () => {

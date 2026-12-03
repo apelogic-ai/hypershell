@@ -1,0 +1,73 @@
+{
+  "agentRef": {
+    "id": "agent-1",
+    "generation": 3
+  },
+  "caller": {
+    "principal": "user-1"
+  },
+  "requestDigest": "sha256:4F2A1C9D0E7B8A6F5C3D2E1F0A9B8C7D6E5F4A3B2C1D0E9F8A7B6C5D4E3F2A1B",
+  "differences": [
+    {
+      "parameter": "budget",
+      "requested": {
+        "kind": "quantity",
+        "value": "25.00",
+        "unit": "USD"
+      },
+      "allowed": {
+        "kind": "quantity",
+        "value": "10.00",
+        "unit": "USD"
+      },
+      "ceiling": {
+        "kind": "quantity",
+        "value": "50.00",
+        "unit": "USD"
+      },
+      "classification": "approvable",
+      "approvers": [
+        "user-2"
+      ],
+      "grant": {
+        "kind": "quantity",
+        "value": "25.00",
+        "unit": "USD"
+      }
+    },
+    {
+      "parameter": "tools",
+      "requested": {
+        "kind": "set",
+        "values": [
+          "search",
+          "deploy"
+        ]
+      },
+      "allowed": {
+        "kind": "set",
+        "values": [
+          "search"
+        ]
+      },
+      "ceiling": {
+        "kind": "set",
+        "values": [
+          "search",
+          "deploy"
+        ]
+      },
+      "classification": "approvable",
+      "approvers": [
+        "user-2"
+      ],
+      "grant": {
+        "kind": "set",
+        "values": [
+          "deploy"
+        ]
+      }
+    }
+  ],
+  "holdExpiresAt": "2026-11-10T01:00:00Z"
+}

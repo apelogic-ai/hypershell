@@ -60,6 +60,9 @@ function validateApprovalRecord(signed, pathRunId) {
   if (pathRunId !== undefined && signed.runRef.id !== pathRunId) {
     throw new Error("The approval record must refer to the Run in the request path.");
   }
+  if (signed.decision === "denied" && (signed.heldRun?.grantedDifferences?.length ?? 0) > 0) {
+    throw new Error("A denied approval record must not grant any difference.");
+  }
 }
 
 function validateSignature(document, publicKeys) {

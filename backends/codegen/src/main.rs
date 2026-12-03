@@ -82,6 +82,16 @@ fn string_conversion_schemas(contract_directory: &Path) -> Result<Vec<Value>, Bo
                 .clone(),
         );
     }
+    let held_run_report: Value =
+        read_json(&contract_directory.join("held-run-report.schema.json"))?;
+    for pointer in ["/$defs/requestDigest", "/$defs/quantity/properties/value"] {
+        schemas.push(
+            held_run_report
+                .pointer(pointer)
+                .ok_or_else(|| format!("held-run scalar schema {pointer} is missing"))?
+                .clone(),
+        );
+    }
     schemas.push(
         openapi
             .pointer(
@@ -244,6 +254,23 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         "#/definitions/AgentInventory",
     );
     definitions.insert("InventoryReport".to_owned(), inventory_report);
+    let mut held_run_report = read_json(&contract_directory.join("held-run-report.schema.json"))?;
+    let held_run_definitions = held_run_report
+        .as_object_mut()
+        .ok_or("Held-run report schema root is not an object")?
+        .remove("$defs")
+        .and_then(|value| value.as_object().cloned())
+        .ok_or("Held-run report schema definitions are missing")?;
+    for (source, target) in HELD_RUN_DEFINITIONS {
+        let mut schema = held_run_definitions
+            .get(*source)
+            .ok_or_else(|| format!("Held-run report schema {source} is missing"))?
+            .clone();
+        rewrite_held_run_references(&mut schema);
+        definitions.insert((*target).to_owned(), schema);
+    }
+    rewrite_held_run_references(&mut held_run_report);
+    definitions.insert("HeldRunReport".to_owned(), held_run_report);
     for (file, resource_name, signed_name) in [
         ("flow-grant.schema.json", "FlowGrant", "FlowGrantSigned"),
         (
@@ -258,10 +285,24 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ),
     ] {
         let mut resource = read_json(&contract_directory.join(file))?;
-        let signed = resource
+        let mut signed = resource
             .pointer("/$defs/signed")
             .ok_or_else(|| format!("{file} signed schema is missing"))?
             .clone();
+        if resource_name == "ApprovalRecord" {
+            for (source, target) in [
+                ("heldRun", "ApprovalRecordHeldRun"),
+                ("grantedDifference", "ApprovalRecordGrantedDifference"),
+            ] {
+                let mut schema = resource
+                    .pointer(&format!("/$defs/{source}"))
+                    .ok_or_else(|| format!("{file} {source} schema is missing"))?
+                    .clone();
+                rewrite_approval_record_references(&mut schema);
+                definitions.insert(target.to_owned(), schema);
+            }
+            rewrite_approval_record_references(&mut signed);
+        }
         resource
             .as_object_mut()
             .ok_or_else(|| format!("{file} root is not an object"))?
@@ -289,6 +330,45 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     });
     rewrite_references(&mut root);
     Ok(root)
+}
+
+const HELD_RUN_DEFINITIONS: &[(&str, &str)] = &[
+    ("caller", "HeldRunCaller"),
+    ("requestDigest", "HeldRunRequestDigest"),
+    ("difference", "HeldRunDifference"),
+    ("value", "HeldRunValue"),
+    ("quantity", "HeldRunQuantity"),
+    ("set", "HeldRunSet"),
+];
+
+fn rewrite_held_run_references(value: &mut Value) {
+    for (source, target) in HELD_RUN_DEFINITIONS {
+        rewrite_exact_reference(
+            value,
+            &format!("#/$defs/{source}"),
+            &format!("#/definitions/{target}"),
+        );
+    }
+}
+
+fn rewrite_approval_record_references(value: &mut Value) {
+    for (source, target) in HELD_RUN_DEFINITIONS {
+        rewrite_exact_reference(
+            value,
+            &format!("held-run-report.schema.json#/$defs/{source}"),
+            &format!("#/definitions/{target}"),
+        );
+    }
+    for (source, target) in [
+        ("heldRun", "ApprovalRecordHeldRun"),
+        ("grantedDifference", "ApprovalRecordGrantedDifference"),
+    ] {
+        rewrite_exact_reference(
+            value,
+            &format!("#/$defs/{source}"),
+            &format!("#/definitions/{target}"),
+        );
+    }
 }
 
 fn rewrite_inventory_references(value: &mut Value) {

@@ -131,6 +131,30 @@
         }
       }
     },
+    "/api/v1/held-runs": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "List held runs the signed-in user can decide",
+        "description": "Returns the tenant's held runs where the user identified by X-Acting-User is named as an approver on every approvable difference.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The held runs the user can decide are returned.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HeldRunList" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/agents/{agent_id}": {
       "get": {
         "x-hypershell-stability": "internal",
@@ -769,6 +793,38 @@
         }
       }
     },
+    "/api/v1/governor/runs/{run_id}/hold": {
+      "put": {
+        "x-hypershell-stability": "internal",
+        "summary": "Report a held run",
+        "description": "Reports a run held because its start request goes beyond the envelope. The run ID is the idempotency key. The tenant and backend come only from the authenticated Governor session. Delivery is at-least-once.",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/RunId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/HeldRunReport" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "An identical report for this run is replayed." },
+          "201": { "description": "The held run is stored." },
+          "409": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/governor/authority:renew": {
       "post": {
         "x-hypershell-stability": "internal",
@@ -1390,6 +1446,26 @@
       "FlowGrantAdmissionRequest": { "$ref": "./flow-grant.schema.json#/$defs/signed" },
       "BudgetLeaseAdmissionRequest": { "$ref": "./budget-lease.schema.json#/$defs/signed" },
       "ApprovalRecordAdmissionRequest": { "$ref": "./approval-record.schema.json#/$defs/signed" },
+      "HeldRunReport": { "$ref": "./held-run-report.schema.json" },
+      "HeldRunView": {
+        "type": "object",
+        "required": ["runId", "reportedAt", "report"],
+        "properties": {
+          "runId": { "type": "string", "minLength": 1 },
+          "reportedAt": { "type": "string", "format": "date-time" },
+          "report": { "$ref": "#/components/schemas/HeldRunReport" }
+        }
+      },
+      "HeldRunList": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/HeldRunView" }
+          }
+        }
+      },
       "RegistrationRequest": {
         "type": "object",
         "properties": {
