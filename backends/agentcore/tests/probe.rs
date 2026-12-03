@@ -389,12 +389,8 @@ fn records_only_safe_runtime_handoff_evidence() {
         HeaderValue::from_str(&run_token).expect("run token header"),
     );
     headers.insert(
-        "x-hypershell-admission-marker",
-        HeaderValue::from_static("admission"),
-    );
-    headers.insert(
         "x-amzn-bedrock-agentcore-runtime-session-id",
-        HeaderValue::from_static("run-1"),
+        HeaderValue::from_static("provider-session"),
     );
 
     let evidence = runtime_handoff_evidence(&headers);
@@ -404,35 +400,29 @@ fn records_only_safe_runtime_handoff_evidence() {
         json!({
             "event": "runtimeAdmissionHandoff",
             "allowlistedHeaderNames": [
-                "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
-                "X-Hypershell-Admission-Marker"
+                "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"
             ],
-            "runClaimMatchesRuntimeSession": true
+            "runClaimMatchesRuntimeSession": false
         })
     );
     let serialized = evidence.to_string();
     assert!(!serialized.contains(&run_token));
-    assert!(!serialized.contains("admission"));
-    assert!(!serialized.contains("run-1"));
+    assert!(!serialized.contains("provider-session"));
 }
 
 #[test]
 fn runtime_handoff_evidence_reports_missing_and_mismatched_inputs() {
     let mut headers = HeaderMap::new();
     headers.insert(
-        "x-hypershell-admission-marker",
-        HeaderValue::from_static("caller-value"),
-    );
-    headers.insert(
         "x-amzn-bedrock-agentcore-runtime-session-id",
-        HeaderValue::from_static("different-run"),
+        HeaderValue::from_static("provider-session"),
     );
 
     assert_eq!(
         runtime_handoff_evidence(&headers),
         json!({
             "event": "runtimeAdmissionHandoff",
-            "allowlistedHeaderNames": ["X-Hypershell-Admission-Marker"],
+            "allowlistedHeaderNames": [],
             "runClaimMatchesRuntimeSession": false
         })
     );
