@@ -1,10 +1,7 @@
 use crate::run_status::{RefusedRunWriter, RunRecord, RunState};
 use crate::{
     admission::{HeldAuthorityWriter, RunAdmitter, RunTokenSigner},
-    entry_identity::{
-        ENTRY_BINDING_HEADER, IDENTITY_REQUEST_HEADER, IamIdentityVerifier, IdentityClock,
-        StsIdentityClient,
-    },
+    entry_identity::{IamIdentityVerifier, IdentityClock, StsIdentityClient},
     grant_source::{FlowGrantStore, FreshGrantSource},
     interceptor::{AuthorityStore, HeldRunAuthority},
 };
@@ -281,19 +278,13 @@ where
         } else {
             self.admit_new_run(runtime_arn, &caller_principal).await?
         };
-        let mut transformed_headers = original_headers.clone();
-        transformed_headers.retain(|name, _| {
-            !name.eq_ignore_ascii_case("authorization")
-                && !name.eq_ignore_ascii_case(RUNTIME_SESSION_HEADER)
-                && !name.eq_ignore_ascii_case(RUN_TOKEN_HEADER)
-                && !name.eq_ignore_ascii_case(IDENTITY_REQUEST_HEADER)
-                && !name.eq_ignore_ascii_case(ENTRY_BINDING_HEADER)
-        });
-        transformed_headers.insert(RUN_TOKEN_HEADER.to_owned(), Value::String(run_token));
-        transformed_headers.insert(
-            "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id".to_owned(),
-            Value::String(run_id),
-        );
+        let transformed_headers = Map::from_iter([
+            (RUN_TOKEN_HEADER.to_owned(), Value::String(run_token)),
+            (
+                "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id".to_owned(),
+                Value::String(run_id),
+            ),
+        ]);
         Ok(json!({
             "interceptorOutputVersion": "1.0",
             "http": {
