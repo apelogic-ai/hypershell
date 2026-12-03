@@ -1159,15 +1159,24 @@ async fn passthrough_target_must_match_runtime_identity_exactly() {
     let mut other_runtime = base.clone();
     other_runtime["targetConfiguration"]["http"]["passthrough"]["endpoint"] =
         serde_json::json!("https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/other");
-    let mut other_qualifier = base;
+    let mut other_qualifier = base.clone();
     other_qualifier["targetConfiguration"]["http"]["passthrough"]["staticQueryParameters"]["qualifier"] =
         serde_json::json!("OTHER");
+    let mut foreign_host = base.clone();
+    foreign_host["targetConfiguration"]["http"]["passthrough"]["endpoint"] =
+        serde_json::json!("https://bedrock-agentcore.us-west-2.attacker.example/runtimes/example");
+    let mut suffixed_host = base;
+    suffixed_host["targetConfiguration"]["http"]["passthrough"]["endpoint"] = serde_json::json!(
+        "https://bedrock-agentcore.us-west-2.amazonaws.com.attacker.example/runtimes/example"
+    );
 
     for (case, target_response) in [
         ("account", other_account),
         ("region", other_region),
         ("runtime identifier", other_runtime),
         ("qualifier", other_qualifier),
+        ("foreign host", foreign_host),
+        ("suffixed host", suffixed_host),
     ] {
         let target_response = serde_json::to_string(&target_response).expect("target response");
         let inventory = scan_with_target_and_bedrock_catalog_events(
