@@ -162,12 +162,7 @@ fn passthrough_runtime_arn(
     {
         return None;
     }
-    let mut host = endpoint.host_str()?.split('.');
-    if host.next() != Some("bedrock-agentcore") {
-        return None;
-    }
-    let endpoint_region = host.next()?;
-    host.next()?;
+    let endpoint_host = endpoint.host_str()?;
 
     let mut path = endpoint.path_segments()?;
     if path.next() != Some("runtimes") {
@@ -188,10 +183,13 @@ fn passthrough_runtime_arn(
     let mut matched = None;
     for runtime in runtimes {
         let mut arn = runtime.agent_runtime_arn.splitn(6, ':');
-        if arn.next() != Some("arn")
-            || arn.next().is_none_or(str::is_empty)
-            || arn.next() != Some("bedrock-agentcore")
-        {
+        if arn.next() != Some("arn") {
+            continue;
+        }
+        let Some(partition) = arn.next().filter(|partition| !partition.is_empty()) else {
+            continue;
+        };
+        if arn.next() != Some("bedrock-agentcore") {
             continue;
         }
         let Some(region) = arn.next().filter(|region| !region.is_empty()) else {
@@ -206,9 +204,15 @@ fn passthrough_runtime_arn(
         else {
             continue;
         };
+        let dns_suffix = match partition {
+            "aws" | "aws-us-gov" => "amazonaws.com",
+            "aws-cn" => "amazonaws.com.cn",
+            _ => continue,
+        };
+        let expected_host = format!("bedrock-agentcore.{region}.{dns_suffix}");
         if arn_runtime_id.is_empty()
             || arn_runtime_id.contains('/')
-            || region != endpoint_region
+            || endpoint_host != expected_host
             || account != endpoint_account
             || arn_runtime_id != endpoint_runtime_id
             || runtime.agent_runtime_id != endpoint_runtime_id
