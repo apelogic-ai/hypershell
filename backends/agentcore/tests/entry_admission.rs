@@ -190,6 +190,30 @@ fn event(session_id: Option<&str>) -> Value {
     event_for("example-target", session_id)
 }
 
+fn observed_runtime_target_event() -> Value {
+    json!({
+        "interceptorInputVersion": "1.0",
+        "http": {
+            "gatewayRequest": {
+                "path": "/example-target/invocations",
+                "httpMethod": "POST",
+                "headers": {
+                    "Host": "gateway.example.invalid",
+                    "Content-Length": "24",
+                    "Content-Type": "application/json",
+                    "Authorization": "caller-authorization",
+                    "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token": "caller-forged-run-token",
+                    "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": "caller-session",
+                    "X-Hypershell-Aws-Identity": "https://sts.example.invalid",
+                    "X-Hypershell-Entry": "entry-gateway"
+                },
+                "body": "eyJ0YXNrIjoiZXhhbXBsZSJ9"
+            },
+            "gatewayResponse": null
+        }
+    })
+}
+
 fn held(caller: &str, expires_at: i64) -> HeldRunAuthority {
     HeldRunAuthority {
         grant_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -322,6 +346,40 @@ async fn admits_a_new_run_with_an_interceptor_owned_session_id() {
             1
         )]
     );
+}
+
+#[tokio::test]
+async fn returns_the_observed_runtime_target_response_with_only_owned_headers() {
+    let output = service(
+        Ok(CALLER.to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        StubAdmitter::admitted(),
+    )
+    .handle(observed_runtime_target_event(), ENTRY_GATEWAY_ARN)
+    .await;
+
+    assert_eq!(
+        output,
+        json!({
+            "interceptorOutputVersion": "1.0",
+            "http": {
+                "transformedGatewayRequest": {
+                    "headers": {
+                        "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token": "signed-run-token",
+                        "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": RUN_ID
+                    },
+                    "body": "eyJ0YXNrIjoiZXhhbXBsZSJ9"
+                }
+            }
+        })
+    );
+    let headers = output
+        .pointer("/http/transformedGatewayRequest/headers")
+        .and_then(Value::as_object)
+        .expect("transformed headers");
+    assert!(!headers.contains_key("Host"));
+    assert!(!headers.contains_key("Content-Length"));
 }
 
 #[tokio::test]
