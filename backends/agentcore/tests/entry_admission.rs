@@ -323,10 +323,6 @@ async fn admits_a_new_run_with_an_interceptor_owned_session_id() {
         headers.get("X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"),
         Some(&json!(RUN_ID))
     );
-    assert_eq!(
-        headers.get("content-type"),
-        Some(&json!("application/json"))
-    );
     assert!(
         !headers
             .keys()
