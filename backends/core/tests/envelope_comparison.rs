@@ -1,6 +1,6 @@
 use hypershell_governor_core::envelope::{
-    ComparisonOutcome, DifferenceClassification, EnvelopeParameter, EnvelopeParameters,
-    ParameterValue, RequestedParameters, compare_request_to_envelope,
+    ComparisonOutcome, DifferenceClassification, EnvelopeComparison, EnvelopeParameter,
+    EnvelopeParameters, ParameterValue, RequestedParameters, compare_request_to_envelope,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,9 +32,7 @@ fn parameter(
     }
 }
 
-fn parameters<const N: usize>(
-    entries: [(&str, EnvelopeParameter); N],
-) -> EnvelopeParameters {
+fn parameters<const N: usize>(entries: [(&str, EnvelopeParameter); N]) -> EnvelopeParameters {
     entries
         .into_iter()
         .map(|(name, value)| (name.to_owned(), value))
@@ -68,11 +66,7 @@ fn four_parameter_envelope() -> EnvelopeParameters {
         ),
         (
             "tools",
-            parameter(
-                set(&["read"]),
-                set(&["read", "write"]),
-                &["tool-reviewer"],
-            ),
+            parameter(set(&["read"]), set(&["read", "write"]), &["tool-reviewer"]),
         ),
         (
             "ttl",
@@ -120,14 +114,8 @@ fn requests_above_the_allowance_at_or_below_the_ceiling_are_approvable() {
             && !difference.approvers.is_empty()
     }));
     assert_eq!(comparison.differences[2].parameter, "tools");
-    assert_eq!(
-        comparison.differences[2].requested,
-        set(&["read", "write"])
-    );
-    assert_eq!(
-        comparison.differences[2].allowed,
-        Some(set(&["read"]))
-    );
+    assert_eq!(comparison.differences[2].requested, set(&["read", "write"]));
+    assert_eq!(comparison.differences[2].allowed, Some(set(&["read"])));
     assert_eq!(
         comparison.differences[2].ceiling,
         Some(set(&["read", "write"]))
@@ -249,7 +237,8 @@ fn comparison_results_round_trip_through_json() {
     assert_eq!(encoded["differences"][0]["requested"]["unit"], "credits");
     assert_eq!(encoded["differences"][0]["classification"], "approvable");
 
-    let decoded = serde_json::from_value(encoded).expect("comparison deserializes");
+    let decoded: EnvelopeComparison =
+        serde_json::from_value(encoded).expect("comparison deserializes");
     assert_eq!(decoded, comparison);
 }
 
@@ -266,18 +255,11 @@ fn parameter_names_do_not_select_comparison_behavior() {
         ),
         (
             "arbitrary-set",
-            parameter(
-                set(&["one"]),
-                set(&["one", "two"]),
-                &["reviewer"],
-            ),
+            parameter(set(&["one"]), set(&["one", "two"]), &["reviewer"]),
         ),
     ]);
     let requested = BTreeMap::from([
-        (
-            "arbitrary-quantity".to_owned(),
-            quantity("2", "widgets"),
-        ),
+        ("arbitrary-quantity".to_owned(), quantity("2", "widgets")),
         ("arbitrary-set".to_owned(), set(&["one", "two"])),
     ]);
 
