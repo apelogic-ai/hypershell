@@ -38,6 +38,7 @@ class SliceOneProofTests(unittest.TestCase):
         discovery_max_attempts="3",
         discovery_timeout_seconds="5",
         discovery_retry_seconds="1",
+        missing_botocore=False,
         full_backend_id="PLACEHOLDER_BACKEND_ID",
         grant_backend_id="PLACEHOLDER_BACKEND_ID",
         grant_runtime_arn="PLACEHOLDER_RUNTIME_ARN",
@@ -239,7 +240,9 @@ esac
                 """#!/bin/sh
 set -eu
 printf 'python3 %s\\n' "$*" >>"$STUB_LOG"
-if [ "${1-}" = - ]; then
+if [ "${1-}" = -c ] && [ "${2-}" = 'import botocore' ]; then
+  [ "${MISSING_BOTOCORE-0}" != 1 ] || exit 1
+elif [ "${1-}" = - ]; then
   echo 'Y2xpZW50OnNlY3JldA=='
 elif [ "${2-}" = invoke ] || [ "${2-}" = cancel ]; then
   output=''
@@ -394,6 +397,7 @@ fi
                         "DISCOVERY_CONVERGENCE_MAX_ATTEMPTS": discovery_max_attempts,
                         "DISCOVERY_CONVERGENCE_TIMEOUT_SECONDS": discovery_timeout_seconds,
                         "DISCOVERY_CONVERGENCE_RETRY_SECONDS": discovery_retry_seconds,
+                        "MISSING_BOTOCORE": "1" if missing_botocore else "0",
                         "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
                         "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
                     },
@@ -686,6 +690,16 @@ fi
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--approve-aws-writes", result.stderr)
+
+    def test_live_mode_requires_botocore_before_any_aws_write(self):
+        result, commands = self.run_stubbed_live_proof(missing_botocore=True)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Python botocore is required", result.stderr)
+        self.assertIn("python3 -c import botocore", commands)
+        self.assertNotIn("terraform ", commands)
+        self.assertNotIn("aws ", commands)
+        self.assertNotIn("curl ", commands)
 
     def test_inventory_records_the_governance_transition(self):
         source = SCRIPT.read_text(encoding="utf-8")
