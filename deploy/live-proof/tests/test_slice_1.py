@@ -18,6 +18,7 @@ class SliceOneProofTests(unittest.TestCase):
         self,
         *,
         fail_backend_destroy=False,
+        fail_kit_destroy=False,
         fail_closure_apply=False,
         fail_flow_grant=False,
         fail_sync_function_error=False,
@@ -90,6 +91,9 @@ class SliceOneProofTests(unittest.TestCase):
                 """#!/bin/sh
 set -eu
 printf 'terraform governance=%s %s\\n' "${TF_VAR_governance-unset}" "$*" >>"$STUB_LOG"
+case "$*" in
+  *" destroy "*) printf 'terraform destroy-region=%s %s\\n' "${AWS_REGION-unset}" "$*" >>"$STUB_LOG" ;;
+esac
 state_path=''
 for argument in "$@"; do
   case "$argument" in -state=*) state_path="${argument#-state=}" ;; esac
@@ -142,6 +146,9 @@ if [ "${TF_VAR_governance-unset}" = '{}' ] && echo "$*" | grep -q ' apply '; the
 fi
 if [ "${FAIL_BACKEND_DESTROY-0}" = 1 ] && echo "$*" | grep -q 'agentcore destroy'; then
   exit 42
+fi
+if [ "${FAIL_KIT_DESTROY-0}" = 1 ] && echo "$*" | grep -q 'live-proof/kit destroy'; then
+  exit 43
 fi
 case "$*" in
   *"agentcore destroy"*) : >"$BACKEND_DESTROYED" ;;
@@ -476,6 +483,7 @@ fi
                     "VPC_ENDPOINT_STATE": vpc_endpoint_state,
                     "CURRENT_ACCOUNT_ID": "111122223333",
                     "FAIL_BACKEND_DESTROY": "1" if fail_backend_destroy else "0",
+                    "FAIL_KIT_DESTROY": "1" if fail_kit_destroy else "0",
                     "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
                     "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
                     "FAIL_SYNC_FUNCTION_ERROR": "1"
@@ -527,6 +535,7 @@ fi
                     "LEFTOVER_SETTLE_TIMEOUT_SECONDS": leftover_settle_timeout_seconds,
                     "LEFTOVER_SETTLE_RETRY_SECONDS": leftover_settle_retry_seconds,
                 }
+                run_env.pop("AWS_REGION", None)
                 result = subprocess.run(
                     [
                         "bash",
@@ -772,6 +781,49 @@ fi
         self.assertLess(kit, api)
         self.assertNotIn("/api/v1/authority/flow-grants", teardown_commands)
         self.assertEqual(json.loads(evidence["resume.json"])["status"], "torn-down")
+
+    def test_explicit_teardown_passes_the_recorded_region_to_every_destroy(self):
+        first, teardown, commands, _ = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            keep_on_failure=True,
+            teardown_after_failure=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(teardown.returncode, 0, teardown.stderr)
+        teardown_commands = commands.split("TEARDOWN\n", 1)[1]
+        destroy_lines = [
+            line
+            for line in teardown_commands.splitlines()
+            if line.startswith("terraform destroy-region=")
+        ]
+        self.assertEqual(len(destroy_lines), 3)
+        self.assertTrue(
+            all(
+                line.startswith("terraform destroy-region=us-east-1 ")
+                for line in destroy_lines
+            ),
+            destroy_lines,
+        )
+
+    def test_explicit_teardown_reports_a_failed_kit_destroy_as_a_leftover(self):
+        first, teardown, commands, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            fail_kit_destroy=True,
+            keep_on_failure=True,
+            teardown_after_failure=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(first.returncode, 0)
+        self.assertNotEqual(teardown.returncode, 0)
+        self.assertIn("LEFTOVER", teardown.stdout)
+        teardown_commands = commands.split("TEARDOWN\n", 1)[1]
+        kit = teardown_commands.index("live-proof/kit destroy")
+        api = teardown_commands.index("deploy/api destroy")
+        self.assertLess(kit, api)
+        self.assertEqual(json.loads(evidence["resume.json"])["status"], "kept")
 
     def test_delayed_failure_logs_are_captured_before_teardown(self):
         before_run_ms = int(time.time() * 1000)

@@ -100,6 +100,7 @@ required_values=(AWS_REGION ACTING_USER PORTAL_CLIENT_ID GOVERNED_ENDPOINT_NAME 
 for name in "${required_values[@]}"; do
   [[ -n "${!name-}" && "${!name}" != PLACEHOLDER* ]] || { echo "Missing $name in the local config." >&2; exit 2; }
 done
+export AWS_REGION
 required_files=(API_TFVARS DISCOVERY_TFVARS FULL_TFVARS KIT_TFVARS PORTAL_CLIENT_SECRET_FILE ADMISSION_BEARER_FILE FLOW_GRANT_TEMPLATE ENTRY_REQUEST_FILE)
 for name in "${required_files[@]}"; do
   [[ -f "${!name-}" ]] || { echo "Missing file for $name." >&2; exit 2; }
@@ -745,6 +746,7 @@ teardown() {
   } >"$evidence_dir/11-teardown.txt" 2>&1
   sweep_leftover_resources || echo "WARNING: leftover sweep failed; check the account by hand."
   if ((cleanup_failed)); then
+    echo "LEFTOVER one or more proof stacks were not destroyed; inspect $evidence_dir/11-teardown.txt."
     status=1
   fi
   return "$status"
