@@ -581,3 +581,29 @@ impl fmt::Display for ProbeError {
 }
 
 impl Error for ProbeError {}
+
+#[cfg(test)]
+mod tests {
+    use super::RunClaims;
+    use crate::admission::RunTokenClaims;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    #[test]
+    fn reads_claims_serialized_from_admissions_run_token_type() {
+        let claims = RunTokenClaims::new(
+            "run-1",
+            "arn:example:runtime",
+            "sha256:authority",
+            "https://issuer.example.invalid",
+            ["runtime-audience"],
+            1_800_000_000,
+            1_800_000_300,
+        );
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims JSON"));
+        let token = format!("test-header.{payload}.test-signature");
+
+        let observed = RunClaims::from_token(&token).expect("admission token shape is accepted");
+
+        assert_eq!(observed.run_id, "run-1");
+    }
+}
