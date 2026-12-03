@@ -242,7 +242,10 @@ fn comparison_results_round_trip_through_json() {
     assert_eq!(encoded["differences"][0]["requested"]["value"], "15.00");
     assert_eq!(encoded["differences"][0]["requested"]["unit"], "credits");
     assert_eq!(encoded["differences"][0]["classification"], "approvable");
-    assert_eq!(encoded["differences"][0]["grant"], encoded["differences"][0]["requested"]);
+    assert_eq!(
+        encoded["differences"][0]["grant"],
+        encoded["differences"][0]["requested"]
+    );
 
     let decoded: EnvelopeComparison =
         serde_json::from_value(encoded).expect("comparison deserializes");
