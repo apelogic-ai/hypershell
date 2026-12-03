@@ -63,8 +63,15 @@ class CallerExampleTests(unittest.TestCase):
 
         self.assertEqual(
             set(headers),
-            {"x-hypershell-entry", "x-hypershell-aws-identity"},
+            {
+                "accept",
+                "content-type",
+                "x-hypershell-entry",
+                "x-hypershell-aws-identity",
+            },
         )
+        self.assertEqual(headers["accept"], "application/json")
+        self.assertEqual(headers["content-type"], "application/json")
         self.assertEqual(headers["x-hypershell-entry"], ENTRY_ARN)
         identity = urllib.parse.urlsplit(headers["x-hypershell-aws-identity"])
         query = urllib.parse.parse_qs(identity.query)
@@ -110,6 +117,8 @@ class CallerExampleTests(unittest.TestCase):
         self.assertEqual(request.method, "POST")
         self.assertEqual(request.data, b'{"request":"example"}')
         self.assertEqual(opener.timeouts, [None])
+        self.assertEqual(request.headers["Accept"], "application/json")
+        self.assertEqual(request.headers["Content-type"], "application/json")
         self.assertEqual(request.headers["X-hypershell-entry"], ENTRY_ARN)
         self.assertTrue(
             request.headers["X-hypershell-aws-identity"].startswith(
