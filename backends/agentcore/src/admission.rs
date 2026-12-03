@@ -125,15 +125,15 @@ where
         {
             return Err(AdmissionError::configuration());
         }
-        let claims = RunTokenClaims {
-            run: run_id.to_owned(),
-            runtime: runtime_arn.to_owned(),
-            authority: authority.grant_digest().to_owned(),
-            iss: self.issuer.clone(),
-            aud: self.audiences.clone(),
-            iat: i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
-            exp: i64::try_from(expires_at).map_err(|_| AdmissionError::configuration())?,
-        };
+        let claims = RunTokenClaims::new(
+            run_id,
+            runtime_arn,
+            authority.grant_digest(),
+            &self.issuer,
+            self.audiences.clone(),
+            i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
+            i64::try_from(expires_at).map_err(|_| AdmissionError::configuration())?,
+        );
         let token = mint_token(&self.signer, &claims).await?;
         self.store
             .hold_authority(
@@ -183,15 +183,15 @@ where
         {
             return Err(AdmissionError::authority_refused());
         }
-        let claims = RunTokenClaims {
-            run: run_id.to_owned(),
-            runtime: held.runtime_arn.clone(),
-            authority: held.grant_digest.clone(),
-            iss: self.issuer.clone(),
-            aud: self.audiences.clone(),
-            iat: i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
-            exp: held.expires_at,
-        };
+        let claims = RunTokenClaims::new(
+            run_id,
+            &held.runtime_arn,
+            &held.grant_digest,
+            &self.issuer,
+            self.audiences.clone(),
+            i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
+            held.expires_at,
+        );
         let token = mint_token(&self.signer, &claims).await?;
         Ok(AdmittedRuntimeRun {
             token,
@@ -494,6 +494,27 @@ pub struct RunTokenClaims {
 }
 
 impl RunTokenClaims {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        run: impl Into<String>,
+        runtime: impl Into<String>,
+        authority: impl Into<String>,
+        issuer: impl Into<String>,
+        audiences: impl IntoIterator<Item = impl Into<String>>,
+        issued_at: i64,
+        expires_at: i64,
+    ) -> Self {
+        Self {
+            run: run.into(),
+            runtime: runtime.into(),
+            authority: authority.into(),
+            iss: issuer.into(),
+            aud: audiences.into_iter().map(Into::into).collect(),
+            iat: issued_at,
+            exp: expires_at,
+        }
+    }
+
     #[must_use]
     pub fn run_id(&self) -> &str {
         &self.run

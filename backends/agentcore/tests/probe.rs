@@ -385,14 +385,18 @@ async fn refuses_a_missing_handoff_token_before_any_gateway_call() {
     let gateway = FakeGateway::default();
     let observed = gateway.calls.clone();
 
-    let result = probe(gateway).run("", input()).await;
+    let error = probe(gateway)
+        .run("", input())
+        .await
+        .expect_err("empty run token is refused");
 
     assert_eq!(
-        result,
-        Err(ProbeError::InvalidRunToken {
+        error,
+        ProbeError::InvalidRunToken {
             reason: RunTokenRefusal::Empty,
-        })
+        }
     );
+    assert_eq!(error.diagnostic(), "ProbeError::InvalidRunToken (empty)");
     assert!(observed.lock().expect("calls").is_empty());
 }
 
@@ -401,6 +405,11 @@ async fn names_the_failed_run_token_check_without_logging_the_token() {
     let cases = [
         (
             "not-a-token".to_owned(),
+            RunTokenRefusal::Malformed,
+            "ProbeError::InvalidRunToken (malformed)",
+        ),
+        (
+            "test-header.e30.".to_owned(),
             RunTokenRefusal::Malformed,
             "ProbeError::InvalidRunToken (malformed)",
         ),
