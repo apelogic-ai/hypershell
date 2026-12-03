@@ -1,0 +1,13 @@
+{
+  "items": [
+    {
+      "targetId": "example-target",
+      "name": "example-target",
+      "status": "READY",
+      "createdAt": "2026-11-30T11:00:00Z",
+      "updatedAt": "2026-11-30T12:00:00Z",
+      "targetType": "PASSTHROUGH"
+    }
+  ],
+  "nextToken": "targets-2"
+}

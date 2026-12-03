@@ -272,11 +272,12 @@ fn attached_gateway_policy_engine_with_unknown_mode_is_not_healthy() {
 #[test]
 fn swapped_gateway_interceptor_roles_are_unapproved() {
     let mut inventory = inventory(true);
+    let runtime_arn = inventory.runtimes[0].agent_runtime_arn.clone();
     let mut entry = inventory.gateways[0].clone();
     entry.gateway_arn = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/entry".to_owned();
     entry.gateway_id = "entry".to_owned();
     entry.name = "entry-gateway".to_owned();
-    entry.targets[0].target_type = "AGENTCORE_RUNTIME".to_owned();
+    link_entry_target(&mut entry.targets[0], &runtime_arn);
     entry.interceptors[0].lambda_arn = EXPECTED_TOOL_INTERCEPTOR.to_owned();
     inventory.gateways[0].interceptors[0].lambda_arn = EXPECTED_ADMISSION_INTERCEPTOR.to_owned();
     inventory.gateways.push(entry);
@@ -325,17 +326,29 @@ fn unknown_gateway_interceptor_alias_is_unapproved() {
 #[test]
 fn healthy_tool_and_entry_gateways_do_not_produce_interceptor_findings() {
     let mut inventory = inventory(true);
+    let runtime_arn = inventory.runtimes[0].agent_runtime_arn.clone();
     let mut entry = inventory.gateways[0].clone();
     entry.gateway_arn = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/entry".to_owned();
     entry.gateway_id = "entry".to_owned();
     entry.name = "entry-gateway".to_owned();
-    entry.targets[0].target_type = "AGENTCORE_RUNTIME".to_owned();
+    link_entry_target(&mut entry.targets[0], &runtime_arn);
     entry.interceptors[0].lambda_arn = EXPECTED_ADMISSION_INTERCEPTOR.to_owned();
     inventory.gateways.push(entry);
 
     evaluate_findings(&mut inventory, &expected_interceptors());
 
     assert!(inventory.findings.is_empty());
+}
+
+fn link_entry_target(target: &mut AgentInventoryGatewayTarget, runtime_arn: &str) {
+    target.target_type = "AGENTCORE_RUNTIME".to_owned();
+    target.detail = Some(
+        serde_json::from_value(serde_json::json!({
+            "kind": "AGENTCORE_RUNTIME",
+            "runtimeArn": runtime_arn,
+        }))
+        .expect("entry target detail"),
+    );
 }
 
 fn inventory(healthy: bool) -> AgentInventory {
@@ -399,7 +412,7 @@ fn inventory(healthy: bool) -> AgentInventory {
     }
 }
 
-fn base_scan_events(target_fixture: &'static str) -> Vec<ReplayEvent> {
+fn base_scan_events(targets_response: &str, target_response: &str) -> Vec<ReplayEvent> {
     vec![
         event("POST", "/runtimes", "", fixture("runtimes-1.json")),
         event(
@@ -440,12 +453,7 @@ fn base_scan_events(target_fixture: &'static str) -> Vec<ReplayEvent> {
             fixture("gateways-2.json"),
         ),
         event("GET", "/gateways/example", "", fixture("gateway.json")),
-        event(
-            "GET",
-            "/gateways/example/targets",
-            "",
-            fixture("targets-1.json"),
-        ),
+        event("GET", "/gateways/example/targets", "", targets_response),
         event(
             "GET",
             "/gateways/example/targets?nextToken=targets-2",
@@ -456,7 +464,7 @@ fn base_scan_events(target_fixture: &'static str) -> Vec<ReplayEvent> {
             "GET",
             "/gateways/example/targets/example-target",
             "",
-            fixture(target_fixture),
+            target_response,
         ),
         event("GET", "/gateways/tools", "", fixture("gateway-tools.json")),
         event(
@@ -529,7 +537,7 @@ fn interceptor_events() -> Vec<ReplayEvent> {
 
 #[tokio::test]
 async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
-    let mut events = base_scan_events("target.json");
+    let mut events = base_scan_events(fixture("targets-1.json"), fixture("target.json"));
     events.extend([
         service_error_event_with_body(
             "POST",
@@ -780,7 +788,7 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
 
 #[tokio::test]
 async fn sdk_scan_normalizes_and_paginates_additional_resource_evidence() {
-    let mut events = base_scan_events("target-credential.json");
+    let mut events = base_scan_events(fixture("targets-1.json"), fixture("target-credential.json"));
     events.extend([
         event(
             "POST",
@@ -1020,8 +1028,12 @@ async fn sdk_scan_normalizes_and_paginates_additional_resource_evidence() {
     bedrock_http.relaxed_requests_match();
 }
 
-async fn scan_with_bedrock_catalog_events(bedrock_events: Vec<ReplayEvent>) -> AgentInventory {
-    let mut events = base_scan_events("target.json");
+async fn scan_with_target_and_bedrock_catalog_events(
+    targets_response: &str,
+    target_response: &str,
+    bedrock_events: Vec<ReplayEvent>,
+) -> AgentInventory {
+    let mut events = base_scan_events(targets_response, target_response);
     events.extend([
         service_error_event_with_body(
             "POST",
@@ -1090,6 +1102,108 @@ async fn scan_with_bedrock_catalog_events(bedrock_events: Vec<ReplayEvent>) -> A
     lambda_http.relaxed_requests_match();
     bedrock_http.relaxed_requests_match();
     inventory
+}
+
+async fn scan_with_bedrock_catalog_events(bedrock_events: Vec<ReplayEvent>) -> AgentInventory {
+    scan_with_target_and_bedrock_catalog_events(
+        fixture("targets-1.json"),
+        fixture("target.json"),
+        bedrock_events,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn passthrough_target_links_the_exact_runtime_from_the_same_scan() {
+    let inventory = scan_with_target_and_bedrock_catalog_events(
+        fixture("targets-passthrough.json"),
+        fixture("target-passthrough.json"),
+        vec![service_error_event(
+            "GET",
+            "https://bedrock.invalid/foundation-models",
+        )],
+    )
+    .await;
+
+    let runtime = &inventory.runtimes[0];
+    assert!(runtime.resource_policy.caller_restricted);
+    assert_eq!(runtime.governance_state, "governed");
+
+    let target = &inventory.gateways[0].targets[0];
+    assert_eq!(target.target_type, "PASSTHROUGH");
+    let detail = target.detail.as_ref().expect("passthrough detail");
+    assert_eq!(detail.kind, "HTTP_ENDPOINT");
+    assert_eq!(detail.qualifier.as_deref(), Some("DEFAULT"));
+    assert_eq!(
+        detail.runtime_arn.as_deref(),
+        Some(runtime.agent_runtime_arn.as_str())
+    );
+    assert!(
+        !inventory
+            .findings
+            .iter()
+            .any(|finding| finding.code == "gateway.interceptor.unapproved")
+    );
+}
+
+#[tokio::test]
+async fn passthrough_target_must_match_runtime_identity_exactly() {
+    let base: serde_json::Value =
+        serde_json::from_str(fixture("target-passthrough.json")).expect("passthrough fixture");
+    let mut other_account = base.clone();
+    other_account["targetConfiguration"]["http"]["passthrough"]["staticQueryParameters"]["accountId"] =
+        serde_json::json!("210987654321");
+    let mut other_region = base.clone();
+    other_region["targetConfiguration"]["http"]["passthrough"]["endpoint"] =
+        serde_json::json!("https://bedrock-agentcore.us-east-1.amazonaws.com/runtimes/example");
+    let mut other_runtime = base.clone();
+    other_runtime["targetConfiguration"]["http"]["passthrough"]["endpoint"] =
+        serde_json::json!("https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/other");
+    let mut other_qualifier = base.clone();
+    other_qualifier["targetConfiguration"]["http"]["passthrough"]["staticQueryParameters"]["qualifier"] =
+        serde_json::json!("OTHER");
+    let mut foreign_host = base.clone();
+    foreign_host["targetConfiguration"]["http"]["passthrough"]["endpoint"] =
+        serde_json::json!("https://bedrock-agentcore.us-west-2.attacker.example/runtimes/example");
+    let mut suffixed_host = base;
+    suffixed_host["targetConfiguration"]["http"]["passthrough"]["endpoint"] = serde_json::json!(
+        "https://bedrock-agentcore.us-west-2.amazonaws.com.attacker.example/runtimes/example"
+    );
+
+    for (case, target_response) in [
+        ("account", other_account),
+        ("region", other_region),
+        ("runtime identifier", other_runtime),
+        ("qualifier", other_qualifier),
+        ("foreign host", foreign_host),
+        ("suffixed host", suffixed_host),
+    ] {
+        let target_response = serde_json::to_string(&target_response).expect("target response");
+        let inventory = scan_with_target_and_bedrock_catalog_events(
+            fixture("targets-passthrough.json"),
+            &target_response,
+            vec![service_error_event(
+                "GET",
+                "https://bedrock.invalid/foundation-models",
+            )],
+        )
+        .await;
+
+        let runtime = &inventory.runtimes[0];
+        assert!(
+            !runtime.resource_policy.caller_restricted,
+            "{case} mismatch must not satisfy the entry boundary"
+        );
+        assert_eq!(runtime.governance_state, "ungoverned", "{case} mismatch");
+        assert_eq!(
+            inventory.gateways[0].targets[0]
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.runtime_arn.as_deref()),
+            None,
+            "{case} mismatch must stay unlinked"
+        );
+    }
 }
 
 fn assert_catalog_refusal_finding(inventory: &AgentInventory) {
@@ -1408,8 +1522,14 @@ fn fixture(name: &str) -> &'static str {
         "gateway.json" => include_str!("fixtures/discovery/gateway.json"),
         "gateway-tools.json" => include_str!("fixtures/discovery/gateway-tools.json"),
         "targets-1.json" => include_str!("fixtures/discovery/targets-1.json"),
+        "targets-passthrough.json" => {
+            include_str!("fixtures/discovery/targets-passthrough.json")
+        }
         "targets-2.json" => include_str!("fixtures/discovery/targets-2.json"),
         "target.json" => include_str!("fixtures/discovery/target.json"),
+        "target-passthrough.json" => {
+            include_str!("fixtures/discovery/target-passthrough.json")
+        }
         "target-credential.json" => include_str!("fixtures/discovery/target-credential.json"),
         "targets-empty.json" => include_str!("fixtures/discovery/targets-empty.json"),
         "policy-engines-1.json" => include_str!("fixtures/discovery/policy-engines-1.json"),

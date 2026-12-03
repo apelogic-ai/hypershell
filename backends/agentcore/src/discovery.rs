@@ -9,7 +9,7 @@ use aws_sdk_bedrockagentcorecontrol::{
     types::{
         ApiSchemaConfiguration, AuthorizerConfiguration, HttpTargetConfiguration,
         InferenceTargetConfiguration, InterceptorConfiguration, McpTargetConfiguration,
-        NetworkConfiguration, TargetConfiguration,
+        NetworkConfiguration, PassthroughTargetConfiguration, TargetConfiguration,
     },
 };
 use aws_sdk_ec2::Client as Ec2Client;
@@ -148,6 +148,91 @@ fn endpoint_host(endpoint: &str) -> Option<String> {
         .and_then(|url| url.host_str().map(str::to_owned))
 }
 
+fn passthrough_runtime_arn(
+    target: &PassthroughTargetConfiguration,
+    runtimes: &[AgentInventoryRuntime],
+) -> Option<String> {
+    let endpoint = Url::parse(target.endpoint()).ok()?;
+    if endpoint.scheme() != "https"
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.port().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return None;
+    }
+    let endpoint_host = endpoint.host_str()?;
+
+    let mut path = endpoint.path_segments()?;
+    if path.next() != Some("runtimes") {
+        return None;
+    }
+    let endpoint_runtime_id = path.next()?;
+    if endpoint_runtime_id.is_empty() || path.next().is_some() {
+        return None;
+    }
+
+    let parameters = target.static_query_parameters()?;
+    let endpoint_account = parameters.get("accountId")?;
+    let endpoint_qualifier = parameters.get("qualifier").map(String::as_str);
+    if endpoint_account.is_empty() || endpoint_qualifier == Some("") {
+        return None;
+    }
+
+    let mut matched = None;
+    for runtime in runtimes {
+        let mut arn = runtime.agent_runtime_arn.splitn(6, ':');
+        if arn.next() != Some("arn") {
+            continue;
+        }
+        let Some(partition) = arn.next().filter(|partition| !partition.is_empty()) else {
+            continue;
+        };
+        if arn.next() != Some("bedrock-agentcore") {
+            continue;
+        }
+        let Some(region) = arn.next().filter(|region| !region.is_empty()) else {
+            continue;
+        };
+        let Some(account) = arn.next().filter(|account| !account.is_empty()) else {
+            continue;
+        };
+        let Some(arn_runtime_id) = arn
+            .next()
+            .and_then(|resource| resource.strip_prefix("runtime/"))
+        else {
+            continue;
+        };
+        let dns_suffix = match partition {
+            "aws" | "aws-us-gov" => "amazonaws.com",
+            "aws-cn" => "amazonaws.com.cn",
+            _ => continue,
+        };
+        let expected_host = format!("bedrock-agentcore.{region}.{dns_suffix}");
+        if arn_runtime_id.is_empty()
+            || arn_runtime_id.contains('/')
+            || endpoint_host != expected_host
+            || account != endpoint_account
+            || arn_runtime_id != endpoint_runtime_id
+            || runtime.agent_runtime_id != endpoint_runtime_id
+            || endpoint_qualifier.is_some_and(|qualifier| {
+                !runtime
+                    .endpoints
+                    .iter()
+                    .any(|endpoint| endpoint.name == qualifier)
+            })
+        {
+            continue;
+        }
+        if matched.is_some() {
+            return None;
+        }
+        matched = Some(runtime.agent_runtime_arn.clone());
+    }
+    matched
+}
+
 fn schema_source(configuration: &ApiSchemaConfiguration) -> String {
     match configuration {
         ApiSchemaConfiguration::InlinePayload(_) => "INLINE",
@@ -159,6 +244,7 @@ fn schema_source(configuration: &ApiSchemaConfiguration) -> String {
 
 fn target_detail(
     configuration: Option<&TargetConfiguration>,
+    runtimes: &[AgentInventoryRuntime],
 ) -> Option<AgentInventoryGatewayTargetDetail> {
     let configuration = configuration?;
     let mut detail = AgentInventoryGatewayTargetDetail {
@@ -193,6 +279,11 @@ fn target_detail(
             HttpTargetConfiguration::Passthrough(endpoint) => {
                 detail.kind = "HTTP_ENDPOINT".to_owned();
                 detail.endpoint_host = endpoint_host(endpoint.endpoint());
+                detail.qualifier = endpoint
+                    .static_query_parameters()
+                    .and_then(|parameters| parameters.get("qualifier"))
+                    .cloned();
+                detail.runtime_arn = passthrough_runtime_arn(endpoint, runtimes);
                 detail.schema_source = endpoint
                     .schema()
                     .and_then(|schema| schema.source())
@@ -1247,7 +1338,7 @@ impl AwsDiscoveryScanner {
                 .await
                 .map_err(|_| DiscoveryError)?;
             let targets = self
-                .list_gateway_targets(gateway.gateway_id(), details.gateway_arn())
+                .list_gateway_targets(gateway.gateway_id(), details.gateway_arn(), &runtimes)
                 .await?;
             for (provider_arn, target_ref) in &targets.credential_provider_refs {
                 credential_provider_targets
@@ -1683,6 +1774,7 @@ impl AwsDiscoveryScanner {
         &self,
         gateway_id: &str,
         gateway_arn: &str,
+        runtimes: &[AgentInventoryRuntime],
     ) -> Result<GatewayTargets, DiscoveryError> {
         let mut items = Vec::new();
         let mut next_token = None;
@@ -1742,7 +1834,7 @@ impl AwsDiscoveryScanner {
                             .map(|arn| (arn.to_owned(), target_ref.clone()))
                     }),
             );
-            target.detail = target_detail(details.target_configuration());
+            target.detail = target_detail(details.target_configuration(), runtimes);
             if let Some(runtime_arn) = target
                 .detail
                 .as_ref()
@@ -2580,10 +2672,13 @@ fn evaluate_findings_with_policy_reasons(
 }
 
 fn gateway_targets_runtime(gateway: &AgentInventoryGateway) -> bool {
-    gateway
-        .targets
-        .iter()
-        .any(|target| target.target_type == "AGENTCORE_RUNTIME")
+    gateway.targets.iter().any(|target| {
+        target
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.runtime_arn.as_ref())
+            .is_some()
+    })
 }
 
 fn has_expected_request_interceptor(
@@ -3313,7 +3408,7 @@ mod tests {
                 .build()
                 .expect("runtime target"),
         ));
-        let runtime = target_detail(Some(&runtime)).expect("runtime detail");
+        let runtime = target_detail(Some(&runtime), &[]).expect("runtime detail");
         assert_eq!(runtime.kind, "AGENTCORE_RUNTIME");
         assert_eq!(runtime.runtime_arn.as_deref(), Some(RUNTIME_ARN));
         assert_eq!(runtime.qualifier.as_deref(), Some("live"));
@@ -3324,7 +3419,7 @@ mod tests {
                 .build()
                 .expect("Lambda target"),
         ));
-        let lambda = target_detail(Some(&lambda)).expect("Lambda detail");
+        let lambda = target_detail(Some(&lambda), &[]).expect("Lambda detail");
         assert_eq!(lambda.kind, "LAMBDA");
         assert_eq!(
             lambda.lambda_arn.as_deref(),
@@ -3337,7 +3432,7 @@ mod tests {
                 .build()
                 .expect("MCP server target"),
         ));
-        let server = target_detail(Some(&server)).expect("MCP server detail");
+        let server = target_detail(Some(&server), &[]).expect("MCP server detail");
         assert_eq!(server.kind, "MCP_SERVER");
         assert_eq!(
             server.endpoint_host.as_deref(),
@@ -3350,7 +3445,7 @@ mod tests {
         let openapi = TargetConfiguration::Mcp(McpTargetConfiguration::OpenApiSchema(
             ApiSchemaConfiguration::InlinePayload("{}".to_owned()),
         ));
-        let openapi = target_detail(Some(&openapi)).expect("OpenAPI detail");
+        let openapi = target_detail(Some(&openapi), &[]).expect("OpenAPI detail");
         assert_eq!(openapi.kind, "OPENAPI");
         assert_eq!(openapi.schema_source.as_deref(), Some("INLINE"));
 
@@ -3365,7 +3460,7 @@ mod tests {
                 )
                 .build(),
         ));
-        let connector = target_detail(Some(&connector)).expect("connector detail");
+        let connector = target_detail(Some(&connector), &[]).expect("connector detail");
         assert_eq!(connector.kind, "MCP_CONNECTOR");
         assert_eq!(connector.connector_id.as_deref(), Some("example-connector"));
         assert_eq!(connector.connector_version.as_deref(), Some("1"));
@@ -3376,7 +3471,7 @@ mod tests {
                 .build()
                 .expect("inference target"),
         ));
-        let inference = target_detail(Some(&inference)).expect("inference detail");
+        let inference = target_detail(Some(&inference), &[]).expect("inference detail");
         assert_eq!(inference.kind, "INFERENCE_PROVIDER");
         assert_eq!(
             inference.endpoint_host.as_deref(),
@@ -3398,7 +3493,7 @@ mod tests {
             name: "example-target".to_owned(),
             status: "READY".to_owned(),
             target_type: "MCP".to_owned(),
-            detail: target_detail(Some(&configuration)),
+            detail: target_detail(Some(&configuration), &[]),
         };
 
         assert_eq!(
