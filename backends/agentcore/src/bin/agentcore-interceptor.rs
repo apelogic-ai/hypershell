@@ -130,7 +130,7 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
         let service = Arc::clone(&service);
         let response_status = Arc::clone(&response_status);
         async move {
-            if event.payload.pointer("/http/gatewayResponse").is_some() {
+            if is_response_event(&event.payload) {
                 return response_status
                     .record_response(event.payload)
                     .await
@@ -148,6 +148,10 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
         }
     }))
     .await
+}
+
+fn is_response_event(event: &Value) -> bool {
+    event.pointer("/http/gatewayResponse").is_some()
 }
 
 async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
@@ -361,7 +365,8 @@ fn required_env(name: &str) -> Result<String, io::Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        InterceptorMode, RunApiRequest, entry_coordinates, load_public_key, run_api_request,
+        InterceptorMode, RunApiRequest, entry_coordinates, is_response_event, load_public_key,
+        run_api_request,
     };
     use aws_sdk_kms::{
         Client as KmsClient,
@@ -410,6 +415,54 @@ mod tests {
             "arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/example"
         );
         assert!(entry_coordinates("", None).is_err());
+    }
+
+    #[test]
+    fn native_runtime_request_with_null_response_routes_to_admission() {
+        let event = json!({
+            "interceptorInputVersion": "1.0",
+            "http": {
+                "gatewayRequest": {
+                    "path": "/example-target/invocations",
+                    "httpMethod": "POST",
+                    "headers": {
+                        "Authorization": "caller-authorization",
+                        "Content-Type": "application/json",
+                        "Host": "gateway.example.invalid",
+                        "X-Forwarded-For": "192.0.2.1",
+                        "x-amzn-tls-version": "TLSv1.3",
+                        "x-amzn-vpc-id": "",
+                        "x-amzn-vpce-id": ""
+                    },
+                    "body": "eyJ0YXNrIjoiZXhhbXBsZSJ9"
+                },
+                "gatewayResponse": null
+            }
+        });
+
+        assert!(!is_response_event(&event));
+    }
+
+    #[test]
+    fn native_runtime_response_routes_to_status_recording() {
+        let event = json!({
+            "interceptorInputVersion": "1.0",
+            "http": {
+                "gatewayRequest": {
+                    "path": "/example-target/invocations",
+                    "httpMethod": "POST",
+                    "headers": {},
+                    "body": "e30="
+                },
+                "gatewayResponse": {
+                    "statusCode": 200,
+                    "headers": {},
+                    "body": "e30="
+                }
+            }
+        });
+
+        assert!(is_response_event(&event));
     }
 
     #[test]
