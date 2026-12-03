@@ -225,12 +225,6 @@ variable "governed_runtimes" {
   }
 }
 
-variable "entry_target_schema" {
-  description = "Whether entry Gateway passthrough targets include the minimal Runtime invocation schema."
-  type        = bool
-  default     = false
-}
-
 variable "governor_invoke_runtime" {
   description = "Whether the Governor handler contract requires AgentCore Runtime invocation."
   type        = bool

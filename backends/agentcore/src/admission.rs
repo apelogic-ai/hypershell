@@ -6,7 +6,7 @@ use hypershell_governor_core::authority::{
     AuthorityError, AuthorityVerifier, BackendClock, normalize_iam_principal,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::{error::Error, fmt, future::Future};
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
@@ -45,7 +45,7 @@ pub trait RuntimeSessionStopper: Send + Sync {
     fn stop_session(
         &self,
         runtime_arn: &str,
-        run_id: &str,
+        runtime_session_id: &str,
         qualifier: Option<&str>,
     ) -> impl Future<Output = Result<(), AdmissionError>> + Send;
 }
@@ -205,6 +205,7 @@ pub async fn cancel_run<W, T>(
     stopper: &T,
     run_id: &str,
     runtime_arn: &str,
+    runtime_session_id: Option<&str>,
     caller_principal: &str,
     qualifier: Option<&str>,
 ) -> Result<(), AdmissionError>
@@ -215,7 +216,35 @@ where
     let caller_principal =
         normalize_iam_principal(caller_principal).ok_or_else(AdmissionError::authority_refused)?;
     store.delete_authority(run_id, &caller_principal).await?;
-    stopper.stop_session(runtime_arn, run_id, qualifier).await
+    if let Some(runtime_session_id) = runtime_session_id.filter(|value| !value.is_empty()) {
+        let _ = stopper
+            .stop_session(runtime_arn, runtime_session_id, qualifier)
+            .await;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UnverifiedRunTokenError {
+    Empty,
+    Malformed,
+}
+
+pub(crate) fn unverified_run_token_claims(
+    token: &str,
+) -> Result<Map<String, Value>, UnverifiedRunTokenError> {
+    if token.is_empty() {
+        return Err(UnverifiedRunTokenError::Empty);
+    }
+    let mut parts = token.split('.');
+    let header = parts.next().ok_or(UnverifiedRunTokenError::Malformed)?;
+    let payload = parts.next().ok_or(UnverifiedRunTokenError::Malformed)?;
+    let signature = parts.next().ok_or(UnverifiedRunTokenError::Malformed)?;
+    if header.is_empty() || payload.is_empty() || signature.is_empty() || parts.next().is_some() {
+        return Err(UnverifiedRunTokenError::Malformed);
+    }
+    let payload = decode_segment(payload).map_err(|_| UnverifiedRunTokenError::Malformed)?;
+    serde_json::from_slice(&payload).map_err(|_| UnverifiedRunTokenError::Malformed)
 }
 
 async fn mint_token<S>(signer: &S, claims: &RunTokenClaims) -> Result<String, AdmissionError>

@@ -375,7 +375,7 @@ elif [ "${2-}" = invoke ] || [ "${2-}" = cancel ]; then
       sleep 0.1
       waited=$((waited + 1))
     done
-    printf '%s' '{"x-amzn-bedrock-agentcore-runtime-session-id":["run-1"]}' >"$headers"
+    printf '%s' '{"x-amzn-bedrock-agentcore-runtime-session-id":["provider-session-1"]}' >"$headers"
     printf '%s' '{"result":{"calls":[{"toolName":"probe","decision":"allowed"},{"toolName":"probe","decision":"refused"}]}}' >"$output"
   fi
 fi
@@ -611,6 +611,10 @@ fi
                         or path.name.startswith("05-readiness")
                         or path.name.startswith("06-direct-refusal")
                         or path.name.startswith("08-authority")
+                        or path.name in {
+                            "08-run-id.txt",
+                            "08-runtime-session-id.txt",
+                        }
                         or path.name == "resume.json"
                         or path.name == "06-inventory.json"
                     )
@@ -967,6 +971,8 @@ fi
         self.assertEqual(summary["attempts"], 2)
         self.assertEqual(summary["maximumAttempts"], 3)
         self.assertEqual(summary["timeoutSeconds"], 5)
+        self.assertEqual(evidence["08-run-id.txt"], "run-1")
+        self.assertEqual(evidence["08-runtime-session-id.txt"], "provider-session-1")
 
     def test_step_08_fails_clearly_when_no_authority_arrives_before_the_bound(self):
         result, commands, evidence = self.run_stubbed_live_proof(
@@ -1231,7 +1237,7 @@ fi
                 "06 kit-owned runtime closure",
                 "07 FlowGrant admission and local sync",
                 "08 repeating governed entry invocation",
-                "09 cancellation",
+                "09 governance cancellation",
                 "10 allowed then post-cancel refused evidence",
                 "11 reverse-order teardown",
             ]

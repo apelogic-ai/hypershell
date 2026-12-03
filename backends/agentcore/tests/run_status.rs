@@ -1,3 +1,4 @@
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_agentcore::run_status::{
     COMPLETED_EVENT, FAILED_EVENT, RunRecord, RunState, RunStatusError, RunStatusReader,
     RunStatusService, RunStatusWriter,
@@ -11,6 +12,7 @@ use std::{
 };
 
 const RUN_ID: &str = "run-example";
+const RUNTIME_SESSION_ID: &str = "provider-session-example";
 const RUNTIME_ARN: &str =
     "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
 const CALLER_ARN: &str = "arn:aws:iam::123456789012:role/runtime-caller";
@@ -94,11 +96,13 @@ fn record(state: RunState, expires_at: i64) -> RunRecord {
 }
 
 fn stream_event(events: Value) -> Value {
+    let token = run_token(RUN_ID);
     json!({
         "http": {
             "gatewayRequest": {
                 "headers": {
-                    "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": RUN_ID
+                    "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token": token,
+                    "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": RUNTIME_SESSION_ID
                 }
             },
             "gatewayResponse": {
@@ -109,6 +113,19 @@ fn stream_event(events: Value) -> Value {
             }
         }
     })
+}
+
+fn run_token(run_id: &str) -> String {
+    let header = URL_SAFE_NO_PAD.encode(b"{}");
+    let payload = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "run": run_id,
+            "authority": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }))
+        .expect("token claims"),
+    );
+    let signature = URL_SAFE_NO_PAD.encode([0_u8; 64]);
+    format!("{header}.{payload}.{signature}")
 }
 
 #[tokio::test]
@@ -189,11 +206,13 @@ async fn stream_end_markers_make_terminal_states_without_storing_content() {
 
 #[tokio::test]
 async fn markerless_streaming_and_non_streaming_responses_record_responded() {
+    let token = run_token(RUN_ID);
     let non_streaming = json!({
         "http": {
             "gatewayRequest": {
                 "headers": {
-                    "x-amzn-bedrock-agentcore-runtime-session-id": RUN_ID
+                    "x-amzn-bedrock-agentcore-runtime-custom-run-token": token,
+                    "x-amzn-bedrock-agentcore-runtime-session-id": RUNTIME_SESSION_ID
                 }
             },
             "gatewayResponse": {

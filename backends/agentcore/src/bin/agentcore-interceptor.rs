@@ -177,6 +177,7 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
                     &stopper,
                     run_id,
                     &current.agent_ref.id,
+                    None,
                     caller_principal,
                     None,
                 )

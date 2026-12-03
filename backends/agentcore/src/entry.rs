@@ -13,10 +13,7 @@ use serde_json::{Map, Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::HashMap, error::Error, fmt, future::Future};
 
-pub const RUNTIME_SESSION_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-session-id";
 const RUN_TOKEN_HEADER: &str = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token";
-const ADMISSION_MARKER_HEADER: &str = "X-Hypershell-Admission-Marker";
-const ADMISSION_MARKER_VALUE: &str = "admission";
 
 pub trait CallerIdentity: Send + Sync {
     fn caller_principal(
@@ -253,44 +250,9 @@ where
             .await?;
         let caller_principal =
             normalize_iam_principal(&caller_principal).ok_or_else(EntryError::refused)?;
-        let requested_run = headers
-            .get(RUNTIME_SESSION_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| !value.is_empty());
-        let (run_id, run_token) = if let Some(requested_run) = requested_run {
-            if let Some(held) = self.held.held_run(requested_run).await? {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|_| EntryError::refused())?
-                    .as_secs();
-                if held.expires_at <= i64::try_from(now).map_err(|_| EntryError::refused())?
-                    || held.runtime_arn != *runtime_arn
-                    || held.caller_principal != caller_principal
-                {
-                    return Err(EntryError::refused());
-                }
-                let token = self
-                    .admitter
-                    .continue_run(requested_run, &held, &caller_principal)
-                    .await?;
-                (requested_run.to_owned(), token)
-            } else {
-                self.admit_new_run(runtime_arn, &caller_principal).await?
-            }
-        } else {
-            self.admit_new_run(runtime_arn, &caller_principal).await?
-        };
-        let transformed_headers = Map::from_iter([
-            (RUN_TOKEN_HEADER.to_owned(), Value::String(run_token)),
-            (
-                ADMISSION_MARKER_HEADER.to_owned(),
-                Value::String(ADMISSION_MARKER_VALUE.to_owned()),
-            ),
-            (
-                "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id".to_owned(),
-                Value::String(run_id),
-            ),
-        ]);
+        let (_, run_token) = self.admit_new_run(runtime_arn, &caller_principal).await?;
+        let transformed_headers =
+            Map::from_iter([(RUN_TOKEN_HEADER.to_owned(), Value::String(run_token))]);
         Ok(json!({
             "interceptorOutputVersion": "1.0",
             "http": {

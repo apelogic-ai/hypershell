@@ -6,7 +6,6 @@ locals {
     for runtime in var.governed_runtimes : runtime.arn => {
       arn           = runtime.arn
       endpoint_name = runtime.endpoint_name
-      runtime_id    = split("/", runtime.arn)[1]
       target_name   = "${var.names.entry_gateway_target}-${substr(sha256(runtime.arn), 0, 12)}"
     }
   }

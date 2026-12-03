@@ -4,8 +4,7 @@ data "aws_iam_session_context" "current" {
 
 locals {
   runtime_run_token_header = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"
-  runtime_admission_marker = "X-Hypershell-Admission-Marker"
-  runtime_handoff_headers  = [local.runtime_run_token_header, local.runtime_admission_marker]
+  runtime_handoff_headers  = [local.runtime_run_token_header]
 }
 
 resource "aws_kms_key" "run_token" {
@@ -388,24 +387,9 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
 
   target_configuration {
     http {
-      passthrough {
-        endpoint      = "https://bedrock-agentcore.${var.aws_region}.${data.aws_partition.current.dns_suffix}/runtimes/${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_id}"
-        protocol_type = "CUSTOM"
-        static_query_parameters = {
-          accountId = data.aws_caller_identity.current.account_id
-          qualifier = "DEFAULT"
-        }
-
-        dynamic "schema" {
-          for_each = var.entry_target_schema ? [1] : []
-          content {
-            source {
-              inline_payload {
-                payload = file("${path.module}/entry-runtime-openapi.json")
-              }
-            }
-          }
-        }
+      agentcore_runtime {
+        arn       = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+        qualifier = "DEFAULT"
       }
     }
   }
@@ -431,24 +415,9 @@ resource "aws_bedrockagentcore_gateway_target" "governed" {
 
   target_configuration {
     http {
-      passthrough {
-        endpoint      = "https://bedrock-agentcore.${var.aws_region}.${data.aws_partition.current.dns_suffix}/runtimes/${each.value.runtime_id}"
-        protocol_type = "CUSTOM"
-        static_query_parameters = {
-          accountId = data.aws_caller_identity.current.account_id
-          qualifier = each.value.endpoint_name
-        }
-
-        dynamic "schema" {
-          for_each = var.entry_target_schema ? [1] : []
-          content {
-            source {
-              inline_payload {
-                payload = file("${path.module}/entry-runtime-openapi.json")
-              }
-            }
-          }
-        }
+      agentcore_runtime {
+        arn       = each.value.arn
+        qualifier = each.value.endpoint_name
       }
     }
   }

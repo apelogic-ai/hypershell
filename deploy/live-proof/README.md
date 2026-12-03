@@ -196,11 +196,12 @@ whose signature includes `x-hypershell-entry`, and sends that URL in
 presigned URL does not call STS and needs no additional STS permission. The
 request body is passed through unchanged.
 
-On success, the entry response contains
-`X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`; that value is the run ID. The
-response body is the agent response. Status and cancellation return the
-governance object documented in `contract/run-api/v0/openapi.json`, including
-`runId`, `agentRef`, `state`, `createdAt`, and `updatedAt`.
+On success, the entry response contains AgentCore's provider session ID in
+`X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`. That value is distinct from the
+governance run ID carried in the signed run token. The response body is the
+agent response. Status and cancellation return the governance object
+documented in `contract/run-api/v0/openapi.json`, including `runId`,
+`agentRef`, `state`, `createdAt`, and `updatedAt`.
 
 Admission can instead return an entry refusal with open `code` and `reason`
 strings; the target is not invoked. IAM authentication can return an AWS HTTP
@@ -236,10 +237,13 @@ The entry request enables the test agent's repeating-call mode:
 Set `CANCEL_AFTER_SECONDS` to a positive value shorter than
 `durationSeconds`. A successful call before cancellation proves the deployed
 run token reached the Runtime and was accepted by the tool Gateway. A later
-`refused` result proves cancellation reached the same governed session. The
+`refused` result proves governance cancellation revoked tool authority. The
 token itself is never returned or written. While the invocation is active, the
-harness reads the newly held run ID from its own authority table; after the
-invocation completes, it verifies that the returned session ID is identical.
+harness reads the newly held governance run ID from its own authority table.
+After the invocation completes, it records the separate provider session ID
+without requiring the two identities to match. Provider session stopping is
+best effort when that identifier is known; this proof covers cancellation and
+post-cancellation refusal, not immediate process termination.
 
 The authority lookup is bounded and correlated to the invocation it just
 started. A candidate must name the selected Runtime, have an `admitted` or
