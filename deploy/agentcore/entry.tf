@@ -376,9 +376,7 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
   name               = var.names.entry_gateway_target
 
   credential_provider_configuration {
-    gateway_iam_role {
-      service = "bedrock-agentcore"
-    }
+    gateway_iam_role {}
   }
 
   metadata_configuration {
@@ -404,9 +402,7 @@ resource "aws_bedrockagentcore_gateway_target" "governed" {
   name               = each.value.target_name
 
   credential_provider_configuration {
-    gateway_iam_role {
-      service = "bedrock-agentcore"
-    }
+    gateway_iam_role {}
   }
 
   metadata_configuration {
