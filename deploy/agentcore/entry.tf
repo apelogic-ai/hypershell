@@ -373,6 +373,7 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
 
   gateway_identifier = aws_bedrockagentcore_gateway.entry[0].gateway_id
   name               = var.names.entry_gateway_target
+  description        = "Governed AgentCore Runtime target."
 
   credential_provider_configuration {
     gateway_iam_role {
@@ -386,13 +387,9 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
 
   target_configuration {
     http {
-      passthrough {
-        endpoint      = "https://bedrock-agentcore.${var.aws_region}.${data.aws_partition.current.dns_suffix}/runtimes/${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_id}"
-        protocol_type = "CUSTOM"
-        static_query_parameters = {
-          accountId = data.aws_caller_identity.current.account_id
-          qualifier = "DEFAULT"
-        }
+      agentcore_runtime {
+        arn       = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
+        qualifier = "DEFAULT"
       }
     }
   }
@@ -405,6 +402,7 @@ resource "aws_bedrockagentcore_gateway_target" "governed" {
 
   gateway_identifier = aws_bedrockagentcore_gateway.entry[0].gateway_id
   name               = each.value.target_name
+  description        = "Governed AgentCore Runtime target."
 
   credential_provider_configuration {
     gateway_iam_role {
@@ -418,13 +416,9 @@ resource "aws_bedrockagentcore_gateway_target" "governed" {
 
   target_configuration {
     http {
-      passthrough {
-        endpoint      = "https://bedrock-agentcore.${var.aws_region}.${data.aws_partition.current.dns_suffix}/runtimes/${each.value.runtime_id}"
-        protocol_type = "CUSTOM"
-        static_query_parameters = {
-          accountId = data.aws_caller_identity.current.account_id
-          qualifier = each.value.endpoint_name
-        }
+      agentcore_runtime {
+        arn       = each.value.arn
+        qualifier = each.value.endpoint_name
       }
     }
   }
