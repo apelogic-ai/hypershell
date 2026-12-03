@@ -39,12 +39,47 @@ export const ALLOWED_PROVIDER_ALGORITHMS: ReadonlySet<string> = new Set([
 
 const CLOCK_TOLERANCE_SECONDS = 60;
 
+export type IdentityRefusalReason =
+  | "no_matching_provider"
+  | "tenant_mismatch"
+  | "verify_failed"
+  | "missing_subject"
+  | "required_claim_mismatch"
+  | "email_missing"
+  | "email_unverified";
+
+// Why a token was refused, for operators: the reason, the provider and, for verification
+// failures, the jose error code and claim name. Never the token, its subject or its email.
+export interface IdentityRefusalDetails {
+  reason: IdentityRefusalReason;
+  providerId?: string;
+  code?: string;
+  claim?: string;
+}
+
 export class IdentityRefused extends Error {
-  constructor() {
+  readonly details: IdentityRefusalDetails;
+
+  constructor(details: IdentityRefusalDetails) {
     super("The identity token could not be accepted.");
     this.name = "IdentityRefused";
+    this.details = details;
   }
 }
+
+// The provider's signing keys could not be fetched, so the token could not be checked at all.
+export class ProviderKeysUnavailable extends Error {
+  readonly providerId: string;
+
+  constructor(providerId: string) {
+    super("The identity provider's keys are unavailable.");
+    this.name = "ProviderKeysUnavailable";
+    this.providerId = providerId;
+  }
+}
+
+// jose codes that mean the key set itself could not be obtained, as opposed to a bad token.
+const KEY_FETCH_ERROR_CODES = new Set(["ERR_JWKS_TIMEOUT", "ERR_JWKS_INVALID", "ERR_JOSE_GENERIC"]);
 
 function audiencesOf(value: unknown): string[] {
   if (typeof value === "string") return [value];
@@ -76,7 +111,9 @@ export async function verifyProviderToken(
   keys: ProviderKeys,
 ): Promise<VerifiedIdentity> {
   const provider = selectProvider(token, providers);
-  if (provider === undefined || provider.tenantId !== tenantId) throw new IdentityRefused();
+  if (provider === undefined) throw new IdentityRefused({ reason: "no_matching_provider" });
+  const providerId = provider.providerId;
+  if (provider.tenantId !== tenantId) throw new IdentityRefused({ reason: "tenant_mismatch", providerId });
   let payload: Record<string, unknown>;
   try {
     ({ payload } = await jwtVerify(token, keys(provider), {
@@ -86,21 +123,33 @@ export async function verifyProviderToken(
       clockTolerance: CLOCK_TOLERANCE_SECONDS,
       requiredClaims: ["exp"],
     }));
-  } catch {
-    throw new IdentityRefused();
+  } catch (error) {
+    const code = (error as { code?: unknown })?.code;
+    if (typeof code !== "string" || !code.startsWith("ERR_") || KEY_FETCH_ERROR_CODES.has(code)) {
+      throw new ProviderKeysUnavailable(providerId);
+    }
+    const claim = (error as { claim?: unknown }).claim;
+    throw new IdentityRefused({
+      reason: "verify_failed",
+      providerId,
+      code,
+      ...(typeof claim === "string" ? { claim } : {}),
+    });
   }
   const subject = payload[provider.claims.subject];
-  if (typeof subject !== "string" || subject.length === 0) throw new IdentityRefused();
+  if (typeof subject !== "string" || subject.length === 0) {
+    throw new IdentityRefused({ reason: "missing_subject", providerId });
+  }
   for (const [name, value] of Object.entries(provider.requiredClaims)) {
-    if (payload[name] !== value) throw new IdentityRefused();
+    if (payload[name] !== value) throw new IdentityRefused({ reason: "required_claim_mismatch", providerId, claim: name });
   }
   const email = payload[provider.claims.email];
   const hasEmail = typeof email === "string" && email.length > 0;
-  if (
-    provider.emailVerification === "required" &&
-    (!hasEmail || payload[provider.claims.emailVerified] !== true)
-  ) {
-    throw new IdentityRefused();
+  if (provider.emailVerification === "required") {
+    if (!hasEmail) throw new IdentityRefused({ reason: "email_missing", providerId });
+    if (payload[provider.claims.emailVerified] !== true) {
+      throw new IdentityRefused({ reason: "email_unverified", providerId });
+    }
   }
   return {
     provider,
