@@ -31,6 +31,7 @@ import {
 import type { components } from "./generated/governor.ts";
 import {
   IdentityRefused,
+  ProviderKeysUnavailable,
   remoteProviderKeys,
   resolveUser,
   verifyProviderToken,
@@ -1236,7 +1237,20 @@ class PortalStore {
       );
     } catch (error) {
       if (error instanceof IdentityRefused) {
+        console.error(JSON.stringify({ event: "identity_refused", ...error.details }));
         throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+      }
+      if (error instanceof ProviderKeysUnavailable) {
+        console.error(JSON.stringify({
+          event: "identity_refused",
+          reason: "keys_unavailable",
+          providerId: error.providerId,
+        }));
+        throw new ApiError(
+          503,
+          "SERVICE_UNAVAILABLE",
+          "The identity provider's signing keys are unavailable. Retry shortly.",
+        );
       }
       throw error;
     }
