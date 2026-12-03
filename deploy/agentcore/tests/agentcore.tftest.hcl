@@ -1960,7 +1960,7 @@ run "plans_entry_admission_and_runtime_closure" {
   assert {
     condition = (
       aws_bedrockagentcore_gateway_target.entry[0].gateway_identifier == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
-      aws_bedrockagentcore_gateway_target.entry[0].description == aws_bedrockagentcore_agent_runtime.agent[0].description &&
+      aws_bedrockagentcore_gateway_target.entry[0].description == "Governed AgentCore Runtime target." &&
       aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].agentcore_runtime[0].arn == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
       aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].agentcore_runtime[0].qualifier == "DEFAULT" &&
       length(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role) == 1 &&
