@@ -2,6 +2,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -516,9 +517,12 @@ fi
                     elif resume_mutation == "wrong-region":
                         manifest["aws"]["region"] = "us-west-2"
                     elif resume_mutation == "stale-state":
-                        pathlib.Path(manifest["paths"]["states"]["backend"]).write_text(
-                            '{"lineage":"changed","serial":99}', encoding="utf-8"
+                        state_path = pathlib.Path(
+                            manifest["paths"]["states"]["backend"]
                         )
+                        state = json.loads(state_path.read_text(encoding="utf-8"))
+                        state["serial"] += 1
+                        state_path.write_text(json.dumps(state), encoding="utf-8")
                     elif resume_mutation == "path-escape":
                         manifest["paths"]["states"]["backend"] = str(root / "outside.tfstate")
                     elif resume_mutation == "unsupported-schema":
@@ -678,7 +682,7 @@ fi
         for mutation, message in (
             ("wrong-account", "account"),
             ("wrong-region", "region"),
-            ("stale-state", "stale"),
+            ("stale-state", "stale: the backend state changed"),
             ("path-escape", "outside its evidence directory"),
             ("unsupported-schema", "unsupported schema"),
         ):
@@ -1082,6 +1086,24 @@ fi
             offsets = [result.stdout.index(label) for label in expected]
             self.assertEqual(offsets, sorted(offsets))
             self.assertIn("DRY RUN: no AWS request or deployment was made", result.stdout)
+
+    def test_dry_run_does_not_require_a_git_checkout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            copied_script = root / "deploy" / "live-proof" / "slice-1.sh"
+            copied_script.parent.mkdir(parents=True)
+            shutil.copy2(SCRIPT, copied_script)
+
+            result = subprocess.run(
+                ["bash", str(copied_script), "--dry-run"],
+                cwd=root,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("DRY RUN", result.stdout)
 
     def test_live_mode_requires_the_exact_write_approval_flag(self):
         result = subprocess.run(

@@ -35,10 +35,8 @@ if [[ "$mode" != "dry-run" && "$approved" != true ]]; then
   exit 2
 fi
 
-script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(cd -- "$script_dir/../.." && pwd)"
-git_common_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)"
-repository_root="$(cd -- "$(dirname -- "$git_common_dir")" && pwd -P)"
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+repo_root="$(cd -- "$script_dir/../.." && pwd -P)"
 api_root="$repo_root/deploy/api"
 kit_root="$repo_root/deploy/live-proof/kit"
 backend_root="$repo_root/deploy/agentcore"
@@ -79,11 +77,13 @@ if [[ "$mode" == "dry-run" ]]; then
   exit 0
 fi
 
+git_common_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)"
+repository_root="$(cd -- "$(dirname -- "$git_common_dir")" && pwd -P)"
 [[ -n "$config_file" && -f "$config_file" ]] || usage
 config_file="$(cd -- "$(dirname -- "$config_file")" && pwd -P)/$(basename -- "$config_file")"
 evidence_dir="$(cd -- "$(dirname -- "$evidence_dir")" && pwd -P)/$(basename -- "$evidence_dir")"
 case "$evidence_dir" in
-  "$repository_root/.evidence"/*|"$repository_root/.worktrees/"*/.evidence/*) ;;
+  "$repo_root/.evidence"/*|"$repository_root/.evidence"/*|"$repository_root/.worktrees/"*/.evidence/*) ;;
   *) echo "Live evidence must stay under $repo_root/.evidence/." >&2; exit 2 ;;
 esac
 if [[ "$mode" == "resume" || "$mode" == "teardown" ]]; then
