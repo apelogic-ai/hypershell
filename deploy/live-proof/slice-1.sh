@@ -1012,7 +1012,9 @@ probe_runtime_readiness() {
         errorType: (if $errorType == "" then null else $errorType end)}' \
       >>"$attempts_file"
 
-    if ! jq -e '.message == "Runtime health check failed or timed out."' "$body_file" >/dev/null; then
+    if [[ "$status_code" == 424 && "$error_type" == "RuntimeClientError" ]] &&
+      jq -e '(.message? | strings) | test("^Received error \\([0-9]{3}\\) from runtime\\.")' \
+        "$body_file" >/dev/null 2>&1; then
       write_readiness_summary "ready" "$attempt" "$elapsed_seconds" "$status_code" "$error_type"
       return 0
     fi

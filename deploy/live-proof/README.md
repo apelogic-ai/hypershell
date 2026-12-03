@@ -139,11 +139,13 @@ assertions. Leave them empty for a fresh proof. If either is set, the harness
 requires it to equal the value produced during that run.
 
 Before applying the Runtime closure, the harness directly invokes the Runtime
-with the test request until the request reaches the application. The platform's
-`Runtime health check failed or timed out.` response is retried; any other
-response proves that the application handled the request. The response body is
-kept in `05-readiness-body.json`, and the local evidence records every attempt
-plus both configured bounds in `05-readiness.json` and
+with the test request until the request reaches the application. A `424`
+`RuntimeClientError` whose message starts with `Received error (NNN) from
+runtime.` proves that the application handled the request. The platform's
+`Runtime health check failed or timed out.` response and other unrecognized
+responses are retried within the configured bounds. The response body is kept
+in `05-readiness-body.json`, and the local evidence records every attempt plus
+both configured bounds in `05-readiness.json` and
 `05-readiness-attempts.jsonl`. The defaults are 12 attempts within 480 seconds,
 waiting 30 seconds between retryable responses; local runs may override them
 with `RUNTIME_READINESS_MAX_ATTEMPTS`, `RUNTIME_READINESS_TIMEOUT_SECONDS`, and
