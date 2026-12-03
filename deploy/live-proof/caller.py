@@ -14,6 +14,8 @@ HttpResponse = aws_http.HttpResponse
 
 def entry_headers(region, entry_arn, *, credentials=None):
     return {
+        "accept": "application/json",
+        "content-type": "application/json",
         ENTRY_HEADER: entry_arn,
         IDENTITY_HEADER: aws_http.presign_identity(
             region,
