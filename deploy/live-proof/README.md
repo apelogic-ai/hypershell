@@ -238,6 +238,16 @@ token itself is never returned or written. While the invocation is active, the
 harness reads the newly held run ID from its own authority table; after the
 invocation completes, it verifies that the returned session ID is identical.
 
+The authority lookup is bounded and correlated to the invocation it just
+started. A candidate must name the selected Runtime, have an `admitted` or
+`running` state, and have been created at or after the entry call began. The
+harness requires exactly one candidate, ignores older rows, and refuses an
+ambiguous result. It records each lookup in `08-authority-attempts.jsonl` and
+the final status and elapsed time in `08-authority-wait.json`. The defaults are
+30 attempts within 120 seconds, waiting 2 seconds between empty results; local
+runs may override them with `AUTHORITY_WAIT_MAX_ATTEMPTS`,
+`AUTHORITY_WAIT_TIMEOUT_SECONDS`, and `AUTHORITY_WAIT_RETRY_SECONDS`.
+
 Review the local evidence after the run, then remove it when it is no longer
 needed. Never add evidence to a commit, pull request, issue, or comment.
 

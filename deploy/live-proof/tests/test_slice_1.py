@@ -45,6 +45,12 @@ class SliceOneProofTests(unittest.TestCase):
         readiness_max_attempts="3",
         readiness_timeout_seconds="5",
         readiness_retry_seconds="1",
+        stale_authority_attempts=0,
+        authority_never_matches=False,
+        ambiguous_authority=False,
+        authority_wait_max_attempts="3",
+        authority_wait_timeout_seconds="5",
+        authority_wait_retry_seconds="1",
         post_closure_status=403,
         post_closure_error_type="AccessDeniedException",
         keep_on_failure=False,
@@ -69,6 +75,7 @@ class SliceOneProofTests(unittest.TestCase):
             readiness_count = root / "readiness-count"
             inventory_count = root / "inventory-count"
             discovery_request_count = root / "discovery-request-count"
+            authority_scan_count = root / "authority-scan-count"
             log_fetch_seen = root / "log-fetch-seen"
             cancel_seen = root / "cancel-seen"
             portal_token_count = root / "portal-token-count"
@@ -169,7 +176,22 @@ case "$*" in
       echo '{"events":[{"logStreamName":"proof-stream","message":"ready"}]}'
     fi
     ;;
-  *"dynamodb scan"*) echo '{"Items":[{"run_id":{"S":"run-1"}}]}' ;;
+  *"dynamodb scan"*)
+    count=0
+    [ ! -e "$AUTHORITY_SCAN_COUNT" ] || count="$(cat "$AUTHORITY_SCAN_COUNT")"
+    count=$((count + 1))
+    printf '%s' "$count" >"$AUTHORITY_SCAN_COUNT"
+    if [ "${AUTHORITY_NEVER_MATCHES-0}" = 1 ]; then
+      echo '{"Items":[]}'
+    elif [ "${AMBIGUOUS_AUTHORITY-0}" = 1 ]; then
+      now="$(date +%s)"
+      echo '{"Items":[{"run_id":{"S":"run-1"},"runtime_arn":{"S":"arn:example:runtime"},"state":{"S":"admitted"},"created_at":{"N":"'"$now"'"}},{"run_id":{"S":"run-2"},"runtime_arn":{"S":"arn:example:runtime"},"state":{"S":"running"},"created_at":{"N":"'"$now"'"}}]}'
+    elif [ "$count" -le "${STALE_AUTHORITY_ATTEMPTS-0}" ]; then
+      echo '{"Items":[{"run_id":{"S":"stale-run"},"runtime_arn":{"S":"arn:example:runtime"},"state":{"S":"admitted"},"created_at":{"N":"0"}}]}'
+    else
+      echo '{"Items":[{"run_id":{"S":"run-1"},"runtime_arn":{"S":"arn:example:runtime"},"state":{"S":"admitted"},"created_at":{"N":"'"$(date +%s)"'"}}]}'
+    fi
+    ;;
   *"route53resolver update-firewall-rule-group-association"*)
     [ "${FAIL_PROTECTION_DISABLE-0}" != 1 ] || exit 46
     echo '{"FirewallRuleGroupAssociation":{"Status":"UPDATING","MutationProtection":"DISABLED"}}'
@@ -438,6 +460,7 @@ fi
                     "READINESS_COUNT": str(readiness_count),
                     "INVENTORY_COUNT": str(inventory_count),
                     "DISCOVERY_REQUEST_COUNT": str(discovery_request_count),
+                    "AUTHORITY_SCAN_COUNT": str(authority_scan_count),
                     "LOG_FETCH_SEEN": str(log_fetch_seen),
                     "CANCEL_SEEN": str(cancel_seen),
                     "PORTAL_TOKEN_COUNT": str(portal_token_count),
@@ -477,6 +500,14 @@ fi
                     "RUNTIME_READINESS_MAX_ATTEMPTS": readiness_max_attempts,
                     "RUNTIME_READINESS_TIMEOUT_SECONDS": readiness_timeout_seconds,
                     "RUNTIME_READINESS_RETRY_SECONDS": readiness_retry_seconds,
+                    "STALE_AUTHORITY_ATTEMPTS": str(stale_authority_attempts),
+                    "AUTHORITY_NEVER_MATCHES": "1"
+                    if authority_never_matches
+                    else "0",
+                    "AMBIGUOUS_AUTHORITY": "1" if ambiguous_authority else "0",
+                    "AUTHORITY_WAIT_MAX_ATTEMPTS": authority_wait_max_attempts,
+                    "AUTHORITY_WAIT_TIMEOUT_SECONDS": authority_wait_timeout_seconds,
+                    "AUTHORITY_WAIT_RETRY_SECONDS": authority_wait_retry_seconds,
                     "READINESS_COLD_START_ATTEMPTS": str(readiness_cold_start_attempts),
                     "READINESS_NEVER_READY": "1" if readiness_never_ready else "0",
                     "READINESS_NON_RETRYABLE": "1"
@@ -573,6 +604,7 @@ fi
                         or path.name.startswith("11-")
                         or path.name.startswith("05-readiness")
                         or path.name.startswith("06-direct-refusal")
+                        or path.name.startswith("08-authority")
                         or path.name == "resume.json"
                         or path.name == "06-inventory.json"
                     )
@@ -827,6 +859,29 @@ fi
                 self.assertIn("Leftover settling", result.stderr)
                 self.assertEqual(commands, "")
 
+    def test_authority_wait_timing_is_bounded(self):
+        for attempts, timeout_seconds, retry_seconds in (
+            ("0", "5", "1"),
+            ("not-a-number", "5", "1"),
+            ("2", "0", "1"),
+            ("2", "not-a-number", "1"),
+            ("2", "5", "0"),
+            ("2", "5", "6"),
+        ):
+            with self.subTest(
+                attempts=attempts,
+                timeout_seconds=timeout_seconds,
+                retry_seconds=retry_seconds,
+            ):
+                result, commands = self.run_stubbed_live_proof(
+                    authority_wait_max_attempts=attempts,
+                    authority_wait_timeout_seconds=timeout_seconds,
+                    authority_wait_retry_seconds=retry_seconds,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Authority wait", result.stderr)
+                self.assertEqual(commands, "")
+
     def test_produced_backend_and_runtime_bind_the_full_profile_and_grant(self):
         result, commands = self.run_stubbed_live_proof()
 
@@ -873,6 +928,64 @@ fi
         refusal = json.loads(evidence["06-direct-refusal.json"])
         self.assertEqual(refusal["statusCode"], 403)
         self.assertEqual(refusal["errorType"], "AccessDeniedException")
+
+    def test_step_08_ignores_a_stale_authority_row_and_records_the_match(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            stale_authority_attempts=1,
+            capture_evidence=True,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        scans = [
+            line for line in commands.splitlines() if "dynamodb scan" in line
+        ]
+        self.assertEqual(len(scans), 2)
+        self.assertTrue(all("created_at >= :started" in line for line in scans))
+        self.assertTrue(all("#state = :admitted" in line for line in scans))
+        attempts = [
+            json.loads(line)
+            for line in evidence["08-authority-attempts.jsonl"].splitlines()
+        ]
+        self.assertEqual([attempt["candidateCount"] for attempt in attempts], [0, 1])
+        summary = json.loads(evidence["08-authority-wait.json"])
+        self.assertEqual(summary["status"], "matched")
+        self.assertEqual(summary["attempts"], 2)
+        self.assertEqual(summary["maximumAttempts"], 3)
+        self.assertEqual(summary["timeoutSeconds"], 5)
+
+    def test_step_08_fails_clearly_when_no_authority_arrives_before_the_bound(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            authority_never_matches=True,
+            authority_wait_max_attempts="2",
+            authority_wait_timeout_seconds="3",
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "did not find this invocation's admitted or running authority after 2 attempts",
+            result.stderr,
+        )
+        self.assertEqual(commands.count("dynamodb scan"), 2)
+        self.assertNotIn("caller.py cancel", commands)
+        summary = json.loads(evidence["08-authority-wait.json"])
+        self.assertEqual(summary["status"], "not-found")
+        self.assertEqual(summary["attempts"], 2)
+        self.assertGreaterEqual(summary["elapsedSeconds"], 0)
+
+    def test_step_08_refuses_ambiguous_current_authority_rows(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            ambiguous_authority=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("more than one admitted or running authority", result.stderr)
+        self.assertEqual(commands.count("dynamodb scan"), 1)
+        self.assertNotIn("caller.py cancel", commands)
+        summary = json.loads(evidence["08-authority-wait.json"])
+        self.assertEqual(summary["status"], "ambiguous")
+        self.assertEqual(summary["candidateCount"], 2)
 
     def test_runtime_readiness_stops_at_the_attempt_bound_before_closure(self):
         result, commands, evidence = self.run_stubbed_live_proof(

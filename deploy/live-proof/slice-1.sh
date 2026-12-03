@@ -113,6 +113,9 @@ discovery_convergence_retry_seconds="${DISCOVERY_CONVERGENCE_RETRY_SECONDS:-5}"
 runtime_readiness_max_attempts="${RUNTIME_READINESS_MAX_ATTEMPTS:-12}"
 runtime_readiness_timeout_seconds="${RUNTIME_READINESS_TIMEOUT_SECONDS:-480}"
 runtime_readiness_retry_seconds="${RUNTIME_READINESS_RETRY_SECONDS:-30}"
+authority_wait_max_attempts="${AUTHORITY_WAIT_MAX_ATTEMPTS:-30}"
+authority_wait_timeout_seconds="${AUTHORITY_WAIT_TIMEOUT_SECONDS:-120}"
+authority_wait_retry_seconds="${AUTHORITY_WAIT_RETRY_SECONDS:-2}"
 leftover_settle_timeout_seconds="${LEFTOVER_SETTLE_TIMEOUT_SECONDS:-120}"
 leftover_settle_retry_seconds="${LEFTOVER_SETTLE_RETRY_SECONDS:-5}"
 if [[ ! "$failure_log_capture_timeout_seconds" =~ ^[1-9][0-9]*$ ]] ||
@@ -137,6 +140,13 @@ if [[ ! "$runtime_readiness_max_attempts" =~ ^[1-9][0-9]*$ ]] ||
   [[ ! "$runtime_readiness_retry_seconds" =~ ^[1-9][0-9]*$ ]] ||
   ((runtime_readiness_retry_seconds > runtime_readiness_timeout_seconds)); then
   echo "Runtime readiness requires positive attempt, timeout, and retry bounds, with retry no greater than timeout." >&2
+  exit 2
+fi
+if [[ ! "$authority_wait_max_attempts" =~ ^[1-9][0-9]*$ ]] ||
+  [[ ! "$authority_wait_timeout_seconds" =~ ^[1-9][0-9]*$ ]] ||
+  [[ ! "$authority_wait_retry_seconds" =~ ^[1-9][0-9]*$ ]] ||
+  ((authority_wait_retry_seconds > authority_wait_timeout_seconds)); then
+  echo "Authority wait requires positive attempt, timeout, and retry bounds, with retry no greater than timeout." >&2
   exit 2
 fi
 if [[ ! "$leftover_settle_timeout_seconds" =~ ^[1-9][0-9]*$ ]] ||
@@ -1063,6 +1073,23 @@ verify_direct_runtime_refusal() {
   fi
 }
 
+write_authority_wait_summary() {
+  local status="$1"
+  local attempts="$2"
+  local elapsed_seconds="$3"
+  local candidate_count="$4"
+  jq -cn \
+    --arg status "$status" \
+    --argjson maximumAttempts "$authority_wait_max_attempts" \
+    --argjson timeoutSeconds "$authority_wait_timeout_seconds" \
+    --argjson attempts "$attempts" \
+    --argjson elapsedSeconds "$elapsed_seconds" \
+    --argjson candidateCount "$candidate_count" \
+    '{status: $status, maximumAttempts: $maximumAttempts, timeoutSeconds: $timeoutSeconds,
+      attempts: $attempts, elapsedSeconds: $elapsedSeconds, candidateCount: $candidateCount}' \
+    >"$evidence_dir/08-authority-wait.json"
+}
+
 if ((start_step <= 4)); then
 refresh_portal_headers
 current_step=4
@@ -1142,20 +1169,77 @@ fi
 if ((start_step <= 8)); then
 current_step=8
 evidence "${labels[7]}" "$evidence_dir/08-entry-body.json"
+entry_started_epoch="$(date +%s)"
+authority_deadline_epoch="$((entry_started_epoch + authority_wait_timeout_seconds))"
+authority_attempt=0
+authority_candidate_count=0
+: >"$evidence_dir/08-authority-attempts.jsonl"
+jq -cn \
+  --arg runtime "$runtime_arn" \
+  --argjson startedAt "$entry_started_epoch" \
+  '{
+    ":runtime": {S: $runtime},
+    ":started": {N: ($startedAt | tostring)},
+    ":admitted": {S: "admitted"},
+    ":running": {S: "running"}
+  }' >"$evidence_dir/08-authority-values.json"
+jq -cn '{"#state": "state"}' >"$evidence_dir/08-authority-names.json"
 python3 "$script_dir/caller.py" invoke --region "$AWS_REGION" --entry-arn "$ENTRY_GATEWAY_ARN" --entry-url "$ENTRY_GATEWAY_URL" --invocation-path "$invocation_path" --body-file "$ENTRY_REQUEST_FILE" --headers-file "$evidence_dir/08-entry-headers.json" --output "$evidence_dir/08-entry-body.json" &
 entry_pid=$!
-jq -cn --arg runtime "$runtime_arn" '{":runtime": {S: $runtime}}' >"$evidence_dir/08-authority-values.json"
 run_id=""
-while [[ -z "$run_id" ]]; do
+while ((authority_attempt < authority_wait_max_attempts)) &&
+  (($(date +%s) < authority_deadline_epoch)); do
   if ! kill -0 "$entry_pid" 2>/dev/null; then
     wait "$entry_pid"
     echo "The governed entry invocation ended before holding run authority." >&2
     exit 1
   fi
-  aws "${aws_args[@]}" dynamodb scan --table-name "$AUTHORITY_TABLE" --consistent-read --projection-expression run_id --filter-expression 'runtime_arn = :runtime' --expression-attribute-values "file://$evidence_dir/08-authority-values.json" >"$evidence_dir/08-authority-scan.json"
-  run_id="$(jq -r '.Items[0].run_id.S // empty' "$evidence_dir/08-authority-scan.json")"
-  [[ -n "$run_id" ]] || sleep 1
+  authority_attempt=$((authority_attempt + 1))
+  aws "${aws_args[@]}" dynamodb scan \
+    --table-name "$AUTHORITY_TABLE" \
+    --consistent-read \
+    --projection-expression 'run_id,runtime_arn,#state,created_at' \
+    --filter-expression 'runtime_arn = :runtime AND created_at >= :started AND (#state = :admitted OR #state = :running)' \
+    --expression-attribute-names "file://$evidence_dir/08-authority-names.json" \
+    --expression-attribute-values "file://$evidence_dir/08-authority-values.json" \
+    >"$evidence_dir/08-authority-scan.json"
+  jq -c --arg runtime "$runtime_arn" --argjson startedAt "$entry_started_epoch" '[
+    .Items[]?
+    | select(.runtime_arn.S == $runtime)
+    | select((.created_at.N? // "0" | tonumber) >= $startedAt)
+    | select(.state.S == "admitted" or .state.S == "running")
+    | select(.run_id.S | type == "string" and length > 0)
+  ]' "$evidence_dir/08-authority-scan.json" >"$evidence_dir/08-authority-candidates.json"
+  authority_candidate_count="$(jq -r 'length' "$evidence_dir/08-authority-candidates.json")"
+  authority_elapsed_seconds="$(($(date +%s) - entry_started_epoch))"
+  jq -cn \
+    --argjson attempt "$authority_attempt" \
+    --argjson elapsedSeconds "$authority_elapsed_seconds" \
+    --argjson candidateCount "$authority_candidate_count" \
+    '{attempt: $attempt, elapsedSeconds: $elapsedSeconds, candidateCount: $candidateCount}' \
+    >>"$evidence_dir/08-authority-attempts.jsonl"
+  if ((authority_candidate_count == 1)); then
+    run_id="$(jq -r '.[0].run_id.S' "$evidence_dir/08-authority-candidates.json")"
+    write_authority_wait_summary matched "$authority_attempt" "$authority_elapsed_seconds" "$authority_candidate_count"
+    break
+  fi
+  if ((authority_candidate_count > 1)); then
+    write_authority_wait_summary ambiguous "$authority_attempt" "$authority_elapsed_seconds" "$authority_candidate_count"
+    echo "Step 08 found more than one admitted or running authority created for this invocation window." >&2
+    exit 1
+  fi
+  authority_remaining_seconds="$((authority_deadline_epoch - $(date +%s)))"
+  ((authority_attempt < authority_wait_max_attempts && authority_remaining_seconds > 0)) || break
+  authority_sleep_seconds="$authority_wait_retry_seconds"
+  ((authority_sleep_seconds <= authority_remaining_seconds)) || authority_sleep_seconds="$authority_remaining_seconds"
+  sleep "$authority_sleep_seconds"
 done
+if [[ -z "$run_id" ]]; then
+  authority_elapsed_seconds="$(($(date +%s) - entry_started_epoch))"
+  write_authority_wait_summary not-found "$authority_attempt" "$authority_elapsed_seconds" "$authority_candidate_count"
+  echo "Step 08 did not find this invocation's admitted or running authority after $authority_attempt attempts within ${authority_wait_timeout_seconds} seconds; see 08-authority-wait.json." >&2
+  exit 1
+fi
 printf '%s' "$run_id" >"$evidence_dir/08-run-id.txt"
 
 sleep "$CANCEL_AFTER_SECONDS"
