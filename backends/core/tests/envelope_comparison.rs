@@ -120,6 +120,10 @@ fn requests_above_the_allowance_at_or_below_the_ceiling_are_approvable() {
         comparison.differences[2].ceiling,
         Some(set(&["read", "write"]))
     );
+    assert_eq!(
+        comparison.differences[2].grant,
+        Some(set(&["read", "write"]))
+    );
 }
 
 #[test]
@@ -141,6 +145,7 @@ fn requests_above_the_ceiling_are_classified_above_ceiling() {
             && difference.approvers.is_empty()
             && difference.allowed.is_some()
             && difference.ceiling.is_some()
+            && difference.grant.is_none()
     }));
 }
 
@@ -193,6 +198,7 @@ fn the_envelope_allowlist_makes_an_unknown_parameter_above_ceiling() {
     assert_eq!(difference.requested, set(&["private"]));
     assert_eq!(difference.allowed, None);
     assert_eq!(difference.ceiling, None);
+    assert_eq!(difference.grant, None);
     assert!(difference.approvers.is_empty());
 }
 
@@ -236,6 +242,7 @@ fn comparison_results_round_trip_through_json() {
     assert_eq!(encoded["differences"][0]["requested"]["value"], "15.00");
     assert_eq!(encoded["differences"][0]["requested"]["unit"], "credits");
     assert_eq!(encoded["differences"][0]["classification"], "approvable");
+    assert_eq!(encoded["differences"][0]["grant"], encoded["differences"][0]["requested"]);
 
     let decoded: EnvelopeComparison =
         serde_json::from_value(encoded).expect("comparison deserializes");
