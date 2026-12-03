@@ -159,11 +159,12 @@ resource "aws_route53_resolver_firewall_rule_group" "runtime" {
 resource "aws_route53_resolver_firewall_rule" "runtime_allowed" {
   count = local.private_network_enabled ? 1 : 0
 
-  name                    = local.private_network.names.dns_allow_rule
-  action                  = "ALLOW"
-  firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.runtime_allowed[0].id
-  firewall_rule_group_id  = aws_route53_resolver_firewall_rule_group.runtime[0].id
-  priority                = 100
+  name                               = local.private_network.names.dns_allow_rule
+  action                             = "ALLOW"
+  firewall_domain_redirection_action = "TRUST_REDIRECTION_DOMAIN"
+  firewall_domain_list_id            = aws_route53_resolver_firewall_domain_list.runtime_allowed[0].id
+  firewall_rule_group_id             = aws_route53_resolver_firewall_rule_group.runtime[0].id
+  priority                           = 100
 }
 
 resource "aws_route53_resolver_firewall_rule" "runtime_blocked" {
