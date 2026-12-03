@@ -4,6 +4,8 @@ data "aws_iam_session_context" "current" {
 
 locals {
   runtime_run_token_header = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"
+  runtime_admission_marker = "X-Hypershell-Admission-Marker"
+  runtime_handoff_headers  = [local.runtime_run_token_header, local.runtime_admission_marker]
 }
 
 resource "aws_kms_key" "run_token" {
@@ -381,7 +383,7 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
   }
 
   metadata_configuration {
-    allowed_request_headers = [local.runtime_run_token_header]
+    allowed_request_headers = local.runtime_handoff_headers
   }
 
   target_configuration {
@@ -392,6 +394,17 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
         static_query_parameters = {
           accountId = data.aws_caller_identity.current.account_id
           qualifier = "DEFAULT"
+        }
+
+        dynamic "schema" {
+          for_each = var.entry_target_schema ? [1] : []
+          content {
+            source {
+              inline_payload {
+                payload = file("${path.module}/entry-runtime-openapi.json")
+              }
+            }
+          }
         }
       }
     }
@@ -413,7 +426,7 @@ resource "aws_bedrockagentcore_gateway_target" "governed" {
   }
 
   metadata_configuration {
-    allowed_request_headers = [local.runtime_run_token_header]
+    allowed_request_headers = local.runtime_handoff_headers
   }
 
   target_configuration {
@@ -424,6 +437,17 @@ resource "aws_bedrockagentcore_gateway_target" "governed" {
         static_query_parameters = {
           accountId = data.aws_caller_identity.current.account_id
           qualifier = each.value.endpoint_name
+        }
+
+        dynamic "schema" {
+          for_each = var.entry_target_schema ? [1] : []
+          content {
+            source {
+              inline_payload {
+                payload = file("${path.module}/entry-runtime-openapi.json")
+              }
+            }
+          }
         }
       }
     }

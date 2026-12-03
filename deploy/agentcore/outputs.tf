@@ -42,7 +42,7 @@ output "runtime_closure_configuration" {
   description = "Inputs for the separate module that closes an existing Runtime to this entry Gateway."
   value = var.discovery_only ? null : {
     entry_gateway_role_arn   = aws_iam_role.execution["entry_gateway"].arn
-    request_header_allowlist = [local.runtime_run_token_header]
+    request_header_allowlist = local.runtime_handoff_headers
   }
 }
 

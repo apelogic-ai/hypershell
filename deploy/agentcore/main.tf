@@ -284,7 +284,7 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
   }
 
   request_header_configuration {
-    request_header_allowlist = [local.runtime_run_token_header]
+    request_header_allowlist = local.runtime_handoff_headers
   }
 
   lifecycle {
