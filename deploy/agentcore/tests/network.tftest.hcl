@@ -303,6 +303,7 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
         "s3.${var.aws_region}.amazonaws.com",
         "*.s3.${var.aws_region}.amazonaws.com",
         "*.gateway.bedrock-agentcore.${var.aws_region}.amazonaws.com",
+        "logs.${var.aws_region}.amazonaws.com",
       ])) &&
       !contains(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains, "undeclared.example.invalid") &&
       aws_route53_resolver_firewall_rule.runtime_allowed[0].action == "ALLOW" &&
@@ -391,6 +392,7 @@ run "provides_only_the_private_runtime_service_endpoints" {
         "com.amazonaws.${var.aws_region}.bedrock-agentcore.gateway",
         "com.amazonaws.${var.aws_region}.ecr.api",
         "com.amazonaws.${var.aws_region}.ecr.dkr",
+        "com.amazonaws.${var.aws_region}.logs",
       ]) &&
       alltrue([
         for endpoint in aws_vpc_endpoint.runtime_interface :
@@ -404,7 +406,7 @@ run "provides_only_the_private_runtime_service_endpoints" {
       aws_vpc_endpoint.runtime_s3[0].vpc_endpoint_type == "Gateway" &&
       toset(aws_vpc_endpoint.runtime_s3[0].route_table_ids) == var.private_network.route_table_ids
     )
-    error_message = "The private Runtime must receive only its Gateway, ECR, and S3 endpoint path."
+    error_message = "The private Runtime must receive only its Gateway, ECR, Logs, and S3 endpoint path."
   }
 }
 

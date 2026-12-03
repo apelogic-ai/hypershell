@@ -17,6 +17,10 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
     }
   }
 
+  protocol_configuration {
+    server_protocol = "HTTP"
+  }
+
   dynamic "authorizer_configuration" {
     for_each = var.runtime_authorizer == null ? [] : [var.runtime_authorizer]
 

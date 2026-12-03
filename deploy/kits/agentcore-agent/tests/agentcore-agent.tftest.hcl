@@ -83,6 +83,11 @@ run "defaults_to_an_authorized_gateway" {
   }
 
   assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.protocol_configuration[0].server_protocol == "HTTP"
+    error_message = "The runtime must declare the HTTP server protocol used by the agent container."
+  }
+
+  assert {
     condition     = aws_bedrockagentcore_agent_runtime_endpoint.agent.agent_runtime_id == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_id
     error_message = "The endpoint must expose the created runtime."
   }

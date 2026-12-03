@@ -84,6 +84,9 @@ failure_log_capture_retry_seconds="${FAILURE_LOG_CAPTURE_RETRY_SECONDS:-5}"
 discovery_convergence_max_attempts="${DISCOVERY_CONVERGENCE_MAX_ATTEMPTS:-6}"
 discovery_convergence_timeout_seconds="${DISCOVERY_CONVERGENCE_TIMEOUT_SECONDS:-180}"
 discovery_convergence_retry_seconds="${DISCOVERY_CONVERGENCE_RETRY_SECONDS:-5}"
+runtime_readiness_max_attempts="${RUNTIME_READINESS_MAX_ATTEMPTS:-12}"
+runtime_readiness_timeout_seconds="${RUNTIME_READINESS_TIMEOUT_SECONDS:-480}"
+runtime_readiness_retry_seconds="${RUNTIME_READINESS_RETRY_SECONDS:-30}"
 if [[ ! "$failure_log_capture_timeout_seconds" =~ ^[1-9][0-9]*$ ]] ||
   ((failure_log_capture_timeout_seconds > 60)); then
   echo "Failure-log capture timing requires a timeout from 1 to 60 seconds." >&2
@@ -99,6 +102,13 @@ if [[ ! "$discovery_convergence_max_attempts" =~ ^[1-9][0-9]*$ ]] ||
   [[ ! "$discovery_convergence_retry_seconds" =~ ^[1-9][0-9]*$ ]] ||
   ((discovery_convergence_retry_seconds > discovery_convergence_timeout_seconds)); then
   echo "Discovery convergence requires positive attempt, timeout, and retry bounds, with retry no greater than timeout." >&2
+  exit 2
+fi
+if [[ ! "$runtime_readiness_max_attempts" =~ ^[1-9][0-9]*$ ]] ||
+  [[ ! "$runtime_readiness_timeout_seconds" =~ ^[1-9][0-9]*$ ]] ||
+  [[ ! "$runtime_readiness_retry_seconds" =~ ^[1-9][0-9]*$ ]] ||
+  ((runtime_readiness_retry_seconds > runtime_readiness_timeout_seconds)); then
+  echo "Runtime readiness requires positive attempt, timeout, and retry bounds, with retry no greater than timeout." >&2
   exit 2
 fi
 for command in aws curl jq python3 terraform; do command -v "$command" >/dev/null; done
@@ -591,6 +601,120 @@ refresh_governed_inventory() {
   return 1
 }
 
+write_readiness_summary() {
+  local status="$1"
+  local attempts="$2"
+  local elapsed_seconds="$3"
+  local status_code="$4"
+  local error_type="$5"
+  jq -cn \
+    --arg status "$status" \
+    --argjson maximumAttempts "$runtime_readiness_max_attempts" \
+    --argjson timeoutSeconds "$runtime_readiness_timeout_seconds" \
+    --argjson attempts "$attempts" \
+    --argjson elapsedSeconds "$elapsed_seconds" \
+    --argjson statusCode "$status_code" \
+    --arg errorType "$error_type" \
+    '{status: $status, maximumAttempts: $maximumAttempts, timeoutSeconds: $timeoutSeconds,
+      attempts: $attempts, elapsedSeconds: $elapsedSeconds, statusCode: $statusCode,
+      errorType: (if $errorType == "" then null else $errorType end)}' \
+    >"$evidence_dir/05-readiness.json"
+}
+
+probe_runtime_readiness() {
+  local attempts_file="$evidence_dir/05-readiness-attempts.jsonl"
+  local body_file="$evidence_dir/05-readiness-body.json"
+  local headers_file="$evidence_dir/05-readiness-headers.json"
+  local status_file="$evidence_dir/05-readiness-status.txt"
+  local attempt=0
+  local start_epoch
+  local deadline_epoch
+  local elapsed_seconds=0
+  local remaining_seconds
+  local sleep_seconds
+  local status_code=0
+  local error_type=""
+  start_epoch="$(date +%s)"
+  deadline_epoch="$((start_epoch + runtime_readiness_timeout_seconds))"
+  : >"$attempts_file"
+
+  while ((attempt < runtime_readiness_max_attempts)); do
+    remaining_seconds="$((deadline_epoch - $(date +%s)))"
+    ((remaining_seconds > 0)) || break
+    attempt=$((attempt + 1))
+    if ! python3 "$script_dir/caller.py" runtime \
+      --region "$AWS_REGION" \
+      --runtime-arn "$runtime_arn" \
+      --qualifier "$GOVERNED_ENDPOINT_NAME" \
+      --body-file "$ENTRY_REQUEST_FILE" \
+      --timeout-seconds "$remaining_seconds" \
+      --status-file "$status_file" \
+      --headers-file "$headers_file" \
+      --output "$body_file"; then
+      elapsed_seconds="$(($(date +%s) - start_epoch))"
+      write_readiness_summary "request-failed" "$attempt" "$elapsed_seconds" 0 ""
+      echo "The direct Runtime readiness request did not complete; see 05-readiness.json." >&2
+      return 1
+    fi
+    status_code="$(<"$status_file")"
+    error_type="$(jq -r '.["x-amzn-errortype"][0] // "" | split(":")[0]' "$headers_file")"
+    elapsed_seconds="$(($(date +%s) - start_epoch))"
+    jq -cn \
+      --argjson attempt "$attempt" \
+      --argjson elapsedSeconds "$elapsed_seconds" \
+      --argjson statusCode "$status_code" \
+      --arg errorType "$error_type" \
+      '{attempt: $attempt, elapsedSeconds: $elapsedSeconds, statusCode: $statusCode,
+        errorType: (if $errorType == "" then null else $errorType end)}' \
+      >>"$attempts_file"
+
+    if [[ "$status_code" == 400 ]] &&
+      jq -e '.error == "The handed-over run token is invalid."' "$body_file" >/dev/null; then
+      write_readiness_summary "ready" "$attempt" "$elapsed_seconds" "$status_code" "$error_type"
+      return 0
+    fi
+    if [[ "$status_code" != 424 || "$error_type" != "RuntimeClientError" ]]; then
+      break
+    fi
+    remaining_seconds="$((deadline_epoch - $(date +%s)))"
+    ((attempt < runtime_readiness_max_attempts && remaining_seconds > 0)) || break
+    sleep_seconds="$runtime_readiness_retry_seconds"
+    ((sleep_seconds <= remaining_seconds)) || sleep_seconds="$remaining_seconds"
+    sleep "$sleep_seconds"
+  done
+
+  elapsed_seconds="$(($(date +%s) - start_epoch))"
+  write_readiness_summary "not-ready" "$attempt" "$elapsed_seconds" "$status_code" "$error_type"
+  echo "The Runtime did not become ready after $attempt attempts within ${runtime_readiness_timeout_seconds} seconds; see 05-readiness.json." >&2
+  return 1
+}
+
+verify_direct_runtime_refusal() {
+  local body_file="$evidence_dir/06-direct-refusal-body.json"
+  local headers_file="$evidence_dir/06-direct-refusal-headers.json"
+  local status_file="$evidence_dir/06-direct-refusal-status.txt"
+  local status_code
+  local error_type
+  python3 "$script_dir/caller.py" runtime \
+    --region "$AWS_REGION" \
+    --runtime-arn "$runtime_arn" \
+    --qualifier "$GOVERNED_ENDPOINT_NAME" \
+    --body-file "$ENTRY_REQUEST_FILE" \
+    --timeout-seconds "$runtime_readiness_timeout_seconds" \
+    --status-file "$status_file" \
+    --headers-file "$headers_file" \
+    --output "$body_file"
+  status_code="$(<"$status_file")"
+  error_type="$(jq -r '.["x-amzn-errortype"][0] // "" | split(":")[0]' "$headers_file")"
+  jq -cn --argjson statusCode "$status_code" --arg errorType "$error_type" \
+    '{statusCode: $statusCode, errorType: (if $errorType == "" then null else $errorType end)}' \
+    >"$evidence_dir/06-direct-refusal.json"
+  if [[ "$status_code" != 403 || "$error_type" != "AccessDeniedException" ]]; then
+    echo "Direct Runtime access was not refused after closure; see 06-direct-refusal.json." >&2
+    return 1
+  fi
+}
+
 refresh_portal_headers
 evidence "${labels[3]}" "$evidence_dir/04-inventory.json"
 curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/backends" >"$evidence_dir/04-backends.json"
@@ -633,10 +757,12 @@ runtime_environment_json="$(jq -cn --arg gateway "$tool_gateway_url" --arg allow
   HYPERSHELL_ALLOWED_TOOL: $allowed,
   HYPERSHELL_REFUSED_TOOL: $refused
 }')"
+probe_runtime_readiness
 
 evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
 kit_closed=true
 TF_VAR_governance="$closure_json" TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS" >"$evidence_dir/06-closure.txt" 2>&1
+verify_direct_runtime_refusal
 refresh_portal_headers
 refresh_governed_inventory "$agent_id" "$runtime_arn"
 

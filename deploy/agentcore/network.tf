@@ -80,6 +80,8 @@ locals {
     ecr_dkr = "com.amazonaws.${var.aws_region}.ecr.dkr"
     # The agent Runtime calls its configured AgentCore tool Gateway through this endpoint.
     gateway = "com.amazonaws.${var.aws_region}.bedrock-agentcore.gateway"
+    # AgentCore publishes Runtime logs through this endpoint.
+    logs = "com.amazonaws.${var.aws_region}.logs"
   }
 
   required_runtime_dns_domains = toset([
@@ -88,6 +90,7 @@ locals {
     "s3.${var.aws_region}.amazonaws.com",
     "*.s3.${var.aws_region}.amazonaws.com",
     "*.gateway.bedrock-agentcore.${var.aws_region}.amazonaws.com",
+    "logs.${var.aws_region}.amazonaws.com",
   ])
 
   allowed_runtime_dns_domains = setunion(

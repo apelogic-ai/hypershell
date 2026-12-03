@@ -43,9 +43,11 @@ class RecordingOpener:
     def __init__(self, *responses):
         self.responses = list(responses)
         self.requests = []
+        self.timeouts = []
 
-    def __call__(self, request):
+    def __call__(self, request, timeout=None):
         self.requests.append(request)
+        self.timeouts.append(timeout)
         return self.responses.pop(0)
 
 
@@ -107,6 +109,7 @@ class CallerExampleTests(unittest.TestCase):
         self.assertEqual(request.full_url, "https://entry.example.invalid/target-example/invocations")
         self.assertEqual(request.method, "POST")
         self.assertEqual(request.data, b'{"request":"example"}')
+        self.assertEqual(opener.timeouts, [None])
         self.assertEqual(request.headers["X-hypershell-entry"], ENTRY_ARN)
         self.assertTrue(
             request.headers["X-hypershell-aws-identity"].startswith(
@@ -157,6 +160,37 @@ class CallerExampleTests(unittest.TestCase):
             with self.subTest(headers=headers):
                 with self.assertRaisesRegex(ValueError, "session header"):
                     caller.run_id(caller.HttpResponse(200, headers, b"{}"))
+
+    @mock.patch("botocore.auth.datetime.datetime", FixedDatetime)
+    def test_direct_runtime_invocation_encodes_the_arn_and_qualifier(self):
+        opener = RecordingOpener(NetworkResponse(status=400))
+
+        response = caller.invoke_runtime(
+            region="us-west-2",
+            runtime_arn="arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example",
+            qualifier="DEFAULT",
+            body=b'{"request":"example"}',
+            credentials=CREDS,
+            opener=opener,
+            timeout=17,
+        )
+
+        self.assertEqual(response.status, 400)
+        request = opener.requests[0]
+        self.assertEqual(
+            request.full_url,
+            "https://bedrock-agentcore.us-west-2.amazonaws.com/"
+            "runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3A123456789012%3A"
+            "runtime%2Fexample/invocations?qualifier=DEFAULT",
+        )
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.data, b'{"request":"example"}')
+        self.assertEqual(opener.timeouts, [17])
+        self.assertEqual(request.headers["Content-type"], "application/json")
+        self.assertEqual(request.headers["Accept"], "application/json")
+        self.assertIn(
+            "/bedrock-agentcore/aws4_request", request.headers["Authorization"]
+        )
 
     def test_http_refusal_body_and_headers_are_preserved(self):
         response = caller.HttpResponse(

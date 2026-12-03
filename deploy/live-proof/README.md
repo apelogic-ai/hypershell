@@ -89,6 +89,18 @@ the kit apply; a different concrete binding is refused.
 assertions. Leave them empty for a fresh proof. If either is set, the harness
 requires it to equal the value produced during that run.
 
+Before applying the Runtime closure, the harness directly invokes the Runtime
+with the test request until the application returns its expected missing-token
+response. Only AgentCore's Runtime health error is retried. The local evidence
+records every attempt plus both configured bounds in `05-readiness.json` and
+`05-readiness-attempts.jsonl`. The defaults are 12 attempts within 480 seconds,
+waiting 30 seconds between retryable responses; local runs may override them
+with `RUNTIME_READINESS_MAX_ATTEMPTS`, `RUNTIME_READINESS_TIMEOUT_SECONDS`, and
+`RUNTIME_READINESS_RETRY_SECONDS`. After closure, the harness repeats the
+direct request and requires an AWS `AccessDeniedException`, recording the
+result in `06-direct-refusal.json` before continuing through the governed
+entry.
+
 ## Caller middleware example
 
 [`caller.py`](caller.py) is a small example for invoking a governed agent and
@@ -193,8 +205,9 @@ values, configuration, credentials, or secret files.
 ## Order and teardown
 
 The install order is API → plain kit → discovery backend → full backend →
-Runtime closure. Grant admission and the governed invocation follow. Teardown
-always runs, including after a failed phase, in dependency order: closure → backend → kit → API.
+direct Runtime readiness → Runtime closure → direct-access refusal. Grant
+admission and the governed invocation follow. Teardown always runs, including
+after a failed phase, in dependency order: closure → backend → kit → API.
 Removing the closure first restores the kit-owned Runtime
 definition before the entry role disappears.
 
