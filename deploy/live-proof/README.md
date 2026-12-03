@@ -32,6 +32,16 @@ bash deploy/live-proof/slice-1.sh \
 This preparation does not make AWS calls. A coordinator must separately approve
 the live test-account write before anyone runs the second command.
 
+## Prerequisites
+
+Live mode requires the AWS CLI, Terraform, `curl`, `jq`, and `python3` with
+`botocore` installed (the `boto3` package provides it). Verify the same Python
+interpreter the harness will use before approving writes:
+
+```console
+python3 -c 'import botocore'
+```
+
 ## Local inputs
 
 Copy `slice-1.env.example` and every referenced tfvars, JSON, and secret file
@@ -167,10 +177,8 @@ token itself is never returned or written. While the invocation is active, the
 harness reads the newly held run ID from its own authority table; after the
 invocation completes, it verifies that the returned session ID is identical.
 
-The live helper also requires Python `botocore`, the AWS CLI, Terraform,
-`curl`, and `jq`. Review the local evidence after the run, then remove it
-when it is no longer needed. Never add evidence to a commit, pull request,
-issue, or comment.
+Review the local evidence after the run, then remove it when it is no longer
+needed. Never add evidence to a commit, pull request, issue, or comment.
 
 If a phase fails, the helper uses the still-present Terraform states to find
 the run's CloudWatch log groups before teardown. It also looks up the kit

@@ -102,6 +102,10 @@ if [[ ! "$discovery_convergence_max_attempts" =~ ^[1-9][0-9]*$ ]] ||
   exit 2
 fi
 for command in aws curl jq python3 terraform; do command -v "$command" >/dev/null; done
+python3 -c 'import botocore' >/dev/null 2>&1 || {
+  echo "Python botocore is required; install boto3 for the python3 interpreter used by this command." >&2
+  exit 2
+}
 
 aws_args=(--region "$AWS_REGION")
 if [[ -n "${AWS_PROFILE-}" ]]; then aws_args+=(--profile "$AWS_PROFILE"); export AWS_PROFILE; fi
