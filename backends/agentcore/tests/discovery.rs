@@ -272,11 +272,12 @@ fn attached_gateway_policy_engine_with_unknown_mode_is_not_healthy() {
 #[test]
 fn swapped_gateway_interceptor_roles_are_unapproved() {
     let mut inventory = inventory(true);
+    let runtime_arn = inventory.runtimes[0].agent_runtime_arn.clone();
     let mut entry = inventory.gateways[0].clone();
     entry.gateway_arn = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/entry".to_owned();
     entry.gateway_id = "entry".to_owned();
     entry.name = "entry-gateway".to_owned();
-    entry.targets[0].target_type = "AGENTCORE_RUNTIME".to_owned();
+    link_entry_target(&mut entry.targets[0], &runtime_arn);
     entry.interceptors[0].lambda_arn = EXPECTED_TOOL_INTERCEPTOR.to_owned();
     inventory.gateways[0].interceptors[0].lambda_arn = EXPECTED_ADMISSION_INTERCEPTOR.to_owned();
     inventory.gateways.push(entry);
@@ -325,17 +326,29 @@ fn unknown_gateway_interceptor_alias_is_unapproved() {
 #[test]
 fn healthy_tool_and_entry_gateways_do_not_produce_interceptor_findings() {
     let mut inventory = inventory(true);
+    let runtime_arn = inventory.runtimes[0].agent_runtime_arn.clone();
     let mut entry = inventory.gateways[0].clone();
     entry.gateway_arn = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/entry".to_owned();
     entry.gateway_id = "entry".to_owned();
     entry.name = "entry-gateway".to_owned();
-    entry.targets[0].target_type = "AGENTCORE_RUNTIME".to_owned();
+    link_entry_target(&mut entry.targets[0], &runtime_arn);
     entry.interceptors[0].lambda_arn = EXPECTED_ADMISSION_INTERCEPTOR.to_owned();
     inventory.gateways.push(entry);
 
     evaluate_findings(&mut inventory, &expected_interceptors());
 
     assert!(inventory.findings.is_empty());
+}
+
+fn link_entry_target(target: &mut AgentInventoryGatewayTarget, runtime_arn: &str) {
+    target.target_type = "AGENTCORE_RUNTIME".to_owned();
+    target.detail = Some(
+        serde_json::from_value(serde_json::json!({
+            "kind": "AGENTCORE_RUNTIME",
+            "runtimeArn": runtime_arn,
+        }))
+        .expect("entry target detail"),
+    );
 }
 
 fn inventory(healthy: bool) -> AgentInventory {
