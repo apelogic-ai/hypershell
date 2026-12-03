@@ -131,6 +131,7 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
         let response_status = Arc::clone(&response_status);
         async move {
             if is_response_event(&event.payload) {
+                eprintln!("Admission is passing a response event through status recording.");
                 return response_status
                     .record_response(event.payload)
                     .await
@@ -151,7 +152,9 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
 }
 
 fn is_response_event(event: &Value) -> bool {
-    event.pointer("/http/gatewayResponse").is_some()
+    event
+        .pointer("/http/gatewayResponse")
+        .is_some_and(|response| !response.is_null())
 }
 
 async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
