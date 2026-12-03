@@ -657,7 +657,7 @@ probe_runtime_readiness() {
       return 1
     fi
     status_code="$(<"$status_file")"
-    error_type="$(jq -r '.["x-amzn-errortype"][0] // "" | split(":")[0]' "$headers_file")"
+    error_type="$(jq -r '((.["x-amzn-errortype"][0] // "") | split(":")[0]) // ""' "$headers_file")"
     elapsed_seconds="$(($(date +%s) - start_epoch))"
     jq -cn \
       --argjson attempt "$attempt" \
@@ -685,7 +685,11 @@ probe_runtime_readiness() {
 
   elapsed_seconds="$(($(date +%s) - start_epoch))"
   write_readiness_summary "not-ready" "$attempt" "$elapsed_seconds" "$status_code" "$error_type"
-  echo "The Runtime did not become ready after $attempt attempts within ${runtime_readiness_timeout_seconds} seconds; see 05-readiness.json." >&2
+  if ((attempt == 1)); then
+    echo "The Runtime did not become ready after 1 attempt within ${runtime_readiness_timeout_seconds} seconds; see 05-readiness.json." >&2
+  else
+    echo "The Runtime did not become ready after $attempt attempts within ${runtime_readiness_timeout_seconds} seconds; see 05-readiness.json." >&2
+  fi
   return 1
 }
 
@@ -705,7 +709,7 @@ verify_direct_runtime_refusal() {
     --headers-file "$headers_file" \
     --output "$body_file"
   status_code="$(<"$status_file")"
-  error_type="$(jq -r '.["x-amzn-errortype"][0] // "" | split(":")[0]' "$headers_file")"
+  error_type="$(jq -r '((.["x-amzn-errortype"][0] // "") | split(":")[0]) // ""' "$headers_file")"
   jq -cn --argjson statusCode "$status_code" --arg errorType "$error_type" \
     '{statusCode: $statusCode, errorType: (if $errorType == "" then null else $errorType end)}' \
     >"$evidence_dir/06-direct-refusal.json"

@@ -40,9 +40,12 @@ class SliceOneProofTests(unittest.TestCase):
         discovery_retry_seconds="1",
         readiness_cold_start_attempts=1,
         readiness_never_ready=False,
+        readiness_nonretryable=False,
         readiness_max_attempts="3",
         readiness_timeout_seconds="5",
         readiness_retry_seconds="1",
+        post_closure_status=403,
+        post_closure_error_type="AccessDeniedException",
         missing_botocore=False,
         full_backend_id="PLACEHOLDER_BACKEND_ID",
         grant_backend_id="PLACEHOLDER_BACKEND_ID",
@@ -264,15 +267,19 @@ elif [ "${2-}" = runtime ]; then
     previous="$argument"
   done
   if [ -e "$CLOSURE_APPLIED" ]; then
-    status=403
-    error_type=AccessDeniedException
+    status="$POST_CLOSURE_STATUS"
+    error_type="$POST_CLOSURE_ERROR_TYPE"
     body='{"message":"The runtime request was refused."}'
   else
     count=0
     [ ! -e "$READINESS_COUNT" ] || count="$(cat "$READINESS_COUNT")"
     count=$((count + 1))
     printf '%s' "$count" >"$READINESS_COUNT"
-    if [ "${READINESS_NEVER_READY-0}" = 1 ] || [ "$count" -le "${READINESS_COLD_START_ATTEMPTS-0}" ]; then
+    if [ "${READINESS_NON_RETRYABLE-0}" = 1 ]; then
+      status=500
+      error_type=InternalServerException
+      body='{"message":"The Runtime request failed."}'
+    elif [ "${READINESS_NEVER_READY-0}" = 1 ] || [ "$count" -le "${READINESS_COLD_START_ATTEMPTS-0}" ]; then
       status=424
       error_type=RuntimeClientError
       body='{"message":"Runtime health check failed or timed out."}'
@@ -447,6 +454,11 @@ fi
                         "RUNTIME_READINESS_RETRY_SECONDS": readiness_retry_seconds,
                         "READINESS_COLD_START_ATTEMPTS": str(readiness_cold_start_attempts),
                         "READINESS_NEVER_READY": "1" if readiness_never_ready else "0",
+                        "READINESS_NON_RETRYABLE": "1"
+                        if readiness_nonretryable
+                        else "0",
+                        "POST_CLOSURE_STATUS": str(post_closure_status),
+                        "POST_CLOSURE_ERROR_TYPE": post_closure_error_type,
                         "MISSING_BOTOCORE": "1" if missing_botocore else "0",
                         "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
                         "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
@@ -642,6 +654,42 @@ fi
         self.assertEqual(summary["attempts"], 2)
         self.assertEqual(summary["status"], "not-ready")
         self.assertNotIn("terraform governance={} ", commands)
+
+    def test_runtime_readiness_does_not_retry_other_errors(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            readiness_nonretryable=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not become ready after 1 attempt", result.stderr)
+        self.assertEqual(commands.count("caller.py runtime"), 1)
+        summary = json.loads(evidence["05-readiness.json"])
+        self.assertEqual(summary["attempts"], 1)
+        self.assertEqual(summary["statusCode"], 500)
+        self.assertEqual(summary["errorType"], "InternalServerException")
+        self.assertEqual(summary["status"], "not-ready")
+        self.assertNotIn("terraform governance={} ", commands)
+
+    def test_post_closure_direct_call_must_be_the_exact_aws_refusal(self):
+        cases = (
+            (400, ""),
+            (403, "OtherException"),
+        )
+        for status, error_type in cases:
+            with self.subTest(status=status, error_type=error_type):
+                result, commands, evidence = self.run_stubbed_live_proof(
+                    post_closure_status=status,
+                    post_closure_error_type=error_type,
+                    capture_evidence=True,
+                )
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("was not refused after closure", result.stderr)
+                refusal = json.loads(evidence["06-direct-refusal.json"])
+                self.assertEqual(refusal["statusCode"], status)
+                self.assertEqual(refusal["errorType"], error_type or None)
+                self.assertNotIn("/api/v1/authority/flow-grants", commands)
 
     def test_remints_the_portal_token_after_the_long_backend_apply(self):
         result, commands = self.run_stubbed_live_proof(
