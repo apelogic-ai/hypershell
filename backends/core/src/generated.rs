@@ -310,6 +310,32 @@ pub struct ApprovalRecord {
     pub spec: ApprovalRecordSpec,
     pub status: ResourceStatus,
 }
+#[doc = "Strict because unknown fields would change signed approval authority."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRecordGrantedDifference {
+    pub grant: HeldRunValue,
+    pub parameter: std::string::String,
+}
+#[doc = "Strict because unknown fields would change signed approval authority. Present only on a decision about a held run; every field is then required. A denial must grant nothing: authority validation refuses a denied record with granted differences."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRecordHeldRun {
+    #[doc = "The stable control-plane user ID of the deciding user."]
+    #[serde(rename = "approverRef")]
+    pub approver_ref: std::string::String,
+    #[doc = "The exact exceptions granted beyond the envelope, each copied unchanged from the held-run report's grant."]
+    #[serde(rename = "grantedDifferences")]
+    pub granted_differences: ::std::vec::Vec<ApprovalRecordGrantedDifference>,
+    #[serde(rename = "requestDigest")]
+    pub request_digest: HeldRunRequestDigest,
+    #[doc = "Strict because a held-run approval applies to exactly one start of the held run."]
+    #[serde(rename = "singleUse")]
+    pub single_use: bool,
+    #[doc = "The time by which the Governor must apply the approval to the held run."]
+    #[serde(rename = "useBy")]
+    pub use_by: std::string::String,
+}
 #[doc = "Strict because unknown fields would change the canonical signed approval authority."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -322,6 +348,11 @@ pub struct ApprovalRecordSigned {
     pub decision: ApprovalRecordSignedDecision,
     #[serde(rename = "decisionRequestId")]
     pub decision_request_id: std::string::String,
+    #[serde(
+        rename = "heldRun",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub held_run: ::std::option::Option<ApprovalRecordHeldRun>,
     #[serde(rename = "notAfter")]
     pub not_after: std::string::String,
     #[serde(rename = "runRef")]
@@ -767,6 +798,194 @@ impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json:
 {
     fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
         Self(value)
+    }
+}
+#[doc = "Harness-neutral identity and reference fields of the caller that started the run. Known field: principal. Values are flat strings so no structured task content can be carried."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct HeldRunCaller {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub principal: ::std::option::Option<std::string::String>,
+    #[serde(flatten)]
+    pub extra: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+}
+#[doc = "Strict because the grant is signed unchanged into an ApprovalRecord and applied by the Governor."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRunDifference {
+    pub allowed: HeldRunValue,
+    #[doc = "Stable control-plane user IDs the envelope names as approvers for this difference."]
+    pub approvers: ::std::vec::Vec<std::string::String>,
+    pub ceiling: HeldRunValue,
+    #[doc = "Known values: approvable, aboveCeiling. A held run reports only approvable differences. Clients handle unknown values."]
+    pub classification: std::string::String,
+    #[doc = "The exact exception an approval adds for this difference: the requested value. The control plane signs it unchanged."]
+    pub grant: HeldRunValue,
+    #[doc = "The envelope parameter name. Open: parameters are declared by the envelope."]
+    pub parameter: std::string::String,
+    pub requested: HeldRunValue,
+}
+#[doc = "Strict because unknown fields would change the meaning of a signed grant."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRunQuantity {
+    #[doc = "Strict because the kind selects how the value is compared with the envelope."]
+    pub kind: HeldRunQuantityKind,
+    #[doc = "Open unit name, such as a currency code."]
+    pub unit: std::string::String,
+    #[doc = "A non-negative decimal represented as a string without exponent notation."]
+    pub value: std::string::String,
+}
+#[doc = "Strict because the kind selects how the value is compared with the envelope."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum HeldRunQuantityKind {
+    #[serde(rename = "quantity")]
+    Quantity,
+}
+impl ::std::fmt::Display for HeldRunQuantityKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Quantity => f.write_str("quantity"),
+        }
+    }
+}
+impl ::std::str::FromStr for HeldRunQuantityKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "quantity" => Ok(Self::Quantity),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HeldRunQuantityKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HeldRunQuantityKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Strict because no task content, tenant, backend, channel or other undeclared data may ride along with a held-run report. The run ID in the request path is the idempotency key; the tenant and backend come only from the authenticated Governor session."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRunReport {
+    #[serde(rename = "agentRef")]
+    pub agent_ref: StrictObjectReference,
+    pub caller: HeldRunCaller,
+    #[doc = "Each way the start request goes beyond the envelope, in the Governor's order. A run is held only when every difference is approvable; a request with any difference above the ceiling is refused, not held."]
+    pub differences: ::std::vec::Vec<HeldRunDifference>,
+    #[serde(rename = "holdExpiresAt")]
+    pub hold_expires_at: std::string::String,
+    #[serde(rename = "requestDigest")]
+    pub request_digest: HeldRunRequestDigest,
+}
+#[doc = "SHA-256 of the held start request, as lowercase hex."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct HeldRunRequestDigest(pub std::string::String);
+impl ::std::ops::Deref for HeldRunRequestDigest {
+    type Target = std::string::String;
+    fn deref(&self) -> &std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HeldRunRequestDigest> for std::string::String {
+    fn from(value: HeldRunRequestDigest) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<std::string::String> for HeldRunRequestDigest {
+    fn from(value: std::string::String) -> Self {
+        Self(value)
+    }
+}
+#[doc = "Strict because unknown fields would change the meaning of a signed grant."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRunSet {
+    #[doc = "Strict because the kind selects how the value is compared with the envelope."]
+    pub kind: HeldRunSetKind,
+    pub values: ::std::vec::Vec<std::string::String>,
+}
+#[doc = "Strict because the kind selects how the value is compared with the envelope."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum HeldRunSetKind {
+    #[serde(rename = "set")]
+    Set,
+}
+impl ::std::fmt::Display for HeldRunSetKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Set => f.write_str("set"),
+        }
+    }
+}
+impl ::std::str::FromStr for HeldRunSetKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "set" => Ok(Self::Set),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HeldRunSetKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HeldRunSetKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`HeldRunValue`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum HeldRunValue {
+    Quantity(HeldRunQuantity),
+    Set(HeldRunSet),
+}
+impl ::std::convert::From<HeldRunQuantity> for HeldRunValue {
+    fn from(value: HeldRunQuantity) -> Self {
+        Self::Quantity(value)
+    }
+}
+impl ::std::convert::From<HeldRunSet> for HeldRunValue {
+    fn from(value: HeldRunSet) -> Self {
+        Self::Set(value)
     }
 }
 #[doc = "`InventoryReport`"]

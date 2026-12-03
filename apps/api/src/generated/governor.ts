@@ -174,6 +174,148 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/held-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List held runs the signed-in user can decide
+         * @description Returns the tenant's held runs where the user identified by X-Acting-User is named as an approver on every approvable difference.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The held runs the user can decide are returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HeldRunList"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/held-runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one held run
+         * @description Returns one of the tenant's held runs. Only a user named as an approver on every difference may read it.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The held run is returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HeldRunView"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/held-runs/{run_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide a held run
+         * @description Records the signed-in user's decision. Only a user named as an approver on every difference may decide. A held run is decided once: a replay or a second decision returns 409 because it has already been decided, and an expired hold returns 409.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["HeldRunDecisionRequest"];
+                };
+            };
+            responses: {
+                /** @description The decision is recorded. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HeldRunDecision"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/{agent_id}": {
         parameters: {
             query?: never;
@@ -1104,6 +1246,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/governor/runs/{run_id}/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Report a held run
+         * @description Reports a run held because its start request goes beyond the envelope. The run ID is the idempotency key. The tenant and backend come only from the authenticated Governor session. Delivery is at-least-once.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    "X-Request-Id": components["parameters"]["XRequestId"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["held-run-report.schema"];
+                };
+            };
+            responses: {
+                /** @description An identical report for this run is replayed. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HeldRunView"];
+                    };
+                };
+                /** @description The held run is stored. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HeldRunView"];
+                    };
+                };
+                409: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/governor/authority:renew": {
         parameters: {
             query?: never;
@@ -1541,6 +1741,48 @@ export interface components {
         FlowGrantAdmissionRequest: components["schemas"]["signed"];
         BudgetLeaseAdmissionRequest: components["schemas"]["$defs-signed"];
         ApprovalRecordAdmissionRequest: components["schemas"]["approval-record.schema_$defs-signed"];
+        HeldRunReport: components["schemas"]["held-run-report.schema"];
+        HeldRunView: {
+            runId: string;
+            agentRef: components["schemas"]["objectReference"];
+            /** @description The caller fields exactly as the Governor reported them. */
+            caller: Record<string, never>;
+            requestDigest: string;
+            /** @description The differences exactly as the Governor reported them, in order. */
+            differences: Record<string, never>[];
+            /** Format: date-time */
+            holdExpiresAt: string;
+            /** @description Known values: held, expired, approved, denied. Clients handle unknown values. */
+            state: string;
+            /**
+             * @description Strict because the decision is security-critical. Present once the held run is decided.
+             * @enum {unknown}
+             */
+            decision?: "approved" | "denied";
+            /** Format: date-time */
+            decidedAt?: string;
+        };
+        /** @description Strict because a decision is security-critical: the approver comes only from the signed-in user, and nothing else may be granted through this request. */
+        HeldRunDecisionRequest: {
+            /**
+             * @description Strict because any other decision value would change approval authority.
+             * @enum {unknown}
+             */
+            decision: "approved" | "denied";
+        };
+        HeldRunDecision: {
+            runId: string;
+            /**
+             * @description Strict because the decision is security-critical.
+             * @enum {unknown}
+             */
+            decision: "approved" | "denied";
+            /** @description The stable control-plane user ID of the deciding user. */
+            approverRef: string;
+        };
+        HeldRunList: {
+            items: components["schemas"]["HeldRunView"][];
+        };
         RegistrationRequest: {
             instanceId?: string;
             leaseGeneration?: string;
@@ -1833,6 +2075,11 @@ export interface components {
             governanceState?: string;
             governanceGaps?: components["schemas"]["governanceGap"][];
             workloadIdentityArn?: string;
+        };
+        objectReference: {
+            id: string;
+            generation?: number;
+            resourceVersion?: string;
         };
         gatewayTargetDetail: {
             /** @description Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds. */
@@ -2135,11 +2382,6 @@ export interface components {
             generation?: number;
             resourceVersion?: string;
         };
-        objectReference: {
-            id: string;
-            generation?: number;
-            resourceVersion?: string;
-        };
         /** Contract error */
         "error.schema": {
             /** @description Known values are INVALID_REQUEST, AUTHENTICATION_FAILED, PERMISSION_DENIED, RESOURCE_NOT_FOUND, RESOURCE_CONFLICT, RESOURCE_VERSION_CONFLICT, CURSOR_EXPIRED, IDEMPOTENCY_CONFLICT, POLICY_SNAPSHOT_INVALID, CONNECTION_UNAVAILABLE, BACKEND_UNAVAILABLE, ATTEMPT_LOST, SERVICE_UNAVAILABLE, and INTERNAL_ERROR; consumers must handle unknown values. */
@@ -2300,6 +2542,109 @@ export interface components {
                 digest: components["schemas"]["strictDigest"];
             }[];
         };
+        /** @description Strict because unknown fields would change the meaning of a signed grant. */
+        quantity: {
+            /**
+             * @description Strict because the kind selects how the value is compared with the envelope.
+             * @enum {string}
+             */
+            kind: "quantity";
+            /** @description A non-negative decimal represented as a string without exponent notation. */
+            value: string;
+            /** @description Open unit name, such as a currency code. */
+            unit: string;
+        };
+        /** @description Strict because unknown fields would change the meaning of a signed grant. */
+        set: {
+            /**
+             * @description Strict because the kind selects how the value is compared with the envelope.
+             * @enum {string}
+             */
+            kind: "set";
+            values: string[];
+        };
+        value: components["schemas"]["quantity"] | components["schemas"]["set"];
+        /** @description Harness-neutral identity and reference fields of the caller that started the run. Known field: principal. Values are flat strings so no structured task content can be carried. */
+        caller: {
+            principal?: string;
+        } & {
+            [key: string]: string;
+        };
+        /** @description SHA-256 of the held start request, as lowercase hex. */
+        requestDigest: string;
+        /** @description Strict because the grant is signed unchanged into an ApprovalRecord and applied by the Governor. */
+        difference: {
+            /** @description The envelope parameter name. Open: parameters are declared by the envelope. */
+            parameter: string;
+            requested: components["schemas"]["value"];
+            allowed: components["schemas"]["value"];
+            ceiling: components["schemas"]["value"];
+            /** @description Known values: approvable, aboveCeiling. A held run reports only approvable differences. Clients handle unknown values. */
+            classification: string;
+            /** @description Stable control-plane user IDs the envelope names as approvers for this difference. */
+            approvers: string[];
+            /** @description The exact exception an approval adds for this difference: the requested value. The control plane signs it unchanged. */
+            grant: components["schemas"]["value"];
+        };
+        /**
+         * HeldRunReport
+         * @description Strict because no task content, tenant, backend, channel or other undeclared data may ride along with a held-run report. The run ID in the request path is the idempotency key; the tenant and backend come only from the authenticated Governor session.
+         */
+        "held-run-report.schema": {
+            agentRef: components["schemas"]["strictObjectReference"];
+            caller: components["schemas"]["caller"];
+            requestDigest: components["schemas"]["requestDigest"];
+            /** @description Each way the start request goes beyond the envelope, in the Governor's order. A run is held only when every difference is approvable; a request with any difference above the ceiling is refused, not held. */
+            differences: components["schemas"]["difference"][];
+            /** Format: date-time */
+            holdExpiresAt: string;
+            $defs: {
+                /** @description Harness-neutral identity and reference fields of the caller that started the run. Known field: principal. Values are flat strings so no structured task content can be carried. */
+                caller: {
+                    principal?: string;
+                } & {
+                    [key: string]: string;
+                };
+                /** @description SHA-256 of the held start request, as lowercase hex. */
+                requestDigest: string;
+                /** @description Strict because the grant is signed unchanged into an ApprovalRecord and applied by the Governor. */
+                difference: {
+                    /** @description The envelope parameter name. Open: parameters are declared by the envelope. */
+                    parameter: string;
+                    requested: components["schemas"]["value"];
+                    allowed: components["schemas"]["value"];
+                    ceiling: components["schemas"]["value"];
+                    /** @description Known values: approvable, aboveCeiling. A held run reports only approvable differences. Clients handle unknown values. */
+                    classification: string;
+                    /** @description Stable control-plane user IDs the envelope names as approvers for this difference. */
+                    approvers: string[];
+                    /** @description The exact exception an approval adds for this difference: the requested value. The control plane signs it unchanged. */
+                    grant: components["schemas"]["value"];
+                };
+                value: components["schemas"]["quantity"] | components["schemas"]["set"];
+                /** @description Strict because unknown fields would change the meaning of a signed grant. */
+                quantity: {
+                    /**
+                     * @description Strict because the kind selects how the value is compared with the envelope.
+                     * @enum {string}
+                     */
+                    kind: "quantity";
+                    /** @description A non-negative decimal represented as a string without exponent notation. */
+                    value: string;
+                    /** @description Open unit name, such as a currency code. */
+                    unit: string;
+                };
+                /** @description Strict because unknown fields would change the meaning of a signed grant. */
+                set: {
+                    /**
+                     * @description Strict because the kind selects how the value is compared with the envelope.
+                     * @enum {string}
+                     */
+                    kind: "set";
+                    values: string[];
+                };
+            };
+        };
         /** @description Strict because unknown monetary fields would change canonical signed spending authority. */
         money: {
             /** @description A non-negative decimal amount represented as a string without exponent notation. */
@@ -2419,6 +2764,29 @@ export interface components {
                 };
             };
         };
+        /** @description Strict because unknown fields would change signed approval authority. */
+        grantedDifference: {
+            parameter: string;
+            grant: components["schemas"]["value"];
+        };
+        /** @description Strict because unknown fields would change signed approval authority. Present only on a decision about a held run; every field is then required. A denial must grant nothing: authority validation refuses a denied record with granted differences. */
+        heldRun: {
+            requestDigest: components["schemas"]["requestDigest"];
+            /** @description The exact exceptions granted beyond the envelope, each copied unchanged from the held-run report's grant. */
+            grantedDifferences: components["schemas"]["grantedDifference"][];
+            /** @description The stable control-plane user ID of the deciding user. */
+            approverRef: string;
+            /**
+             * Format: date-time
+             * @description The time by which the Governor must apply the approval to the held run.
+             */
+            useBy: string;
+            /**
+             * @description Strict because a held-run approval applies to exactly one start of the held run.
+             * @constant
+             */
+            singleUse: true;
+        };
         /** @description Strict because unknown fields would change the canonical signed approval authority. */
         "approval-record.schema_$defs-signed": {
             approvalId: string;
@@ -2433,6 +2801,7 @@ export interface components {
             decision: "approved" | "denied";
             /** Format: date-time */
             notAfter: string;
+            heldRun?: components["schemas"]["heldRun"];
         };
         /** ApprovalRecord */
         "approval-record.schema": {
@@ -2461,6 +2830,30 @@ export interface components {
                     decision: "approved" | "denied";
                     /** Format: date-time */
                     notAfter: string;
+                    heldRun?: components["schemas"]["heldRun"];
+                };
+                /** @description Strict because unknown fields would change signed approval authority. Present only on a decision about a held run; every field is then required. A denial must grant nothing: authority validation refuses a denied record with granted differences. */
+                heldRun: {
+                    requestDigest: components["schemas"]["requestDigest"];
+                    /** @description The exact exceptions granted beyond the envelope, each copied unchanged from the held-run report's grant. */
+                    grantedDifferences: components["schemas"]["grantedDifference"][];
+                    /** @description The stable control-plane user ID of the deciding user. */
+                    approverRef: string;
+                    /**
+                     * Format: date-time
+                     * @description The time by which the Governor must apply the approval to the held run.
+                     */
+                    useBy: string;
+                    /**
+                     * @description Strict because a held-run approval applies to exactly one start of the held run.
+                     * @constant
+                     */
+                    singleUse: true;
+                };
+                /** @description Strict because unknown fields would change signed approval authority. */
+                grantedDifference: {
+                    parameter: string;
+                    grant: components["schemas"]["value"];
                 };
             };
         };
