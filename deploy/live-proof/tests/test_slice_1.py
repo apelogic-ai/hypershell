@@ -318,9 +318,9 @@ elif [ "${2-}" = runtime ]; then
       error_type=RuntimeClientError
       body='{"message":"Runtime health check failed or timed out."}'
     else
-      status=400
-      error_type=''
-      body='{"error":"The handed-over run token is invalid."}'
+      status=424
+      error_type=RuntimeClientError
+      body='{"message":"Received error (400) from runtime. Please check your CloudWatch logs for more information."}'
     fi
   fi
   printf '%s' "$status" >"$status_file"
@@ -868,7 +868,16 @@ fi
         self.assertEqual(summary["timeoutSeconds"], 5)
         self.assertEqual(summary["attempts"], 2)
         self.assertGreaterEqual(summary["elapsedSeconds"], 0)
+        self.assertEqual(summary["statusCode"], 424)
+        self.assertEqual(summary["errorType"], "RuntimeClientError")
         self.assertEqual(summary["status"], "ready")
+        self.assertEqual(
+            json.loads(evidence["05-readiness-body.json"]),
+            {
+                "message": "Received error (400) from runtime. "
+                "Please check your CloudWatch logs for more information."
+            },
+        )
 
         refusal = json.loads(evidence["06-direct-refusal.json"])
         self.assertEqual(refusal["statusCode"], 403)
@@ -887,23 +896,26 @@ fi
         self.assertEqual(summary["maximumAttempts"], 2)
         self.assertEqual(summary["attempts"], 2)
         self.assertEqual(summary["status"], "not-ready")
+        self.assertEqual(
+            json.loads(evidence["05-readiness-body.json"]),
+            {"message": "Runtime health check failed or timed out."},
+        )
         self.assertNotIn("terraform governance={} ", commands)
 
-    def test_runtime_readiness_does_not_retry_other_errors(self):
+    def test_runtime_readiness_accepts_other_responses_without_retrying(self):
         result, commands, evidence = self.run_stubbed_live_proof(
             readiness_nonretryable=True,
             capture_evidence=True,
         )
 
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("did not become ready after 1 attempt", result.stderr)
-        self.assertEqual(commands.count("caller.py runtime"), 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands.count("caller.py runtime"), 2)
         summary = json.loads(evidence["05-readiness.json"])
         self.assertEqual(summary["attempts"], 1)
         self.assertEqual(summary["statusCode"], 500)
         self.assertEqual(summary["errorType"], "InternalServerException")
-        self.assertEqual(summary["status"], "not-ready")
-        self.assertNotIn("terraform governance={} ", commands)
+        self.assertEqual(summary["status"], "ready")
+        self.assertIn("terraform governance={} ", commands)
 
     def test_post_closure_direct_call_must_be_the_exact_aws_refusal(self):
         cases = (
