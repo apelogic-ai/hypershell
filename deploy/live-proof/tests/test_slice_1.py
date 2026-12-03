@@ -42,6 +42,7 @@ class SliceOneProofTests(unittest.TestCase):
         readiness_cold_start_attempts=1,
         readiness_never_ready=False,
         readiness_nonretryable=False,
+        readiness_non_json=False,
         readiness_max_attempts="3",
         readiness_timeout_seconds="5",
         readiness_retry_seconds="1",
@@ -309,7 +310,11 @@ elif [ "${2-}" = runtime ]; then
     [ ! -e "$READINESS_COUNT" ] || count="$(cat "$READINESS_COUNT")"
     count=$((count + 1))
     printf '%s' "$count" >"$READINESS_COUNT"
-    if [ "${READINESS_NON_RETRYABLE-0}" = 1 ]; then
+    if [ "${READINESS_NON_JSON-0}" = 1 ]; then
+      status=503
+      error_type=ServiceUnavailableException
+      body='<html>Service Unavailable</html>'
+    elif [ "${READINESS_NON_RETRYABLE-0}" = 1 ]; then
       status=500
       error_type=InternalServerException
       body='{"message":"The Runtime request failed."}'
@@ -482,6 +487,7 @@ fi
                     "READINESS_NON_RETRYABLE": "1"
                     if readiness_nonretryable
                     else "0",
+                    "READINESS_NON_JSON": "1" if readiness_non_json else "0",
                     "POST_CLOSURE_STATUS": str(post_closure_status),
                     "POST_CLOSURE_ERROR_TYPE": post_closure_error_type,
                     "MISSING_BOTOCORE": "1" if missing_botocore else "0",
@@ -902,20 +908,41 @@ fi
         )
         self.assertNotIn("terraform governance={} ", commands)
 
-    def test_runtime_readiness_accepts_other_responses_without_retrying(self):
+    def test_runtime_readiness_refuses_unexpected_service_errors(self):
         result, commands, evidence = self.run_stubbed_live_proof(
             readiness_nonretryable=True,
+            readiness_max_attempts="2",
             capture_evidence=True,
         )
 
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(result.returncode, 0)
         self.assertEqual(commands.count("caller.py runtime"), 2)
         summary = json.loads(evidence["05-readiness.json"])
-        self.assertEqual(summary["attempts"], 1)
+        self.assertEqual(summary["attempts"], 2)
         self.assertEqual(summary["statusCode"], 500)
         self.assertEqual(summary["errorType"], "InternalServerException")
-        self.assertEqual(summary["status"], "ready")
-        self.assertIn("terraform governance={} ", commands)
+        self.assertEqual(summary["status"], "not-ready")
+        self.assertNotIn("terraform governance={} ", commands)
+
+    def test_runtime_readiness_refuses_non_json_responses(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            readiness_non_json=True,
+            readiness_max_attempts="2",
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(commands.count("caller.py runtime"), 2)
+        summary = json.loads(evidence["05-readiness.json"])
+        self.assertEqual(summary["attempts"], 2)
+        self.assertEqual(summary["statusCode"], 503)
+        self.assertEqual(summary["errorType"], "ServiceUnavailableException")
+        self.assertEqual(summary["status"], "not-ready")
+        self.assertEqual(
+            evidence["05-readiness-body.json"],
+            "<html>Service Unavailable</html>",
+        )
+        self.assertNotIn("terraform governance={} ", commands)
 
     def test_post_closure_direct_call_must_be_the_exact_aws_refusal(self):
         cases = (
