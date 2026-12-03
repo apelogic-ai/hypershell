@@ -231,6 +231,8 @@ function integer(
   return value;
 }
 
+const EMPTY_SECRET_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 function portalClients(environment: Environment): readonly PortalClientConfig[] {
   let value: unknown;
   try {
@@ -258,6 +260,9 @@ function portalClients(environment: Environment): readonly PortalClientConfig[] 
       typeof secretSha256 !== "string" || !/^[0-9a-f]{64}$/.test(secretSha256)
     ) {
       throw new Error("Each portal client must contain a tenantId, clientId, and lowercase SHA-256 digest.");
+    }
+    if (secretSha256 === EMPTY_SECRET_SHA256) {
+      throw new Error("A portal client secretSha256 must not be the digest of an empty secret.");
     }
     return { tenantId, clientId, secretDigest: Buffer.from(secretSha256, "hex") };
   });
