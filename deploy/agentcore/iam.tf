@@ -427,9 +427,9 @@ resource "aws_iam_role" "interceptor_updater" {
 resource "aws_iam_role_policy" "interceptor_updater" {
   count = var.discovery_only ? 0 : 1
 
-  # Both alias actions support resource-level permissions. Keep the updater
-  # bound to these two aliases and their two parent functions; no wildcard
-  # resource is required.
+  # UpdateAlias authorizes against the parent function, not the alias ARN.
+  # Keep the updater bound to these two functions and deny alias creation so
+  # it can move only the fixed set of existing aliases.
   name = var.names.interceptor_updater_policy
   role = aws_iam_role.interceptor_updater[0].id
   policy = jsonencode({
@@ -439,8 +439,8 @@ resource "aws_iam_role_policy" "interceptor_updater" {
         Effect = "Allow"
         Action = ["lambda:UpdateAlias"]
         Resource = [
-          aws_lambda_alias.admission[0].arn,
-          aws_lambda_alias.interceptor[0].arn,
+          aws_lambda_function.admission[0].arn,
+          aws_lambda_function.interceptor[0].arn,
         ]
       },
       {
