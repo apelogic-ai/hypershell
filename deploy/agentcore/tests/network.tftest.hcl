@@ -307,6 +307,7 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
       ])) &&
       !contains(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains, "undeclared.example.invalid") &&
       aws_route53_resolver_firewall_rule.runtime_allowed[0].action == "ALLOW" &&
+      aws_route53_resolver_firewall_rule.runtime_allowed[0].firewall_domain_redirection_action == "TRUST_REDIRECTION_DOMAIN" &&
       aws_route53_resolver_firewall_rule.runtime_allowed[0].priority < aws_route53_resolver_firewall_rule.runtime_blocked[0].priority &&
       aws_route53_resolver_firewall_rule.runtime_allowed[0].firewall_domain_list_id == aws_route53_resolver_firewall_domain_list.runtime_allowed[0].id &&
       toset(aws_route53_resolver_firewall_domain_list.runtime_blocked[0].domains) == toset(["*"]) &&
