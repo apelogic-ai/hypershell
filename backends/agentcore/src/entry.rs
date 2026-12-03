@@ -15,6 +15,8 @@ use std::{collections::HashMap, error::Error, fmt, future::Future};
 
 pub const RUNTIME_SESSION_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-session-id";
 const RUN_TOKEN_HEADER: &str = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token";
+const ADMISSION_MARKER_HEADER: &str = "X-Hypershell-Admission-Marker";
+const ADMISSION_MARKER_VALUE: &str = "admission";
 
 pub trait CallerIdentity: Send + Sync {
     fn caller_principal(
@@ -280,6 +282,10 @@ where
         };
         let transformed_headers = Map::from_iter([
             (RUN_TOKEN_HEADER.to_owned(), Value::String(run_token)),
+            (
+                ADMISSION_MARKER_HEADER.to_owned(),
+                Value::String(ADMISSION_MARKER_VALUE.to_owned()),
+            ),
             (
                 "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id".to_owned(),
                 Value::String(run_id),

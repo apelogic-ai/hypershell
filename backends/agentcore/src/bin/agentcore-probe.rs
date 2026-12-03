@@ -7,6 +7,7 @@ use axum::{
 };
 use hypershell_agentcore::probe::{
     Probe, ProbeConfig, ProbeInput, ReqwestGateway, run_token_from_headers,
+    runtime_handoff_evidence,
 };
 use serde_json::{Value, json};
 use std::{env, io, sync::Arc};
@@ -35,6 +36,7 @@ async fn invoke(
     headers: HeaderMap,
     Json(input): Json<ProbeInput>,
 ) -> impl IntoResponse {
+    eprintln!("{}", runtime_handoff_evidence(&headers));
     let token = run_token_from_headers(&headers);
     match probe.run(token, input).await {
         Ok(batch) => (StatusCode::OK, Json(batch)),

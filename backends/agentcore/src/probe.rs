@@ -10,6 +10,10 @@ const GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
 const ALLOWED_TOOL_ENV: &str = "HYPERSHELL_ALLOWED_TOOL";
 const REFUSED_TOOL_ENV: &str = "HYPERSHELL_REFUSED_TOOL";
 const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
+const RUN_TOKEN_HEADER_NAME: &str = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token";
+const ADMISSION_MARKER_HEADER: &str = "x-hypershell-admission-marker";
+const ADMISSION_MARKER_HEADER_NAME: &str = "X-Hypershell-Admission-Marker";
+const RUNTIME_SESSION_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-session-id";
 const REFUSED_CALL_CODE: i64 = -32001;
 
 #[must_use]
@@ -18,6 +22,30 @@ pub fn run_token_from_headers(headers: &HeaderMap) -> &str {
         .get(RUN_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
+}
+
+#[must_use]
+pub fn runtime_handoff_evidence(headers: &HeaderMap) -> Value {
+    let allowlisted_header_names = [
+        (RUN_TOKEN_HEADER, RUN_TOKEN_HEADER_NAME),
+        (ADMISSION_MARKER_HEADER, ADMISSION_MARKER_HEADER_NAME),
+    ]
+    .into_iter()
+    .filter_map(|(header, name)| headers.contains_key(header).then_some(name))
+    .collect::<Vec<_>>();
+    let run_claim_matches_runtime_session = RunClaims::from_token(run_token_from_headers(headers))
+        .ok()
+        .zip(
+            headers
+                .get(RUNTIME_SESSION_HEADER)
+                .and_then(|value| value.to_str().ok()),
+        )
+        .is_some_and(|(claims, session)| claims.run_id == session);
+    json!({
+        "event": "runtimeAdmissionHandoff",
+        "allowlistedHeaderNames": allowlisted_header_names,
+        "runClaimMatchesRuntimeSession": run_claim_matches_runtime_session,
+    })
 }
 
 #[derive(Clone, Debug)]
