@@ -84,16 +84,18 @@ pub fn compare_request_to_envelope(
             continue;
         }
 
-        let classification =
-            if valid_range && is_at_or_below(requested_value, &limit.ceiling) == Some(true) {
-                if outcome == ComparisonOutcome::Inside {
-                    outcome = ComparisonOutcome::Approvable;
-                }
-                DifferenceClassification::Approvable
-            } else {
-                outcome = ComparisonOutcome::AboveCeiling;
-                DifferenceClassification::AboveCeiling
-            };
+        let classification = if valid_range
+            && !limit.approvers.is_empty()
+            && is_at_or_below(requested_value, &limit.ceiling) == Some(true)
+        {
+            if outcome == ComparisonOutcome::Inside {
+                outcome = ComparisonOutcome::Approvable;
+            }
+            DifferenceClassification::Approvable
+        } else {
+            outcome = ComparisonOutcome::AboveCeiling;
+            DifferenceClassification::AboveCeiling
+        };
         let approvers = if classification == DifferenceClassification::Approvable {
             limit.approvers.clone()
         } else {
