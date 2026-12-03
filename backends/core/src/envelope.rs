@@ -45,6 +45,8 @@ pub struct ParameterDifference {
     pub ceiling: Option<ParameterValue>,
     pub classification: DifferenceClassification,
     pub approvers: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant: Option<ParameterValue>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -71,6 +73,7 @@ pub fn compare_request_to_envelope(
                 ceiling: None,
                 classification: DifferenceClassification::AboveCeiling,
                 approvers: BTreeSet::new(),
+                grant: None,
             });
             outcome = ComparisonOutcome::AboveCeiling;
             continue;
@@ -96,6 +99,8 @@ pub fn compare_request_to_envelope(
         } else {
             BTreeSet::new()
         };
+        let grant = (classification == DifferenceClassification::Approvable)
+            .then(|| requested_value.clone());
         differences.push(ParameterDifference {
             parameter: parameter.clone(),
             requested: requested_value.clone(),
@@ -103,6 +108,7 @@ pub fn compare_request_to_envelope(
             ceiling: Some(limit.ceiling.clone()),
             classification,
             approvers,
+            grant,
         });
     }
 
