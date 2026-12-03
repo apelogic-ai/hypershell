@@ -33,7 +33,9 @@ status at `GET /api/v1/runs/{run_id}`. Admission records `admitted` or
 `refused`; an answer that ends without a terminal marker records `responded`,
 with `updatedAt` carrying the observed response end time; cancellation records
 `cancelled`; and the API derives `expired` after the held authority lifetime
-passes.
+passes. Cancellation revokes local authority before any provider cleanup, so
+later tool calls are refused immediately. If a provider session ID is known,
+stopping that session is best effort and cannot undo governance cancellation.
 
 An agent signals a terminal response with the final STREAM event
 `hypershell.run.completed` or `hypershell.run.failed`. The response interceptor
@@ -128,9 +130,14 @@ interceptor-input, and policy-engine configuration.
 
 The entry REQUEST interceptor removes any caller-supplied run-token handoff
 header and replaces it with the token minted for the admitted run. The entry
-Gateway invokes the IAM-authenticated Runtime through its own narrowly scoped
-role, while both the target and Runtime allowlist
+Gateway invokes the IAM-authenticated Runtime through a native Runtime target
+and its own narrowly scoped role, while both the target and Runtime allowlist
 `X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token` for the probe.
+
+The token's `run` claim is the governance run ID. AgentCore assigns its own
+provider session ID, and the two values are intentionally independent. The
+response interceptor therefore records status against the token claim rather
+than the provider session header.
 
 The Rust tool target accepts the tool name supplied by AgentCore Lambda client
 context rather than embedding tool names. It requires the interceptor-owned

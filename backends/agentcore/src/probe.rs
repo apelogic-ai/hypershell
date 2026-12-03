@@ -1,18 +1,18 @@
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::HeaderMap;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{env, error::Error, fmt, future::Future, time::Duration};
 
-use crate::interceptor::DENIED_MESSAGE;
+use crate::{
+    admission::{UnverifiedRunTokenError, unverified_run_token_claims},
+    interceptor::DENIED_MESSAGE,
+};
 
 const GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
 const ALLOWED_TOOL_ENV: &str = "HYPERSHELL_ALLOWED_TOOL";
 const REFUSED_TOOL_ENV: &str = "HYPERSHELL_REFUSED_TOOL";
 const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
 const RUN_TOKEN_HEADER_NAME: &str = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token";
-const ADMISSION_MARKER_HEADER: &str = "x-hypershell-admission-marker";
-const ADMISSION_MARKER_HEADER_NAME: &str = "X-Hypershell-Admission-Marker";
 const RUNTIME_SESSION_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-session-id";
 const REFUSED_CALL_CODE: i64 = -32001;
 
@@ -26,13 +26,11 @@ pub fn run_token_from_headers(headers: &HeaderMap) -> &str {
 
 #[must_use]
 pub fn runtime_handoff_evidence(headers: &HeaderMap) -> Value {
-    let allowlisted_header_names = [
-        (RUN_TOKEN_HEADER, RUN_TOKEN_HEADER_NAME),
-        (ADMISSION_MARKER_HEADER, ADMISSION_MARKER_HEADER_NAME),
-    ]
-    .into_iter()
-    .filter_map(|(header, name)| headers.contains_key(header).then_some(name))
-    .collect::<Vec<_>>();
+    let allowlisted_header_names = headers
+        .contains_key(RUN_TOKEN_HEADER)
+        .then_some(RUN_TOKEN_HEADER_NAME)
+        .into_iter()
+        .collect::<Vec<_>>();
     let run_claim_matches_runtime_session = RunClaims::from_token(run_token_from_headers(headers))
         .ok()
         .zip(
@@ -528,37 +526,13 @@ struct RunClaims {
 
 impl RunClaims {
     fn from_token(token: &str) -> Result<Self, ProbeError> {
-        // The Runtime receives this token from the Governor. The Gateway still
-        // performs signature verification before any tool request is admitted.
-        if token.is_empty() {
-            return Err(ProbeError::InvalidRunToken {
-                reason: RunTokenRefusal::Empty,
-            });
-        }
-        let mut parts = token.split('.');
-        let header = parts.next().ok_or(ProbeError::InvalidRunToken {
-            reason: RunTokenRefusal::Malformed,
-        })?;
-        let payload = parts.next().ok_or(ProbeError::InvalidRunToken {
-            reason: RunTokenRefusal::Malformed,
-        })?;
-        let signature = parts.next().ok_or(ProbeError::InvalidRunToken {
-            reason: RunTokenRefusal::Malformed,
-        })?;
-        if header.is_empty() || payload.is_empty() || signature.is_empty() || parts.next().is_some()
-        {
-            return Err(ProbeError::InvalidRunToken {
-                reason: RunTokenRefusal::Malformed,
-            });
-        }
-        let payload = URL_SAFE_NO_PAD
-            .decode(payload)
-            .map_err(|_| ProbeError::InvalidRunToken {
-                reason: RunTokenRefusal::Malformed,
-            })?;
-        let claims: Map<String, Value> =
-            serde_json::from_slice(&payload).map_err(|_| ProbeError::InvalidRunToken {
-                reason: RunTokenRefusal::Malformed,
+        // This only recovers routing claims. Tool admission verifies the signature.
+        let claims =
+            unverified_run_token_claims(token).map_err(|error| ProbeError::InvalidRunToken {
+                reason: match error {
+                    UnverifiedRunTokenError::Empty => RunTokenRefusal::Empty,
+                    UnverifiedRunTokenError::Malformed => RunTokenRefusal::Malformed,
+                },
             })?;
         let run_id = claims
             .get("run")

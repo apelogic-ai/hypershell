@@ -1,10 +1,11 @@
+use crate::admission::unverified_run_token_claims;
 use hypershell_governor_core::authority::{BackendClock, normalize_iam_principal};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{error::Error, fmt, future::Future};
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
-const SESSION_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-session-id";
+const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
 
 pub const COMPLETED_EVENT: &str = "hypershell.run.completed";
 pub const FAILED_EVENT: &str = "hypershell.run.failed";
@@ -181,20 +182,26 @@ where
         };
         // Status recording must never truncate an otherwise valid stream. A
         // missing row or conditional transition leaves the last known state.
-        let _ = self.store.transition_run(run_id, state, now).await;
+        let _ = self.store.transition_run(&run_id, state, now).await;
         Ok(response_passthrough())
     }
 }
 
-fn request_run_id(event: &Value) -> Option<&str> {
-    event
+fn request_run_id(event: &Value) -> Option<String> {
+    let token = event
         .pointer("/http/gatewayRequest/headers")?
         .as_object()?
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(SESSION_HEADER))?
+        .find(|(name, _)| name.eq_ignore_ascii_case(RUN_TOKEN_HEADER))?
         .1
         .as_str()
+        .filter(|value| !value.is_empty())?;
+    unverified_run_token_claims(token)
+        .ok()?
+        .get("run")?
+        .as_str()
         .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 fn response_state(event: &Value) -> Option<RunState> {

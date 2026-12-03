@@ -64,7 +64,7 @@ labels=(
   "06 kit-owned runtime closure"
   "07 FlowGrant admission and local sync"
   "08 repeating governed entry invocation"
-  "09 cancellation"
+  "09 governance cancellation"
   "10 allowed then post-cancel refused evidence"
   "11 reverse-order teardown"
 )
@@ -1247,11 +1247,8 @@ python3 "$script_dir/caller.py" cancel --region "$AWS_REGION" --run-api-url "$CA
 jq -e '.state == "cancelled"' "$evidence_dir/09-cancel.json" >/dev/null
 wait "$entry_pid"
 entry_pid=""
-returned_run_id="$(jq -er '.["x-amzn-bedrock-agentcore-runtime-session-id"][0]' "$evidence_dir/08-entry-headers.json")"
-if [[ "$returned_run_id" != "$run_id" ]]; then
-  echo "The returned session identifier did not match the held run authority." >&2
-  exit 1
-fi
+runtime_session_id="$(jq -er '.["x-amzn-bedrock-agentcore-runtime-session-id"][0]' "$evidence_dir/08-entry-headers.json")"
+printf '%s' "$runtime_session_id" >"$evidence_dir/08-runtime-session-id.txt"
 
 current_step=10
 evidence "${labels[9]}" "$evidence_dir/10-decisions.json"
