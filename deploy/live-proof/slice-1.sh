@@ -520,7 +520,7 @@ inventory_proves_governance() {
         and (.resources | type == "array" and length > 0)
       )
       and any(.gateways[]?.targets[]?;
-        .detail.kind == "AGENTCORE_RUNTIME" and .detail.runtimeArn == $arn
+        .detail.runtimeArn == $arn
       )
   ' "$inventory_file" >/dev/null
 }

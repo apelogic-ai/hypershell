@@ -214,7 +214,7 @@ case "$*" in
     if [ -e "$INVENTORY_COUNT" ] &&
        [ "${DISCOVERY_NEVER_CONVERGES-0}" != 1 ] &&
        [ "$requests" -gt "${STALE_DISCOVERY_ATTEMPTS-0}" ]; then
-      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"CUSTOM_JWT","executionRoleArn":"arn:example:role","network":{"mode":"VPC"},"resourcePolicy":{"callerRestricted":true},"governanceState":"governed","governanceGaps":[]}],"gateways":[{"targets":[{"detail":{"kind":"AGENTCORE_RUNTIME","runtimeArn":"arn:example:runtime"}}]}],"credentialProviders":[],"inferenceAccess":[{"executionRoleArn":"arn:example:role","resources":[{"effect":"ALLOW"}]}],"memories":[],"codeInterpreters":[],"browsers":[],"findings":[]}'
+      echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"CUSTOM_JWT","executionRoleArn":"arn:example:role","network":{"mode":"VPC"},"resourcePolicy":{"callerRestricted":true},"governanceState":"governed","governanceGaps":[]}],"gateways":[{"targets":[{"targetType":"PASSTHROUGH","detail":{"kind":"HTTP_ENDPOINT","runtimeArn":"arn:example:runtime"}}]}],"credentialProviders":[],"inferenceAccess":[{"executionRoleArn":"arn:example:role","resources":[{"effect":"ALLOW"}]}],"memories":[],"codeInterpreters":[],"browsers":[],"findings":[]}'
     else
       : >"$INVENTORY_COUNT"
       echo '{"runtimes":[{"agentRuntimeArn":"arn:example:runtime","authorizerType":"IAM","executionRoleArn":"arn:example:role","network":{"mode":"PUBLIC"},"resourcePolicy":{"callerRestricted":false},"governanceState":"ungoverned","governanceGaps":[{"kind":"entry-boundary","summary":"The entry boundary is incomplete.","evidence":{"callerRestricted":false}}]}],"gateways":[],"credentialProviders":[],"inferenceAccess":[{"executionRoleArn":"arn:example:role","resources":[{"effect":"ALLOW"}]}],"memories":[],"codeInterpreters":[],"browsers":[],"findings":[{}]}'
@@ -575,6 +575,15 @@ fi
         self.assertEqual(len(statuses), 2)
         self.assertIn("/api/v1/authority/flow-grants", commands)
 
+    def test_step_06_accepts_passthrough_target_linked_to_the_runtime(self):
+        result, _, evidence = self.run_stubbed_live_proof(capture_evidence=True)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target = json.loads(evidence["06-inventory.json"])["gateways"][0]["targets"][0]
+        self.assertEqual(target["targetType"], "PASSTHROUGH")
+        self.assertEqual(target["detail"]["kind"], "HTTP_ENDPOINT")
+        self.assertEqual(target["detail"]["runtimeArn"], "arn:example:runtime")
+
     def test_step_06_refuses_a_lambda_function_error_before_reading_inventory(self):
         result, commands = self.run_stubbed_live_proof(
             fail_discovery_function_error=True
@@ -686,7 +695,8 @@ fi
         self.assertIn(".authorizerType", source)
         self.assertIn(".executionRoleArn", source)
         self.assertIn(".network.mode", source)
-        self.assertIn(".detail.kind", source)
+        self.assertIn(".detail.runtimeArn == $arn", source)
+        self.assertNotIn('.detail.kind == "AGENTCORE_RUNTIME"', source)
 
     def test_teardown_failure_is_reported_after_later_cleanup_steps_run(self):
         result, commands = self.run_stubbed_live_proof(fail_backend_destroy=True)
