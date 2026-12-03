@@ -174,6 +174,22 @@ test("server configuration refuses malformed or duplicate portal clients", () =>
   );
 });
 
+test("server configuration refuses a portal client whose secret digest is of an empty secret", () => {
+  assert.throws(
+    () => readServerConfig({
+      DATABASE_URL: databaseUrl,
+      GOVERNOR_LEASE_DURATION_SECONDS: "90",
+      ...authorityEnvironment,
+      PORTAL_SERVICE_CLIENTS_JSON: JSON.stringify([{
+        tenantId: "tenant-one",
+        clientId: "portal-client-one",
+        secretSha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      }]),
+    }),
+    /must not be the digest of an empty secret/,
+  );
+});
+
 test("server configuration refuses one audience for run and portal tokens", () => {
   assert.throws(
     () => readServerConfig({

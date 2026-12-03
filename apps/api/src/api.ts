@@ -1211,7 +1211,7 @@ class PortalStore {
   private authenticateClient(clientId: string, secret: string): PortalClient {
     const client = this.config.portalClients?.find((candidate) => candidate.clientId === clientId);
     const valid = verifySecret(secret, client?.secretDigest ?? defaultDigest);
-    if (client === undefined || !valid) {
+    if (client === undefined || !valid || secret.length === 0) {
       throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
     }
     return client;
