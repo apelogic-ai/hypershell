@@ -115,13 +115,14 @@ requirement remains mandatory.
 The tool and entry Gateways each invoke a stable Lambda alias rather than an
 unqualified interceptor function ARN. Each normal apply publishes the
 code-signed ZIP and moves both aliases to their new immutable versions. The
-configured updater role may move only these aliases and is explicitly denied
-permission to create another alias. The interceptors have no Lambda layers, so
-every deployed byte is covered by their code-signing configuration. To roll
-back without changing either Gateway, set `interceptor_alias_version` or
-`admission_alias_version` to an earlier published version. The first
-alias-enabled apply updates each Gateway once while carrying its complete
-authorizer, role, protocol, interceptor-input, and policy-engine configuration.
+configured updater role may move existing aliases on only these two functions
+and is explicitly denied permission to create another alias, keeping the alias
+set fixed. The interceptors have no Lambda layers, so every deployed byte is
+covered by their code-signing configuration. To roll back without changing
+either Gateway, set `interceptor_alias_version` or `admission_alias_version` to
+an earlier published version. The first alias-enabled apply updates each
+Gateway once while carrying its complete authorizer, role, protocol,
+interceptor-input, and policy-engine configuration.
 
 ## Governed-loop exit artifacts
 

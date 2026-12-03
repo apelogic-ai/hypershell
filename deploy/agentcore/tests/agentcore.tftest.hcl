@@ -1031,12 +1031,12 @@ run "plans_signed_interceptor_alias_boundary" {
         for action in statement.Action : [for resource in statement.Resource : "${statement.Effect}|${action}|${resource}"]
       ]
       ])) == toset([
-      "Allow|lambda:UpdateAlias|${aws_lambda_alias.interceptor[0].arn}",
-      "Allow|lambda:UpdateAlias|${aws_lambda_alias.admission[0].arn}",
+      "Allow|lambda:UpdateAlias|${aws_lambda_function.interceptor[0].arn}",
+      "Allow|lambda:UpdateAlias|${aws_lambda_function.admission[0].arn}",
       "Deny|lambda:CreateAlias|${aws_lambda_function.interceptor[0].arn}",
       "Deny|lambda:CreateAlias|${aws_lambda_function.admission[0].arn}",
     ])
-    error_message = "The updater may move only the intended alias and must be explicitly denied alias creation."
+    error_message = "The updater must authorize alias updates on the two parent functions and remain explicitly denied alias creation."
   }
 
   assert {
