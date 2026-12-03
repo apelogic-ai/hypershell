@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::{HeaderMap, HeaderValue};
 use hypershell_agentcore::probe::{
     GatewayClient, GatewayReply, Probe, ProbeConfig, ProbeDelay, ProbeError, ProbeInput,
-    ReqwestGateway, RunTokenRefusal, run_token_from_headers,
+    ReqwestGateway, RunTokenRefusal, run_token_from_headers, runtime_handoff_evidence,
 };
 use serde_json::{Value, json};
 use std::{
@@ -378,6 +378,64 @@ fn reads_the_exact_runtime_handoff_header() {
     );
 
     assert_eq!(run_token_from_headers(&headers), "run-token");
+}
+
+#[test]
+fn records_only_safe_runtime_handoff_evidence() {
+    let run_token = token();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-amzn-bedrock-agentcore-runtime-custom-run-token",
+        HeaderValue::from_str(&run_token).expect("run token header"),
+    );
+    headers.insert(
+        "x-hypershell-admission-marker",
+        HeaderValue::from_static("admission"),
+    );
+    headers.insert(
+        "x-amzn-bedrock-agentcore-runtime-session-id",
+        HeaderValue::from_static("run-1"),
+    );
+
+    let evidence = runtime_handoff_evidence(&headers);
+
+    assert_eq!(
+        evidence,
+        json!({
+            "event": "runtimeAdmissionHandoff",
+            "allowlistedHeaderNames": [
+                "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+                "X-Hypershell-Admission-Marker"
+            ],
+            "runClaimMatchesRuntimeSession": true
+        })
+    );
+    let serialized = evidence.to_string();
+    assert!(!serialized.contains(&run_token));
+    assert!(!serialized.contains("admission"));
+    assert!(!serialized.contains("run-1"));
+}
+
+#[test]
+fn runtime_handoff_evidence_reports_missing_and_mismatched_inputs() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-hypershell-admission-marker",
+        HeaderValue::from_static("caller-value"),
+    );
+    headers.insert(
+        "x-amzn-bedrock-agentcore-runtime-session-id",
+        HeaderValue::from_static("different-run"),
+    );
+
+    assert_eq!(
+        runtime_handoff_evidence(&headers),
+        json!({
+            "event": "runtimeAdmissionHandoff",
+            "allowlistedHeaderNames": ["X-Hypershell-Admission-Marker"],
+            "runClaimMatchesRuntimeSession": false
+        })
+    );
 }
 
 #[tokio::test]

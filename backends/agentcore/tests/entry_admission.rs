@@ -161,6 +161,10 @@ fn event_for(target: &str, session_id: Option<&str>) -> Value {
             "x-amzn-bedrock-agentcore-runtime-custom-run-token".to_owned(),
             json!("caller-forged-run-token"),
         ),
+        (
+            "x-hypershell-admission-marker".to_owned(),
+            json!("caller-forged-marker"),
+        ),
         ("content-type".to_owned(), json!("application/json")),
         (
             "x-hypershell-aws-identity".to_owned(),
@@ -320,6 +324,10 @@ async fn admits_a_new_run_with_an_interceptor_owned_session_id() {
         Some(&json!("signed-run-token"))
     );
     assert_eq!(
+        headers.get("X-Hypershell-Admission-Marker"),
+        Some(&json!("admission"))
+    );
+    assert_eq!(
         headers.get("X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"),
         Some(&json!(RUN_ID))
     );
@@ -363,6 +371,7 @@ async fn returns_the_observed_runtime_target_response_with_only_owned_headers() 
                 "transformedGatewayRequest": {
                     "headers": {
                         "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token": "signed-run-token",
+                        "X-Hypershell-Admission-Marker": "admission",
                         "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": RUN_ID
                     },
                     "body": "eyJ0YXNrIjoiZXhhbXBsZSJ9"

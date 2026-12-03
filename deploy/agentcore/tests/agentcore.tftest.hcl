@@ -576,8 +576,11 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
-    condition     = contains(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist, "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token")
-    error_message = "The Runtime must accept the custom run-token handoff header."
+    condition = toset(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist) == toset([
+      "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+      "X-Hypershell-Admission-Marker",
+    ])
+    error_message = "The Runtime must accept only the run-token handoff and admission marker headers."
   }
 
   assert {
@@ -1970,9 +1973,11 @@ run "plans_entry_admission_and_runtime_closure" {
       one(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore" &&
       toset(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration[0].allowed_request_headers) == toset([
         "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
-      ])
+        "X-Hypershell-Admission-Marker",
+      ]) &&
+      length(aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].schema) == 0
     )
-    error_message = "The entry target must use its IAM role and allow only admission's overwritten run-token header through to the Runtime."
+    error_message = "The entry target must use its IAM role and allow only admission's diagnostic headers through to the Runtime."
   }
 
   assert {
@@ -1980,9 +1985,10 @@ run "plans_entry_admission_and_runtime_closure" {
       length(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration) == 0 &&
       toset(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist) == toset([
         "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+        "X-Hypershell-Admission-Marker",
       ])
     )
-    error_message = "The Runtime must remain IAM-authenticated and forward only admission's custom run-token header."
+    error_message = "The Runtime must remain IAM-authenticated and forward only admission's diagnostic headers."
   }
 
   assert {
@@ -2015,6 +2021,31 @@ run "plans_entry_admission_and_runtime_closure" {
       replace(file("${path.module}/main.tf"), "\n", " ")
     )) == 1
     error_message = "The initial grant sync must wait for every entry Gateway target."
+  }
+}
+
+run "attaches_the_optional_entry_target_schema" {
+  command = plan
+
+  variables {
+    entry_target_schema = true
+    governed_runtimes = [{
+      arn = "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/existing"
+    }]
+  }
+
+  assert {
+    condition = jsondecode(
+      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].schema[0].source[0].inline_payload[0].payload
+    ) == jsondecode(file("${path.module}/entry-runtime-openapi.json"))
+    error_message = "The install-owned Runtime target must attach the configured entry schema."
+  }
+
+  assert {
+    condition = jsondecode(
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/existing"].target_configuration[0].http[0].passthrough[0].schema[0].source[0].inline_payload[0].payload
+    ) == jsondecode(file("${path.module}/entry-runtime-openapi.json"))
+    error_message = "Each existing Runtime target must attach the configured entry schema."
   }
 }
 
@@ -2053,14 +2084,16 @@ run "governs_two_existing_runtimes_without_creating_one" {
       ) &&
       aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "DEFAULT" &&
       one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore" &&
-      toset(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].metadata_configuration[0].allowed_request_headers) == toset(["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"]) &&
+      toset(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].metadata_configuration[0].allowed_request_headers) == toset(["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token", "X-Hypershell-Admission-Marker"]) &&
+      length(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].schema) == 0 &&
       endswith(
         aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].endpoint,
         "/runtimes/second",
       ) &&
       aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "LIVE" &&
       one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore" &&
-      toset(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].metadata_configuration[0].allowed_request_headers) == toset(["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"])
+      toset(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].metadata_configuration[0].allowed_request_headers) == toset(["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token", "X-Hypershell-Admission-Marker"]) &&
+      length(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].schema) == 0
     )
     error_message = "Each governed Runtime must receive one passthrough entry target with its selected endpoint."
   }
@@ -2111,8 +2144,11 @@ run "governs_two_existing_runtimes_without_creating_one" {
 
   assert {
     condition = output.runtime_closure_configuration == {
-      entry_gateway_role_arn   = aws_iam_role.execution["entry_gateway"].arn
-      request_header_allowlist = ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"]
+      entry_gateway_role_arn = aws_iam_role.execution["entry_gateway"].arn
+      request_header_allowlist = [
+        "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+        "X-Hypershell-Admission-Marker",
+      ]
     }
     error_message = "The full install must expose exactly the values a Runtime owner needs to apply the separate closure module."
   }
