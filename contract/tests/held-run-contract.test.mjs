@@ -128,6 +128,31 @@ test("held-run report digests and value kinds are checked for shape", async () =
   );
 });
 
+test("a held run lists at least one approvable difference with a grant and named approvers", async () => {
+  const validate = await validator("held-run-report.schema.json");
+  const report = await example("held-run-report.valid.json");
+  const [difference] = report.differences;
+  const { grant: _grant, ...withoutGrant } = difference;
+
+  assert.equal(validate({ ...report, differences: [] }), false, "no differences");
+  assert.equal(validate({ ...report, differences: [withoutGrant] }), false, "no grant");
+  assert.equal(
+    validate({ ...report, differences: [{ ...difference, approvers: [] }] }),
+    false,
+    "no approvers",
+  );
+  assert.equal(
+    validate({ ...report, differences: [{ ...difference, approvers: ["user-2", "user-2"] }] }),
+    false,
+    "repeated approver",
+  );
+  const schema = await readJson(new URL("held-run-report.schema.json", contract));
+  assert.match(
+    schema.$defs.difference.properties.classification.description,
+    /approvable, aboveCeiling/,
+  );
+});
+
 test("the Governor reports a held run idempotently by run ID", () => {
   const operation = openApi.paths["/api/v1/governor/runs/{run_id}/hold"]?.put;
   assert.ok(operation, "PUT /api/v1/governor/runs/{run_id}/hold exists");
@@ -169,11 +194,98 @@ test("signed-in users list the held runs they can decide", () => {
     "#/components/schemas/HeldRunList",
   );
   const list = openApi.components.schemas.HeldRunList;
-  const view = openApi.components.schemas.HeldRunView;
   assert.notEqual(list.additionalProperties, false);
-  assert.notEqual(view.additionalProperties, false);
   assert.equal(list.properties.items.items.$ref, "#/components/schemas/HeldRunView");
-  assert.equal(view.properties.report.$ref, "#/components/schemas/HeldRunReport");
+});
+
+test("the held-run view is an open read model except its decision", () => {
+  const view = openApi.components.schemas.HeldRunView;
+  assert.notEqual(view.additionalProperties, false);
+  assert.deepEqual(
+    [...view.required].sort(),
+    ["agentRef", "caller", "differences", "holdExpiresAt", "requestDigest", "runId", "state"],
+  );
+  for (const field of ["agentRef", "caller"]) {
+    assert.notEqual(view.properties[field].additionalProperties, false, `${field} is open`);
+  }
+  assert.notEqual(view.properties.differences.items.additionalProperties, false);
+  assert.equal(view.properties.state.type, "string");
+  assert.equal(view.properties.state.enum, undefined, "state is an open value set");
+  assert.match(view.properties.state.description, /held/);
+  assert.deepEqual(view.properties.decision.enum, ["approved", "denied"]);
+  assert.match(view.properties.decision.description, /^Strict because /);
+
+  for (const status of ["200", "201"]) {
+    assert.equal(
+      openApi.paths["/api/v1/governor/runs/{run_id}/hold"].put.responses[status]
+        .content["application/json"].schema.$ref,
+      "#/components/schemas/HeldRunView",
+    );
+  }
+});
+
+test("only a named approver reads one held run", () => {
+  const operation = openApi.paths["/api/v1/held-runs/{run_id}"]?.get;
+  assert.ok(operation, "GET /api/v1/held-runs/{run_id} exists");
+  assert.equal(operation["x-hypershell-stability"], "internal");
+  assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
+  assert.deepEqual(
+    operation.parameters.map((parameter) => parameter.$ref).sort(),
+    ["#/components/parameters/ActingUser", "#/components/parameters/RunId"],
+  );
+  assert.equal(
+    operation.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/HeldRunView",
+  );
+  assert.deepEqual(Object.keys(operation.responses).sort(), ["200", "403", "404", "default"]);
+});
+
+test("a named approver decides a held run once with a closed request", async () => {
+  const operation = openApi.paths["/api/v1/held-runs/{run_id}/decision"]?.post;
+  assert.ok(operation, "POST /api/v1/held-runs/{run_id}/decision exists");
+  assert.equal(operation["x-hypershell-stability"], "internal");
+  assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
+  assert.deepEqual(
+    operation.parameters.map((parameter) => parameter.$ref).sort(),
+    ["#/components/parameters/ActingUser", "#/components/parameters/RunId"],
+  );
+  assert.deepEqual(
+    Object.keys(operation.responses).sort(),
+    ["201", "403", "404", "409", "default"],
+  );
+  assert.match(operation.description, /already been decided|second decision/);
+
+  const request = openApi.components.schemas.HeldRunDecisionRequest;
+  assert.equal(
+    operation.requestBody.content["application/json"].schema.$ref,
+    "#/components/schemas/HeldRunDecisionRequest",
+  );
+  assert.equal(request.additionalProperties, false);
+  assert.match(request.description, /^Strict because /);
+  assert.deepEqual(request.required, ["decision"]);
+  assert.deepEqual(request.properties.decision.enum, ["approved", "denied"]);
+
+  const result = openApi.components.schemas.HeldRunDecision;
+  assert.equal(
+    operation.responses["201"].content["application/json"].schema.$ref,
+    "#/components/schemas/HeldRunDecision",
+  );
+  assert.notEqual(result.additionalProperties, false);
+  assert.deepEqual([...result.required].sort(), ["approverRef", "decision", "runId"]);
+  assert.deepEqual(result.properties.decision.enum, ["approved", "denied"]);
+
+  const ajv = new Ajv2020({ strict: true, strictRequired: false, validateFormats: false });
+  const validate = ajv.compile(request);
+  assert.equal(validate({ decision: "approved" }), true);
+  assert.equal(validate({ decision: "denied" }), true);
+  for (const body of [
+    {},
+    { decision: "maybe" },
+    { decision: "approved", grants: [] },
+    { decision: "approved", approverRef: "someone-else" },
+  ]) {
+    assert.equal(validate(body), false, JSON.stringify(body));
+  }
 });
 
 test("an existing decision-request approval stays valid without the held-run group", async () => {
