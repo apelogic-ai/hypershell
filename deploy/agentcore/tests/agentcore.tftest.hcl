@@ -1960,19 +1960,16 @@ run "plans_entry_admission_and_runtime_closure" {
   assert {
     condition = (
       aws_bedrockagentcore_gateway_target.entry[0].gateway_identifier == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
-      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].endpoint == "https://bedrock-agentcore.${var.aws_region}.${data.aws_partition.current.dns_suffix}/runtimes/${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_id}" &&
-      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].protocol_type == "CUSTOM" &&
-      jsonencode(aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].static_query_parameters) == jsonencode({
-        accountId = data.aws_caller_identity.current.account_id
-        qualifier = "DEFAULT"
-      }) &&
+      aws_bedrockagentcore_gateway_target.entry[0].description == aws_bedrockagentcore_agent_runtime.agent[0].description &&
+      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].agentcore_runtime[0].arn == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].agentcore_runtime[0].qualifier == "DEFAULT" &&
       length(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role) == 1 &&
       one(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore" &&
       toset(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration[0].allowed_request_headers) == toset([
         "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
       ])
     )
-    error_message = "The entry target must use its IAM role and allow only admission's overwritten run-token header through to the Runtime."
+    error_message = "The entry target must use the native Runtime target, its IAM role, and only admission's overwritten run-token header."
   }
 
   assert {
@@ -2047,22 +2044,18 @@ run "governs_two_existing_runtimes_without_creating_one" {
   assert {
     condition = (
       length(aws_bedrockagentcore_gateway_target.governed) == 2 &&
-      endswith(
-        aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].endpoint,
-        "/runtimes/first",
-      ) &&
-      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "DEFAULT" &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].description == "Governed AgentCore Runtime target." &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].agentcore_runtime[0].arn == "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first" &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].agentcore_runtime[0].qualifier == "DEFAULT" &&
       one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore" &&
       toset(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].metadata_configuration[0].allowed_request_headers) == toset(["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"]) &&
-      endswith(
-        aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].endpoint,
-        "/runtimes/second",
-      ) &&
-      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "LIVE" &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].description == "Governed AgentCore Runtime target." &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].agentcore_runtime[0].arn == "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second" &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].agentcore_runtime[0].qualifier == "LIVE" &&
       one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].credential_provider_configuration[0].gateway_iam_role).service == "bedrock-agentcore" &&
       toset(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].metadata_configuration[0].allowed_request_headers) == toset(["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"])
     )
-    error_message = "Each governed Runtime must receive one passthrough entry target with its selected endpoint."
+    error_message = "Each governed Runtime must receive one native entry target with its selected endpoint."
   }
 
   assert {
