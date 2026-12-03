@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-  echo "usage: $0 --dry-run [--evidence-dir DIR] | --execute --approve-aws-writes --config FILE [--evidence-dir DIR]" >&2
+  echo "usage: $0 --dry-run [--evidence-dir DIR] | --execute --approve-aws-writes --config FILE [--keep-on-failure] [--evidence-dir DIR] | --resume FILE --approve-aws-writes | --teardown FILE --approve-aws-writes" >&2
   exit 2
 }
 
@@ -12,28 +12,44 @@ mode=""
 approved=false
 config_file=""
 evidence_dir=""
+keep_on_failure=false
+manifest_file=""
 while (($#)); do
   case "$1" in
     --dry-run) mode="dry-run"; shift ;;
     --execute) mode="execute"; shift ;;
+    --resume) mode="resume"; manifest_file="${2-}"; keep_on_failure=true; shift 2 ;;
+    --teardown) mode="teardown"; manifest_file="${2-}"; shift 2 ;;
     --approve-aws-writes) approved=true; shift ;;
+    --keep-on-failure) keep_on_failure=true; shift ;;
     --config) config_file="${2-}"; shift 2 ;;
     --evidence-dir) evidence_dir="${2-}"; shift 2 ;;
     *) usage ;;
   esac
 done
 [[ -n "$mode" ]] || usage
-if [[ "$mode" == "execute" && "$approved" != true ]]; then
+if [[ "$keep_on_failure" == true && "$mode" != "execute" && "$mode" != "resume" ]]; then usage; fi
+if [[ "$mode" == "resume" ]]; then keep_on_failure=true; fi
+if [[ "$mode" != "dry-run" && "$approved" != true ]]; then
   echo "Live mode requires --approve-aws-writes." >&2
   exit 2
 fi
 
-script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(cd -- "$script_dir/../.." && pwd)"
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+repo_root="$(cd -- "$script_dir/../.." && pwd -P)"
 api_root="$repo_root/deploy/api"
 kit_root="$repo_root/deploy/live-proof/kit"
 backend_root="$repo_root/deploy/agentcore"
-if [[ -z "$evidence_dir" ]]; then
+if [[ "$mode" == "resume" || "$mode" == "teardown" ]]; then
+  [[ -f "$manifest_file" ]] || usage
+  manifest_file="$(cd -- "$(dirname -- "$manifest_file")" && pwd -P)/$(basename -- "$manifest_file")"
+  [[ "$(jq -r '.schemaVersion // empty' "$manifest_file")" == 1 ]] || {
+    echo "The resume file uses an unsupported schema." >&2
+    exit 2
+  }
+  evidence_dir="$(jq -er '.paths.evidenceDir' "$manifest_file")"
+  config_file="$(jq -er '.paths.config' "$manifest_file")"
+elif [[ -z "$evidence_dir" ]]; then
   evidence_dir="$repo_root/.evidence/slice-1-$(date -u +%Y%m%dT%H%M%SZ)"
 fi
 mkdir -p "$evidence_dir"
@@ -61,11 +77,21 @@ if [[ "$mode" == "dry-run" ]]; then
   exit 0
 fi
 
+git_common_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)"
+repository_root="$(cd -- "$(dirname -- "$git_common_dir")" && pwd -P)"
 [[ -n "$config_file" && -f "$config_file" ]] || usage
-case "$(cd -- "$(dirname -- "$evidence_dir")" && pwd)/$(basename -- "$evidence_dir")" in
-  "$repo_root/.evidence"/*) ;;
+config_file="$(cd -- "$(dirname -- "$config_file")" && pwd -P)/$(basename -- "$config_file")"
+evidence_dir="$(cd -- "$(dirname -- "$evidence_dir")" && pwd -P)/$(basename -- "$evidence_dir")"
+case "$evidence_dir" in
+  "$repo_root/.evidence"/*|"$repository_root/.evidence"/*|"$repository_root/.worktrees/"*/.evidence/*) ;;
   *) echo "Live evidence must stay under $repo_root/.evidence/." >&2; exit 2 ;;
 esac
+if [[ "$mode" == "resume" || "$mode" == "teardown" ]]; then
+  [[ "$manifest_file" == "$evidence_dir/resume.json" ]] || {
+    echo "The resume file does not match its evidence directory." >&2
+    exit 2
+  }
+fi
 # This local-only configuration may name secret-bearing files.
 # shellcheck disable=SC1090
 source "$config_file"
@@ -87,6 +113,8 @@ discovery_convergence_retry_seconds="${DISCOVERY_CONVERGENCE_RETRY_SECONDS:-5}"
 runtime_readiness_max_attempts="${RUNTIME_READINESS_MAX_ATTEMPTS:-12}"
 runtime_readiness_timeout_seconds="${RUNTIME_READINESS_TIMEOUT_SECONDS:-480}"
 runtime_readiness_retry_seconds="${RUNTIME_READINESS_RETRY_SECONDS:-30}"
+leftover_settle_timeout_seconds="${LEFTOVER_SETTLE_TIMEOUT_SECONDS:-120}"
+leftover_settle_retry_seconds="${LEFTOVER_SETTLE_RETRY_SECONDS:-5}"
 if [[ ! "$failure_log_capture_timeout_seconds" =~ ^[1-9][0-9]*$ ]] ||
   ((failure_log_capture_timeout_seconds > 60)); then
   echo "Failure-log capture timing requires a timeout from 1 to 60 seconds." >&2
@@ -111,6 +139,12 @@ if [[ ! "$runtime_readiness_max_attempts" =~ ^[1-9][0-9]*$ ]] ||
   echo "Runtime readiness requires positive attempt, timeout, and retry bounds, with retry no greater than timeout." >&2
   exit 2
 fi
+if [[ ! "$leftover_settle_timeout_seconds" =~ ^[1-9][0-9]*$ ]] ||
+  [[ ! "$leftover_settle_retry_seconds" =~ ^[1-9][0-9]*$ ]] ||
+  ((leftover_settle_retry_seconds > leftover_settle_timeout_seconds)); then
+  echo "Leftover settling requires positive timeout and retry bounds, with retry no greater than timeout." >&2
+  exit 2
+fi
 for command in aws curl jq python3 terraform; do command -v "$command" >/dev/null; done
 python3 -c 'import botocore' >/dev/null 2>&1 || {
   echo "Python botocore is required; install boto3 for the python3 interpreter used by this command." >&2
@@ -119,6 +153,10 @@ python3 -c 'import botocore' >/dev/null 2>&1 || {
 
 aws_args=(--region "$AWS_REGION")
 if [[ -n "${AWS_PROFILE-}" ]]; then aws_args+=(--profile "$AWS_PROFILE"); export AWS_PROFILE; fi
+aws_account_id=""
+if [[ "$keep_on_failure" == true || "$mode" == "teardown" ]]; then
+  aws_account_id="$(aws "${aws_args[@]}" sts get-caller-identity --query Account --output text)"
+fi
 api_state="$evidence_dir/api.tfstate"
 kit_state="$evidence_dir/kit.tfstate"
 backend_state="$evidence_dir/agentcore.tfstate"
@@ -142,6 +180,105 @@ runtime_environment_json="$(jq -cn --arg allowed "$ALLOWED_TOOL" --arg refused "
 teardown_started=false
 entry_pid=""
 run_started_ms="$(($(date +%s) * 1000))"
+current_step=0
+last_passed_step=0
+start_step=1
+
+state_digest() { shasum -a 256 "$1" | awk '{print $1}'; }
+
+require_evidence_path() {
+  local path="$1"
+  local resolved
+  if [[ -e "$path" ]]; then
+    resolved="$(realpath "$path")" || return 1
+  else
+    resolved="$(realpath "$(dirname -- "$path")")/$(basename -- "$path")" || return 1
+  fi
+  case "$resolved" in
+    "$evidence_dir"/*) ;;
+    *) echo "The resume file contains a path outside its evidence directory." >&2; return 1 ;;
+  esac
+}
+
+validate_resume_state() {
+  local stack="$1"
+  local path="$2"
+  local recorded_exists
+  local recorded_digest
+  local recorded_lineage
+  local current_lineage
+  recorded_exists="$(jq -r --arg stack "$stack" '.stateMetadata[$stack].exists' "$manifest_file")"
+  recorded_digest="$(jq -r --arg stack "$stack" '.stateMetadata[$stack].digest // ""' "$manifest_file")"
+  recorded_lineage="$(jq -r --arg stack "$stack" '.stateMetadata[$stack].lineage // ""' "$manifest_file")"
+  if [[ "$recorded_exists" == true ]]; then
+    [[ -f "$path" ]] || { echo "The resume file is stale: the $stack state is missing." >&2; return 1; }
+    current_lineage="$(jq -r '.lineage // ""' "$path")"
+    [[ -n "$current_lineage" && "$current_lineage" == "$recorded_lineage" ]] || {
+      echo "The resume file is stale: the $stack state lineage changed." >&2
+      return 1
+    }
+    if [[ "$mode" == "resume" && "$(state_digest "$path")" != "$recorded_digest" ]]; then
+      echo "The resume file is stale: the $stack state changed." >&2
+      return 1
+    fi
+  elif [[ -e "$path" ]]; then
+    echo "The resume file is stale: an unexpected $stack state appeared." >&2
+    return 1
+  fi
+}
+
+if [[ "$mode" == "resume" || "$mode" == "teardown" ]]; then
+  recorded_account_id="$(jq -er '.aws.accountId' "$manifest_file")"
+  recorded_region="$(jq -er '.aws.region' "$manifest_file")"
+  [[ "$aws_account_id" == "$recorded_account_id" ]] || {
+    echo "The current AWS account does not match the resume file." >&2
+    exit 2
+  }
+  [[ "$AWS_REGION" == "$recorded_region" ]] || {
+    echo "The configured AWS region does not match the resume file." >&2
+    exit 2
+  }
+
+  api_state="$(jq -er '.paths.states.api' "$manifest_file")"
+  kit_state="$(jq -er '.paths.states.kit' "$manifest_file")"
+  backend_state="$(jq -er '.paths.states.backend' "$manifest_file")"
+  api_data="$(jq -er '.paths.data.api' "$manifest_file")"
+  kit_data="$(jq -er '.paths.data.kit' "$manifest_file")"
+  backend_data="$(jq -er '.paths.data.backend' "$manifest_file")"
+  discovery_tfvars="$(jq -er '.paths.discoveryTfvars' "$manifest_file")"
+  full_tfvars="$(jq -er '.paths.fullTfvars' "$manifest_file")"
+  flow_grant_request="$(jq -er '.paths.flowGrantRequest' "$manifest_file")"
+  backend_destroy_tfvars="$(jq -er '.paths.backendDestroyTfvars' "$manifest_file")"
+  for recorded_path in "$api_state" "$kit_state" "$backend_state" "$api_data" "$kit_data" "$backend_data" "$discovery_tfvars" "$full_tfvars" "$flow_grant_request" "$backend_destroy_tfvars"; do
+    require_evidence_path "$recorded_path"
+  done
+  validate_resume_state api "$api_state"
+  validate_resume_state kit "$kit_state"
+  validate_resume_state backend "$backend_state"
+
+  api_applied="$(jq -r '.flags.apiApplied' "$manifest_file")"
+  kit_applied="$(jq -r '.flags.kitApplied' "$manifest_file")"
+  kit_closed="$(jq -r '.flags.kitClosed' "$manifest_file")"
+  backend_applied="$(jq -r '.flags.backendApplied' "$manifest_file")"
+  governed_runtimes_json="$(jq -c '.values.governedRuntimes' "$manifest_file")"
+  runtime_environment_json="$(jq -c '.values.runtimeEnvironment' "$manifest_file")"
+  last_passed_step="$(jq -r '.progress.lastPassedStep' "$manifest_file")"
+  start_step="$(jq -r '.progress.failedStep' "$manifest_file")"
+  API_URL="$(jq -r '.values.apiUrl // ""' "$manifest_file")"
+  enrollment_function="$(jq -r '.values.enrollmentFunction // ""' "$manifest_file")"
+  runtime_arn="$(jq -r '.values.runtimeArn // ""' "$manifest_file")"
+  GOVERNOR_FUNCTION="$(jq -r '.values.governorFunction // ""' "$manifest_file")"
+  GOVERNOR_RENEWAL_FUNCTION="$(jq -r '.values.renewalFunction // ""' "$manifest_file")"
+  BACKEND_ID="$(jq -r '.values.backendId // ""' "$manifest_file")"
+  agent_id="$(jq -r '.values.agentId // ""' "$manifest_file")"
+  closure_json="$(jq -c '.values.closure // null' "$manifest_file")"
+  tool_gateway_url="$(jq -r '.values.toolGatewayUrl // ""' "$manifest_file")"
+  ENTRY_GATEWAY_ARN="$(jq -r '.values.entryGatewayArn // ""' "$manifest_file")"
+  ENTRY_GATEWAY_URL="$(jq -r '.values.entryGatewayUrl // ""' "$manifest_file")"
+  CANCEL_URL="$(jq -r '.values.cancelUrl // ""' "$manifest_file")"
+  AUTHORITY_TABLE="$(jq -r '.values.authorityTable // ""' "$manifest_file")"
+  invocation_path="$(jq -r '.values.invocationPath // ""' "$manifest_file")"
+fi
 
 evidence() { printf 'EVIDENCE %s -> %s\n' "$1" "$2"; }
 
@@ -326,6 +463,120 @@ snapshot_teardown_resources() {
   return "$failed"
 }
 
+save_resume_manifest() {
+  local failed_step="$current_step"
+  local api_state_metadata
+  local kit_state_metadata
+  local backend_state_metadata
+  if ((failed_step >= 8 && failed_step <= 10)); then failed_step=8; fi
+  state_metadata() {
+    local path="$1"
+    if [[ -f "$path" ]]; then
+      jq -cn \
+        --arg digest "$(state_digest "$path")" \
+        --arg lineage "$(jq -r '.lineage // ""' "$path")" \
+        --argjson serial "$(jq -r '.serial // 0' "$path")" \
+        '{exists: true, digest: $digest, lineage: $lineage, serial: $serial}'
+    else
+      jq -cn '{exists: false, digest: null, lineage: null, serial: null}'
+    fi
+  }
+  api_state_metadata="$(state_metadata "$api_state")"
+  kit_state_metadata="$(state_metadata "$kit_state")"
+  backend_state_metadata="$(state_metadata "$backend_state")"
+  jq -cn \
+    --argjson schemaVersion 1 \
+    --arg status kept \
+    --arg accountId "$aws_account_id" \
+    --arg region "$AWS_REGION" \
+    --argjson lastPassedStep "$last_passed_step" \
+    --argjson failedStep "$failed_step" \
+    --arg evidenceDir "$evidence_dir" \
+    --arg manifest "$evidence_dir/resume.json" \
+    --arg config "$config_file" \
+    --arg apiState "$api_state" \
+    --arg kitState "$kit_state" \
+    --arg backendState "$backend_state" \
+    --arg apiData "$api_data" \
+    --arg kitData "$kit_data" \
+    --arg backendData "$backend_data" \
+    --arg discoveryTfvars "$discovery_tfvars" \
+    --arg fullTfvars "$full_tfvars" \
+    --arg flowGrantRequest "$flow_grant_request" \
+    --arg backendDestroyTfvars "$backend_destroy_tfvars" \
+    --argjson apiApplied "$api_applied" \
+    --argjson kitApplied "$kit_applied" \
+    --argjson kitClosed "$kit_closed" \
+    --argjson backendApplied "$backend_applied" \
+    --argjson apiStateMetadata "$api_state_metadata" \
+    --argjson kitStateMetadata "$kit_state_metadata" \
+    --argjson backendStateMetadata "$backend_state_metadata" \
+    --argjson governedRuntimes "$governed_runtimes_json" \
+    --argjson runtimeEnvironment "$runtime_environment_json" \
+    --arg apiUrl "${API_URL-}" \
+    --arg enrollmentFunction "${enrollment_function-}" \
+    --arg runtimeArn "${runtime_arn-}" \
+    --arg governorFunction "${GOVERNOR_FUNCTION-}" \
+    --arg renewalFunction "${GOVERNOR_RENEWAL_FUNCTION-}" \
+    --arg backendId "${BACKEND_ID-}" \
+    --arg agentId "${agent_id-}" \
+    --argjson closure "${closure_json:-null}" \
+    --arg toolGatewayUrl "${tool_gateway_url-}" \
+    --arg entryGatewayArn "${ENTRY_GATEWAY_ARN-}" \
+    --arg entryGatewayUrl "${ENTRY_GATEWAY_URL-}" \
+    --arg cancelUrl "${CANCEL_URL-}" \
+    --arg authorityTable "${AUTHORITY_TABLE-}" \
+    --arg invocationPath "${invocation_path-}" \
+    '{
+      schemaVersion: $schemaVersion,
+      status: $status,
+      aws: {accountId: $accountId, region: $region},
+      progress: {lastPassedStep: $lastPassedStep, failedStep: $failedStep},
+      paths: {
+        evidenceDir: $evidenceDir,
+        manifest: $manifest,
+        config: $config,
+        states: {api: $apiState, kit: $kitState, backend: $backendState},
+        data: {api: $apiData, kit: $kitData, backend: $backendData},
+        discoveryTfvars: $discoveryTfvars,
+        fullTfvars: $fullTfvars,
+        flowGrantRequest: $flowGrantRequest,
+        backendDestroyTfvars: $backendDestroyTfvars
+      },
+      flags: {
+        apiApplied: $apiApplied,
+        kitApplied: $kitApplied,
+        kitClosed: $kitClosed,
+        backendApplied: $backendApplied
+      },
+      stateMetadata: {
+        api: $apiStateMetadata,
+        kit: $kitStateMetadata,
+        backend: $backendStateMetadata
+      },
+      values: {
+        governedRuntimes: $governedRuntimes,
+        runtimeEnvironment: $runtimeEnvironment,
+        apiUrl: $apiUrl,
+        enrollmentFunction: $enrollmentFunction,
+        runtimeArn: $runtimeArn,
+        governorFunction: $governorFunction,
+        renewalFunction: $renewalFunction,
+        backendId: $backendId,
+        agentId: $agentId,
+        closure: $closure,
+        toolGatewayUrl: $toolGatewayUrl,
+        entryGatewayArn: $entryGatewayArn,
+        entryGatewayUrl: $entryGatewayUrl,
+        cancelUrl: $cancelUrl,
+        authorityTable: $authorityTable,
+        invocationPath: $invocationPath
+      }
+    }' >"$evidence_dir/resume.json.tmp"
+  chmod 600 "$evidence_dir/resume.json.tmp"
+  mv "$evidence_dir/resume.json.tmp" "$evidence_dir/resume.json"
+}
+
 record_kms_deletions() {
   local created="$evidence_dir/11-created-resources.json"
   local output="$evidence_dir/11-kms-key-deletions.json"
@@ -358,9 +609,17 @@ sweep_leftover_resources() {
   local output="$evidence_dir/11-leftover-resources.json"
   local errors="$evidence_dir/11-leftover-resources.errors"
   local response="$output.response"
+  local endpoint_evidence="$evidence_dir/11-vpc-endpoint-sweep.jsonl"
+  local endpoint_error="$output.endpoint-error"
   local arn
+  local endpoint_id
+  local endpoint_state
+  local deadline_epoch
+  local remaining_seconds
+  local sleep_seconds
   echo '[]' >"$output"
   : >"$errors"
+  : >"$endpoint_evidence"
   while IFS= read -r arn; do
     if aws "${aws_args[@]}" resourcegroupstaggingapi get-resources --resource-arn-list "$arn" \
       >"$response" 2>>"$errors"; then
@@ -374,9 +633,55 @@ sweep_leftover_resources() {
   done < <(jq -r '[.[]
     | select(.arn | type == "string" and length > 0)
     | select(.type != "aws_kms_key")
+    | select(.type != "aws_vpc_endpoint")
     | select((.type | startswith("aws_cloudfront_") or startswith("aws_iam_")) | not)
     | .arn] | unique[]' "$created")
+
+  while IFS=$'\t' read -r endpoint_id arn; do
+    [[ -n "$endpoint_id" && -n "$arn" ]] || continue
+    deadline_epoch="$(($(date +%s) + leftover_settle_timeout_seconds))"
+    while :; do
+      if aws "${aws_args[@]}" ec2 describe-vpc-endpoints --vpc-endpoint-ids "$endpoint_id" \
+        >"$response" 2>"$endpoint_error"; then
+        cat "$endpoint_error" >>"$errors"
+        endpoint_state="$(jq -r --arg id "$endpoint_id" '.VpcEndpoints[]? | select(.VpcEndpointId == $id) | .State // empty' "$response")"
+        jq -cn --arg id "$endpoint_id" --arg arn "$arn" --arg state "$endpoint_state" \
+          '{id: $id, arn: $arn, state: (if $state == "" then "unknown" else $state end)}' \
+          >>"$endpoint_evidence"
+        if [[ "$endpoint_state" != "deleting" ]]; then
+          jq -c --arg arn "$arn" '. + [$arn] | unique' "$output" >"$output.next"
+          mv "$output.next" "$output"
+          break
+        fi
+        remaining_seconds="$((deadline_epoch - $(date +%s)))"
+        if ((remaining_seconds <= 0)); then
+          jq -c --arg arn "$arn" '. + [$arn] | unique' "$output" >"$output.next"
+          mv "$output.next" "$output"
+          break
+        fi
+        sleep_seconds="$leftover_settle_retry_seconds"
+        ((sleep_seconds <= remaining_seconds)) || sleep_seconds="$remaining_seconds"
+        sleep "$sleep_seconds"
+      else
+        cat "$endpoint_error" >>"$errors"
+        if grep -q 'InvalidVpcEndpointId.NotFound' "$endpoint_error"; then
+          jq -cn --arg id "$endpoint_id" --arg arn "$arn" \
+            '{id: $id, arn: $arn, state: "not-found"}' >>"$endpoint_evidence"
+        else
+          echo "WARNING: leftover sweep failed for $arn; check it by hand."
+          jq -c --arg arn "$arn" '. + [$arn] | unique' "$output" >"$output.next"
+          mv "$output.next" "$output"
+        fi
+        break
+      fi
+    done
+  done < <(jq -r '.[]
+    | select(.type == "aws_vpc_endpoint")
+    | select(.id | type == "string" and length > 0)
+    | select(.arn | type == "string" and length > 0)
+    | [.id, .arn] | @tsv' "$created" | sort -u)
   rm -f "$response"
+  rm -f "$endpoint_error"
   record_kms_deletions
   jq -r '.[] | "GLOBAL \(.arn // .id // .address)"' "$globals"
   jq -r '.[] | "LEFTOVER \(.)"' "$output"
@@ -387,6 +692,18 @@ teardown() {
   local cleanup_failed=0
   [[ "$teardown_started" == false ]] || return "$status"
   teardown_started=true
+  if ((status != 0)) && [[ "$keep_on_failure" == true ]]; then
+    if [[ -n "$entry_pid" ]] && kill -0 "$entry_pid" 2>/dev/null; then
+      kill "$entry_pid" || true
+      wait "$entry_pid" || true
+      entry_pid=""
+    fi
+    capture_failure_logs || true
+    snapshot_teardown_resources || echo "WARNING: not every Terraform state could be recorded for the kept environment."
+    save_resume_manifest
+    echo "The failed proof environment was kept. Resume state: $evidence_dir/resume.json"
+    return "$status"
+  fi
   if ((status != 0)); then
     capture_failure_logs || true
   fi
@@ -422,8 +739,25 @@ teardown() {
   fi
   return "$status"
 }
+
+mark_resume_status() {
+  local status="$1"
+  jq --arg status "$status" '.status = $status' "$manifest_file" >"$manifest_file.tmp"
+  chmod 600 "$manifest_file.tmp"
+  mv "$manifest_file.tmp" "$manifest_file"
+}
+
+if [[ "$mode" == "teardown" ]]; then
+  current_step=11
+  teardown
+  mark_resume_status torn-down
+  echo "Kept proof environment teardown passed."
+  exit 0
+fi
 trap teardown EXIT
 
+if ((start_step <= 1)); then
+current_step=1
 evidence "${labels[0]}" "$evidence_dir/01-api.txt"
 {
   TF_DATA_DIR="$api_data" terraform -chdir="$api_root" init -backend=false -input=false
@@ -436,7 +770,11 @@ evidence "${labels[0]}" "$evidence_dir/01-api.txt"
   jq -e --arg url "$API_URL" 'select(type == "object" and (.handler_contract | type == "object")) | .handler_contract.api_url = $url' "$DISCOVERY_TFVARS" >"$discovery_tfvars"
 } >"$evidence_dir/01-api.txt" 2>&1
 backend_destroy_tfvars="$discovery_tfvars"
+last_passed_step=1
+fi
 
+if ((start_step <= 2)); then
+current_step=2
 evidence "${labels[1]}" "$evidence_dir/02-kit.txt"
 {
   TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" init -backend=false -input=false
@@ -448,7 +786,11 @@ if [[ -n "${KIT_RUNTIME_ARN-}" && "$KIT_RUNTIME_ARN" != "$runtime_arn" ]]; then
   echo "The configured Runtime ARN disagrees with the Runtime ARN produced by the kit." >&2
   exit 1
 fi
+last_passed_step=2
+fi
 
+if ((start_step <= 3)); then
+current_step=3
 evidence "${labels[2]}" "$evidence_dir/03-discovery.txt"
 {
   TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" init -backend=false -input=false
@@ -497,6 +839,8 @@ jq -e --arg backend "$BACKEND_ID" --arg runtime "$runtime_arn" '
     error("The FlowGrant Runtime ARN disagrees with the Runtime ARN produced by the kit.")
   end
 ' "$FLOW_GRANT_TEMPLATE" >"$flow_grant_request"
+last_passed_step=3
+fi
 
 portal_basic="$(python3 - "$PORTAL_CLIENT_ID" "$PORTAL_CLIENT_SECRET_FILE" <<'PY'
 import base64
@@ -719,7 +1063,9 @@ verify_direct_runtime_refusal() {
   fi
 }
 
+if ((start_step <= 4)); then
 refresh_portal_headers
+current_step=4
 evidence "${labels[3]}" "$evidence_dir/04-inventory.json"
 curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/backends" >"$evidence_dir/04-backends.json"
 curl --fail-with-body --silent --show-error "${portal_headers[@]}" "${API_URL%/}/api/v1/agents" >"$evidence_dir/04-agents.json"
@@ -742,7 +1088,11 @@ jq -e --arg arn "$runtime_arn" '
       and (.resources | type == "array" and length > 0)
     )
 ' "$evidence_dir/04-inventory.json" >/dev/null
+last_passed_step=4
+fi
 
+if ((start_step <= 5)); then
+current_step=5
 evidence "${labels[4]}" "$evidence_dir/05-backend.txt"
 governed_runtimes_json="$(jq -cn --arg arn "$runtime_arn" --arg endpoint "$GOVERNED_ENDPOINT_NAME" '[{arn: $arn, endpoint_name: $endpoint}]')"
 {
@@ -762,14 +1112,22 @@ runtime_environment_json="$(jq -cn --arg gateway "$tool_gateway_url" --arg allow
   HYPERSHELL_REFUSED_TOOL: $refused
 }')"
 probe_runtime_readiness
+last_passed_step=5
+fi
 
+if ((start_step <= 6)); then
+current_step=6
 evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
 kit_closed=true
 TF_VAR_governance="$closure_json" TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS" >"$evidence_dir/06-closure.txt" 2>&1
 verify_direct_runtime_refusal
 refresh_portal_headers
 refresh_governed_inventory "$agent_id" "$runtime_arn"
+last_passed_step=6
+fi
 
+if ((start_step <= 7)); then
+current_step=7
 evidence "${labels[6]}" "$evidence_dir/07-grant.json"
 admission_token="$(<"$ADMISSION_BEARER_FILE")"
 curl --fail-with-body --silent --show-error -X POST -H "Authorization: Bearer $admission_token" -H 'Content-Type: application/json' -H "Idempotency-Key: slice-1-$BACKEND_ID" --data-binary "@$flow_grant_request" "${API_URL%/}/api/v1/authority/flow-grants" >"$evidence_dir/07-grant.json"
@@ -778,7 +1136,11 @@ if jq -e 'has("FunctionError")' "$evidence_dir/07-sync.txt" >/dev/null; then
   echo "The step 07 authority sync function returned an application error; see 07-sync.txt and 07-sync.json." >&2
   exit 1
 fi
+last_passed_step=7
+fi
 
+if ((start_step <= 8)); then
+current_step=8
 evidence "${labels[7]}" "$evidence_dir/08-entry-body.json"
 python3 "$script_dir/caller.py" invoke --region "$AWS_REGION" --entry-arn "$ENTRY_GATEWAY_ARN" --entry-url "$ENTRY_GATEWAY_URL" --invocation-path "$invocation_path" --body-file "$ENTRY_REQUEST_FILE" --headers-file "$evidence_dir/08-entry-headers.json" --output "$evidence_dir/08-entry-body.json" &
 entry_pid=$!
@@ -797,6 +1159,7 @@ done
 printf '%s' "$run_id" >"$evidence_dir/08-run-id.txt"
 
 sleep "$CANCEL_AFTER_SECONDS"
+current_step=9
 evidence "${labels[8]}" "$evidence_dir/09-cancel.json"
 python3 "$script_dir/caller.py" cancel --region "$AWS_REGION" --run-api-url "$CANCEL_URL" --run-id "$run_id" --headers-file "$evidence_dir/09-cancel-headers.json" --output "$evidence_dir/09-cancel.json"
 jq -e '.state == "cancelled"' "$evidence_dir/09-cancel.json" >/dev/null
@@ -808,6 +1171,7 @@ if [[ "$returned_run_id" != "$run_id" ]]; then
   exit 1
 fi
 
+current_step=10
 evidence "${labels[9]}" "$evidence_dir/10-decisions.json"
 jq -e --arg tool "$PROBE_TOOL" '
   .result.calls
@@ -817,7 +1181,14 @@ jq -e --arg tool "$PROBE_TOOL" '
   | ($decisions | index("refused")) as $refused
   | select($allowed != null and $refused != null and $allowed < $refused)
 ' "$evidence_dir/08-entry-body.json" >"$evidence_dir/10-decisions.json"
+last_passed_step=10
+fi
 
 teardown
 trap - EXIT
-echo "Slice-1 live proof passed. Evidence remains only in $evidence_dir."
+if [[ "$mode" == "resume" ]]; then
+  mark_resume_status torn-down
+  echo "Slice-1 resumed iteration passed. Evidence remains only in $evidence_dir."
+else
+  echo "Slice-1 live proof passed. Evidence remains only in $evidence_dir."
+fi

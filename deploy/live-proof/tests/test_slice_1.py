@@ -2,6 +2,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -46,6 +47,13 @@ class SliceOneProofTests(unittest.TestCase):
         readiness_retry_seconds="1",
         post_closure_status=403,
         post_closure_error_type="AccessDeniedException",
+        keep_on_failure=False,
+        resume_after_failure=False,
+        teardown_after_failure=False,
+        resume_mutation=None,
+        vpc_endpoint_state="not-found",
+        leftover_settle_timeout_seconds="2",
+        leftover_settle_retry_seconds="1",
         missing_botocore=False,
         full_backend_id="PLACEHOLDER_BACKEND_ID",
         grant_backend_id="PLACEHOLDER_BACKEND_ID",
@@ -67,12 +75,21 @@ class SliceOneProofTests(unittest.TestCase):
             api_destroyed = root / "api-destroyed"
             kit_destroyed = root / "kit-destroyed"
             backend_destroyed = root / "backend-destroyed"
+            vpc_endpoint_describe_count = root / "vpc-endpoint-describe-count"
 
             terraform = bin_dir / "terraform"
             terraform.write_text(
                 """#!/bin/sh
 set -eu
 printf 'terraform governance=%s %s\\n' "${TF_VAR_governance-unset}" "$*" >>"$STUB_LOG"
+state_path=''
+for argument in "$@"; do
+  case "$argument" in -state=*) state_path="${argument#-state=}" ;; esac
+done
+if [ -n "$state_path" ] && echo "$*" | grep -q ' apply ' && [ ! -e "$state_path" ]; then
+  state_name="$(basename "$state_path" .tfstate)"
+  printf '{"version":4,"serial":1,"lineage":"%s"}' "$state_name" >"$state_path"
+fi
 case "$*" in
   *"agentcore apply"*"/full.tfvars.json"*)
     for argument in "$@"; do
@@ -92,7 +109,7 @@ case "$*" in
       echo '{"values":{"root_module":{"resources":[]}}}'
     else
       if [ "${WITHOUT_FIREWALL_ASSOCIATION-0}" = 1 ]; then association=''; else association='{"type":"aws_route53_resolver_firewall_rule_group_association","values":{"id":"rslvr-frgassoc-proof"}},'; fi
-      echo '{"values":{"root_module":{"resources":['"$association"'{"address":"aws_cloudwatch_log_group.governor","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-governor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-renewal"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-interceptor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-admission"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-cancel"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-tool"}},{"address":"aws_dynamodb_table.authority","mode":"managed","type":"aws_dynamodb_table","values":{"arn":"arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority","tags":{"Service":"proof"}}},{"address":"aws_kms_key.run_token[0]","mode":"managed","type":"aws_kms_key","values":{"arn":"arn:aws:kms:us-east-1:111122223333:key/00000000-0000-4000-8000-000000000000","tags":{"Service":"proof"}}},{"address":"aws_cloudfront_distribution.run_token_issuer[0]","mode":"managed","type":"aws_cloudfront_distribution","values":{"arn":"arn:aws:cloudfront::111122223333:distribution/EXAMPLE","tags":{"Service":"proof"}}}]}}}'
+      echo '{"values":{"root_module":{"resources":['"$association"'{"address":"aws_vpc_endpoint.logs","mode":"managed","type":"aws_vpc_endpoint","values":{"arn":"arn:aws:ec2:us-east-1:111122223333:vpc-endpoint/vpce-0123456789abcdef0","id":"vpce-0123456789abcdef0","tags":{"Service":"proof"}}},{"address":"aws_cloudwatch_log_group.governor","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-governor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-renewal"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-interceptor"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-admission"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-cancel"}},{"type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-tool"}},{"address":"aws_dynamodb_table.authority","mode":"managed","type":"aws_dynamodb_table","values":{"arn":"arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority","tags":{"Service":"proof"}}},{"address":"aws_kms_key.run_token[0]","mode":"managed","type":"aws_kms_key","values":{"arn":"arn:aws:kms:us-east-1:111122223333:key/00000000-0000-4000-8000-000000000000","tags":{"Service":"proof"}}},{"address":"aws_cloudfront_distribution.run_token_issuer[0]","mode":"managed","type":"aws_cloudfront_distribution","values":{"arn":"arn:aws:cloudfront::111122223333:distribution/EXAMPLE","tags":{"Service":"proof"}}}]}}}'
     fi
     ;;
   *" output "*" -raw function_url") echo 'https://api.example.invalid' ;;
@@ -135,6 +152,7 @@ set -eu
 printf 'aws %s\\n' "$*" >>"$STUB_LOG"
 for last in "$@"; do :; done
 case "$*" in
+  *"sts get-caller-identity"*) echo "$CURRENT_ACCOUNT_ID" ;;
   *"logs describe-log-groups"*) echo '{"logGroups":[{"logGroupName":"/aws/bedrock-agentcore/runtimes/proof_runtime-1/DEFAULT"}]}' ;;
   *"logs filter-log-events"*)
     [ "${FAIL_LOG_FETCH-0}" != 1 ] || exit 43
@@ -157,6 +175,22 @@ case "$*" in
     echo '{"FirewallRuleGroupAssociation":{"Status":"UPDATING","MutationProtection":"DISABLED"}}'
     ;;
   *"route53resolver get-firewall-rule-group-association"*) echo '{"FirewallRuleGroupAssociation":{"Status":"COMPLETE","MutationProtection":"DISABLED"}}' ;;
+  *"ec2 describe-vpc-endpoints"*)
+    count=0
+    [ ! -e "$VPC_ENDPOINT_DESCRIBE_COUNT" ] || count="$(cat "$VPC_ENDPOINT_DESCRIBE_COUNT")"
+    count=$((count + 1))
+    printf '%s' "$count" >"$VPC_ENDPOINT_DESCRIBE_COUNT"
+    if [ "$VPC_ENDPOINT_STATE" = available ]; then
+      echo '{"VpcEndpoints":[{"VpcEndpointId":"vpce-0123456789abcdef0","State":"available"}]}'
+    elif [ "$VPC_ENDPOINT_STATE" = deleting ]; then
+      echo '{"VpcEndpoints":[{"VpcEndpointId":"vpce-0123456789abcdef0","State":"deleting"}]}'
+    elif [ "$VPC_ENDPOINT_STATE" = gone-after-deleting ] && [ "$count" = 1 ]; then
+      echo '{"VpcEndpoints":[{"VpcEndpointId":"vpce-0123456789abcdef0","State":"deleting"}]}'
+    else
+      echo 'InvalidVpcEndpointId.NotFound' >&2
+      exit 255
+    fi
+    ;;
   *"resourcegroupstaggingapi get-resources"*)
     [ "${FAIL_TAG_SWEEP-0}" != 1 ] || exit 45
     if [ "${LEFTOVER_RESOURCES-0}" = 1 ] && echo "$*" | grep -q 'arn:aws:dynamodb:us-east-1:111122223333:table/proof-authority'; then
@@ -395,78 +429,141 @@ fi
             )
             capture_retry_seconds = capture_retry_seconds or "1"
             with tempfile.TemporaryDirectory(dir=evidence_root) as evidence:
+                run_env = {
+                    **os.environ,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "STUB_LOG": str(log),
+                    "CLOSURE_ATTEMPT": str(closure_attempt),
+                    "CLOSURE_APPLIED": str(closure_applied),
+                    "READINESS_COUNT": str(readiness_count),
+                    "INVENTORY_COUNT": str(inventory_count),
+                    "DISCOVERY_REQUEST_COUNT": str(discovery_request_count),
+                    "LOG_FETCH_SEEN": str(log_fetch_seen),
+                    "CANCEL_SEEN": str(cancel_seen),
+                    "PORTAL_TOKEN_COUNT": str(portal_token_count),
+                    "API_DESTROYED": str(api_destroyed),
+                    "KIT_DESTROYED": str(kit_destroyed),
+                    "BACKEND_DESTROYED": str(backend_destroyed),
+                    "VPC_ENDPOINT_DESCRIBE_COUNT": str(vpc_endpoint_describe_count),
+                    "VPC_ENDPOINT_STATE": vpc_endpoint_state,
+                    "CURRENT_ACCOUNT_ID": "111122223333",
+                    "FAIL_BACKEND_DESTROY": "1" if fail_backend_destroy else "0",
+                    "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
+                    "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
+                    "FAIL_SYNC_FUNCTION_ERROR": "1"
+                    if fail_sync_function_error
+                    else "0",
+                    "FAIL_DISCOVERY_FUNCTION_ERROR": "1"
+                    if fail_discovery_function_error
+                    else "0",
+                    "FAIL_LOG_FETCH": "1" if fail_log_fetch else "0",
+                    "FAIL_PROTECTION_DISABLE": "1" if fail_protection_disable else "0",
+                    "WITHOUT_FIREWALL_ASSOCIATION": "1"
+                    if without_firewall_association
+                    else "0",
+                    "FAIL_TAG_SWEEP": "1" if fail_tag_sweep else "0",
+                    "LEFTOVER_RESOURCES": "1" if leftover_resources else "0",
+                    "DELAY_LOG_EVENTS": "1" if delayed_log_events else "0",
+                    "EXPIRE_PORTAL_TOKEN_AFTER_PHASE": "1"
+                    if expire_portal_token_after_phase
+                    else "0",
+                    "STALE_DISCOVERY_ATTEMPTS": str(stale_discovery_attempts),
+                    "DISCOVERY_NEVER_CONVERGES": "1"
+                    if discovery_never_converges
+                    else "0",
+                    "DISCOVERY_CONVERGENCE_MAX_ATTEMPTS": discovery_max_attempts,
+                    "DISCOVERY_CONVERGENCE_TIMEOUT_SECONDS": discovery_timeout_seconds,
+                    "DISCOVERY_CONVERGENCE_RETRY_SECONDS": discovery_retry_seconds,
+                    "RUNTIME_READINESS_MAX_ATTEMPTS": readiness_max_attempts,
+                    "RUNTIME_READINESS_TIMEOUT_SECONDS": readiness_timeout_seconds,
+                    "RUNTIME_READINESS_RETRY_SECONDS": readiness_retry_seconds,
+                    "READINESS_COLD_START_ATTEMPTS": str(readiness_cold_start_attempts),
+                    "READINESS_NEVER_READY": "1" if readiness_never_ready else "0",
+                    "READINESS_NON_RETRYABLE": "1"
+                    if readiness_nonretryable
+                    else "0",
+                    "POST_CLOSURE_STATUS": str(post_closure_status),
+                    "POST_CLOSURE_ERROR_TYPE": post_closure_error_type,
+                    "MISSING_BOTOCORE": "1" if missing_botocore else "0",
+                    "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
+                    "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
+                    "LEFTOVER_SETTLE_TIMEOUT_SECONDS": leftover_settle_timeout_seconds,
+                    "LEFTOVER_SETTLE_RETRY_SECONDS": leftover_settle_retry_seconds,
+                }
                 result = subprocess.run(
                     [
                         "bash",
                         str(SCRIPT),
                         "--execute",
                         "--approve-aws-writes",
+                        *(["--keep-on-failure"] if keep_on_failure else []),
                         "--config",
                         str(config),
                         "--evidence-dir",
                         evidence,
                     ],
                     cwd=ROOT,
-                    env={
-                        **os.environ,
-                        "PATH": f"{bin_dir}:{os.environ['PATH']}",
-                        "STUB_LOG": str(log),
-                        "CLOSURE_ATTEMPT": str(closure_attempt),
-                        "CLOSURE_APPLIED": str(closure_applied),
-                        "READINESS_COUNT": str(readiness_count),
-                        "INVENTORY_COUNT": str(inventory_count),
-                        "DISCOVERY_REQUEST_COUNT": str(discovery_request_count),
-                        "LOG_FETCH_SEEN": str(log_fetch_seen),
-                        "CANCEL_SEEN": str(cancel_seen),
-                        "PORTAL_TOKEN_COUNT": str(portal_token_count),
-                        "API_DESTROYED": str(api_destroyed),
-                        "KIT_DESTROYED": str(kit_destroyed),
-                        "BACKEND_DESTROYED": str(backend_destroyed),
-                        "FAIL_BACKEND_DESTROY": "1" if fail_backend_destroy else "0",
-                        "FAIL_CLOSURE_APPLY": "1" if fail_closure_apply else "0",
-                        "FAIL_FLOW_GRANT": "1" if fail_flow_grant else "0",
-                        "FAIL_SYNC_FUNCTION_ERROR": "1"
-                        if fail_sync_function_error
-                        else "0",
-                        "FAIL_DISCOVERY_FUNCTION_ERROR": "1"
-                        if fail_discovery_function_error
-                        else "0",
-                        "FAIL_LOG_FETCH": "1" if fail_log_fetch else "0",
-                        "FAIL_PROTECTION_DISABLE": "1" if fail_protection_disable else "0",
-                        "WITHOUT_FIREWALL_ASSOCIATION": "1"
-                        if without_firewall_association
-                        else "0",
-                        "FAIL_TAG_SWEEP": "1" if fail_tag_sweep else "0",
-                        "LEFTOVER_RESOURCES": "1" if leftover_resources else "0",
-                        "DELAY_LOG_EVENTS": "1" if delayed_log_events else "0",
-                        "EXPIRE_PORTAL_TOKEN_AFTER_PHASE": "1"
-                        if expire_portal_token_after_phase
-                        else "0",
-                        "STALE_DISCOVERY_ATTEMPTS": str(stale_discovery_attempts),
-                        "DISCOVERY_NEVER_CONVERGES": "1"
-                        if discovery_never_converges
-                        else "0",
-                        "DISCOVERY_CONVERGENCE_MAX_ATTEMPTS": discovery_max_attempts,
-                        "DISCOVERY_CONVERGENCE_TIMEOUT_SECONDS": discovery_timeout_seconds,
-                        "DISCOVERY_CONVERGENCE_RETRY_SECONDS": discovery_retry_seconds,
-                        "RUNTIME_READINESS_MAX_ATTEMPTS": readiness_max_attempts,
-                        "RUNTIME_READINESS_TIMEOUT_SECONDS": readiness_timeout_seconds,
-                        "RUNTIME_READINESS_RETRY_SECONDS": readiness_retry_seconds,
-                        "READINESS_COLD_START_ATTEMPTS": str(readiness_cold_start_attempts),
-                        "READINESS_NEVER_READY": "1" if readiness_never_ready else "0",
-                        "READINESS_NON_RETRYABLE": "1"
-                        if readiness_nonretryable
-                        else "0",
-                        "POST_CLOSURE_STATUS": str(post_closure_status),
-                        "POST_CLOSURE_ERROR_TYPE": post_closure_error_type,
-                        "MISSING_BOTOCORE": "1" if missing_botocore else "0",
-                        "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
-                        "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
-                    },
+                    env=run_env,
                     text=True,
                     capture_output=True,
                     check=False,
                 )
+                resume_result = None
+                if resume_after_failure:
+                    manifest_path = pathlib.Path(evidence) / "resume.json"
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    if resume_mutation == "wrong-account":
+                        manifest["aws"]["accountId"] = "000000000000"
+                    elif resume_mutation == "wrong-region":
+                        manifest["aws"]["region"] = "us-west-2"
+                    elif resume_mutation == "stale-state":
+                        state_path = pathlib.Path(
+                            manifest["paths"]["states"]["backend"]
+                        )
+                        state = json.loads(state_path.read_text(encoding="utf-8"))
+                        state["serial"] += 1
+                        state_path.write_text(json.dumps(state), encoding="utf-8")
+                    elif resume_mutation == "path-escape":
+                        manifest["paths"]["states"]["backend"] = str(root / "outside.tfstate")
+                    elif resume_mutation == "unsupported-schema":
+                        manifest["schemaVersion"] = 2
+                    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                    with log.open("a", encoding="utf-8") as destination:
+                        destination.write("RESUME\n")
+                    resumed_env = {**run_env, "FAIL_FLOW_GRANT": "0"}
+                    resume_result = subprocess.run(
+                        [
+                            "bash",
+                            str(SCRIPT),
+                            "--resume",
+                            str(manifest_path),
+                            "--approve-aws-writes",
+                        ],
+                        cwd=ROOT,
+                        env=resumed_env,
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
+                teardown_result = None
+                if teardown_after_failure:
+                    manifest_path = pathlib.Path(evidence) / "resume.json"
+                    with log.open("a", encoding="utf-8") as destination:
+                        destination.write("TEARDOWN\n")
+                    teardown_result = subprocess.run(
+                        [
+                            "bash",
+                            str(SCRIPT),
+                            "--teardown",
+                            str(manifest_path),
+                            "--approve-aws-writes",
+                        ],
+                        cwd=ROOT,
+                        env=run_env,
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
                 snapshot = {
                     path.name: path.read_text(encoding="utf-8")
                     for path in pathlib.Path(evidence).iterdir()
@@ -476,10 +573,15 @@ fi
                         or path.name.startswith("11-")
                         or path.name.startswith("05-readiness")
                         or path.name.startswith("06-direct-refusal")
+                        or path.name == "resume.json"
                         or path.name == "06-inventory.json"
                     )
                 }
             output = log.read_text(encoding="utf-8") if log.exists() else ""
+            if resume_after_failure:
+                return result, resume_result, output, snapshot
+            if teardown_after_failure:
+                return result, teardown_result, output, snapshot
             if capture_evidence:
                 return result, output, snapshot
             return result, output
@@ -516,6 +618,118 @@ fi
         api = commands.index("deploy/api destroy")
         self.assertLess(backend, kit)
         self.assertLess(kit, api)
+
+    def test_keep_on_failure_preserves_stacks_and_writes_resume_state(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            keep_on_failure=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(" destroy ", commands)
+        manifest = json.loads(evidence["resume.json"])
+        self.assertEqual(manifest["schemaVersion"], 1)
+        self.assertEqual(manifest["status"], "kept")
+        self.assertEqual(manifest["progress"]["lastPassedStep"], 6)
+        self.assertEqual(manifest["progress"]["failedStep"], 7)
+        self.assertEqual(manifest["aws"]["region"], "us-east-1")
+        self.assertEqual(manifest["paths"]["evidenceDir"], manifest["paths"]["manifest"].removesuffix("/resume.json"))
+        self.assertNotIn("secret", evidence["resume.json"])
+        self.assertNotIn("bearer", evidence["resume.json"])
+
+    def test_resume_restarts_at_the_failed_phase_and_tears_down_on_success(self):
+        first, resumed, commands, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            keep_on_failure=True,
+            resume_after_failure=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        resumed_commands = commands.split("RESUME\n", 1)[1]
+        self.assertNotIn(" deploy/api apply ", resumed_commands)
+        self.assertNotIn("terraform governance={} ", resumed_commands)
+        self.assertNotIn("agentcore apply", resumed_commands)
+        self.assertIn("/api/v1/authority/flow-grants", resumed_commands)
+        self.assertIn("agentcore destroy", resumed_commands)
+        self.assertEqual(json.loads(evidence["resume.json"])["status"], "torn-down")
+        self.assertIn("resumed iteration passed", resumed.stdout.lower())
+        self.assertNotIn("live proof passed", resumed.stdout.lower())
+
+    def test_resume_reapplies_a_failed_terraform_phase_from_the_current_worktree(self):
+        first, resumed, commands, _ = self.run_stubbed_live_proof(
+            fail_closure_apply=True,
+            keep_on_failure=True,
+            resume_after_failure=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        resumed_commands = commands.split("RESUME\n", 1)[1]
+        closure_apply = next(
+            line
+            for line in resumed_commands.splitlines()
+            if line.startswith("terraform governance={}") and " apply " in line
+        )
+        self.assertIn(str(ROOT / "deploy" / "live-proof" / "kit"), closure_apply)
+        self.assertNotIn("agentcore apply", resumed_commands)
+        self.assertIn("/api/v1/authority/flow-grants", resumed_commands)
+
+    def test_resume_refuses_wrong_identity_region_and_stale_state_before_writes(self):
+        for mutation, message in (
+            ("wrong-account", "account"),
+            ("wrong-region", "region"),
+            ("stale-state", "stale: the backend state changed"),
+            ("path-escape", "outside its evidence directory"),
+            ("unsupported-schema", "unsupported schema"),
+        ):
+            with self.subTest(mutation=mutation):
+                first, resumed, commands, _ = self.run_stubbed_live_proof(
+                    fail_flow_grant=True,
+                    keep_on_failure=True,
+                    resume_after_failure=True,
+                    resume_mutation=mutation,
+                    capture_evidence=True,
+                )
+
+                self.assertNotEqual(first.returncode, 0)
+                self.assertNotEqual(resumed.returncode, 0)
+                self.assertIn(message, resumed.stderr.lower())
+                resumed_commands = commands.split("RESUME\n", 1)[1]
+                self.assertNotIn("terraform ", resumed_commands)
+                self.assertNotIn("curl ", resumed_commands)
+
+    def test_default_failure_tears_down_without_writing_resume_state(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(" destroy ", commands)
+        self.assertNotIn("resume.json", evidence)
+
+    def test_explicit_teardown_cleans_a_kept_environment_in_reverse_order(self):
+        first, teardown, commands, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            keep_on_failure=True,
+            teardown_after_failure=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(teardown.returncode, 0, teardown.stderr)
+        teardown_commands = commands.split("TEARDOWN\n", 1)[1]
+        backend = teardown_commands.index("agentcore destroy")
+        kit = teardown_commands.index("live-proof/kit destroy")
+        api = teardown_commands.index("deploy/api destroy")
+        self.assertLess(backend, kit)
+        self.assertLess(kit, api)
+        self.assertNotIn("/api/v1/authority/flow-grants", teardown_commands)
+        self.assertEqual(json.loads(evidence["resume.json"])["status"], "torn-down")
 
     def test_delayed_failure_logs_are_captured_before_teardown(self):
         before_run_ms = int(time.time() * 1000)
@@ -591,6 +805,26 @@ fi
                 )
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("Runtime readiness", result.stderr)
+                self.assertEqual(commands, "")
+
+    def test_leftover_settle_timing_is_bounded(self):
+        for timeout_seconds, retry_seconds in (
+            ("0", "1"),
+            ("not-a-number", "1"),
+            ("2", "0"),
+            ("2", "not-a-number"),
+            ("2", "3"),
+        ):
+            with self.subTest(
+                timeout_seconds=timeout_seconds,
+                retry_seconds=retry_seconds,
+            ):
+                result, commands = self.run_stubbed_live_proof(
+                    leftover_settle_timeout_seconds=timeout_seconds,
+                    leftover_settle_retry_seconds=retry_seconds,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Leftover settling", result.stderr)
                 self.assertEqual(commands, "")
 
     def test_produced_backend_and_runtime_bind_the_full_profile_and_grant(self):
@@ -853,6 +1087,24 @@ fi
             self.assertEqual(offsets, sorted(offsets))
             self.assertIn("DRY RUN: no AWS request or deployment was made", result.stdout)
 
+    def test_dry_run_does_not_require_a_git_checkout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            copied_script = root / "deploy" / "live-proof" / "slice-1.sh"
+            copied_script.parent.mkdir(parents=True)
+            shutil.copy2(SCRIPT, copied_script)
+
+            result = subprocess.run(
+                ["bash", str(copied_script), "--dry-run"],
+                cwd=root,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("DRY RUN", result.stdout)
+
     def test_live_mode_requires_the_exact_write_approval_flag(self):
         result = subprocess.run(
             ["bash", str(SCRIPT), "--execute"],
@@ -923,6 +1175,58 @@ fi
             item for item in created if item["address"] == "aws_dynamodb_table.authority"
         )
         self.assertEqual(authority["tags"], {"Service": "proof"})
+
+    def test_deleting_vpc_endpoint_is_not_reported_after_it_disappears(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            vpc_endpoint_state="gone-after-deleting",
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertGreaterEqual(commands.count("ec2 describe-vpc-endpoints"), 2)
+        self.assertNotIn(
+            "resourcegroupstaggingapi get-resources --resource-arn-list "
+            "arn:aws:ec2:us-east-1:111122223333:vpc-endpoint/",
+            commands,
+        )
+        self.assertNotIn(
+            "arn:aws:ec2:us-east-1:111122223333:vpc-endpoint/",
+            evidence["11-leftover-resources.json"],
+        )
+
+    def test_available_vpc_endpoint_is_reported_as_a_leftover(self):
+        result, commands, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            vpc_endpoint_state="available",
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ec2 describe-vpc-endpoints", commands)
+        self.assertIn(
+            "arn:aws:ec2:us-east-1:111122223333:vpc-endpoint/"
+            "vpce-0123456789abcdef0",
+            evidence["11-leftover-resources.json"],
+        )
+
+    def test_vpc_endpoint_still_deleting_at_the_deadline_is_reported(self):
+        started = time.monotonic()
+        result, _, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            vpc_endpoint_state="deleting",
+            leftover_settle_timeout_seconds="1",
+            leftover_settle_retry_seconds="1",
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertIn(
+            "arn:aws:ec2:us-east-1:111122223333:vpc-endpoint/"
+            "vpce-0123456789abcdef0",
+            evidence["11-leftover-resources.json"],
+        )
 
     def test_kms_deletions_and_global_resources_are_separate_evidence(self):
         result, commands, evidence = self.run_stubbed_live_proof(

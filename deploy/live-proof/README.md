@@ -32,6 +32,55 @@ bash deploy/live-proof/slice-1.sh \
 This preparation does not make AWS calls. A coordinator must separately approve
 the live test-account write before anyone runs the second command.
 
+The command above is the acceptance proof. Its fresh-run behavior is unchanged:
+any failure triggers reverse-order teardown and no resume file is written.
+
+## Keep and resume for iteration
+
+During investigation, a live run can keep its stacks after a failed phase:
+
+```console
+bash deploy/live-proof/slice-1.sh \
+  --execute \
+  --approve-aws-writes \
+  --keep-on-failure \
+  --config .evidence/slice-1.env
+```
+
+The failure still exits unsuccessfully. Before returning, the harness stops an
+active invocation, captures failure evidence, skips infrastructure teardown,
+and writes `resume.json` in that run's evidence directory. The file records the
+AWS account and region, last completed phase, failed phase, Terraform state
+metadata, evidence-local paths, and produced resource identifiers. It does not
+contain credentials, tokens, or secret values.
+
+Resume from that file in the worktree containing the intended fix:
+
+```console
+bash deploy/live-proof/slice-1.sh \
+  --resume .evidence/slice-1-YYYYMMDDTHHMMSSZ/resume.json \
+  --approve-aws-writes
+```
+
+Resume reuses the kept states, reruns from the failed phase, and applies that
+phase's Terraform from the current worktree. It refuses a different AWS account
+or region, state whose recorded identity or content changed, unsupported resume
+schemas, and paths outside the run's evidence directory. Another failure keeps
+the environment again and updates the resume file. Success tears down and marks
+the file `torn-down`. A resumed iteration is diagnostic evidence, not a fresh
+acceptance proof.
+
+To discard a kept environment without resuming the proof:
+
+```console
+bash deploy/live-proof/slice-1.sh \
+  --teardown .evidence/slice-1-YYYYMMDDTHHMMSSZ/resume.json \
+  --approve-aws-writes
+```
+
+Explicit teardown uses the recorded states in dependency order. If cleanup
+fails, the resume file stays available so teardown can be retried.
+
 ## Prerequisites
 
 Live mode requires the AWS CLI, Terraform, `curl`, `jq`, and `python3` with
@@ -225,6 +274,13 @@ Groups Tagging API about each recorded regional ARN directly and saves any hits
 to `11-leftover-resources.json`. This keeps the evidence bound to this run even
 when another deployment uses the same tags. Per-resource lookup errors are
 recorded beside the result.
+
+VPC endpoints are checked directly instead of through the tagging API. An
+endpoint already in `deleting` state is rechecked for up to two minutes; a later
+not-found response means deletion completed, while an endpoint still present at
+the deadline is reported as a leftover. Attempts are recorded in
+`11-vpc-endpoint-sweep.jsonl`. Local runs can shorten the bounded wait with
+`LEFTOVER_SETTLE_TIMEOUT_SECONDS` and `LEFTOVER_SETTLE_RETRY_SECONDS`.
 
 KMS keys scheduled for deletion are described separately in
 `11-kms-key-deletions.json`, including the key state and deletion date reported
