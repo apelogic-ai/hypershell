@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::{HeaderMap, HeaderValue};
 use hypershell_agentcore::probe::{
     GatewayClient, GatewayReply, Probe, ProbeConfig, ProbeDelay, ProbeError, ProbeInput,
-    ReqwestGateway, run_token_from_headers,
+    ReqwestGateway, RunTokenRefusal, run_token_from_headers,
 };
 use serde_json::{Value, json};
 use std::{
@@ -107,9 +107,12 @@ impl ProbeDelay for ImmediateDelay {
 }
 
 fn token() -> String {
+    token_with_payload(json!({ "run": "run-1", "authority": "sha256:authority" }))
+}
+
+fn token_with_payload(payload: Value) -> String {
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
-    let payload =
-        URL_SAFE_NO_PAD.encode(json!({ "run": "run-1", "envelope": "envelope-1" }).to_string());
+    let payload = URL_SAFE_NO_PAD.encode(payload.to_string());
     format!("{header}.{payload}.test-signature")
 }
 
@@ -382,10 +385,59 @@ async fn refuses_a_missing_handoff_token_before_any_gateway_call() {
     let gateway = FakeGateway::default();
     let observed = gateway.calls.clone();
 
-    let result = probe(gateway).run("", input()).await;
+    let error = probe(gateway)
+        .run("", input())
+        .await
+        .expect_err("empty run token is refused");
 
-    assert_eq!(result, Err(ProbeError::InvalidRunToken));
+    assert_eq!(
+        error,
+        ProbeError::InvalidRunToken {
+            reason: RunTokenRefusal::Empty,
+        }
+    );
+    assert_eq!(error.diagnostic(), "ProbeError::InvalidRunToken (empty)");
     assert!(observed.lock().expect("calls").is_empty());
+}
+
+#[tokio::test]
+async fn names_the_failed_run_token_check_without_logging_the_token() {
+    let cases = [
+        (
+            "not-a-token".to_owned(),
+            RunTokenRefusal::Malformed,
+            "ProbeError::InvalidRunToken (malformed)",
+        ),
+        (
+            "test-header.e30.".to_owned(),
+            RunTokenRefusal::Malformed,
+            "ProbeError::InvalidRunToken (malformed)",
+        ),
+        (
+            token_with_payload(json!({ "authority": "sha256:authority" })),
+            RunTokenRefusal::MissingRunClaim,
+            "ProbeError::InvalidRunToken (missing run claim)",
+        ),
+        (
+            token_with_payload(json!({ "run": "run-1" })),
+            RunTokenRefusal::MissingAuthorityClaim,
+            "ProbeError::InvalidRunToken (missing authority claim)",
+        ),
+    ];
+
+    for (run_token, reason, expected_diagnostic) in cases {
+        let gateway = FakeGateway::default();
+        let observed = gateway.calls.clone();
+        let error = probe(gateway)
+            .run(&run_token, input())
+            .await
+            .expect_err("invalid run token is refused");
+
+        assert_eq!(error, ProbeError::InvalidRunToken { reason });
+        assert_eq!(error.diagnostic(), expected_diagnostic);
+        assert!(!error.diagnostic().contains(&run_token));
+        assert!(observed.lock().expect("calls").is_empty());
+    }
 }
 
 #[tokio::test]
