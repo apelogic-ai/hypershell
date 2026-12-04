@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-  echo "usage: $0 --dry-run [--evidence-dir DIR] | --execute --approve-aws-writes --config FILE [--keep-on-failure] [--evidence-dir DIR] | --resume FILE --approve-aws-writes | --teardown FILE --approve-aws-writes" >&2
+  echo "usage: $0 --dry-run [--evidence-dir DIR] | --execute --approve-aws-writes --config FILE [--keep-on-failure] [--evidence-dir DIR] | --resume FILE [--reapply-backend] --approve-aws-writes | --teardown FILE --approve-aws-writes" >&2
   exit 2
 }
 
@@ -14,11 +14,13 @@ config_file=""
 evidence_dir=""
 keep_on_failure=false
 manifest_file=""
+reapply_backend=false
 while (($#)); do
   case "$1" in
     --dry-run) mode="dry-run"; shift ;;
     --execute) mode="execute"; shift ;;
     --resume) mode="resume"; manifest_file="${2-}"; keep_on_failure=true; shift 2 ;;
+    --reapply-backend) reapply_backend=true; shift ;;
     --teardown) mode="teardown"; manifest_file="${2-}"; shift 2 ;;
     --approve-aws-writes) approved=true; shift ;;
     --keep-on-failure) keep_on_failure=true; shift ;;
@@ -29,6 +31,7 @@ while (($#)); do
 done
 [[ -n "$mode" ]] || usage
 if [[ "$keep_on_failure" == true && "$mode" != "execute" && "$mode" != "resume" ]]; then usage; fi
+if [[ "$reapply_backend" == true && "$mode" != "resume" ]]; then usage; fi
 if [[ "$mode" == "resume" ]]; then keep_on_failure=true; fi
 if [[ "$mode" != "dry-run" && "$approved" != true ]]; then
   echo "Live mode requires --approve-aws-writes." >&2
@@ -96,10 +99,31 @@ fi
 # shellcheck disable=SC1090
 source "$config_file"
 
-required_values=(AWS_REGION ACTING_USER PORTAL_CLIENT_ID GOVERNED_ENDPOINT_NAME PROBE_TOOL ALLOWED_TOOL REFUSED_TOOL CANCEL_AFTER_SECONDS)
+required_values=(AWS_REGION RUN_PREFIX ACTING_USER PORTAL_CLIENT_ID CANCEL_AFTER_SECONDS)
 for name in "${required_values[@]}"; do
   [[ -n "${!name-}" && "${!name}" != PLACEHOLDER* ]] || { echo "Missing $name in the local config." >&2; exit 2; }
 done
+if ((${#RUN_PREFIX} > 39)) || [[ ! "$RUN_PREFIX" =~ ^[a-z]([a-z0-9]|-[a-z0-9])*$ ]]; then
+  echo "RUN_PREFIX must begin with a lowercase letter, contain lowercase letters, digits, or single interior hyphens, and have at most 39 characters." >&2
+  exit 2
+fi
+run_prefix_hyphen="$RUN_PREFIX"
+run_prefix_underscore="${RUN_PREFIX//-/_}"
+GOVERNED_ENDPOINT_NAME="${run_prefix_underscore}_endpoint"
+TOOL_TARGET_NAME="${run_prefix_hyphen}-tools-target"
+PROBE_TOOL_NAME="${run_prefix_underscore}_probe"
+ALLOWED_TOOL_NAME="${run_prefix_underscore}_allowed"
+REFUSED_TOOL_NAME="${run_prefix_underscore}_refused"
+PROBE_TOOL="${TOOL_TARGET_NAME}___${PROBE_TOOL_NAME}"
+ALLOWED_TOOL="${TOOL_TARGET_NAME}___${ALLOWED_TOOL_NAME}"
+REFUSED_TOOL="${TOOL_TARGET_NAME}___${REFUSED_TOOL_NAME}"
+if [[ "$mode" == "resume" || "$mode" == "teardown" ]]; then
+  recorded_run_prefix="$(jq -r '.run.prefix // ""' "$manifest_file")"
+  [[ -n "$recorded_run_prefix" && "$RUN_PREFIX" == "$recorded_run_prefix" ]] || {
+    echo "The configured run prefix does not match the resume file." >&2
+    exit 2
+  }
+fi
 export AWS_REGION
 required_files=(API_TFVARS DISCOVERY_TFVARS FULL_TFVARS KIT_TFVARS PORTAL_CLIENT_SECRET_FILE ADMISSION_BEARER_FILE FLOW_GRANT_TEMPLATE ENTRY_REQUEST_FILE)
 for name in "${required_files[@]}"; do
@@ -171,6 +195,7 @@ fi
 api_state="$evidence_dir/api.tfstate"
 kit_state="$evidence_dir/kit.tfstate"
 backend_state="$evidence_dir/agentcore.tfstate"
+api_tfvars="$evidence_dir/api.tfvars.json"
 api_data="$evidence_dir/terraform-api"
 kit_data="$evidence_dir/terraform-kit"
 backend_data="$evidence_dir/terraform-agentcore"
@@ -182,6 +207,7 @@ backend_destroy_tfvars=""
 discovery_tfvars="$evidence_dir/discovery.tfvars.json"
 full_tfvars="$evidence_dir/full.tfvars.json"
 flow_grant_request="$evidence_dir/flow-grant.request.json"
+entry_request="$evidence_dir/entry-request.json"
 governed_runtimes_json='[]'
 runtime_environment_json="$(jq -cn --arg allowed "$ALLOWED_TOOL" --arg refused "$REFUSED_TOOL" '{
   HYPERSHELL_GATEWAY_URL: "https://gateway.example.invalid",
@@ -196,6 +222,166 @@ last_passed_step=0
 start_step=1
 
 state_digest() { shasum -a 256 "$1" | awk '{print $1}'; }
+
+render_api_tfvars() {
+  jq -e --arg prefix "$run_prefix_hyphen" '
+    def names($prefix): {
+      function: ($prefix + "-api"),
+      role: ($prefix + "-api-role"),
+      policy: ($prefix + "-api-policy"),
+      log_group: ("/aws/lambda/" + $prefix + "-api"),
+      database: ($prefix + "-api"),
+      database_subnet_group: ($prefix + "-api-subnets"),
+      lambda_security_group: ($prefix + "-api-lambda"),
+      database_security_group: ($prefix + "-api-database"),
+      enrollment_function: ($prefix + "-enrollment"),
+      enrollment_role: ($prefix + "-enrollment-role"),
+      enrollment_policy: ($prefix + "-enrollment-policy"),
+      enrollment_log_group: ("/aws/lambda/" + $prefix + "-enrollment")
+    };
+    select(type == "object")
+    | .names = names($prefix)
+    | if .managed_egress? == null then . else
+        .managed_egress.eip_name = ($prefix + "-api-egress-ip")
+        | .managed_egress.nat_gateway_name = ($prefix + "-api-nat")
+        | .managed_egress.route_table_name = ($prefix + "-api-routes")
+        | .managed_egress.private_subnets |= (
+            to_entries
+            | map(.value.name = ($prefix + "-api-private-" + ((.key + 1) | tostring)) | .value)
+          )
+      end
+  ' "$API_TFVARS" >"$api_tfvars.tmp" || {
+    rm -f "$api_tfvars.tmp"
+    echo "The API tfvars must be a JSON object that the run prefix can name." >&2
+    return 2
+  }
+  chmod 600 "$api_tfvars.tmp"
+  mv "$api_tfvars.tmp" "$api_tfvars"
+}
+
+render_backend_tfvars() {
+  local source="$1"
+  local destination="$2"
+  local api_url="${3-}"
+  local backend_id="${4-}"
+  jq -e \
+    --arg prefix "$run_prefix_hyphen" \
+    --arg identifier "$run_prefix_underscore" \
+    --arg allowed "$ALLOWED_TOOL_NAME" \
+    --arg refused "$REFUSED_TOOL_NAME" \
+    --arg probe "$PROBE_TOOL_NAME" \
+    --arg apiUrl "$api_url" \
+    --arg backend "$backend_id" '
+    def names($prefix; $identifier): {
+      gateway: ($prefix + "-tools"),
+      gateway_role: ($prefix + "-tools-role"),
+      gateway_policy: ($prefix + "-tools-policy"),
+      gateway_target: ($prefix + "-tools-target"),
+      entry_gateway: ($prefix + "-entry"),
+      entry_gateway_role: ($prefix + "-entry-role"),
+      entry_gateway_policy: ($prefix + "-entry-policy"),
+      entry_gateway_target: ($prefix + "-entry-target"),
+      authority_table: ($prefix + "-authority"),
+      grant_table: ($prefix + "-grants"),
+      run_token_issuer_bucket: ($prefix + "-run-token-issuer"),
+      run_token_issuer_oac: ($prefix + "-run-token-issuer"),
+      runtime: ($identifier + "_runtime"),
+      runtime_role: ($prefix + "-runtime-role"),
+      runtime_policy: ($prefix + "-runtime-policy"),
+      interceptor_function: ($prefix + "-interceptor"),
+      interceptor_alias: ($prefix + "-interceptor"),
+      interceptor_role: ($prefix + "-interceptor-role"),
+      interceptor_policy: ($prefix + "-interceptor-policy"),
+      interceptor_updater_role: ($prefix + "-interceptor-updater-role"),
+      interceptor_updater_policy: ($prefix + "-interceptor-updater-policy"),
+      interceptor_log_group: ("/aws/lambda/" + $prefix + "-interceptor"),
+      admission_function: ($prefix + "-admission"),
+      admission_alias: ($prefix + "-admission"),
+      admission_role: ($prefix + "-admission-role"),
+      admission_policy: ($prefix + "-admission-policy"),
+      admission_log_group: ("/aws/lambda/" + $prefix + "-admission"),
+      cancel_function: ($prefix + "-cancel"),
+      cancel_role: ($prefix + "-cancel-role"),
+      cancel_policy: ($prefix + "-cancel-policy"),
+      cancel_log_group: ("/aws/lambda/" + $prefix + "-cancel"),
+      governor_function: ($prefix + "-governor"),
+      governor_role: ($prefix + "-governor-role"),
+      governor_policy: ($prefix + "-governor-policy"),
+      governor_log_group: ("/aws/lambda/" + $prefix + "-governor"),
+      governor_renewal_function: ($prefix + "-renewal"),
+      governor_renewal_role: ($prefix + "-renewal-role"),
+      governor_renewal_policy: ($prefix + "-renewal-policy"),
+      governor_renewal_log_group: ("/aws/lambda/" + $prefix + "-renewal"),
+      governor_renewal_schedule: ($prefix + "-renewal"),
+      tool_function: ($prefix + "-tool"),
+      tool_role: ($prefix + "-tool-role"),
+      tool_policy: ($prefix + "-tool-policy"),
+      tool_log_group: ("/aws/lambda/" + $prefix + "-tool")
+    };
+    def network_names($prefix): {
+      runtime_boundary_policy: ($prefix + "-runtime-boundary"),
+      dns_allow_domain_list: ($prefix + "-dns-allow-domains"),
+      dns_block_domain_list: ($prefix + "-dns-block-domains"),
+      dns_rule_group: ($prefix + "-dns-rules"),
+      dns_allow_rule: ($prefix + "-dns-allow"),
+      dns_block_rule: ($prefix + "-dns-block"),
+      dns_association: ($prefix + "-dns-association"),
+      entry_ip_set: ($prefix + "-entry-addresses"),
+      entry_web_acl: ($prefix + "-entry-acl"),
+      entry_web_acl_metric: ($prefix + "-entry-acl"),
+      entry_allow_rule: ($prefix + "-entry-allow"),
+      entry_allow_rule_metric: ($prefix + "-entry-allow")
+    };
+    def replace_tool_placeholders:
+      walk(
+        if type == "string" and . == "PLACEHOLDER_ALLOWED_TOOL" then $allowed
+        elif type == "string" and . == "PLACEHOLDER_REFUSED_TOOL" then $refused
+        elif type == "string" and . == "PLACEHOLDER_NAMED_TOOL" then $probe
+        else . end
+      );
+    def unbound:
+      . == null or . == "" or (type == "string" and startswith("PLACEHOLDER_"));
+    select(type == "object")
+    | .names = names($prefix; $identifier)
+    | if .private_network? == null then . else .private_network.names = network_names($prefix) end
+    | replace_tool_placeholders
+    | if $apiUrl == "" then . else .handler_contract.api_url = $apiUrl end
+    | if $backend == "" then .
+      elif (.handler_contract.backend_id | unbound) or .handler_contract.backend_id == $backend then
+        .handler_contract.backend_id = $backend
+      else error("The full tfvars backend ID disagrees with the backend ID produced by registration.")
+      end
+    | if ([.tools[]?.name | startswith($identifier + "_")] | all) then .
+      else error("Every proof tool name must use a run-prefix placeholder.")
+      end
+  ' "$source" >"$destination.tmp" || {
+    rm -f "$destination.tmp"
+    echo "The backend tfvars could not be rendered with the run prefix." >&2
+    return 2
+  }
+  chmod 600 "$destination.tmp"
+  mv "$destination.tmp" "$destination"
+}
+
+render_entry_request() {
+  jq -e --arg probe "$PROBE_TOOL" '
+    walk(if type == "string" and . == "PLACEHOLDER_NAMED_TOOL" then $probe else . end)
+    | if ([.. | strings] | index($probe)) != null then .
+      else error("The entry request must contain the named-tool placeholder.")
+      end
+  ' "$ENTRY_REQUEST_FILE" >"$entry_request.tmp" || {
+    rm -f "$entry_request.tmp"
+    echo "The entry request could not be rendered with the run prefix." >&2
+    return 2
+  }
+  chmod 600 "$entry_request.tmp"
+  mv "$entry_request.tmp" "$entry_request"
+}
+
+if [[ "$mode" == "execute" ]]; then
+  render_api_tfvars
+  render_entry_request
+fi
 
 require_evidence_path() {
   local path="$1"
@@ -229,8 +415,10 @@ validate_resume_state() {
       return 1
     }
     if [[ "$mode" == "resume" && "$(state_digest "$path")" != "$recorded_digest" ]]; then
-      echo "The resume file is stale: the $stack state changed." >&2
-      return 1
+      if [[ "$reapply_backend" != true || "$stack" != backend ]]; then
+        echo "The resume file is stale: the $stack state changed." >&2
+        return 1
+      fi
     fi
   elif [[ -e "$path" ]]; then
     echo "The resume file is stale: an unexpected $stack state appeared." >&2
@@ -253,14 +441,16 @@ if [[ "$mode" == "resume" || "$mode" == "teardown" ]]; then
   api_state="$(jq -er '.paths.states.api' "$manifest_file")"
   kit_state="$(jq -er '.paths.states.kit' "$manifest_file")"
   backend_state="$(jq -er '.paths.states.backend' "$manifest_file")"
+  api_tfvars="$(jq -er '.paths.apiTfvars' "$manifest_file")"
   api_data="$(jq -er '.paths.data.api' "$manifest_file")"
   kit_data="$(jq -er '.paths.data.kit' "$manifest_file")"
   backend_data="$(jq -er '.paths.data.backend' "$manifest_file")"
   discovery_tfvars="$(jq -er '.paths.discoveryTfvars' "$manifest_file")"
   full_tfvars="$(jq -er '.paths.fullTfvars' "$manifest_file")"
   flow_grant_request="$(jq -er '.paths.flowGrantRequest' "$manifest_file")"
+  entry_request="$(jq -er '.paths.entryRequest' "$manifest_file")"
   backend_destroy_tfvars="$(jq -er '.paths.backendDestroyTfvars' "$manifest_file")"
-  for recorded_path in "$api_state" "$kit_state" "$backend_state" "$api_data" "$kit_data" "$backend_data" "$discovery_tfvars" "$full_tfvars" "$flow_grant_request" "$backend_destroy_tfvars"; do
+  for recorded_path in "$api_state" "$kit_state" "$backend_state" "$api_tfvars" "$api_data" "$kit_data" "$backend_data" "$discovery_tfvars" "$full_tfvars" "$flow_grant_request" "$entry_request" "$backend_destroy_tfvars"; do
     require_evidence_path "$recorded_path"
   done
   validate_resume_state api "$api_state"
@@ -275,6 +465,7 @@ if [[ "$mode" == "resume" || "$mode" == "teardown" ]]; then
   runtime_environment_json="$(jq -c '.values.runtimeEnvironment' "$manifest_file")"
   last_passed_step="$(jq -r '.progress.lastPassedStep' "$manifest_file")"
   start_step="$(jq -r '.progress.failedStep' "$manifest_file")"
+  if [[ "$reapply_backend" == true ]] && ((start_step < 5)); then start_step=5; fi
   API_URL="$(jq -r '.values.apiUrl // ""' "$manifest_file")"
   enrollment_function="$(jq -r '.values.enrollmentFunction // ""' "$manifest_file")"
   runtime_arn="$(jq -r '.values.runtimeArn // ""' "$manifest_file")"
@@ -500,6 +691,7 @@ save_resume_manifest() {
     --arg status kept \
     --arg accountId "$aws_account_id" \
     --arg region "$AWS_REGION" \
+    --arg runPrefix "$run_prefix_hyphen" \
     --argjson lastPassedStep "$last_passed_step" \
     --argjson failedStep "$failed_step" \
     --arg evidenceDir "$evidence_dir" \
@@ -508,12 +700,14 @@ save_resume_manifest() {
     --arg apiState "$api_state" \
     --arg kitState "$kit_state" \
     --arg backendState "$backend_state" \
+    --arg apiTfvars "$api_tfvars" \
     --arg apiData "$api_data" \
     --arg kitData "$kit_data" \
     --arg backendData "$backend_data" \
     --arg discoveryTfvars "$discovery_tfvars" \
     --arg fullTfvars "$full_tfvars" \
     --arg flowGrantRequest "$flow_grant_request" \
+    --arg entryRequest "$entry_request" \
     --arg backendDestroyTfvars "$backend_destroy_tfvars" \
     --argjson apiApplied "$api_applied" \
     --argjson kitApplied "$kit_applied" \
@@ -542,16 +736,19 @@ save_resume_manifest() {
       schemaVersion: $schemaVersion,
       status: $status,
       aws: {accountId: $accountId, region: $region},
+      run: {prefix: $runPrefix},
       progress: {lastPassedStep: $lastPassedStep, failedStep: $failedStep},
       paths: {
         evidenceDir: $evidenceDir,
         manifest: $manifest,
         config: $config,
         states: {api: $apiState, kit: $kitState, backend: $backendState},
+        apiTfvars: $apiTfvars,
         data: {api: $apiData, kit: $kitData, backend: $backendData},
         discoveryTfvars: $discoveryTfvars,
         fullTfvars: $fullTfvars,
         flowGrantRequest: $flowGrantRequest,
+        entryRequest: $entryRequest,
         backendDestroyTfvars: $backendDestroyTfvars
       },
       flags: {
@@ -727,7 +924,7 @@ teardown() {
       entry_pid=""
     fi
     if [[ "$kit_closed" == true ]]; then
-      if TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"; then
+      if TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS" -var="name_prefix=$run_prefix_underscore"; then
         kit_closed=false
       else
         cleanup_failed=1
@@ -738,10 +935,10 @@ teardown() {
       TF_VAR_governed_runtimes="$governed_runtimes_json" TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" destroy -auto-approve -input=false -state="$backend_state" -var-file="$backend_destroy_tfvars" || cleanup_failed=1
     fi
     if [[ "$kit_applied" == true ]]; then
-      TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" destroy -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS" || cleanup_failed=1
+      TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" destroy -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS" -var="name_prefix=$run_prefix_underscore" || cleanup_failed=1
     fi
     if [[ "$api_applied" == true ]]; then
-      TF_DATA_DIR="$api_data" terraform -chdir="$api_root" destroy -auto-approve -input=false -state="$api_state" -var-file="$API_TFVARS" || cleanup_failed=1
+      TF_DATA_DIR="$api_data" terraform -chdir="$api_root" destroy -auto-approve -input=false -state="$api_state" -var-file="$api_tfvars" || cleanup_failed=1
     fi
   } >"$evidence_dir/11-teardown.txt" 2>&1
   sweep_leftover_resources || echo "WARNING: leftover sweep failed; check the account by hand."
@@ -774,12 +971,12 @@ evidence "${labels[0]}" "$evidence_dir/01-api.txt"
 {
   TF_DATA_DIR="$api_data" terraform -chdir="$api_root" init -backend=false -input=false
   api_applied=true
-  TF_DATA_DIR="$api_data" terraform -chdir="$api_root" apply -auto-approve -input=false -state="$api_state" -var-file="$API_TFVARS"
+  TF_DATA_DIR="$api_data" terraform -chdir="$api_root" apply -auto-approve -input=false -state="$api_state" -var-file="$api_tfvars"
   API_URL="$(TF_DATA_DIR="$api_data" terraform -chdir="$api_root" output -state="$api_state" -raw function_url)"
   enrollment_function="$(TF_DATA_DIR="$api_data" terraform -chdir="$api_root" output -state="$api_state" -raw private_enrollment_function_name)"
   aws "${aws_args[@]}" lambda invoke --function-name "$enrollment_function" --cli-binary-format raw-in-base64-out --payload '{}' "$evidence_dir/01-enrollment.json"
   jq -e '.success == true' "$evidence_dir/01-enrollment.json" >/dev/null
-  jq -e --arg url "$API_URL" 'select(type == "object" and (.handler_contract | type == "object")) | .handler_contract.api_url = $url' "$DISCOVERY_TFVARS" >"$discovery_tfvars"
+  render_backend_tfvars "$DISCOVERY_TFVARS" "$discovery_tfvars" "$API_URL"
 } >"$evidence_dir/01-api.txt" 2>&1
 backend_destroy_tfvars="$discovery_tfvars"
 last_passed_step=1
@@ -791,7 +988,7 @@ evidence "${labels[1]}" "$evidence_dir/02-kit.txt"
 {
   TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" init -backend=false -input=false
   kit_applied=true
-  TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS"
+  TF_VAR_governance=null TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS" -var="name_prefix=$run_prefix_underscore"
   runtime_arn="$(TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" output -state="$kit_state" -raw runtime_arn)"
 } >"$evidence_dir/02-kit.txt" 2>&1
 if [[ -n "${KIT_RUNTIME_ARN-}" && "$KIT_RUNTIME_ARN" != "$runtime_arn" ]]; then
@@ -820,31 +1017,27 @@ if [[ -n "${BACKEND_ID-}" && "$BACKEND_ID" != "$produced_backend_id" ]]; then
 fi
 BACKEND_ID="$produced_backend_id"
 
-jq -e --arg url "$API_URL" --arg backend "$BACKEND_ID" '
-  def unbound:
-    . == null or . == "" or (type == "string" and startswith("PLACEHOLDER_"));
-  select(type == "object" and (.handler_contract | type == "object")) |
-  if (.handler_contract.backend_id | unbound) or .handler_contract.backend_id == $backend then
-    .handler_contract.api_url = $url |
-    .handler_contract.backend_id = $backend
-  else
-    error("The full tfvars backend ID disagrees with the backend ID produced by registration.")
-  end
-' "$FULL_TFVARS" >"$full_tfvars"
+render_backend_tfvars "$FULL_TFVARS" "$full_tfvars" "$API_URL" "$BACKEND_ID"
 
-jq -e --arg backend "$BACKEND_ID" --arg runtime "$runtime_arn" '
+jq -e --arg backend "$BACKEND_ID" --arg runtime "$runtime_arn" --arg probe "$PROBE_TOOL" '
   def unbound:
     . == null or . == "" or (type == "string" and startswith("PLACEHOLDER_"));
+  def replace_probe_placeholder:
+    walk(if type == "string" and . == "PLACEHOLDER_NAMED_TOOL" then $probe else . end);
   select(
     type == "object" and
     (.backendRef | type == "object") and
     (.principal | type == "object") and
     (.principal.agentRef | type == "object")
   ) |
+  replace_probe_placeholder |
   if ((.backendRef.id | unbound) or .backendRef.id == $backend) and
      ((.principal.agentRef.id | unbound) or .principal.agentRef.id == $runtime) then
     .backendRef.id = $backend |
-    .principal.agentRef.id = $runtime
+    .principal.agentRef.id = $runtime |
+    if ([.. | strings] | index($probe)) != null then .
+    else error("The FlowGrant template must contain the named-tool placeholder.")
+    end
   elif ((.backendRef.id | unbound) | not) and .backendRef.id != $backend then
     error("The FlowGrant backend ID disagrees with the backend ID produced by registration.")
   else
@@ -1002,7 +1195,7 @@ probe_runtime_readiness() {
       --region "$AWS_REGION" \
       --runtime-arn "$runtime_arn" \
       --qualifier "$GOVERNED_ENDPOINT_NAME" \
-      --body-file "$ENTRY_REQUEST_FILE" \
+      --body-file "$entry_request" \
       --timeout-seconds "$remaining_seconds" \
       --status-file "$status_file" \
       --headers-file "$headers_file" \
@@ -1057,7 +1250,7 @@ verify_direct_runtime_refusal() {
     --region "$AWS_REGION" \
     --runtime-arn "$runtime_arn" \
     --qualifier "$GOVERNED_ENDPOINT_NAME" \
-    --body-file "$ENTRY_REQUEST_FILE" \
+    --body-file "$entry_request" \
     --timeout-seconds "$runtime_readiness_timeout_seconds" \
     --status-file "$status_file" \
     --headers-file "$headers_file" \
@@ -1089,6 +1282,36 @@ write_authority_wait_summary() {
       attempts: $attempts, elapsedSeconds: $elapsedSeconds, candidateCount: $candidateCount}' \
     >"$evidence_dir/08-authority-wait.json"
 }
+
+apply_full_backend() {
+  local output="$1"
+  {
+    backend_destroy_tfvars="$full_tfvars"
+    TF_VAR_governed_runtimes="$governed_runtimes_json" TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" apply -auto-approve -input=false -state="$backend_state" -var-file="$full_tfvars"
+    closure_json="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -json runtime_closure_configuration)"
+    tool_gateway_url="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw gateway_url)"
+    ENTRY_GATEWAY_ARN="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw entry_gateway_arn)"
+    ENTRY_GATEWAY_URL="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw entry_gateway_url)"
+    CANCEL_URL="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw cancel_function_url)"
+    AUTHORITY_TABLE="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw authority_table_name)"
+    invocation_path="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -json governed_runtime_targets | jq -er --arg arn "$runtime_arn" '.[$arn].invocation_path')"
+  } >"$output" 2>&1
+  runtime_environment_json="$(jq -cn --arg gateway "$tool_gateway_url" --arg allowed "$ALLOWED_TOOL" --arg refused "$REFUSED_TOOL" '{
+    HYPERSHELL_GATEWAY_URL: $gateway,
+    HYPERSHELL_ALLOWED_TOOL: $allowed,
+    HYPERSHELL_REFUSED_TOOL: $refused
+  }')"
+}
+
+backend_reapplied=false
+if [[ "$reapply_backend" == true ]]; then
+  current_step=5
+  governed_runtimes_json="$(jq -cn --arg arn "$runtime_arn" --arg endpoint "$GOVERNED_ENDPOINT_NAME" '[{arn: $arn, endpoint_name: $endpoint}]')"
+  render_backend_tfvars "$FULL_TFVARS" "$full_tfvars" "$API_URL" "$BACKEND_ID"
+  evidence "05 full-profile backend reapply" "$evidence_dir/05-backend-reapply.txt"
+  apply_full_backend "$evidence_dir/05-backend-reapply.txt"
+  backend_reapplied=true
+fi
 
 if ((start_step <= 4)); then
 refresh_portal_headers
@@ -1122,22 +1345,9 @@ if ((start_step <= 5)); then
 current_step=5
 evidence "${labels[4]}" "$evidence_dir/05-backend.txt"
 governed_runtimes_json="$(jq -cn --arg arn "$runtime_arn" --arg endpoint "$GOVERNED_ENDPOINT_NAME" '[{arn: $arn, endpoint_name: $endpoint}]')"
-{
-  backend_destroy_tfvars="$full_tfvars"
-  TF_VAR_governed_runtimes="$governed_runtimes_json" TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" apply -auto-approve -input=false -state="$backend_state" -var-file="$full_tfvars"
-  closure_json="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -json runtime_closure_configuration)"
-  tool_gateway_url="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw gateway_url)"
-  ENTRY_GATEWAY_ARN="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw entry_gateway_arn)"
-  ENTRY_GATEWAY_URL="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw entry_gateway_url)"
-  CANCEL_URL="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw cancel_function_url)"
-  AUTHORITY_TABLE="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -raw authority_table_name)"
-  invocation_path="$(TF_DATA_DIR="$backend_data" terraform -chdir="$backend_root" output -state="$backend_state" -json governed_runtime_targets | jq -er --arg arn "$runtime_arn" '.[$arn].invocation_path')"
-} >"$evidence_dir/05-backend.txt" 2>&1
-runtime_environment_json="$(jq -cn --arg gateway "$tool_gateway_url" --arg allowed "$ALLOWED_TOOL" --arg refused "$REFUSED_TOOL" '{
-  HYPERSHELL_GATEWAY_URL: $gateway,
-  HYPERSHELL_ALLOWED_TOOL: $allowed,
-  HYPERSHELL_REFUSED_TOOL: $refused
-}')"
+if [[ "$backend_reapplied" != true ]]; then
+  apply_full_backend "$evidence_dir/05-backend.txt"
+fi
 probe_runtime_readiness
 last_passed_step=5
 fi
@@ -1146,7 +1356,7 @@ if ((start_step <= 6)); then
 current_step=6
 evidence "${labels[5]}" "$evidence_dir/06-closure.txt"
 kit_closed=true
-TF_VAR_governance="$closure_json" TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS" >"$evidence_dir/06-closure.txt" 2>&1
+TF_VAR_governance="$closure_json" TF_VAR_runtime_environment="$runtime_environment_json" TF_DATA_DIR="$kit_data" terraform -chdir="$kit_root" apply -auto-approve -input=false -state="$kit_state" -var-file="$KIT_TFVARS" -var="name_prefix=$run_prefix_underscore" >"$evidence_dir/06-closure.txt" 2>&1
 verify_direct_runtime_refusal
 refresh_portal_headers
 refresh_governed_inventory "$agent_id" "$runtime_arn"
@@ -1184,7 +1394,7 @@ jq -cn \
     ":running": {S: "running"}
   }' >"$evidence_dir/08-authority-values.json"
 jq -cn '{"#state": "state"}' >"$evidence_dir/08-authority-names.json"
-python3 "$script_dir/caller.py" invoke --region "$AWS_REGION" --entry-arn "$ENTRY_GATEWAY_ARN" --entry-url "$ENTRY_GATEWAY_URL" --invocation-path "$invocation_path" --body-file "$ENTRY_REQUEST_FILE" --headers-file "$evidence_dir/08-entry-headers.json" --output "$evidence_dir/08-entry-body.json" &
+python3 "$script_dir/caller.py" invoke --region "$AWS_REGION" --entry-arn "$ENTRY_GATEWAY_ARN" --entry-url "$ENTRY_GATEWAY_URL" --invocation-path "$invocation_path" --body-file "$entry_request" --headers-file "$evidence_dir/08-entry-headers.json" --output "$evidence_dir/08-entry-body.json" &
 entry_pid=$!
 run_id=""
 while ((authority_attempt < authority_wait_max_attempts)) &&

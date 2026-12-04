@@ -50,9 +50,9 @@ bash deploy/live-proof/slice-1.sh \
 The failure still exits unsuccessfully. Before returning, the harness stops an
 active invocation, captures failure evidence, skips infrastructure teardown,
 and writes `resume.json` in that run's evidence directory. The file records the
-AWS account and region, last completed phase, failed phase, Terraform state
-metadata, evidence-local paths, and produced resource identifiers. It does not
-contain credentials, tokens, or secret values.
+AWS account, region, run prefix, last completed phase, failed phase, Terraform
+state metadata, evidence-local paths, and produced resource identifiers. It
+does not contain credentials, tokens, or secret values.
 
 Resume from that file in the worktree containing the intended fix:
 
@@ -69,6 +69,24 @@ schemas, and paths outside the run's evidence directory. Another failure keeps
 the environment again and updates the resume file. Success tears down and marks
 the file `torn-down`. A resumed iteration is diagnostic evidence, not a fresh
 acceptance proof.
+
+When only the backend implementation or its signed artifacts changed, reapply
+that stack without recreating the API or kit:
+
+```console
+bash deploy/live-proof/slice-1.sh \
+  --resume .evidence/slice-1-YYYYMMDDTHHMMSSZ/resume.json \
+  --reapply-backend \
+  --approve-aws-writes
+```
+
+This mode still requires the exact account, region, run prefix, paths, and all
+three Terraform lineages. API and kit state content must also be exact. Only the
+backend state digest may differ, which permits recovery from a partial backend
+apply. The harness renders the current full-backend input, reapplies only that
+stack, and continues at the recorded failed phase, never earlier than phase 05.
+It does not reapply the API, discovery profile, or kit setup. A later successful
+teardown can still remove the Runtime closure before destroying the kept stacks.
 
 To discard a kept environment without resuming the proof:
 
@@ -98,13 +116,27 @@ under `.evidence/`. The inputs reuse existing VPC coordinates, immutable
 container images, signing secrets, and the empty Governor credential secret;
 the harness does not create those prerequisites.
 
-The API tfvars must configure its private enrollment, one portal client, and the
+Set `RUN_PREFIX` to the unique name of this run. It begins with a lowercase
+letter, contains lowercase letters, digits, or single interior hyphens, and is
+at most 39 characters. The harness derives hyphenated AWS resource names and
+underscore-form Runtime, endpoint, and raw tool names from this one value.
+Callable tool identifiers combine the derived Gateway target and raw tool as
+`target___tool`.
+Each run therefore has disjoint owned names. The harness does not count or cap
+overlapping runs; if the provider refuses another run, that response is kept as
+ordinary failure evidence.
+
+The API tfvars must be a JSON object that configures its private enrollment,
+one portal client, and the
 SHA-256 digest of the separate authority-admission bearer. For disposable proof
 data, configure the database so its later destroy is intentional
 (`deletion_protection = false` and `skip_final_snapshot = true`). The portal
 client secret and authority-admission bearer stay in separate local files. The
 harness exchanges the former at `/api/v1/auth/token` and uses the latter only
-at `/api/v1/authority/flow-grants`.
+at `/api/v1/authority/flow-grants`. The harness writes an evidence-local copy
+with every API resource name derived from `RUN_PREFIX`; any names in the source
+object are replaced. Managed-egress names are derived the same way when that
+optional object is present.
 
 The kit tfvars configure `deploy/live-proof/kit`, which composes
 `deploy/kits/agentcore-agent` with
@@ -115,6 +147,8 @@ Runtime ownership. Set `inference_resource_arn` to one foundation model or
 inference profile ARN. The kit Runtime role grants only `bedrock:InvokeModel` and
 `bedrock:InvokeModelWithResponseStream` on that configured resource so the
 inventory can prove the Runtime's model access.
+The harness overrides the kit's `name_prefix` with the underscore form of
+`RUN_PREFIX`, so the source kit tfvars do not provide another naming input.
 
 The discovery and full backend tfvars are JSON tfvars objects and address the same
 `deploy/agentcore` state. The discovery file sets the discovery-only profile.
@@ -125,14 +159,25 @@ template may omit `handler_contract.backend_id` or use
 `PLACEHOLDER_BACKEND_ID`; a different concrete value is refused. Governor,
 entry Gateway, and cancellation coordinates come from the resulting Terraform
 outputs rather than prefilled values.
+All backend `names` and optional private-network names are replaced in the
+evidence-local copies. In the full template, use
+`PLACEHOLDER_ALLOWED_TOOL`, `PLACEHOLDER_REFUSED_TOOL`, and
+`PLACEHOLDER_NAMED_TOOL` for the three proof tool definitions; the harness
+replaces them with raw names derived from `RUN_PREFIX`.
 
 The FlowGrant template is the unsigned `spec.signed` shape from
 `contract/governor/v0/flow-grant.schema.json`. It must bind the discovered
 backend, the kit Runtime ARN in `principal.agentRef.id`, the exact caller role,
 the named tool and step, and an expiry later than the proof. Use
-`PLACEHOLDER_BACKEND_ID` and `PLACEHOLDER_RUNTIME_ARN` for the two produced
-values. The harness renders an evidence-local request after registration and
-the kit apply; a different concrete binding is refused.
+`PLACEHOLDER_BACKEND_ID`, `PLACEHOLDER_RUNTIME_ARN`, and
+`PLACEHOLDER_NAMED_TOOL` for the three bindings. The harness renders an
+evidence-local request after registration and the kit apply; a different
+concrete backend or Runtime binding is refused.
+
+The entry request uses `PLACEHOLDER_NAMED_TOOL` in
+`repeatedCall.toolName`. Its evidence-local copy and the FlowGrant receive the
+callable target-and-tool identifier built from the backend's derived raw tool
+definition.
 
 `BACKEND_ID` and `KIT_RUNTIME_ARN` in the local environment are optional
 assertions. Leave them empty for a fresh proof. If either is set, the harness
