@@ -7,7 +7,7 @@ use hypershell_governor_core::authority::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{error::Error, fmt, future::Future};
+use std::{collections::HashMap, error::Error, fmt, future::Future};
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 const TOKEN_EXPIRY_TAIL_SECONDS: u64 = 60;
@@ -207,18 +207,22 @@ pub async fn cancel_run<W, T>(
     runtime_arn: &str,
     runtime_session_id: Option<&str>,
     caller_principal: &str,
-    qualifier: Option<&str>,
+    runtime_endpoints: &HashMap<String, String>,
 ) -> Result<(), AdmissionError>
 where
     W: HeldAuthorityWriter,
     T: RuntimeSessionStopper,
 {
+    let qualifier = runtime_endpoints
+        .get(runtime_arn)
+        .filter(|qualifier| !qualifier.is_empty())
+        .ok_or_else(AdmissionError::configuration)?;
     let caller_principal =
         normalize_iam_principal(caller_principal).ok_or_else(AdmissionError::authority_refused)?;
     store.delete_authority(run_id, &caller_principal).await?;
     if let Some(runtime_session_id) = runtime_session_id.filter(|value| !value.is_empty()) {
         let _ = stopper
-            .stop_session(runtime_arn, runtime_session_id, qualifier)
+            .stop_session(runtime_arn, runtime_session_id, Some(qualifier))
             .await;
     }
     Ok(())
