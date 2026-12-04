@@ -10,8 +10,8 @@ use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
     AgentCoreDriver,
     aws::{
-        AwsGovernorConfig, AwsGovernorEffects, DynamoGrantStore, EntryGatewayUpdater,
-        HttpLeaseClient, SecretsManagerCredentialSource,
+        AwsGovernorConfig, AwsGovernorEffects, DynamoAuthorityStore, DynamoGrantStore,
+        EntryGatewayUpdater, HttpLeaseClient, SecretsManagerCredentialSource,
     },
     discovery::{
         AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, HttpDiscoveryControl,
@@ -19,6 +19,7 @@ use hypershell_agentcore::{
     },
     governor::{RunInput, execute_durably},
     grant_sync::{HttpFlowGrantClient, sync_flow_grants},
+    held_run::{HttpHeldRunReporter, report_held_runs},
     startup::{
         RegistrationInvocationResult, RegistrationSecret, StartupConfig, StartupMode,
         load_registration_credential, register_handler, renew_registration,
@@ -60,6 +61,7 @@ struct RenewalDiscovery {
     expected_interceptors: ExpectedInterceptors,
     grant_sync: Option<RenewalGrantSync>,
     entry_gateway: Option<RenewalEntryGateway>,
+    held_reports: Option<RenewalHeldReports>,
 }
 
 #[derive(Clone)]
@@ -75,6 +77,12 @@ struct RenewalEntryGateway {
     updater: EntryGatewayUpdater,
     gateway_id: String,
     interceptor_arn: String,
+}
+
+#[derive(Clone)]
+struct RenewalHeldReports {
+    reporter: HttpHeldRunReporter,
+    store: DynamoAuthorityStore,
 }
 
 #[tokio::main]
@@ -136,6 +144,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             expected_interceptors,
             grant_sync,
             entry_gateway,
+            held_reports: renewal_held_reports(&api_url, DynamoClient::new(&sdk_config)),
         };
         return lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
             invoke_renew(
@@ -223,6 +232,15 @@ async fn invoke_renew(
             .enable_streaming_responses(&entry_gateway.gateway_id, &entry_gateway.interceptor_arn)
             .await?;
     }
+    if let Some(held_reports) = &discovery.held_reports {
+        report_held_runs(
+            &SystemClock,
+            &registration,
+            &held_reports.store,
+            &held_reports.reporter,
+        )
+        .await?;
+    }
     let mut schedule = discovery.schedule.lock().await;
     run_discovery(
         &mut schedule,
@@ -235,6 +253,16 @@ async fn invoke_renew(
     )
     .await?;
     Ok(())
+}
+
+fn renewal_held_reports(api_url: &str, dynamo: DynamoClient) -> Option<RenewalHeldReports> {
+    let table_name = env::var(AUTHORITY_TABLE_ENV)
+        .ok()
+        .filter(|value| !value.is_empty())?;
+    Some(RenewalHeldReports {
+        reporter: HttpHeldRunReporter::new(api_url),
+        store: DynamoAuthorityStore::new(dynamo, table_name),
+    })
 }
 
 fn renewal_operation(invocation: &Value) -> RenewalOperation {
