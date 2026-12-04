@@ -406,6 +406,7 @@ fi
                         "tools": [
                             {"name": "PLACEHOLDER_ALLOWED_TOOL"},
                             {"name": "PLACEHOLDER_REFUSED_TOOL"},
+                            {"name": "PLACEHOLDER_NAMED_TOOL"},
                         ],
                         "tags": {"Service": "proof"},
                     }
@@ -420,7 +421,9 @@ fi
                         "toolsByStep": {"step": ["PLACEHOLDER_NAMED_TOOL"]},
                     }
                 ),
-                "entry-request.json": "{}",
+                "entry-request.json": json.dumps(
+                    {"repeatedCall": {"toolName": "PLACEHOLDER_NAMED_TOOL"}}
+                ),
             }.items():
                 path = root / name
                 path.write_text(content, encoding="utf-8")
@@ -674,6 +677,7 @@ fi
                             "discovery.tfvars.json",
                             "full.tfvars.json",
                             "flow-grant.request.json",
+                            "entry-request.json",
                         }
                     )
                 }
@@ -886,6 +890,7 @@ fi
                     "discovery.tfvars.json",
                     "full.tfvars.json",
                     "flow-grant.request.json",
+                    "entry-request.json",
                 )
             }
             rendered.append(documents)
@@ -912,6 +917,7 @@ fi
                 [
                     f"{prefix.replace('-', '_')}_allowed",
                     f"{prefix.replace('-', '_')}_refused",
+                    f"{prefix.replace('-', '_')}_probe",
                 ],
             )
             self.assertTrue(
@@ -920,6 +926,10 @@ fi
             self.assertEqual(
                 documents["flow-grant.request.json"]["toolsByStep"]["step"],
                 [f"{prefix.replace('-', '_')}_probe"],
+            )
+            self.assertEqual(
+                documents["entry-request.json"]["repeatedCall"]["toolName"],
+                f"{prefix.replace('-', '_')}_probe",
             )
         rendered_names = [
             set(document["full.tfvars.json"]["names"].values())
