@@ -237,7 +237,7 @@ before(async () => {
 
 async function cleanDatabase(): Promise<void> {
   await sql`
-    TRUNCATE held_run_decisions, held_runs, end_user_identities, end_users,
+    TRUNCATE held_run_decisions, held_runs, tenant_owners, end_user_identities, end_users,
              portal_read_audit, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts,
              runs, authority_status_updates, authority_admission_attempts,

@@ -79,7 +79,29 @@ test("server configuration reads required values and defaults only optional sett
       portalTokenValidForSeconds: 300,
       trustedIdentityProviders: [],
       userTokenValidForSeconds: 300,
+      enrollmentTokenValidForSeconds: 3600,
     },
+  );
+});
+
+test("server configuration reads an optional enrollment code lifetime", () => {
+  assert.equal(
+    readServerConfig({
+      DATABASE_URL: databaseUrl,
+      GOVERNOR_LEASE_DURATION_SECONDS: "90",
+      ENROLLMENT_TOKEN_TTL_SECONDS: "900",
+      ...authorityEnvironment,
+    }).enrollmentTokenValidForSeconds,
+    900,
+  );
+  assert.throws(
+    () => readServerConfig({
+      DATABASE_URL: databaseUrl,
+      GOVERNOR_LEASE_DURATION_SECONDS: "90",
+      ENROLLMENT_TOKEN_TTL_SECONDS: "0",
+      ...authorityEnvironment,
+    }),
+    /ENROLLMENT_TOKEN_TTL_SECONDS must be an integer of at least 1/,
   );
 });
 
