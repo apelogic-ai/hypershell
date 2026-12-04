@@ -11,7 +11,8 @@ function lines(url: URL): string[] {
 // Read the ignore files directly: the image build runs these tests without git or the repository root.
 test("local secrets and development certificates are never committed", () => {
   const ignored = lines(new URL(".gitignore", webRoot));
-  for (const pattern of [".env*.local", "certificates/"]) {
+  // AGENTS.md is the agent text next dev generates; owner decision 2026-12-03 keeps it out of the repo.
+  for (const pattern of [".env*.local", "certificates/", "AGENTS.md"]) {
     assert.ok(ignored.includes(pattern), `apps/web/.gitignore ignores ${pattern}`);
   }
 });
