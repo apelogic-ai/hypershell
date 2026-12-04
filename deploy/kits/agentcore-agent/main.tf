@@ -59,7 +59,11 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
     }
   }
 
-  depends_on = [aws_iam_role_policy.runtime]
+  depends_on = [
+    aws_iam_role_policy.runtime,
+    aws_vpc_endpoint.registry_interface,
+    aws_vpc_endpoint.registry_s3,
+  ]
 }
 
 resource "aws_bedrockagentcore_agent_runtime_endpoint" "agent" {

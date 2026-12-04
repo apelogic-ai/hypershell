@@ -116,6 +116,15 @@ under `.evidence/`. The inputs reuse existing VPC coordinates, immutable
 container images, signing secrets, and the empty Governor credential secret;
 the harness does not create those prerequisites.
 
+The proof VPC must also provide persistent interface endpoints for ECR API,
+ECR Docker, Logs, and the AgentCore Gateway with private DNS enabled, plus an
+S3 gateway endpoint on the private route tables. The endpoint security group
+must accept HTTPS from the Runtime security groups. The proof selects
+`existing` mode for both the kit registry path and backend Gateway path, so
+overlapping runs share these prerequisites instead of competing for private
+DNS endpoint ownership. The harness neither owns nor tears down those
+persistent endpoints.
+
 Set `RUN_PREFIX` to the unique name of this run. It begins with a lowercase
 letter, contains lowercase letters, digits, or single interior hyphens, and is
 at most 39 characters. The harness derives hyphenated AWS resource names and
@@ -149,6 +158,8 @@ inference profile ARN. The kit Runtime role grants only `bedrock:InvokeModel` an
 inventory can prove the Runtime's model access.
 The harness overrides the kit's `name_prefix` with the underscore form of
 `RUN_PREFIX`, so the source kit tfvars do not provide another naming input.
+It also selects the kit's existing registry path because the proof preparation
+owns the persistent ECR, Logs, and S3 endpoints.
 
 The discovery and full backend tfvars are JSON tfvars objects and address the same
 `deploy/agentcore` state. The discovery file sets the discovery-only profile.
@@ -160,7 +171,8 @@ template may omit `handler_contract.backend_id` or use
 entry Gateway, and cancellation coordinates come from the resulting Terraform
 outputs rather than prefilled values.
 All backend `names` and optional private-network names are replaced in the
-evidence-local copies. In the full template, use
+evidence-local copies. The full copy also selects the existing Gateway path
+provided by proof preparation. In the full template, use
 `PLACEHOLDER_ALLOWED_TOOL`, `PLACEHOLDER_REFUSED_TOOL`, and
 `PLACEHOLDER_NAMED_TOOL` for the three proof tool definitions; the harness
 replaces them with raw names derived from `RUN_PREFIX`.
@@ -384,6 +396,10 @@ full backend's governed tool Gateway.
 - `aws_iam_role_policy.runtime`, `aws_iam_role_policy.gateway_interceptor`
 - `aws_bedrockagentcore_resource_policy.runtime` from the separate closure module
 
+The kit module can declare `aws_vpc_endpoint.registry_interface` and
+`aws_vpc_endpoint.registry_s3`, but this proof selects the existing registry
+path, so those resources are absent from the run state.
+
 The backend root declares the following resources. The discovery-only apply
 uses only its discovery subset; the same state expands to the full profile.
 The install-owned Runtime resources remain absent because this proof governs
@@ -409,5 +425,9 @@ optional boundary.
 - `aws_iam_role_policy.entry_gateway_runtime`, `aws_iam_role_policy.cancel_runtime`, `aws_iam_role_policy.governor_renewal_entry_gateway`
 - `aws_route53_resolver_firewall_domain_list.runtime_allowed`, `aws_route53_resolver_firewall_domain_list.runtime_blocked`
 - `aws_route53_resolver_firewall_rule_group.runtime`, `aws_route53_resolver_firewall_rule.runtime_allowed`, `aws_route53_resolver_firewall_rule.runtime_blocked`, `aws_route53_resolver_firewall_rule_group_association.runtime`
-- `aws_iam_role_policy.runtime_network_boundary`, `aws_vpc_endpoint.runtime_interface`, `aws_vpc_endpoint.runtime_s3`, `aws_lambda_invocation.private_network_check`
+- `aws_iam_role_policy.runtime_network_boundary`, `aws_lambda_invocation.private_network_check`
 - `aws_wafv2_ip_set.entry`, `aws_wafv2_web_acl.entry`, `aws_wafv2_web_acl_association.entry`
+
+The backend module can declare `aws_vpc_endpoint.runtime_interface` for its
+AgentCore Gateway path, but the proof selects the existing path, so that
+resource is absent from the run state.

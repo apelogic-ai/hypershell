@@ -3,7 +3,9 @@ private_network = {
   subnet_ids                  = ["PRIVATE_SUBNET_ID_A", "PRIVATE_SUBNET_ID_B"]
   runtime_security_group_ids  = ["RUNTIME_SECURITY_GROUP_ID"]
   endpoint_security_group_ids = ["ENDPOINT_SECURITY_GROUP_ID"]
-  route_table_ids             = ["PRIVATE_ROUTE_TABLE_ID_A", "PRIVATE_ROUTE_TABLE_ID_B"]
+  gateway_path = {
+    mode = "create"
+  }
   provisioning_role_name      = "PROVISIONING_ROLE_NAME"
   allowed_dns_domains         = ["ADDITIONAL_ALLOWED_DOMAIN"]
   entry_ipv4_cidrs            = ["ENTRY_SOURCE_IPV4_CIDR"]
