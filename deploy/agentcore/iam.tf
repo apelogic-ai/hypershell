@@ -1,6 +1,7 @@
 locals {
   discovery_read_actions       = jsondecode(file("${path.module}/discovery-read-actions.json"))
   entry_gateway_update_actions = jsondecode(file("${path.module}/entry-gateway-update-actions.json"))
+  renewal_authority_actions    = jsondecode(file("${path.module}/renewal-authority-actions.json"))
   create_install_runtime       = !var.discovery_only && var.runtime != null
   install_runtime_endpoint     = "DEFAULT"
   existing_governed_runtimes = {
@@ -321,6 +322,11 @@ locals {
               "dynamodb:Query",
             ]
             Resource = [one(aws_dynamodb_table.grants[*].arn)]
+          },
+          {
+            Effect   = "Allow"
+            Action   = local.renewal_authority_actions
+            Resource = [one(aws_dynamodb_table.authority[*].arn)]
           },
         ],
         var.governor_credential_secret.kms_key_arn == null ? [] : [{

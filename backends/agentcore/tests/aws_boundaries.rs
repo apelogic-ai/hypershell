@@ -97,6 +97,19 @@ fn gateway_updater_and_deployment_policy_share_the_exact_action_set() {
     );
 }
 
+#[test]
+fn renewal_authority_store_and_deployment_policy_share_the_exact_action_set() {
+    let manifest: Vec<String> = serde_json::from_str(include_str!(
+        "../../../deploy/agentcore/renewal-authority-actions.json"
+    ))
+    .expect("renewal authority action manifest");
+
+    assert_eq!(
+        manifest,
+        DynamoAuthorityStore::required_renewal_iam_actions()
+    );
+}
+
 #[tokio::test]
 async fn gateway_update_failure_keeps_only_the_aws_error_code() {
     let events = [

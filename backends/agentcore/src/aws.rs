@@ -419,6 +419,11 @@ pub struct DynamoAuthorityStore {
 
 impl DynamoAuthorityStore {
     #[must_use]
+    pub const fn required_renewal_iam_actions() -> &'static [&'static str] {
+        &["dynamodb:GetItem", "dynamodb:Scan", "dynamodb:UpdateItem"]
+    }
+
+    #[must_use]
     pub fn new(client: DynamoClient, table_name: impl Into<String>) -> Self {
         Self {
             client,

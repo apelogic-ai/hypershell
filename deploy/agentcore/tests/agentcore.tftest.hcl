@@ -1322,6 +1322,7 @@ run "enforces_sensitive_role_permissions" {
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
                 "dynamodb:Query",
+                "dynamodb:Scan",
                 "dynamodb:TransactWriteItems",
                 "dynamodb:UpdateItem",
                 "kms:Decrypt",
@@ -1368,9 +1369,12 @@ run "enforces_sensitive_role_permissions" {
           ])
           governor_renewal = concat([
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:Scan|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
@@ -1501,6 +1505,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
                 "dynamodb:Query",
+                "dynamodb:Scan",
                 "dynamodb:TransactWriteItems",
                 "dynamodb:UpdateItem",
                 "kms:Decrypt",
@@ -1546,9 +1551,12 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           governor_renewal = [
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:Scan|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
           interceptor = [
@@ -1597,8 +1605,10 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 12 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 14 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == var.handler_contract.authority_keys &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_DISCOVERY_INTERVAL_MINUTES"] == "60" &&
@@ -1610,7 +1620,7 @@ run "schedules_lease_renewal" {
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_PRIVATE_NETWORK_VPC_ID"] == var.private_network.vpc_id &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS"] == "600"
     )
-    error_message = "The renewal function must receive only its renewal, discovery, entry response, and local grant-sync coordinates."
+    error_message = "The renewal function must receive only its renewal, discovery, entry response, local grant-sync, and held-run authority coordinates."
   }
 
   assert {
@@ -1725,6 +1735,20 @@ run "grants_only_the_discovery_reads_used_by_the_scanner" {
       statement.Resource == ["*"]
     ]) != null
     error_message = "The renewal function must receive exactly the discovery reads used by the scanner."
+  }
+}
+
+run "grants_only_the_authority_calls_used_by_renewal" {
+  command = plan
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement : statement
+      if statement.Effect == "Allow" &&
+      toset(statement.Action) == toset(jsondecode(file("${path.module}/renewal-authority-actions.json"))) &&
+      statement.Resource == [aws_dynamodb_table.authority[0].arn]
+    ]) != null
+    error_message = "Renewal must receive exactly the authority-table calls used for held reports and approval application."
   }
 }
 
@@ -2411,9 +2435,12 @@ run "grants_each_admission_action_to_only_its_role" {
       "bedrock:ListInferenceProfiles|*",
       "ec2:DescribeSubnets|*",
       "dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:Scan|${aws_dynamodb_table.authority[0].arn}",
+      "dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
       "lambda:GetAlias|*",
       "lambda:GetFunctionCodeSigningConfig|*",
       "lambda:GetFunctionConfiguration|*",
@@ -2432,7 +2459,7 @@ run "grants_each_admission_action_to_only_its_role" {
       "bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
       "iam:PassRole|${aws_iam_role.execution["entry_gateway"].arn}",
     ])
-    error_message = "Renewal may use only its registration, discovery, entry response, local grant-snapshot, decryption, and logging calls."
+    error_message = "Renewal may use only its registration, discovery, entry response, local grant-snapshot, held-run authority, decryption, and logging calls."
   }
 
   assert {
