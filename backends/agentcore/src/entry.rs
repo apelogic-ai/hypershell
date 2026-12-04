@@ -299,6 +299,12 @@ where
                             created_at: now,
                             updated_at: now,
                             expires_at: None,
+                            caller: std::collections::BTreeMap::from([(
+                                "principal".to_owned(),
+                                caller_principal.to_owned(),
+                            )]),
+                            request_digest: None,
+                            differences: Vec::new(),
                         },
                     )
                     .await?;

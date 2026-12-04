@@ -29,6 +29,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         <dt>Tenant</dt><dd>{session.tenantId}</dd>
         <dt>Signed in with</dt><dd>{provider?.label ?? session.providerId}</dd>
       </dl>
+      <Link className="button" href="/backends">Connected accounts</Link>
+      <Link className="button" href="/agents">Agents</Link>
       <Link className="button" href="/held-runs">Held runs</Link>
       <form method="post" action="/sign-out">
         <button type="submit">Sign out</button>

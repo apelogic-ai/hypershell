@@ -7,7 +7,17 @@ A minimal sign-in page for HyperShell. The web app is a first-party portal clien
 3. It redeems the code at the provider.
 4. It exchanges the person's ID token for a HyperShell user token through the API's RFC 8693 token exchange on `/api/v1/auth/token`.
 
-The web app keeps the user id, tenant, provider, display names, and short-lived HyperShell user token in an encrypted, authenticated, Secure, HTTP-only session cookie. The user token is used only by server-side held-run list, read, and decision calls. It is never rendered into a page, exposed to browser JavaScript, or logged. When that token expires, held-run pages require sign-in again without ending the rest of the portal session.
+The web app keeps the user id, tenant, provider, display names, and short-lived HyperShell user token in an encrypted, authenticated, Secure, HTTP-only session cookie. The user token is used only by server-side calls to public API routes. It is never rendered into a page, exposed to browser JavaScript, or logged. When that token expires, signed-in pages require sign-in again without ending the rest of the portal session.
+
+## Pages
+
+- **Connected accounts** (`/backends`): the organization's connected AWS accounts, with a link to connect another.
+- **Connect an AWS account** (`/backends/connect`): the organization's owner creates a one-time code, then follows three steps: store the code in a secret in their account, apply the registration module, and install HyperShell. The page then follows progress live, through a same-origin route that relays the enrollment status.
+- **Connected account** (`/backends/<id>`): registration and discovery times, a "Run discovery" button, and its result.
+- **Agents** (`/agents`, `/agents/<id>`): discovered agents, whether each is governed, and why not.
+- **Held runs** (`/held-runs`): runs waiting for the signed-in user's decision.
+
+Each page checks the session first. Each data section loads in its own Suspense boundary and error boundary, so one failing section leaves the rest of the page working.
 
 ## Configuration
 
