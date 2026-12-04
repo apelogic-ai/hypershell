@@ -235,12 +235,18 @@ export async function resolveUser(sql: Database, identity: VerifiedIdentity): Pr
       ON CONFLICT (tenant_id, issuer, subject) DO NOTHING
       RETURNING user_id
     `;
-    if (attached[0] !== undefined) return attached[0].user_id;
-    const raced = await transaction<Array<{ user_id: string }>>`
+    const resolved = attached[0]?.user_id ?? (await transaction<Array<{ user_id: string }>>`
       SELECT user_id FROM end_user_identities
       WHERE tenant_id = ${provider.tenantId} AND issuer = ${provider.issuer} AND subject = ${subject}
+    `)[0]?.user_id;
+    if (resolved === undefined) throw new Error("The identity could not be resolved.");
+    // The first verified user to sign in to a tenant becomes its owner. Ownership comes only
+    // from this verified sign-in; the primary key keeps exactly one owner under concurrent sign-ins.
+    await transaction`
+      INSERT INTO tenant_owners (tenant_id, user_id, created_at)
+      VALUES (${provider.tenantId}, ${transaction.uuid(resolved)}, ${new Date()})
+      ON CONFLICT (tenant_id) DO NOTHING
     `;
-    if (raced[0] === undefined) throw new Error("The identity could not be resolved.");
-    return raced[0].user_id;
+    return resolved;
   });
 }

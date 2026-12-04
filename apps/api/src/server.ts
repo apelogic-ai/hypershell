@@ -24,6 +24,7 @@ const {
   portalTokenValidForSeconds,
   trustedIdentityProviders,
   userTokenValidForSeconds,
+  enrollmentTokenValidForSeconds,
 } = readServerConfig();
 // Serve immediately and migrate behind a gate: a paused or unavailable database must not stop startup.
 // Requests that use the database wait for the migration and get a retryable 503 while it fails.
@@ -48,6 +49,7 @@ const application = createApiApplication({
   portalTokenValidForSeconds,
   trustedIdentityProviders,
   userTokenValidForSeconds,
+  enrollmentTokenValidForSeconds,
 });
 application.server.listen(port, "0.0.0.0", () => {
   const address = application.server.address();

@@ -111,6 +111,8 @@ test("response and shared read objects stay open", async () => {
     "HeldRunList",
     "HeldRunView",
     "HeldRunDecision",
+    "EnrollmentCreated",
+    "EnrollmentView",
   ]) {
     assert.notEqual(
       openApi.components.schemas[name].additionalProperties,

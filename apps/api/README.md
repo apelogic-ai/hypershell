@@ -44,6 +44,17 @@ The command stores only the token's SHA-256 digest and prints the token once.
 `ENROLLMENT_TENANT_ID` binds the enrolled backend to its tenant, and
 `ENROLLMENT_TOKEN_TTL_SECONDS` controls the token lifetime.
 
+A signed-in tenant owner can also issue a code through the portal with
+`POST /api/v1/enrollments` and follow its progress with
+`GET /api/v1/enrollments/{enrollment_id}`. The first verified user to sign in
+to a tenant becomes its owner, and only the owner may issue codes. Ownership
+comes only from that sign-in, never from configuration or a header. For a
+tenant that already had users before ownership existed, the migration makes
+its earliest user the owner. The API
+reads `ENROLLMENT_TOKEN_TTL_SECONDS` for these codes too, defaulting to `3600`.
+Both paths store the same kind of code, and the Governor consumes either one
+through `PUT /api/v1/governor/registration`.
+
 For a private database, the deployment module uses the same image's
 `private-enrollment-server.ts` entrypoint. Lambda Web Adapter sends a direct
 invocation to `/events`; the entrypoint stores one digest and writes the raw

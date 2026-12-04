@@ -25,6 +25,7 @@ export interface ServerConfig {
   portalTokenValidForSeconds: number;
   trustedIdentityProviders: readonly IdentityProvider[];
   userTokenValidForSeconds: number;
+  enrollmentTokenValidForSeconds: number;
 }
 
 function httpsUrl(value: unknown): value is string {
@@ -324,6 +325,10 @@ export function readServerConfig(environment: Environment = process.env): Server
       defaultValue: 300,
       minimum: 1,
       maximum: 3600,
+    }),
+    enrollmentTokenValidForSeconds: integer(environment, "ENROLLMENT_TOKEN_TTL_SECONDS", {
+      defaultValue: 3600,
+      minimum: 1,
     }),
   };
 }

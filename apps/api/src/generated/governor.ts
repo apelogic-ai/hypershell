@@ -361,6 +361,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/enrollments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start connecting an account
+         * @description Issues a one-time enrollment code for the signed-in user's tenant. Only the tenant owner, the first verified user to sign in to the tenant, may call it. The code is returned once; a Governor consumes it through PUT /api/v1/governor/registration.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The enrollment code is issued. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EnrollmentCreated"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/enrollments/{enrollment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an enrollment's progress
+         * @description Returns how far the account connection has come, for a signed-in user of the tenant. The code is never returned again.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    enrollment_id: components["parameters"]["EnrollmentId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The enrollment's progress is returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EnrollmentView"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/backends": {
         parameters: {
             query?: never;
@@ -1713,6 +1804,30 @@ export interface components {
         AgentList: {
             items: components["schemas"]["runtime"][];
         };
+        EnrollmentCreated: {
+            enrollmentId: string;
+            /** @description The one-time enrollment code. Store it in the Governor credential secret; it is not shown again. */
+            code: string;
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        EnrollmentView: {
+            enrollmentId: string;
+            /** @description Known values: pending (the code is unused), expired (the code expired unused), registered (a Governor registered), online (its heartbeat was seen), discovered (its inventory was reported). Clients handle unknown values. */
+            state: string;
+            /** Format: date-time */
+            expiresAt: string;
+            /** @description The backend registered with this enrollment. */
+            backend?: {
+                id: string;
+                /** Format: date-time */
+                registeredAt: string;
+                /** Format: date-time */
+                lastHeartbeatAt?: string;
+                /** Format: date-time */
+                inventoryReportedAt?: string;
+            };
+        };
         BackendList: {
             items: components["schemas"]["backend.schema"][];
             /** @description Latest inventory report metadata keyed by backend. Omitted until an inventory has been reported. */
@@ -3003,6 +3118,7 @@ export interface components {
         RunId: string;
         ArtifactId: string;
         ConnectionId: string;
+        EnrollmentId: string;
         RequestId: string;
         IfMatch: string;
         /** @description Artifact digest in `sha-256=<base64 digest>` form. */
