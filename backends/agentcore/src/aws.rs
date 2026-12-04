@@ -3,6 +3,7 @@ use crate::{
     governor::{GovernorEffects, GovernorError, RuntimeInvocation},
     grant_source::{FlowGrantStore, GrantReadError, GrantSnapshot},
     grant_sync::GrantSnapshotWriter,
+    held_run::{HeldRunError, HeldRunStore},
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
     run_status::{
         RefusedRunWriter, RunRecord, RunState, RunStatusError, RunStatusReader, RunStatusWriter,
@@ -42,9 +43,11 @@ use aws_smithy_types::Blob;
 use aws_smithy_types::config_bag::ConfigBag;
 use aws_smithy_types::error::{display::DisplayErrorContext, metadata::ProvideErrorMetadata};
 use http::{HeaderName, HeaderValue};
+use hypershell_governor_core::generated::HeldRunReport;
 use reqwest::Client as HttpClient;
 use serde_json::Value;
 use std::{
+    collections::{BTreeMap, HashMap},
     future::Future,
     sync::{
         Arc,
@@ -423,6 +426,53 @@ impl DynamoAuthorityStore {
     }
 }
 
+fn run_record_from_item(
+    item: &HashMap<String, AttributeValue>,
+) -> Result<RunRecord, RunStatusError> {
+    let string = |name: &str| {
+        item.get(name)
+            .and_then(|value| value.as_s().ok())
+            .filter(|value| !value.is_empty())
+            .map(String::as_str)
+    };
+    let number = |name: &str| {
+        item.get(name)
+            .and_then(|value| value.as_n().ok())
+            .and_then(|value| value.parse::<i64>().ok())
+    };
+    let caller_principal = string("caller_principal")
+        .ok_or_else(RunStatusError::unavailable)?
+        .to_owned();
+    let caller = match string("caller") {
+        Some(value) => serde_json::from_str(value).map_err(|_| RunStatusError::unavailable())?,
+        None => BTreeMap::from([("principal".to_owned(), caller_principal.clone())]),
+    };
+    let differences = match string("differences") {
+        Some(value) => serde_json::from_str(value).map_err(|_| RunStatusError::unavailable())?,
+        None => Vec::new(),
+    };
+    Ok(RunRecord {
+        agent_ref: string("runtime_arn")
+            .ok_or_else(RunStatusError::unavailable)?
+            .to_owned(),
+        caller_principal,
+        state: match item.get("state") {
+            None => RunState::Admitted,
+            Some(value) => value
+                .as_s()
+                .ok()
+                .and_then(|value| RunState::from_stored(value))
+                .ok_or_else(RunStatusError::unavailable)?,
+        },
+        created_at: number("created_at").ok_or_else(RunStatusError::unavailable)?,
+        updated_at: number("updated_at").ok_or_else(RunStatusError::unavailable)?,
+        expires_at: number("expires_at"),
+        caller,
+        request_digest: string("request_digest").map(str::to_owned),
+        differences,
+    })
+}
+
 impl AuthorityStore for DynamoAuthorityStore {
     fn held_authority(
         &self,
@@ -443,6 +493,17 @@ impl AuthorityStore for DynamoAuthorityStore {
             let Some(item) = output.item else {
                 return Ok(None);
             };
+            let state = match item.get("state") {
+                None => RunState::Admitted,
+                Some(value) => value
+                    .as_s()
+                    .ok()
+                    .and_then(|value| RunState::from_stored(value))
+                    .ok_or(StoreError)?,
+            };
+            if !state.authorizes_tools() {
+                return Ok(None);
+            }
             let grant_digest = item
                 .get("grant_digest")
                 .and_then(|value| value.as_s().ok())
@@ -458,17 +519,6 @@ impl AuthorityStore for DynamoAuthorityStore {
                 .and_then(|value| value.as_s().ok())
                 .filter(|value| !value.is_empty())
                 .ok_or(StoreError)?;
-            let state = match item.get("state") {
-                None => RunState::Admitted,
-                Some(value) => value
-                    .as_s()
-                    .ok()
-                    .and_then(|value| RunState::from_stored(value))
-                    .ok_or(StoreError)?,
-            };
-            if !state.authorizes_tools() {
-                return Ok(None);
-            }
             let created_at = item
                 .get("created_at")
                 .and_then(|value| value.as_n().ok())
@@ -524,37 +574,124 @@ impl RunStatusReader for DynamoAuthorityStore {
             let Some(item) = output.item else {
                 return Ok(None);
             };
-            let string = |name: &str| {
-                item.get(name)
-                    .and_then(|value| value.as_s().ok())
-                    .filter(|value| !value.is_empty())
-                    .map(String::as_str)
-            };
-            let number = |name: &str| {
-                item.get(name)
-                    .and_then(|value| value.as_n().ok())
-                    .and_then(|value| value.parse::<i64>().ok())
-            };
-            let record = RunRecord {
-                agent_ref: string("runtime_arn")
-                    .ok_or_else(RunStatusError::unavailable)?
-                    .to_owned(),
-                caller_principal: string("caller_principal")
-                    .ok_or_else(RunStatusError::unavailable)?
-                    .to_owned(),
-                state: match item.get("state") {
-                    None => RunState::Admitted,
-                    Some(value) => value
-                        .as_s()
-                        .ok()
-                        .and_then(|value| RunState::from_stored(value))
-                        .ok_or_else(RunStatusError::unavailable)?,
-                },
-                created_at: number("created_at").ok_or_else(RunStatusError::unavailable)?,
-                updated_at: number("updated_at").ok_or_else(RunStatusError::unavailable)?,
-                expires_at: number("expires_at"),
-            };
-            Ok(Some(record))
+            run_record_from_item(&item).map(Some)
+        }
+    }
+}
+
+impl HeldRunStore for DynamoAuthorityStore {
+    fn create_or_replay(
+        &self,
+        run_id: &str,
+        candidate: RunRecord,
+    ) -> impl Future<Output = Result<RunRecord, HeldRunError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            let caller =
+                serde_json::to_string(&candidate.caller).map_err(|_| HeldRunError::invalid())?;
+            let differences = serde_json::to_string(&candidate.differences)
+                .map_err(|_| HeldRunError::invalid())?;
+            let mut put = client
+                .put_item()
+                .table_name(&table_name)
+                .item("run_id", AttributeValue::S(run_id.clone()))
+                .item(
+                    "runtime_arn",
+                    AttributeValue::S(candidate.agent_ref.clone()),
+                )
+                .item(
+                    "caller_principal",
+                    AttributeValue::S(candidate.caller_principal.clone()),
+                )
+                .item("caller", AttributeValue::S(caller))
+                .item(
+                    "state",
+                    AttributeValue::S(candidate.state.as_str().to_owned()),
+                )
+                .item(
+                    "created_at",
+                    AttributeValue::N(candidate.created_at.to_string()),
+                )
+                .item(
+                    "updated_at",
+                    AttributeValue::N(candidate.updated_at.to_string()),
+                )
+                .item("differences", AttributeValue::S(differences))
+                .condition_expression("attribute_not_exists(run_id)");
+            if let Some(expires_at) = candidate.expires_at {
+                put = put.item("expires_at", AttributeValue::N(expires_at.to_string()));
+            }
+            if let Some(request_digest) = &candidate.request_digest {
+                put = put.item("request_digest", AttributeValue::S(request_digest.clone()));
+            }
+            if put.send().await.is_ok() {
+                return Ok(candidate);
+            }
+            let output = client
+                .get_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| HeldRunError::unavailable())?;
+            let stored = output
+                .item
+                .as_ref()
+                .ok_or_else(HeldRunError::unavailable)
+                .and_then(|item| {
+                    run_record_from_item(item).map_err(|_| HeldRunError::unavailable())
+                })?;
+            if stored.same_start_as(&candidate) {
+                Ok(stored)
+            } else {
+                Err(HeldRunError::conflict())
+            }
+        }
+    }
+
+    fn pending_held_reports(
+        &self,
+        now: i64,
+    ) -> impl Future<Output = Result<Vec<(String, HeldRunReport)>, HeldRunError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        async move {
+            let mut reports = Vec::new();
+            let mut cursor = None;
+            loop {
+                let output = client
+                    .scan()
+                    .table_name(&table_name)
+                    .filter_expression("#state = :held AND expires_at > :now")
+                    .expression_attribute_names("#state", "state")
+                    .expression_attribute_values(
+                        ":held",
+                        AttributeValue::S(RunState::Held.as_str().to_owned()),
+                    )
+                    .expression_attribute_values(":now", AttributeValue::N(now.to_string()))
+                    .set_exclusive_start_key(cursor)
+                    .send()
+                    .await
+                    .map_err(|_| HeldRunError::unavailable())?;
+                for item in output.items.unwrap_or_default() {
+                    let run_id = item
+                        .get("run_id")
+                        .and_then(|value| value.as_s().ok())
+                        .filter(|value| !value.is_empty())
+                        .cloned()
+                        .ok_or_else(HeldRunError::invalid)?;
+                    let record =
+                        run_record_from_item(&item).map_err(|_| HeldRunError::invalid())?;
+                    reports.push((run_id, record.held_run_report()?));
+                }
+                cursor = output.last_evaluated_key;
+                if cursor.as_ref().is_none_or(HashMap::is_empty) {
+                    return Ok(reports);
+                }
+            }
         }
     }
 }
