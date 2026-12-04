@@ -48,7 +48,9 @@ A signed-in tenant owner can also issue a code through the portal with
 `POST /api/v1/enrollments` and follow its progress with
 `GET /api/v1/enrollments/{enrollment_id}`. The first verified user to sign in
 to a tenant becomes its owner, and only the owner may issue codes. Ownership
-comes only from that sign-in, never from configuration or a header. The API
+comes only from that sign-in, never from configuration or a header. For a
+tenant that already had users before ownership existed, the migration makes
+its earliest user the owner. The API
 reads `ENROLLMENT_TOKEN_TTL_SECONDS` for these codes too, defaulting to `3600`.
 Both paths store the same kind of code, and the Governor consumes either one
 through `PUT /api/v1/governor/registration`.
