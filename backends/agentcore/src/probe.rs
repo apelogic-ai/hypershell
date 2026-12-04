@@ -361,6 +361,9 @@ where
                 "toolName": repeated.tool_name,
                 "decision": decision,
             }));
+            if decision == "refused" {
+                break;
+            }
             if sequence < call_count {
                 self.delay.sleep(repeated.interval_seconds).await;
             }
