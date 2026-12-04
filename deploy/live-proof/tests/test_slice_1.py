@@ -392,7 +392,7 @@ elif [ "${2-}" = invoke ] || [ "${2-}" = cancel ]; then
       waited=$((waited + 1))
     done
     printf '%s' '{"x-amzn-bedrock-agentcore-runtime-session-id":["provider-session-1"]}' >"$headers"
-    printf '{"result":{"calls":[{"toolName":"%s","decision":"allowed"},{"toolName":"%s","decision":"refused"}]}}' "$EXPECTED_PROBE_TOOL" "$EXPECTED_PROBE_TOOL" >"$output"
+    printf '{"attemptId":"attempt-1","calls":[{"toolName":"%s","decision":"allowed"},{"toolName":"%s","decision":"refused"}]}' "$EXPECTED_PROBE_TOOL" "$EXPECTED_PROBE_TOOL" >"$output"
   fi
 fi
 """,
