@@ -636,7 +636,7 @@ impl ApprovalStore for DynamoAuthorityStore {
                 .table_name(&table_name)
                 .key("run_id", AttributeValue::S(run_id.clone()))
                 .update_expression(
-                    "SET #state = :state, updated_at = :updated_at, expires_at = :expires_at, approval_id = :approval_id, approval_digest = :approval_digest, approval_record = :approval_record REMOVE grant_digest, allowed_tools",
+                    "SET #state = :state, updated_at = :updated_at, expires_at = :expires_at, approval_id = :approval_id, approval_digest = :approval_digest, approval_record = :approval_record",
                 )
                 .condition_expression(
                     "#state = :held AND request_digest = :request_digest AND expires_at > :updated_at",
