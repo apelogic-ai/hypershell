@@ -673,6 +673,10 @@ save_resume_manifest() {
   local api_state_metadata
   local kit_state_metadata
   local backend_state_metadata
+  if [[ "$mode" == "resume" && "$reapply_backend" == true ]] &&
+    ((current_step == 5 && start_step > 5)); then
+    failed_step="$start_step"
+  fi
   if ((failed_step >= 8 && failed_step <= 10)); then failed_step=8; fi
   state_metadata() {
     local path="$1"
@@ -1351,7 +1355,9 @@ governed_runtimes_json="$(jq -cn --arg arn "$runtime_arn" --arg endpoint "$GOVER
 if [[ "$backend_reapplied" != true ]]; then
   apply_full_backend "$evidence_dir/05-backend.txt"
 fi
-probe_runtime_readiness
+  if [[ "$kit_closed" != true ]]; then
+    probe_runtime_readiness
+  fi
 last_passed_step=5
 fi
 

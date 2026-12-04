@@ -60,6 +60,7 @@ class SliceOneProofTests(unittest.TestCase):
         teardown_after_failure=False,
         resume_mutation=None,
         reapply_backend_after_failure=False,
+        fail_backend_reapply=False,
         refresh_backend_artifact=False,
         run_prefix="proof-a",
         vpc_endpoint_state="not-found",
@@ -112,6 +113,11 @@ case "$*" in
     done
     ;;
 esac
+if [ "${FAIL_BACKEND_REAPPLY-0}" = 1 ] &&
+   echo "$*" | grep -q 'agentcore apply' &&
+   echo "$*" | grep -q '/full.tfvars.json'; then
+  exit 48
+fi
 case "$*" in
   *"show -json"*"api.tfstate")
     if [ -e "$API_DESTROYED" ]; then echo '{"values":{"root_module":{"resources":[]}}}'; else echo '{"values":{"root_module":{"resources":[{"address":"aws_cloudwatch_log_group.api","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-api","arn":"arn:aws:logs:us-east-1:111122223333:log-group:/aws/lambda/proof-api","tags":{"Service":"proof"}}},{"address":"aws_cloudwatch_log_group.private_enrollment","mode":"managed","type":"aws_cloudwatch_log_group","values":{"name":"/aws/lambda/proof-enrollment","arn":"arn:aws:logs:us-east-1:111122223333:log-group:/aws/lambda/proof-enrollment","tags":{"Service":"proof"}}}]}}}'; fi
@@ -525,6 +531,7 @@ fi
                     else "0",
                     "FAIL_LOG_FETCH": "1" if fail_log_fetch else "0",
                     "FAIL_PROTECTION_DISABLE": "1" if fail_protection_disable else "0",
+                    "FAIL_BACKEND_REAPPLY": "0",
                     "WITHOUT_FIREWALL_ASSOCIATION": "1"
                     if without_firewall_association
                     else "0",
@@ -628,6 +635,8 @@ fi
                         manifest["progress"]["failedStep"] = 4
                         manifest["flags"]["kitClosed"] = False
                         closure_applied.unlink(missing_ok=True)
+                    elif resume_mutation == "failed-step-five-closed":
+                        manifest["progress"]["failedStep"] = 5
                     elif resume_mutation == "path-escape":
                         manifest["paths"]["states"]["backend"] = str(root / "outside.tfstate")
                     elif resume_mutation == "unsupported-schema":
@@ -640,7 +649,13 @@ fi
                         full_tfvars.write_text(json.dumps(current), encoding="utf-8")
                     with log.open("a", encoding="utf-8") as destination:
                         destination.write("RESUME\n")
-                    resumed_env = {**run_env, "FAIL_FLOW_GRANT": "0"}
+                    resumed_env = {
+                        **run_env,
+                        "FAIL_FLOW_GRANT": "0",
+                        "FAIL_BACKEND_REAPPLY": (
+                            "1" if fail_backend_reapply else "0"
+                        ),
+                    }
                     resume_result = subprocess.run(
                         [
                             "bash",
@@ -858,6 +873,49 @@ fi
         self.assertIn("current-artifact", resumed_commands)
         self.assertNotIn("old-artifact", resumed_commands)
         self.assertEqual(json.loads(evidence["resume.json"])["status"], "torn-down")
+
+    def test_failed_backend_reapply_preserves_the_original_resume_step(self):
+        first, resumed, commands, evidence = self.run_stubbed_live_proof(
+            authority_never_matches=True,
+            keep_on_failure=True,
+            resume_after_failure=True,
+            reapply_backend_after_failure=True,
+            fail_backend_reapply=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(first.returncode, 0)
+        self.assertNotEqual(resumed.returncode, 0)
+        resumed_commands = commands.split("RESUME\n", 1)[1]
+        backend_applies = [
+            line
+            for line in resumed_commands.splitlines()
+            if "agentcore apply" in line and "full.tfvars.json" in line
+        ]
+        self.assertEqual(len(backend_applies), 1, backend_applies)
+        manifest = json.loads(evidence["resume.json"])
+        self.assertEqual(manifest["progress"]["lastPassedStep"], 7)
+        self.assertEqual(manifest["progress"]["failedStep"], 8)
+
+    def test_backend_reapply_skips_readiness_after_closure(self):
+        first, resumed, commands, _ = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            keep_on_failure=True,
+            resume_after_failure=True,
+            resume_mutation="failed-step-five-closed",
+            reapply_backend_after_failure=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        resumed_commands = commands.split("RESUME\n", 1)[1]
+        runtime_calls = [
+            line
+            for line in resumed_commands.splitlines()
+            if "caller.py runtime" in line
+        ]
+        self.assertEqual(len(runtime_calls), 1, runtime_calls)
 
     def test_backend_reapply_keeps_other_state_digests_and_every_lineage_strict(self):
         for mutation, message in (
