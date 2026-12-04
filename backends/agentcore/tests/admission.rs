@@ -582,3 +582,47 @@ async fn cancellation_stays_successful_without_a_provider_session_or_when_stop_f
         }
     }
 }
+
+#[tokio::test]
+async fn cancellation_stays_successful_when_the_runtime_endpoint_is_unmapped() {
+    let (authority_verifier, grant) = authority_fixture(SystemClock, "2099-01-01T00:00:00Z");
+    let store = MemoryAuthorityStore::default();
+    RunAdmitter::new(
+        authority_verifier,
+        SystemClock,
+        LocalKmsSigner::new(),
+        store.clone(),
+        RUN_TOKEN_ISSUER,
+        [RUNTIME_AUDIENCE, TOOL_AUDIENCE],
+        300,
+        120,
+    )
+    .admit("run-example", &[grant], RUNTIME_ARN, ROLE_ARN)
+    .await
+    .expect("run is admitted");
+
+    let stopper = RecordingStopper::default();
+    cancel_run(
+        &store,
+        &stopper,
+        "run-example",
+        RUNTIME_ARN,
+        Some("provider-session"),
+        ROLE_ARN,
+        &HashMap::new(),
+    )
+    .await
+    .expect("an unmapped endpoint cannot prevent governance cancellation");
+
+    assert_eq!(
+        store
+            .0
+            .lock()
+            .expect("authority lock")
+            .as_ref()
+            .expect("cancelled status row remains")
+            .state,
+        RunState::Cancelled
+    );
+    assert!(stopper.0.lock().expect("stop lock").is_empty());
+}
