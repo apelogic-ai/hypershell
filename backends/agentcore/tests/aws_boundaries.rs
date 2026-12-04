@@ -19,9 +19,11 @@ use hypershell_agentcore::{
     governor::{GovernorEffects, RuntimeInvocation},
     grant_source::FlowGrantStore,
     grant_sync::GrantSnapshotWriter,
+    held_run::HeldRunStore,
     interceptor::{AuthorityStore, HeldRunAuthority},
-    run_status::{RunState, RunStatusReader, RunStatusWriter},
+    run_status::{RunRecord, RunState, RunStatusReader, RunStatusWriter},
 };
+use hypershell_governor_core::envelope::ParameterDifference;
 use serde_json::json;
 
 use aws_sdk_bedrockagentcorecontrol::{
@@ -580,6 +582,136 @@ async fn held_authority_writes_safe_status_metadata_with_the_authority() {
     assert!(body["Item"].get("run_token").is_none());
 }
 
+fn held_run_record() -> RunRecord {
+    RunRecord {
+        agent_ref: "agent-example".to_owned(),
+        caller_principal: "caller-example".to_owned(),
+        state: RunState::Held,
+        created_at: 1_800_000_000,
+        updated_at: 1_800_000_000,
+        expires_at: Some(1_800_000_600),
+        caller: std::collections::BTreeMap::from([(
+            "principal".to_owned(),
+            "caller-example".to_owned(),
+        )]),
+        request_digest: Some(
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+        ),
+        differences: serde_json::from_value::<Vec<ParameterDifference>>(json!([{
+            "parameter": "open-parameter",
+            "requested": { "kind": "quantity", "value": "15", "unit": "unit-example" },
+            "allowed": { "kind": "quantity", "value": "10", "unit": "unit-example" },
+            "ceiling": { "kind": "quantity", "value": "20", "unit": "unit-example" },
+            "classification": "approvable",
+            "approvers": ["approver-example"],
+            "grant": { "kind": "quantity", "value": "15", "unit": "unit-example" }
+        }]))
+        .expect("differences"),
+    }
+}
+
+#[tokio::test]
+async fn held_run_create_is_conditional_and_stores_only_reportable_evidence() {
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(br#"{}"#.to_vec()))
+        .expect("DynamoDB response");
+    let (http_client, request) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let store = DynamoAuthorityStore::new(dynamo, "authority");
+
+    store
+        .create_or_replay("run-example", held_run_record())
+        .await
+        .expect("held row");
+
+    let request = request.expect_request();
+    assert_eq!(
+        request.headers().get("x-amz-target"),
+        Some("DynamoDB_20120810.PutItem")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+            .expect("DynamoDB request JSON");
+    assert_eq!(body["ConditionExpression"], "attribute_not_exists(run_id)");
+    assert_eq!(body["Item"]["state"]["S"], "held");
+    assert_eq!(body["Item"]["runtime_arn"]["S"], "agent-example");
+    assert_eq!(body["Item"]["caller_principal"]["S"], "caller-example");
+    assert_eq!(body["Item"]["expires_at"]["N"], "1800000600");
+    assert_eq!(
+        body["Item"]["request_digest"]["S"],
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    );
+    assert!(body["Item"].get("run_token").is_none());
+    assert!(body["Item"].get("task").is_none());
+    assert!(body["Item"].get("inputs").is_none());
+}
+
+#[tokio::test]
+async fn pending_report_scan_reads_only_unexpired_held_rows() {
+    let record = held_run_record();
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(
+            json!({
+                "Items": [{
+                    "run_id": { "S": "run-example" },
+                    "runtime_arn": { "S": record.agent_ref },
+                    "caller_principal": { "S": record.caller_principal },
+                    "caller": { "S": serde_json::to_string(&record.caller).expect("caller") },
+                    "state": { "S": "held" },
+                    "created_at": { "N": "1800000000" },
+                    "updated_at": { "N": "1800000000" },
+                    "expires_at": { "N": "1800000600" },
+                    "request_digest": { "S": record.request_digest.expect("digest") },
+                    "differences": { "S": serde_json::to_string(&record.differences).expect("differences") }
+                }]
+            })
+            .to_string()
+            .into_bytes(),
+        ))
+        .expect("DynamoDB response");
+    let (http_client, request) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let reports = DynamoAuthorityStore::new(dynamo, "authority")
+        .pending_held_reports(1_800_000_100)
+        .await
+        .expect("pending reports");
+
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].0, "run-example");
+    let request = request.expect_request();
+    assert_eq!(
+        request.headers().get("x-amz-target"),
+        Some("DynamoDB_20120810.Scan")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+            .expect("DynamoDB request JSON");
+    assert_eq!(
+        body["FilterExpression"],
+        "#state = :held AND expires_at > :now"
+    );
+    assert_eq!(body["ExpressionAttributeValues"][":held"]["S"], "held");
+    assert_eq!(body["ExpressionAttributeValues"][":now"]["N"], "1800000100");
+}
+
 fn stored_authority_response(state: &str) -> Response<SdkBody> {
     Response::builder()
         .status(200)
@@ -624,6 +756,20 @@ async fn an_unknown_stored_state_never_reauthorizes_the_run() {
 
     let status_store = authority_store(stored_authority_response("future-state"));
     assert!(status_store.run_record("run-example").await.is_err());
+}
+
+#[tokio::test]
+async fn waiting_and_refused_rows_never_return_tool_authority() {
+    for state in ["held", "approved", "refused"] {
+        let store = authority_store(stored_authority_response(state));
+        assert!(
+            store
+                .held_authority("run-example")
+                .await
+                .expect("known non-authorizing state")
+                .is_none()
+        );
+    }
 }
 
 #[tokio::test]

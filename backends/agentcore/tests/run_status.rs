@@ -73,7 +73,11 @@ impl RunStatusWriter for MemoryRuns {
                 matches!(record.state, RunState::Admitted | RunState::Running)
             }
             RunState::Completed | RunState::Failed => record.state.authorizes_tools(),
-            RunState::Admitted | RunState::Refused | RunState::Cancelled => false,
+            RunState::Admitted
+            | RunState::Held
+            | RunState::Approved
+            | RunState::Refused
+            | RunState::Cancelled => false,
         };
         if !allowed {
             return Err(RunStatusError::unavailable());
@@ -92,6 +96,9 @@ fn record(state: RunState, expires_at: i64) -> RunRecord {
         created_at: 1_800_000_000,
         updated_at: 1_800_000_000,
         expires_at: Some(expires_at),
+        caller: std::collections::BTreeMap::from([("principal".to_owned(), CALLER_ARN.to_owned())]),
+        request_digest: None,
+        differences: Vec::new(),
     }
 }
 
@@ -138,6 +145,8 @@ async fn returns_each_stored_state_and_derives_expiry() {
         RunState::Refused,
         RunState::Completed,
         RunState::Failed,
+        RunState::Held,
+        RunState::Approved,
     ] {
         let service = RunStatusService::new(FixedClock, MemoryRuns::with(record(state, i64::MAX)));
         let status = service
@@ -150,7 +159,12 @@ async fn returns_each_stored_state_and_derives_expiry() {
         assert_run_status_matches_contract(&status.as_value());
     }
 
-    for state in [RunState::Running, RunState::Responded] {
+    for state in [
+        RunState::Running,
+        RunState::Responded,
+        RunState::Held,
+        RunState::Approved,
+    ] {
         let expired =
             RunStatusService::new(FixedClock, MemoryRuns::with(record(state, 1_800_000_099)))
                 .read(RUN_ID, CALLER_ARN)
