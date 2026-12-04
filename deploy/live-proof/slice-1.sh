@@ -1474,7 +1474,7 @@ printf '%s' "$runtime_session_id" >"$evidence_dir/08-runtime-session-id.txt"
 current_step=10
 evidence "${labels[9]}" "$evidence_dir/10-decisions.json"
 jq -e --arg tool "$PROBE_TOOL" '
-  .result.calls
+  .calls
   | select(length > 1 and all(.toolName == $tool))
   | map(.decision) as $decisions
   | ($decisions | index("allowed")) as $allowed
