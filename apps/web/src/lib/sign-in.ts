@@ -161,7 +161,12 @@ async function exchangeAtApi(
   config: WebConfig,
   idToken: string,
   dependencies: SignInDependencies,
-): Promise<{ userId: string; tenantId: string }> {
+): Promise<{
+  userId: string;
+  tenantId: string;
+  accessToken: string;
+  accessTokenExpiresAt: number;
+}> {
   let response: Response;
   try {
     response = await dependencies.fetch(`${config.apiBaseUrl}/api/v1/auth/token`, {
@@ -181,16 +186,26 @@ async function exchangeAtApi(
     throw new SignInFailure("api_unreachable");
   }
   if (!response.ok) throw new SignInFailure("api_refused", { status: response.status });
-  const result = await response.json().catch(() => undefined) as { access_token?: unknown } | undefined;
+  const result = await response.json().catch(() => undefined) as {
+    access_token?: unknown;
+    expires_in?: unknown;
+  } | undefined;
   const claims = jwtClaims(result?.access_token);
-  if (typeof claims?.user_id !== "string" || typeof claims.tenant_id !== "string") {
+  if (typeof result?.access_token !== "string" ||
+      typeof result.expires_in !== "number" || !Number.isFinite(result.expires_in) || result.expires_in <= 0 ||
+      typeof claims?.user_id !== "string" || typeof claims.tenant_id !== "string") {
     throw new SignInFailure("api_refused");
   }
-  return { userId: claims.user_id, tenantId: claims.tenant_id };
+  return {
+    userId: claims.user_id,
+    tenantId: claims.tenant_id,
+    accessToken: result.access_token,
+    accessTokenExpiresAt: dependencies.now() + result.expires_in,
+  };
 }
 
 // Completes the provider redirect. The ID token is checked against this attempt's nonce, then
-// verified and exchanged by the API; the web app keeps only identifiers and display names.
+// verified and exchanged by the API; the resulting user token stays inside the sealed session.
 export async function completeSignIn(
   config: WebConfig,
   input: {
@@ -215,13 +230,15 @@ export async function completeSignIn(
   const claims = jwtClaims(idToken);
   if (claims?.nonce !== transaction.nonce) throw new SignInFailure("nonce_mismatch");
   if (!issuedForThisAttempt(claims, provider, dependencies.now())) throw new SignInFailure("token_invalid");
-  const { userId, tenantId } = await exchangeAtApi(config, idToken, dependencies);
+  const { userId, tenantId, accessToken, accessTokenExpiresAt } = await exchangeAtApi(config, idToken, dependencies);
   return {
     userId,
     tenantId,
     providerId: provider.id,
     ...(typeof claims.email === "string" ? { email: claims.email } : {}),
     ...(typeof claims.name === "string" ? { name: claims.name } : {}),
+    userAccessToken: accessToken,
+    userAccessTokenExpiresAt: accessTokenExpiresAt,
     expiresAt: dependencies.now() + config.sessionTtlSeconds,
   };
 }

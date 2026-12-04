@@ -6,13 +6,15 @@ export const SESSION_PURPOSE = "session";
 export const TRANSACTION_PURPOSE = "sign-in";
 export const TRANSACTION_TTL_SECONDS = 600;
 
-// The signed-in person as the web app keeps it: identifiers and display names only, never a token.
+// The signed-in person and the short-lived API credential kept inside the encrypted session cookie.
 export interface Session {
   userId: string;
   tenantId: string;
   providerId: string;
   email?: string;
   name?: string;
+  userAccessToken?: string;
+  userAccessTokenExpiresAt?: number;
   expiresAt: number;
 }
 
@@ -28,6 +30,9 @@ export function readSession(cookie: string | undefined, secret: Buffer, nowSecon
     typeof session.userId !== "string" || typeof session.tenantId !== "string" ||
     typeof session.providerId !== "string" || typeof session.expiresAt !== "number" ||
     !optionalString(session.email) || !optionalString(session.name) ||
+    !optionalString(session.userAccessToken) ||
+    (session.userAccessTokenExpiresAt !== undefined && typeof session.userAccessTokenExpiresAt !== "number") ||
+    ((session.userAccessToken === undefined) !== (session.userAccessTokenExpiresAt === undefined)) ||
     session.expiresAt <= nowSeconds
   ) {
     return undefined;

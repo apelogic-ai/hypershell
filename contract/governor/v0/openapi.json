@@ -248,6 +248,9 @@
         "x-hypershell-stability": "internal",
         "summary": "Start connecting an account",
         "description": "Issues a one-time enrollment code for the signed-in user's tenant. Only the tenant owner, the first verified user to sign in to the tenant, may call it. The code is returned once; a Governor consumes it through PUT /api/v1/governor/registration.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
         "security": [
           { "PortalAccessToken": [] }
         ],
@@ -271,7 +274,8 @@
         "summary": "Read an enrollment's progress",
         "description": "Returns how far the account connection has come, for a signed-in user of the tenant. The code is never returned again.",
         "parameters": [
-          { "$ref": "#/components/parameters/EnrollmentId" }
+          { "$ref": "#/components/parameters/EnrollmentId" },
+          { "$ref": "#/components/parameters/ActingUser" }
         ],
         "security": [
           { "PortalAccessToken": [] }

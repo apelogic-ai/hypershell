@@ -12,6 +12,10 @@ test("a signed-in tenant owner starts an enrollment and receives a one-time code
   assert.ok(operation, "POST /api/v1/enrollments exists");
   assert.equal(operation["x-hypershell-stability"], "internal");
   assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
+  assert.deepEqual(
+    operation.parameters.map((parameter) => parameter.$ref),
+    ["#/components/parameters/ActingUser"],
+  );
   assert.equal(operation.requestBody, undefined, "the request carries nothing to trust");
   assert.match(operation.description, /owner/);
   assert.match(operation.description, /once/);
@@ -33,7 +37,7 @@ test("a signed-in user reads an enrollment's status without its code", () => {
   assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
   assert.deepEqual(
     operation.parameters.map((parameter) => parameter.$ref),
-    ["#/components/parameters/EnrollmentId"],
+    ["#/components/parameters/EnrollmentId", "#/components/parameters/ActingUser"],
   );
   assert.deepEqual(Object.keys(operation.responses).sort(), ["200", "403", "404", "default"]);
   assert.equal(

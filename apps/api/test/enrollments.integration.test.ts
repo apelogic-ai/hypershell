@@ -157,19 +157,21 @@ async function serviceToken(tenantId: string): Promise<string> {
   return (await response.json() as { access_token: string }).access_token;
 }
 
+// A user token names its own user in X-Acting-User unless a test overrides it.
+function actingUserFor(token: string, actingUser?: string): string {
+  return actingUser ?? String(decodeJwt(token).user_id);
+}
+
 function createEnrollment(token: string, actingUser?: string): Promise<Response> {
   return fetch(`${baseUrl}/api/v1/enrollments`, {
     method: "POST",
-    headers: {
-      authorization: `Bearer ${token}`,
-      ...(actingUser === undefined ? {} : { "x-acting-user": actingUser }),
-    },
+    headers: { authorization: `Bearer ${token}`, "x-acting-user": actingUserFor(token, actingUser) },
   });
 }
 
 function readEnrollment(token: string, enrollmentId: string): Promise<Response> {
   return fetch(`${baseUrl}/api/v1/enrollments/${encodeURIComponent(enrollmentId)}`, {
-    headers: { authorization: `Bearer ${token}` },
+    headers: { authorization: `Bearer ${token}`, "x-acting-user": actingUserFor(token) },
   });
 }
 

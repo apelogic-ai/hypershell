@@ -202,6 +202,32 @@ export const tenantOwners = pgTable("tenant_owners", {
   createdAt: timestampWithTimezone("created_at").notNull(),
 });
 
+export const heldRuns = pgTable("held_runs", {
+  runId: text("run_id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  backendId: text("backend_id").notNull().references(() => backendRegistrations.backendId),
+  agentRef: jsonb("agent_ref").notNull(),
+  caller: jsonb("caller").notNull(),
+  requestDigest: text("request_digest").notNull(),
+  differences: jsonb("differences").notNull(),
+  holdExpiresAt: timestampWithTimezone("hold_expires_at").notNull(),
+  reportDigest: bytea("report_digest").notNull(),
+  createdAt: timestampWithTimezone("created_at").notNull(),
+  updatedAt: timestampWithTimezone("updated_at").notNull(),
+}, (table) => [
+  index("held_runs_pending_idx").on(table.tenantId, table.holdExpiresAt),
+  index("held_runs_backend_idx").on(table.backendId, table.runId),
+]);
+
+export const heldRunDecisions = pgTable("held_run_decisions", {
+  runId: text("run_id").primaryKey().references(() => heldRuns.runId),
+  approverRef: uuid("approver_ref").notNull().references(() => endUsers.userId),
+  decision: text("decision").notNull(),
+  decidedAt: timestampWithTimezone("decided_at").notNull(),
+}, (table) => [
+  check("held_run_decisions_decision_check", sql`${table.decision} = ANY (ARRAY['approved'::text, 'denied'::text])`),
+]);
+
 export const apiSchema = {
   enrollmentTokens,
   backendRegistrations,
@@ -221,4 +247,6 @@ export const apiSchema = {
   endUsers,
   endUserIdentities,
   tenantOwners,
+  heldRuns,
+  heldRunDecisions,
 };
