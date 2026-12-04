@@ -243,6 +243,54 @@
         }
       }
     },
+    "/api/v1/enrollments": {
+      "post": {
+        "x-hypershell-stability": "internal",
+        "summary": "Start connecting an account",
+        "description": "Issues a one-time enrollment code for the signed-in user's tenant. Only the tenant owner, the first verified user to sign in to the tenant, may call it. The code is returned once; a Governor consumes it through PUT /api/v1/governor/registration.",
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "201": {
+            "description": "The enrollment code is issued.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/EnrollmentCreated" }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/enrollments/{enrollment_id}": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "Read an enrollment's progress",
+        "description": "Returns how far the account connection has come, for a signed-in user of the tenant. The code is never returned again.",
+        "parameters": [
+          { "$ref": "#/components/parameters/EnrollmentId" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The enrollment's progress is returned.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/EnrollmentView" }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/backends": {
       "get": {
         "x-hypershell-stability": "internal",
@@ -1277,6 +1325,15 @@
         "required": true,
         "schema": { "type": "string" }
       },
+      "EnrollmentId": {
+        "name": "enrollment_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
       "RequestId": {
         "name": "request_id",
         "in": "path",
@@ -1443,6 +1500,42 @@
           "items": {
             "type": "array",
             "items": { "$ref": "./agent-inventory.schema.json#/$defs/runtime" }
+          }
+        }
+      },
+      "EnrollmentCreated": {
+        "type": "object",
+        "required": ["enrollmentId", "code", "expiresAt"],
+        "properties": {
+          "enrollmentId": { "type": "string", "minLength": 1 },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The one-time enrollment code. Store it in the Governor credential secret; it is not shown again."
+          },
+          "expiresAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "EnrollmentView": {
+        "type": "object",
+        "required": ["enrollmentId", "state", "expiresAt"],
+        "properties": {
+          "enrollmentId": { "type": "string", "minLength": 1 },
+          "state": {
+            "type": "string",
+            "description": "Known values: pending (the code is unused), expired (the code expired unused), registered (a Governor registered), online (its heartbeat was seen), discovered (its inventory was reported). Clients handle unknown values."
+          },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "backend": {
+            "type": "object",
+            "description": "The backend registered with this enrollment.",
+            "required": ["id", "registeredAt"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "registeredAt": { "type": "string", "format": "date-time" },
+              "lastHeartbeatAt": { "type": "string", "format": "date-time" },
+              "inventoryReportedAt": { "type": "string", "format": "date-time" }
+            }
           }
         }
       },

@@ -195,6 +195,13 @@ export const endUserIdentities = pgTable("end_user_identities", {
   primaryKey({ columns: [table.tenantId, table.issuer, table.subject] }),
 ]);
 
+// The first verified user to sign in to a tenant owns it; the primary key keeps exactly one owner.
+export const tenantOwners = pgTable("tenant_owners", {
+  tenantId: text("tenant_id").primaryKey(),
+  userId: uuid("user_id").notNull().references(() => endUsers.userId),
+  createdAt: timestampWithTimezone("created_at").notNull(),
+});
+
 export const apiSchema = {
   enrollmentTokens,
   backendRegistrations,
@@ -213,4 +220,5 @@ export const apiSchema = {
   portalReadAudit,
   endUsers,
   endUserIdentities,
+  tenantOwners,
 };

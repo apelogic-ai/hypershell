@@ -119,7 +119,7 @@ async function idToken(tenantId: string, subject: string): Promise<string> {
     .sign(providerKey.privateKey);
 }
 
-async function signIn(tenantId: string, subject = randomUUID()): Promise<{ token: string; userId: string }> {
+async function signIn(tenantId: string, subject: string = randomUUID()): Promise<{ token: string; userId: string }> {
   const client = clientFor(tenantId);
   const response = await fetch(`${baseUrl}/api/v1/auth/token`, {
     method: "POST",
@@ -358,7 +358,12 @@ test("another tenant cannot read an enrollment, and unknown enrollments are not 
   assert.equal(foreign.status, 404);
   const unknown = await readEnrollment(ownerSession, `enr_${randomUUID()}`);
   assert.equal(unknown.status, 404);
-  const service = await readEnrollment(await serviceToken(tenants.two), enrollmentId);
+  const service = await fetch(`${baseUrl}/api/v1/enrollments/${encodeURIComponent(enrollmentId)}`, {
+    headers: {
+      authorization: `Bearer ${await serviceToken(tenants.two)}`,
+      "x-acting-user": "any-user",
+    },
+  });
   assert.equal(service.status, 403, "status reads need a signed-in user");
 });
 
@@ -368,7 +373,7 @@ async function ownerSessionFor(tenantId: string): Promise<string> {
   const [ownerId] = await owners(tenantId);
   assert.ok(ownerId, `${tenantId} has an owner`);
   const rows = await sql<Array<{ subject: string }>>`
-    SELECT subject FROM end_user_identities WHERE tenant_id = ${tenantId} AND user_id = ${ownerId}
+    SELECT subject FROM end_user_identities WHERE tenant_id = ${tenantId} AND user_id::text = ${ownerId}
   `;
   const subject = ownerSubjects.get(tenantId) ?? rows[0]!.subject;
   ownerSubjects.set(tenantId, subject);

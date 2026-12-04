@@ -97,6 +97,8 @@ export interface ApiConfig {
   databaseReady?: () => Promise<void>;
   trustedIdentityProviders?: readonly IdentityProvider[];
   userTokenValidForSeconds?: number;
+  // Lifetime of a one-time enrollment code issued through the portal. Defaults to one hour.
+  enrollmentTokenValidForSeconds?: number;
   identityProviderKeys?: ProviderKeys;
   dataApiClient?: RDSDataClient;
   databaseResumeRetryDelaysMs?: readonly number[];
@@ -229,6 +231,18 @@ interface PortalIdentity {
   tenantId: string;
   clientId: string;
   actingUser: string;
+  // Present only when the access token was issued to a signed-in user.
+  userId?: string;
+}
+
+interface EnrollmentStatusRow {
+  token_id: string;
+  expires_at: Date;
+  consumed_at: Date | null;
+  backend_id: string | null;
+  registered_at: Date | null;
+  last_heartbeat_at: Date | null;
+  inventory_reported_at: Date | null;
 }
 
 interface DiscoveryRow {
@@ -1327,7 +1341,7 @@ class PortalStore {
           "X-Acting-User must name the user the access token was issued for.",
         );
       }
-      return { tenantId, clientId, actingUser: userId };
+      return { tenantId, clientId, actingUser: userId, userId };
     }
     return {
       tenantId,
@@ -1350,6 +1364,66 @@ class PortalStore {
         ${operation}, ${resourceId ?? null}, ${new Date()}
       )
     `;
+  }
+
+  async authenticateUser(request: IncomingMessage): Promise<PortalIdentity & { userId: string }> {
+    const identity = await this.authenticate(request);
+    if (identity.userId === undefined) {
+      throw new ApiError(403, "PERMISSION_DENIED", "A signed-in user is required.");
+    }
+    return { ...identity, userId: identity.userId };
+  }
+
+  async createEnrollment(identity: PortalIdentity & { userId: string }): Promise<{
+    enrollmentId: string;
+    code: string;
+    expiresAt: string;
+  }> {
+    return this.sql.begin(async (transaction) => {
+      const owner = await transaction<Array<{ user_id: string }>>`
+        SELECT user_id FROM tenant_owners
+        WHERE tenant_id = ${identity.tenantId} AND user_id = ${transaction.uuid(identity.userId)}
+      `;
+      if (owner.length === 0) {
+        throw new ApiError(403, "PERMISSION_DENIED", "Only the tenant owner can connect an account.");
+      }
+      const issued = await insertEnrollmentToken(
+        transaction,
+        identity.tenantId,
+        this.config.enrollmentTokenValidForSeconds ?? 3600,
+      );
+      await this.audit(transaction, identity, "enrollments.create", issued.id);
+      return {
+        enrollmentId: issued.id,
+        code: issued.value,
+        expiresAt: issued.expiresAt.toISOString(),
+      };
+    });
+  }
+
+  async readEnrollment(identity: PortalIdentity, enrollmentId: string): Promise<Record<string, unknown>> {
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<EnrollmentStatusRow[]>`
+        SELECT token.token_id, token.expires_at, token.consumed_at,
+               backend.backend_id, backend.created_at AS registered_at,
+               CASE WHEN backend.updated_at > backend.created_at THEN backend.updated_at END
+                 AS last_heartbeat_at,
+               inventory.reported_at AS inventory_reported_at
+        FROM enrollment_tokens AS token
+        LEFT JOIN backend_registrations AS backend
+          ON backend.backend_id = token.registration_response->>'backendId'
+         AND backend.tenant_id = token.tenant_id
+        LEFT JOIN backend_inventories AS inventory
+          ON inventory.backend_id = backend.backend_id
+        WHERE token.token_id = ${enrollmentId} AND token.tenant_id = ${identity.tenantId}
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      await this.audit(transaction, identity, "enrollments.read", enrollmentId);
+      return enrollmentView(row, new Date());
+    });
   }
 
   async listBackends(identity: PortalIdentity): Promise<{
@@ -2765,6 +2839,29 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         );
         return;
       }
+      if (request.method === "POST" && url.pathname === "/api/v1/enrollments") {
+        request.resume();
+        sendJson(
+          response,
+          201,
+          await portal.createEnrollment(await portal.authenticateUser(request)),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
+      const enrollmentMatch = url.pathname.match(/^\/api\/v1\/enrollments\/([^/]+)$/);
+      if (request.method === "GET" && enrollmentMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await portal.readEnrollment(
+            await portal.authenticateUser(request),
+            decodeURIComponent(enrollmentMatch[1]!),
+          ),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/v1/backends") {
         sendJson(response, 200, await portal.listBackends(await portal.authenticate(request)));
         return;
@@ -3050,6 +3147,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/003_runs.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/004_portal_inventory.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/005_end_user_identity.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/007_tenant_owners.sql", import.meta.url)));
   } finally {
     await sql.end();
   }
@@ -3063,20 +3161,51 @@ export async function issueEnrollmentToken(
   if (!Number.isInteger(ttlSeconds) || ttlSeconds <= 0) {
     throw new Error("ENROLLMENT_TOKEN_TTL_SECONDS must be a positive integer.");
   }
-  const token = createOpaqueToken("enr");
   const sql = createDatabase(database);
   try {
-    await sql`
-      INSERT INTO enrollment_tokens (token_id, tenant_id, secret_digest, expires_at)
-      VALUES (
-        ${token.id},
-        ${tenantId},
-        ${hashSecret(token.secret)},
-        ${new Date(Date.now() + ttlSeconds * 1000)}
-      )
-    `;
-    return token.value;
+    return (await insertEnrollmentToken(sql, tenantId, ttlSeconds)).value;
   } finally {
     await sql.end();
   }
+}
+
+// Issues a one-time enrollment code for a tenant. The Governor consumes it once through
+// PUT /api/v1/governor/registration; only its digest is stored.
+async function insertEnrollmentToken(
+  sql: Sql | TransactionSql,
+  tenantId: string,
+  ttlSeconds: number,
+): Promise<OpaqueToken & { value: string; expiresAt: Date }> {
+  const token = createOpaqueToken("enr");
+  const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
+  await sql`
+    INSERT INTO enrollment_tokens (token_id, tenant_id, secret_digest, expires_at)
+    VALUES (${token.id}, ${tenantId}, ${hashSecret(token.secret)}, ${expiresAt})
+  `;
+  return { ...token, expiresAt };
+}
+
+function enrollmentView(row: EnrollmentStatusRow, now: Date): Record<string, unknown> {
+  const state = row.backend_id !== null
+    ? row.inventory_reported_at !== null
+      ? "discovered"
+      : row.last_heartbeat_at !== null ? "online" : "registered"
+    : row.consumed_at === null && row.expires_at.getTime() <= now.getTime()
+      ? "expired"
+      : "pending";
+  return {
+    enrollmentId: row.token_id,
+    state,
+    expiresAt: row.expires_at.toISOString(),
+    ...(row.backend_id === null || row.registered_at === null ? {} : {
+      backend: {
+        id: row.backend_id,
+        registeredAt: row.registered_at.toISOString(),
+        ...(row.last_heartbeat_at === null ? {} : { lastHeartbeatAt: row.last_heartbeat_at.toISOString() }),
+        ...(row.inventory_reported_at === null
+          ? {}
+          : { inventoryReportedAt: row.inventory_reported_at.toISOString() }),
+      },
+    }),
+  };
 }
