@@ -11,12 +11,17 @@ import { createLocalJWKSet, decodeJwt, exportJWK, SignJWT } from "jose";
 import {
   createApiApplication,
   hashSecret,
+  migrateDatabase,
   type ApiApplication,
   type RegistrationRequest,
   type RegistrationResponse,
 } from "../src/api.ts";
 import type { IdentityProvider } from "../src/identity.ts";
-import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
+import {
+  integrationApiDatabase,
+  integrationDatabase as sql,
+  integrationDatabaseConfiguration,
+} from "./integration-database.ts";
 
 const keyDirectory = mkdtempSync(join(tmpdir(), "hypershell-enrollments-"));
 const authorityKeyFile = join(keyDirectory, "authority.pem");
@@ -238,6 +243,30 @@ test("the first verified user to sign in owns the tenant and later users do not"
   const again = await signIn(tenants.one);
   assert.deepEqual(await owners(tenants.one), [first.userId], "later sign-ins never move ownership");
   assert.notEqual(again.userId, first.userId);
+});
+
+test("migration makes the earliest existing user the owner of a tenant that has none", async () => {
+  const existing = `enrollment-existing-${run}`;
+  const owned = `enrollment-owned-${run}`;
+  const [earliest, later, ownedFirst, ownedOwner] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  await sql`
+    INSERT INTO end_users (user_id, tenant_id, link_email, created_at) VALUES
+      (${sql.uuid(later)}, ${existing}, NULL, ${new Date("2026-01-02T00:00:00Z")}),
+      (${sql.uuid(earliest)}, ${existing}, NULL, ${new Date("2026-01-01T00:00:00Z")}),
+      (${sql.uuid(ownedFirst)}, ${owned}, NULL, ${new Date("2026-01-01T00:00:00Z")}),
+      (${sql.uuid(ownedOwner)}, ${owned}, NULL, ${new Date("2026-01-03T00:00:00Z")})
+  `;
+  await sql`
+    INSERT INTO tenant_owners (tenant_id, user_id, created_at)
+    VALUES (${owned}, ${sql.uuid(ownedOwner)}, ${new Date()})
+  `;
+
+  await migrateDatabase(integrationDatabaseConfiguration);
+  assert.deepEqual(await owners(existing), [earliest]);
+  assert.deepEqual(await owners(owned), [ownedOwner], "an existing owner is never replaced");
+
+  await migrateDatabase(integrationDatabaseConfiguration);
+  assert.deepEqual(await owners(existing), [earliest], "re-running the migration changes nothing");
 });
 
 test("concurrent first sign-ins to a new tenant yield exactly one owner", async () => {
