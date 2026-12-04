@@ -9,7 +9,7 @@ use aws_sdk_lambda::Client as LambdaClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
     AgentCoreDriver,
-    approval::{HttpApprovalRecordClient, sync_approval_records},
+    approval::{HttpApprovalRecordClient, complete_renewal, sync_approval_records},
     aws::{
         AwsGovernorConfig, AwsGovernorEffects, DynamoAuthorityStore, DynamoGrantStore,
         EntryGatewayUpdater, HttpLeaseClient, SecretsManagerCredentialSource,
@@ -256,7 +256,7 @@ async fn invoke_renew(
         .await?;
     }
     let mut schedule = discovery.schedule.lock().await;
-    if let Err(error) = run_discovery(
+    let discovery_result = run_discovery(
         &mut schedule,
         discovery.process_started.elapsed(),
         &jiff::Timestamp::now().to_string(),
@@ -266,27 +266,28 @@ async fn invoke_renew(
         &discovery.control,
     )
     .await
-    {
-        eprintln!("{error}");
-        return Err(error.into());
-    }
+    .map_err(|error| -> lambda_runtime::Error { error.into() });
     drop(schedule);
-    if let Some(sync) = &discovery.approval_sync {
-        let verifier = AuthorityVerifier::new(
-            sync.keys.clone(),
-            SystemClock,
-            registration.backend_id.clone(),
-        )?;
-        sync_approval_records(
-            &SystemClock,
-            &verifier,
-            &registration,
-            &sync.client,
-            &sync.store,
-        )
-        .await?;
-    }
-    Ok(())
+
+    complete_renewal(discovery_result, async {
+        if let Some(sync) = &discovery.approval_sync {
+            let verifier = AuthorityVerifier::new(
+                sync.keys.clone(),
+                SystemClock,
+                registration.backend_id.clone(),
+            )?;
+            sync_approval_records(
+                &SystemClock,
+                &verifier,
+                &registration,
+                &sync.client,
+                &sync.store,
+            )
+            .await?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 fn renewal_held_reports(api_url: &str, dynamo: DynamoClient) -> Option<RenewalHeldReports> {

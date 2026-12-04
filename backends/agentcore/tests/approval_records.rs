@@ -3,7 +3,8 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_agentcore::{
     approval::{
         ApprovalApplication, ApprovalError, ApprovalRecordClient, ApprovalStore,
-        HttpApprovalRecordClient, StoredApproval, apply_approval_record, sync_approval_records,
+        HttpApprovalRecordClient, StoredApproval, apply_approval_record, complete_renewal,
+        sync_approval_records,
     },
     run_status::{RunRecord, RunState},
     startup::RegistrationSecret,
@@ -17,7 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     convert::Infallible,
     future::Future,
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::TcpListener,
     sync::{Arc, Mutex},
     thread,
@@ -626,4 +627,55 @@ async fn sync_rejects_one_bad_record_without_blocking_a_valid_decision() {
         store.0.lock().expect("rows")[RUN_ID].state,
         RunState::Approved
     );
+}
+
+#[tokio::test]
+async fn signed_approval_and_denial_apply_when_discovery_fails() {
+    for (decision, grants, expected_state) in [
+        ("approved", exact_grant("15"), RunState::Approved),
+        ("denied", vec![], RunState::Refused),
+    ] {
+        let (signer, verifier) = fixture();
+        let record = approval(
+            &signer,
+            decision,
+            RUN_ID,
+            RUN_ID,
+            REQUEST_DIGEST,
+            grants,
+            1_800_000_300,
+            true,
+            &format!("{decision}-example"),
+        );
+        let store = store_with(held_record());
+        let registration = RegistrationSecret {
+            backend_credential: "credential-example".to_owned(),
+            session_id: "session-example".to_owned(),
+            lease_generation: "7".to_owned(),
+            backend_id: BACKEND_ID.to_owned(),
+        };
+
+        let result = complete_renewal(
+            Err(io::Error::other("Inventory discovery failed.").into()),
+            async {
+                sync_approval_records(
+                    &FixedClock,
+                    &verifier,
+                    &registration,
+                    &StaticClient(vec![record]),
+                    &store,
+                )
+                .await
+                .map(|_| ())
+                .map_err(|error| -> lambda_runtime::Error { error.into() })
+            },
+        )
+        .await;
+
+        assert_eq!(
+            result.expect_err("discovery error").to_string(),
+            "Inventory discovery failed."
+        );
+        assert_eq!(store.0.lock().expect("rows")[RUN_ID].state, expected_state);
+    }
 }
