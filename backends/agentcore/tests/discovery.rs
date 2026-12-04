@@ -2207,19 +2207,22 @@ async fn failed_report_marks_the_request_failed_without_advancing_the_interval_c
     };
     let mut schedule = DiscoverySchedule::new(60);
 
-    assert!(
-        run_discovery(
-            &mut schedule,
-            Duration::from_secs(10),
-            "2026-11-30T12:00:00Z",
-            &registration(),
-            &expected_interceptors(),
-            &scanner,
-            &control,
-        )
-        .await
-        .is_err()
+    let error = run_discovery(
+        &mut schedule,
+        Duration::from_secs(10),
+        "2026-11-30T12:00:00Z",
+        &registration(),
+        &expected_interceptors(),
+        &scanner,
+        &control,
+    )
+    .await
+    .expect_err("report fails");
+    assert_eq!(
+        error.to_string(),
+        "Inventory discovery could not report the inventory."
     );
+    assert!(!error.to_string().contains("control detail"));
 
     assert_eq!(
         *control.failed.lock().expect("failed"),
