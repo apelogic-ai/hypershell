@@ -8,7 +8,7 @@ use aws_sdk_kms::{
 use hypershell_agentcore::{
     admission::{RunAdmitter, cancel_run},
     aws::{AwsRuntimeSessionStopper, DynamoAuthorityStore, DynamoGrantStore, KmsRunTokenSigner},
-    entry::{EntryAdmission, SecureRunIdGenerator},
+    entry::{EntryAdmission, EntryAdmissionResult, SecureRunIdGenerator},
     entry_identity::{IamIdentityVerifier, ReqwestStsIdentityClient, SystemIdentityClock},
     grant_source::FreshGrantSource,
     interceptor::Interceptor,
@@ -132,11 +132,13 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
         let response_status = Arc::clone(&response_status);
         async move {
             if is_response_event(&event.payload) {
-                eprintln!("Admission is passing a response event through status recording.");
-                return response_status
+                let output = response_status
                     .record_response(event.payload)
                     .await
-                    .map_err(|error| -> Error { Box::new(error) });
+                    .map_err(|error| -> Error { Box::new(error) })?;
+                let result = EntryAdmissionResult::passed_through(output);
+                eprintln!("{}", result.safe_diagnostic());
+                return Ok(result.into_output());
             }
             let (_, gateway_arn) = entry_coordinates(
                 &event.context.request_id,
@@ -146,7 +148,11 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
                     .as_ref()
                     .map(|value| &value.custom),
             )?;
-            Ok::<_, Error>(service.handle(event.payload, &gateway_arn).await)
+            let result = service
+                .handle_with_outcome(event.payload, &gateway_arn)
+                .await;
+            eprintln!("{}", result.safe_diagnostic());
+            Ok::<_, Error>(result.into_output())
         }
     }))
     .await

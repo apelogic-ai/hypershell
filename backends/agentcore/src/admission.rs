@@ -640,6 +640,11 @@ impl AdmissionError {
     pub const fn runtime() -> Self {
         Self::new(AdmissionErrorKind::Runtime)
     }
+
+    #[must_use]
+    pub const fn is_authority_refusal(&self) -> bool {
+        matches!(self.kind, AdmissionErrorKind::Authority)
+    }
 }
 
 impl fmt::Display for AdmissionError {
