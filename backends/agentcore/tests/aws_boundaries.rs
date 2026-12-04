@@ -781,6 +781,73 @@ async fn approved_run_read_restores_the_exact_signed_evidence() {
 }
 
 #[tokio::test]
+async fn approval_conflict_refuses_different_stored_signed_evidence() {
+    let record = held_run_record();
+    let stored_document = json!({ "kind": "ApprovalRecord", "marker": "stored" });
+    let events = [
+        dynamo_event_status(
+            400,
+            r#"{"__type":"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException","Message":"The run changed."}"#,
+        ),
+        dynamo_event(
+            &json!({
+                "Item": {
+                    "run_id": { "S": "run-example" },
+                    "runtime_arn": { "S": record.agent_ref },
+                    "caller_principal": { "S": record.caller_principal },
+                    "caller": { "S": serde_json::to_string(&record.caller).expect("caller") },
+                    "state": { "S": "approved" },
+                    "created_at": { "N": "1800000000" },
+                    "updated_at": { "N": "1800000000" },
+                    "expires_at": { "N": "1800000300" },
+                    "request_digest": { "S": record.request_digest.expect("digest") },
+                    "differences": { "S": serde_json::to_string(&record.differences).expect("differences") },
+                    "approval_id": { "S": "approval-example" },
+                    "approval_digest": { "S": "sha256:2222222222222222222222222222222222222222222222222222222222222222" },
+                    "approval_record": { "S": stored_document.to_string() }
+                }
+            })
+            .to_string(),
+        ),
+    ];
+    let http = StaticReplayClient::new(events.into());
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+    let result = DynamoAuthorityStore::new(dynamo, "authority")
+        .apply_or_replay(
+            "run-example",
+            ApprovalApplication {
+                request_digest:
+                    "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                        .to_owned(),
+                state: RunState::Approved,
+                updated_at: 1_800_000_000,
+                expires_at: 1_800_000_300,
+                approval: StoredApproval {
+                    id: "approval-example".to_owned(),
+                    digest:
+                        "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+                            .to_owned(),
+                    document: json!({ "kind": "ApprovalRecord", "marker": "attempted" }),
+                },
+            },
+        )
+        .await;
+
+    assert!(result.is_err());
+    let requests = http.actual_requests().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(dynamo_target(requests[0]), "DynamoDB_20120810.UpdateItem");
+    assert_eq!(dynamo_target(requests[1]), "DynamoDB_20120810.GetItem");
+}
+
+#[tokio::test]
 async fn pending_report_scan_reads_only_unexpired_held_rows() {
     let record = held_run_record();
     let response = Response::builder()

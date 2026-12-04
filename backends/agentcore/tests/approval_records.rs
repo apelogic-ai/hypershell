@@ -207,6 +207,13 @@ fn approval(
     })
 }
 
+fn resign(signer: &Ed25519KeyPair, record: &mut Value) {
+    let signed = &record["spec"]["signed"];
+    let canonical = canonicalize_json(signed).expect("canonical signed approval");
+    record["spec"]["signature"]["value"] =
+        json!(URL_SAFE_NO_PAD.encode(signer.sign(canonical.as_bytes()).as_ref()));
+}
+
 fn exact_grant(value: &str) -> Vec<Value> {
     vec![json!({
         "parameter": "open-parameter",
@@ -297,9 +304,23 @@ async fn rejects_invalid_or_mismatched_approval_authority() {
         "bad-signature",
     );
     bad_signature["spec"]["signature"]["value"] = json!("invalid");
+    let mut wrong_approver = approval(
+        &signer,
+        "approved",
+        RUN_ID,
+        RUN_ID,
+        REQUEST_DIGEST,
+        exact_grant("15"),
+        1_800_000_300,
+        true,
+        "wrong-approver",
+    );
+    wrong_approver["spec"]["signed"]["heldRun"]["approverRef"] = json!("approver-not-named");
+    resign(&signer, &mut wrong_approver);
 
     let cases = vec![
         bad_signature,
+        wrong_approver,
         approval(
             &signer,
             "approved",
@@ -434,6 +455,22 @@ async fn refuses_expired_non_held_and_conflicting_replays() {
     apply(&verifier, &store, approved)
         .await
         .expect("first approval");
+    let same_id_changed_record = approval(
+        &signer,
+        "approved",
+        RUN_ID,
+        RUN_ID,
+        REQUEST_DIGEST,
+        exact_grant("15"),
+        1_800_000_400,
+        true,
+        "approval-example",
+    );
+    assert!(
+        apply(&verifier, &store, same_id_changed_record)
+            .await
+            .is_err()
+    );
     let other = approval(
         &signer,
         "approved",
