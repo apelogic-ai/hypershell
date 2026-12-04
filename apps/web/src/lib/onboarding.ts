@@ -1,0 +1,155 @@
+// Display logic for connecting an account, backends and agents. The API shapes here are
+// open: fields and values the API adds later are ignored or shown as they are.
+
+export interface EnrollmentCreated {
+  enrollmentId: string;
+  code: string;
+  expiresAt: string;
+}
+
+export interface EnrollmentView {
+  enrollmentId: string;
+  state: string;
+  expiresAt: string;
+  backend?: {
+    id: string;
+    registeredAt: string;
+    lastHeartbeatAt?: string;
+    inventoryReportedAt?: string;
+  };
+}
+
+export interface BackendResource {
+  metadata: { id: string; createdAt?: string };
+  spec?: { displayName?: string };
+}
+
+export interface BackendList {
+  items: BackendResource[];
+  inventories?: Array<{ backendId: string; reportedAt: string; source: string }>;
+}
+
+export interface DiscoveryView {
+  requestId: string;
+  status: string;
+  failureReason?: string;
+  inventoryReportedAt?: string;
+}
+
+export interface AgentRuntime {
+  agentRuntimeId: string;
+  agentRuntimeName?: string;
+  status?: string;
+  governanceState?: string;
+  governanceGaps?: Array<{ summary?: string }>;
+}
+
+export interface EnrollmentStep {
+  label: string;
+  done: boolean;
+}
+
+const ENROLLMENT_ORDER = ["pending", "registered", "online", "discovered"];
+
+export function enrollmentSteps(view: EnrollmentView): EnrollmentStep[] {
+  const reached = ENROLLMENT_ORDER.indexOf(view.state);
+  return ["Code created", "Account registered", "Heartbeat received", "Agents discovered"].map((label, index) => ({
+    label,
+    done: index === 0 || (reached >= 0 && index <= reached),
+  }));
+}
+
+export function enrollmentText(view: EnrollmentView): string {
+  switch (view.state) {
+    case "pending":
+      return "Waiting for your account to register with this code.";
+    case "expired":
+      return "This code expired before it was used. Start again to get a new code.";
+    case "registered":
+      return "Your account registered. Waiting for its first heartbeat.";
+    case "online":
+      return "Your account is online. Waiting for it to report its agents.";
+    case "discovered":
+      return "Your account is connected and its agents are listed.";
+    default:
+      return `Your account's status is "${view.state}".`;
+  }
+}
+
+export function isSettledEnrollment(state: string): boolean {
+  return state === "expired" || state === "discovered";
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'"'"'`)}'`;
+}
+
+export function secretCommand(code: string): string {
+  return `aws secretsmanager create-secret --name <secret-name> --secret-string ${shellQuote(code)}`;
+}
+
+export function bootstrapSnippet(apiUrl: string): string {
+  return [
+    "registration = {",
+    `  api_url          = ${JSON.stringify(apiUrl)}`,
+    `  backend_identity = "<a name for this account>"`,
+    "}",
+    "",
+    "governor_credential_secret = {",
+    `  secret_arn = "<secret ARN from step 1>"`,
+    "}",
+  ].join("\n");
+}
+
+export function discoveryText(view: DiscoveryView): string {
+  switch (view.status) {
+    case "pending":
+      return "Discovery is queued.";
+    case "running":
+      return "Discovery is running.";
+    case "done":
+      return "Discovery finished.";
+    case "failed":
+      return `Discovery failed. ${view.failureReason ?? ""}`.trim();
+    default:
+      return `Discovery is ${view.status}.`;
+  }
+}
+
+export interface BackendRow {
+  id: string;
+  name: string;
+  registeredAt: string | undefined;
+  lastDiscoveryAt: string | undefined;
+}
+
+export function backendRows(list: BackendList): BackendRow[] {
+  return list.items.map((backend) => ({
+    id: backend.metadata.id,
+    name: backend.spec?.displayName ?? backend.metadata.id,
+    registeredAt: backend.metadata.createdAt,
+    lastDiscoveryAt: list.inventories?.find((inventory) => inventory.backendId === backend.metadata.id)?.reportedAt,
+  }));
+}
+
+export interface AgentRow {
+  id: string;
+  name: string;
+  status: string | undefined;
+  governance: string;
+}
+
+export function governanceText(state: string | undefined): string {
+  if (state === "governed") return "Governed";
+  if (state === "ungoverned") return "Not governed";
+  return state ?? "Unknown";
+}
+
+export function agentRows(agents: AgentRuntime[]): AgentRow[] {
+  return agents.map((agent) => ({
+    id: agent.agentRuntimeId,
+    name: agent.agentRuntimeName ?? agent.agentRuntimeId,
+    status: agent.status,
+    governance: governanceText(agent.governanceState),
+  }));
+}
