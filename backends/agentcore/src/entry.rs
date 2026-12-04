@@ -102,7 +102,13 @@ where
             self.admit(run_id, flow_grants, runtime_arn, caller_principal)
                 .await
                 .map(|admitted| admitted.token().to_owned())
-                .map_err(|_| EntryError::refused())
+                .map_err(|error| {
+                    if error.is_authority_refusal() {
+                        EntryError::no_grant_match()
+                    } else {
+                        EntryError::refused()
+                    }
+                })
         }
     }
 
@@ -117,7 +123,13 @@ where
             self.continue_run(run_id, held, caller_principal)
                 .await
                 .map(|admitted| admitted.token().to_owned())
-                .map_err(|_| EntryError::refused())
+                .map_err(|error| {
+                    if error.is_authority_refusal() {
+                        EntryError::no_grant_match()
+                    } else {
+                        EntryError::refused()
+                    }
+                })
         }
     }
 }
@@ -186,6 +198,67 @@ pub struct EntryAdmission<I, G, H, R, A> {
     admitter: A,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EntryAdmissionOutcome {
+    Admitted,
+    Refused,
+    NoGrantMatch,
+    PassedThrough,
+}
+
+impl EntryAdmissionOutcome {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Admitted => "admitted",
+            Self::Refused => "refused",
+            Self::NoGrantMatch => "no grant match",
+            Self::PassedThrough => "passed through",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EntryAdmissionResult {
+    output: Value,
+    outcome: EntryAdmissionOutcome,
+    token_header_attached: bool,
+}
+
+impl EntryAdmissionResult {
+    #[must_use]
+    pub fn passed_through(output: Value) -> Self {
+        Self {
+            output,
+            outcome: EntryAdmissionOutcome::PassedThrough,
+            token_header_attached: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn outcome(&self) -> EntryAdmissionOutcome {
+        self.outcome
+    }
+
+    #[must_use]
+    pub const fn token_header_attached(&self) -> bool {
+        self.token_header_attached
+    }
+
+    #[must_use]
+    pub fn safe_diagnostic(&self) -> String {
+        format!(
+            "Admission outcome: {}; token header attached: {}.",
+            self.outcome.as_str(),
+            self.token_header_attached
+        )
+    }
+
+    #[must_use]
+    pub fn into_output(self) -> Value {
+        self.output
+    }
+}
+
 impl<I, G, H, R, A> EntryAdmission<I, G, H, R, A>
 where
     I: CallerIdentity,
@@ -214,9 +287,31 @@ where
     }
 
     pub async fn handle(&self, event: Value, gateway_arn: &str) -> Value {
+        self.handle_with_outcome(event, gateway_arn)
+            .await
+            .into_output()
+    }
+
+    pub async fn handle_with_outcome(
+        &self,
+        event: Value,
+        gateway_arn: &str,
+    ) -> EntryAdmissionResult {
         match self.admit(event, gateway_arn).await {
-            Ok(output) => output,
-            Err(_) => refusal(),
+            Ok(output) => EntryAdmissionResult {
+                output,
+                outcome: EntryAdmissionOutcome::Admitted,
+                token_header_attached: true,
+            },
+            Err(error) => EntryAdmissionResult {
+                output: refusal(),
+                outcome: if error.is_no_grant_match() {
+                    EntryAdmissionOutcome::NoGrantMatch
+                } else {
+                    EntryAdmissionOutcome::Refused
+                },
+                token_header_attached: false,
+            },
         }
     }
 
@@ -320,13 +415,34 @@ fn runtime_target_name(path: &str) -> Option<&str> {
     (segments.next() == Some("invocations") && segments.next().is_none()).then_some(target)
 }
 
-#[derive(Clone, Debug)]
-pub struct EntryError;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EntryErrorKind {
+    Refused,
+    NoGrantMatch,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EntryError {
+    kind: EntryErrorKind,
+}
 
 impl EntryError {
     #[must_use]
     pub fn refused() -> Self {
-        Self
+        Self {
+            kind: EntryErrorKind::Refused,
+        }
+    }
+
+    #[must_use]
+    pub fn no_grant_match() -> Self {
+        Self {
+            kind: EntryErrorKind::NoGrantMatch,
+        }
+    }
+
+    const fn is_no_grant_match(&self) -> bool {
+        matches!(self.kind, EntryErrorKind::NoGrantMatch)
     }
 }
 
