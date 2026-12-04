@@ -787,6 +787,58 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
 }
 
 #[tokio::test]
+async fn sdk_scan_names_the_failed_read_without_exposing_provider_detail() {
+    let http = StaticReplayClient::new(vec![service_error_event(
+        "POST",
+        "https://control.invalid/runtimes",
+    )]);
+    let client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+    let lambda_client = LambdaClient::from_conf(
+        aws_sdk_lambda::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://lambda.invalid")
+            .http_client(StaticReplayClient::new(Vec::new()))
+            .build(),
+    );
+    let iam_client = IamClient::from_conf(
+        aws_sdk_iam::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://iam.invalid")
+            .http_client(StaticReplayClient::new(Vec::new()))
+            .build(),
+    );
+    let bedrock_client = BedrockClient::from_conf(
+        aws_sdk_bedrock::Config::builder()
+            .region(Region::new("us-west-2"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://bedrock.invalid")
+            .http_client(StaticReplayClient::new(Vec::new()))
+            .build(),
+    );
+
+    let error = AwsDiscoveryScanner::new(client, lambda_client, iam_client, bedrock_client)
+        .scan(&expected_interceptors())
+        .await
+        .expect_err("runtime listing is refused");
+
+    assert_eq!(
+        error.to_string(),
+        "Agent inventory discovery failed while listing AgentCore runtimes."
+    );
+    assert!(!error.to_string().contains("denied"));
+    http.assert_requests_match(&[]);
+}
+
+#[tokio::test]
 async fn sdk_scan_normalizes_and_paginates_additional_resource_evidence() {
     let mut events = base_scan_events(fixture("targets-1.json"), fixture("target-credential.json"));
     events.extend([
@@ -1989,6 +2041,32 @@ impl DiscoveryScanner for FakeScanner {
 }
 
 #[derive(Clone)]
+struct SafeStageFailureScanner;
+
+#[derive(Debug)]
+struct SafeStageFailure;
+
+impl std::fmt::Display for SafeStageFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("provider detail")
+    }
+}
+
+impl std::error::Error for SafeStageFailure {}
+
+impl DiscoveryScanner for SafeStageFailureScanner {
+    type Error = SafeStageFailure;
+
+    fn safe_failure_operation(_: &Self::Error) -> Option<&'static str> {
+        Some("listing AgentCore runtimes")
+    }
+
+    async fn scan(&self, _: &ExpectedInterceptors) -> Result<AgentInventory, Self::Error> {
+        Err(SafeStageFailure)
+    }
+}
+
+#[derive(Clone)]
 struct FakeControl {
     pending: Vec<hypershell_governor_core::generated::DiscoveryRequest>,
     reports: Arc<Mutex<Vec<Option<String>>>>,
@@ -2109,20 +2187,53 @@ async fn failed_scan_does_not_advance_the_interval_clock() {
     };
     let mut schedule = DiscoverySchedule::new(60);
 
-    assert!(
-        run_discovery(
-            &mut schedule,
-            Duration::from_secs(10),
-            "2026-11-30T12:00:00Z",
-            &registration(),
-            &expected_interceptors(),
-            &scanner,
-            &control,
-        )
-        .await
-        .is_err()
+    let error = run_discovery(
+        &mut schedule,
+        Duration::from_secs(10),
+        "2026-11-30T12:00:00Z",
+        &registration(),
+        &expected_interceptors(),
+        &scanner,
+        &control,
+    )
+    .await
+    .expect_err("scan fails");
+    assert_eq!(
+        error.to_string(),
+        "Inventory discovery failed during the inventory scan."
     );
+    assert!(!error.to_string().contains("provider detail"));
     assert!(schedule.should_scan(Duration::from_secs(11), false));
+}
+
+#[tokio::test]
+async fn failed_scan_preserves_the_safe_scanner_stage() {
+    let control = FakeControl {
+        pending: Vec::new(),
+        reports: Arc::new(Mutex::new(Vec::new())),
+        report_fails: false,
+        completed: Arc::new(Mutex::new(0)),
+        failed: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut schedule = DiscoverySchedule::new(60);
+
+    let error = run_discovery(
+        &mut schedule,
+        Duration::from_secs(10),
+        "2026-11-30T12:00:00Z",
+        &registration(),
+        &expected_interceptors(),
+        &SafeStageFailureScanner,
+        &control,
+    )
+    .await
+    .expect_err("scan fails");
+
+    assert_eq!(
+        error.to_string(),
+        "Inventory discovery failed while listing AgentCore runtimes."
+    );
+    assert!(!error.to_string().contains("provider detail"));
 }
 
 #[tokio::test]
@@ -2152,19 +2263,22 @@ async fn failed_report_marks_the_request_failed_without_advancing_the_interval_c
     };
     let mut schedule = DiscoverySchedule::new(60);
 
-    assert!(
-        run_discovery(
-            &mut schedule,
-            Duration::from_secs(10),
-            "2026-11-30T12:00:00Z",
-            &registration(),
-            &expected_interceptors(),
-            &scanner,
-            &control,
-        )
-        .await
-        .is_err()
+    let error = run_discovery(
+        &mut schedule,
+        Duration::from_secs(10),
+        "2026-11-30T12:00:00Z",
+        &registration(),
+        &expected_interceptors(),
+        &scanner,
+        &control,
+    )
+    .await
+    .expect_err("report fails");
+    assert_eq!(
+        error.to_string(),
+        "Inventory discovery could not report the inventory."
     );
+    assert!(!error.to_string().contains("control detail"));
 
     assert_eq!(
         *control.failed.lock().expect("failed"),
