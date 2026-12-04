@@ -180,16 +180,11 @@ fn validate_grants(
     decision: ApprovalRecordSignedDecision,
     held_run: &hypershell_governor_core::generated::ApprovalRecordHeldRun,
 ) -> Result<(), ApprovalError> {
-    if decision == ApprovalRecordSignedDecision::Denied {
-        return held_run
-            .granted_differences
-            .is_empty()
-            .then_some(())
-            .ok_or_else(ApprovalError::invalid);
-    }
     let mut expected = BTreeMap::new();
     for difference in &stored.differences {
-        if difference.classification != DifferenceClassification::Approvable {
+        if difference.classification != DifferenceClassification::Approvable
+            || !difference.approvers.contains(&held_run.approver_ref)
+        {
             return Err(ApprovalError::invalid());
         }
         let grant = difference
@@ -205,6 +200,13 @@ fn validate_grants(
         {
             return Err(ApprovalError::invalid());
         }
+    }
+    if decision == ApprovalRecordSignedDecision::Denied {
+        return held_run
+            .granted_differences
+            .is_empty()
+            .then_some(())
+            .ok_or_else(ApprovalError::invalid);
     }
     let mut granted = BTreeMap::new();
     for difference in &held_run.granted_differences {
