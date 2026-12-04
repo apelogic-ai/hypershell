@@ -23,7 +23,7 @@ Each page checks the session first. Each data section loads in its own Suspense 
 
 | Variable | Meaning |
 | --- | --- |
-| `WEB_APP_ORIGIN` | The HTTPS origin the site is served from. |
+| `WEB_APP_ORIGIN` | The HTTPS origin the site is served from. `proxy.ts` also reports its host to Next as the forwarded host, so Server Actions work behind a CDN that forwards to the app under another host. Next still refuses actions from any other origin. |
 | `WEB_API_BASE_URL` | The HTTPS origin of the HyperShell API. |
 | `WEB_PORTAL_CLIENT_ID`, `WEB_PORTAL_CLIENT_SECRET` | The web app's portal service client at the API. The client's tenant is the tenant people sign in to. |
 | `WEB_SESSION_SECRET` | At least 32 random bytes, base64-encoded, used to seal cookies. |
