@@ -147,14 +147,14 @@ fn repeating_input() -> ProbeInput {
         "repeatedCall": {
             "toolName": "configured-target___allowed",
             "intervalSeconds": 2,
-            "durationSeconds": 5
+            "durationSeconds": 20
         }
     }))
     .expect("valid repeating probe input")
 }
 
 #[tokio::test]
-async fn repeats_one_named_tool_and_returns_each_allowed_or_refused_result() {
+async fn stops_repeating_after_the_first_refused_result() {
     let gateway = FakeGateway {
         refuse_allowed_from_call: Some(3),
         ..FakeGateway::default()
