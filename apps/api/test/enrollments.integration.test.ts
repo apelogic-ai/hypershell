@@ -175,6 +175,20 @@ function readEnrollment(token: string, enrollmentId: string): Promise<Response> 
   });
 }
 
+async function listBackends(token: string): Promise<{
+  items: unknown[];
+  heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
+}> {
+  const response = await fetch(`${baseUrl}/api/v1/backends`, {
+    headers: { authorization: `Bearer ${token}`, "x-acting-user": actingUserFor(token) },
+  });
+  assert.equal(response.status, 200);
+  return response.json() as Promise<{
+    items: unknown[];
+    heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
+  }>;
+}
+
 async function owners(tenantId: string): Promise<string[]> {
   const rows = await sql<Array<{ user_id: string }>>`
     SELECT user_id FROM tenant_owners WHERE tenant_id = ${tenantId}
@@ -330,6 +344,12 @@ test("an owner's enrollment code registers a Governor and its status follows the
   assert.equal(afterRegistration.state, "registered");
   assert.equal(afterRegistration.backend.id, registration.backendId);
   assert.equal(afterRegistration.backend.lastHeartbeatAt, undefined);
+  const listBeforeHeartbeat = await listBackends(owner.token);
+  assert.equal(
+    listBeforeHeartbeat.heartbeats?.find((item) => item.backendId === registration.backendId),
+    undefined,
+    "no heartbeat is listed before the first one",
+  );
 
   await new Promise((resolve) => setTimeout(resolve, 5));
   const heartbeat = await fetch(`${baseUrl}/api/v1/governor/heartbeat`, {
@@ -343,6 +363,12 @@ test("an owner's enrollment code registers a Governor and its status follows the
   };
   assert.equal(online.state, "online");
   assert.ok(online.backend.lastHeartbeatAt);
+  const listAfterHeartbeat = await listBackends(owner.token);
+  assert.deepEqual(
+    listAfterHeartbeat.heartbeats?.find((item) => item.backendId === registration.backendId),
+    { backendId: registration.backendId, lastHeartbeatAt: online.backend.lastHeartbeatAt },
+    "the backend list reports the same last heartbeat",
+  );
 
   const inventory = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
     method: "PUT",
