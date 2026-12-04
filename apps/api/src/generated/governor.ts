@@ -1830,7 +1830,7 @@ export interface components {
         };
         BackendList: {
             items: components["schemas"]["backend.schema"][];
-            /** @description The last heartbeat of each backend, keyed by backend. A backend that has not sent a heartbeat yet is not listed; the field is omitted when none has. */
+            /** @description For each backend, keyed by backend, the last time the backend's Governor was heard from (heartbeat or registration) after it first registered. A backend not heard from since registering is not listed; the field is omitted when none has been. */
             heartbeats?: {
                 backendId: string;
                 /** Format: date-time */

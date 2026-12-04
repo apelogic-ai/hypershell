@@ -48,10 +48,38 @@ The server reads each one once at startup, before serving any request, and keeps
 
 The API must trust each provider's issuer, with the provider's `clientId` as the audience, for the portal client's tenant (`TRUSTED_IDENTITY_PROVIDERS_JSON`).
 
+## Local development
+
+Run the web app on your machine against a hosted API, so changes show in seconds with real data.
+
+Before the first run, the API operator does two things once:
+- registers a dedicated local-development portal client for the tenant in the API's `PORTAL_SERVICE_CLIENTS_JSON` (`tenantId`, `clientId`, and the SHA-256 of its secret);
+- adds `https://localhost:3000/auth/<provider id>/callback` as a redirect URI on each identity provider client you sign in with.
+
+Then:
+
+1. Copy `.env.local.example` to `.env.local`, which git ignores, and fill in the values:
+   - `WEB_API_BASE_URL`: the hosted API's origin;
+   - `WEB_PORTAL_CLIENT_ID`: the local-development client;
+   - `WEB_SESSION_SECRET`: a fresh one, from `openssl rand -base64 32`;
+   - `WEB_IDENTITY_PROVIDERS_JSON`: the same providers as the hosted web app.
+2. Start the server with the client secret read from wherever you keep it, so it never sits in a file in the repository:
+
+   ```sh
+   WEB_PORTAL_CLIENT_SECRET="$(cat <path to the local-development client secret>)" pnpm dev
+   ```
+
+3. Open `https://localhost:3000` and sign in.
+
+`pnpm dev` serves HTTPS with a locally generated certificate in `certificates/`, which git also ignores. On the first run, Next.js installs a local certificate authority with mkcert, which asks for your password once. If that step fails, Next.js falls back to plain HTTP, and sign-in won't work. To use a certificate you already have, run `pnpm dev --experimental-https-key <key file> --experimental-https-cert <cert file>` instead. HTTPS is required because `WEB_APP_ORIGIN` must be an HTTPS origin and the session cookie uses the `__Host-` prefix.
+
+You act as yourself against the hosted API, so everything is real. For example, "Create a connection code" issues a real one-time code.
+
 ## Commands
 
 ```sh
 pnpm install --frozen-lockfile
+pnpm dev
 pnpm typecheck
 pnpm test
 pnpm build
