@@ -400,7 +400,7 @@ run "creates_only_the_private_gateway_path" {
         toset(endpoint.security_group_ids) == var.private_network.endpoint_security_group_ids &&
         endpoint.private_dns_enabled
       ]) &&
-      length(aws_vpc_endpoint.runtime_s3) == 0
+      length(regexall("resource\\s+\"aws_vpc_endpoint\"\\s+\"runtime_s3\"", file("${path.module}/network.tf"))) == 0
     )
     error_message = "The backend must create only the private Gateway endpoint path."
   }
@@ -421,7 +421,7 @@ run "uses_an_existing_private_gateway_path" {
   assert {
     condition = (
       length(aws_vpc_endpoint.runtime_interface) == 0 &&
-      length(aws_vpc_endpoint.runtime_s3) == 0
+      length(regexall("resource\\s+\"aws_vpc_endpoint\"\\s+\"runtime_s3\"", file("${path.module}/network.tf"))) == 0
     )
     error_message = "Existing Gateway-path mode must not create overlapping VPC endpoints."
   }
@@ -442,8 +442,7 @@ run "allows_discovery_only_without_private_network_inputs" {
       length(aws_route53_resolver_firewall_rule_group.runtime) == 0 &&
       length(aws_lambda_invocation.private_network_check) == 0 &&
       length(aws_wafv2_web_acl.entry) == 0 &&
-      length(aws_vpc_endpoint.runtime_interface) == 0 &&
-      length(aws_vpc_endpoint.runtime_s3) == 0
+      length(aws_vpc_endpoint.runtime_interface) == 0
     )
     error_message = "Discovery-only installation must not require or create Runtime network resources."
   }
