@@ -918,7 +918,7 @@ fi
 
     def test_run_prefix_renders_disjoint_valid_owned_names_without_an_overlap_cap(self):
         rendered = []
-        for prefix in ("proof-one", "proof-two", "proof-three"):
+        for prefix in ("proof-one", "proof-two", "proof-three", "a" * 39):
             result, _, evidence = self.run_stubbed_live_proof(
                 run_prefix=prefix,
                 capture_evidence=True,
@@ -947,6 +947,11 @@ fi
                     for value in api_names.values()
                 )
             )
+            for name, value in api_names.items():
+                self.assertLessEqual(len(value), 512 if "log_group" in name else 64)
+            for name, value in backend_names.items():
+                maximum = 512 if "log_group" in name else 128 if "policy" in name else 64
+                self.assertLessEqual(len(value), maximum)
             self.assertTrue(
                 all(
                     value.startswith(prefix)
