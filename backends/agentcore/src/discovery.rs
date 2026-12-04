@@ -699,6 +699,10 @@ struct ResourcePolicyAssessment {
 pub trait DiscoveryScanner: Send + Sync {
     type Error: Error + Send + Sync + 'static;
 
+    fn safe_failure_operation(_: &Self::Error) -> Option<&'static str> {
+        None
+    }
+
     fn scan(
         &self,
         expected_interceptors: &ExpectedInterceptors,
@@ -1253,7 +1257,7 @@ impl AwsDiscoveryScanner {
                 .agent_runtime_version(runtime.agent_runtime_version())
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| DiscoveryError::while_performing("reading an AgentCore runtime"))?;
             let endpoints = self
                 .list_runtime_endpoints(runtime.agent_runtime_id())
                 .await?;
@@ -1285,7 +1289,9 @@ impl AwsDiscoveryScanner {
                     details.network_configuration(),
                 )
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| {
+                    DiscoveryError::while_performing("reading runtime network evidence")
+                })?;
                 if let Some(shared) = private_network.boundary.shared_runtime(
                     runtime.agent_runtime_arn(),
                     runtime.agent_runtime_name(),
@@ -1336,7 +1342,7 @@ impl AwsDiscoveryScanner {
                 .gateway_identifier(gateway.gateway_id())
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| DiscoveryError::while_performing("reading an AgentCore gateway"))?;
             let targets = self
                 .list_gateway_targets(gateway.gateway_id(), details.gateway_arn(), &runtimes)
                 .await?;
@@ -1685,7 +1691,7 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| DiscoveryError::while_performing("listing AgentCore runtimes"))?;
             items.extend_from_slice(output.agent_runtimes());
             next_token = output.next_token().map(str::to_owned);
             if next_token.is_none() {
@@ -1708,7 +1714,9 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| {
+                    DiscoveryError::while_performing("listing AgentCore runtime endpoints")
+                })?;
             items.extend(output.runtime_endpoints().iter().map(|endpoint| {
                 AgentInventoryRuntimeEndpoint {
                     agent_runtime_endpoint_arn: endpoint.agent_runtime_endpoint_arn().to_owned(),
@@ -1745,7 +1753,9 @@ impl AwsDiscoveryScanner {
             {
                 Ok(None)
             }
-            Err(_) => Err(DiscoveryError),
+            Err(_) => Err(DiscoveryError::while_performing(
+                "reading an AgentCore runtime resource policy",
+            )),
         }
     }
 
@@ -1761,7 +1771,7 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| DiscoveryError::while_performing("listing AgentCore gateways"))?;
             items.extend_from_slice(output.items());
             next_token = output.next_token().map(str::to_owned);
             if next_token.is_none() {
@@ -1786,7 +1796,9 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| {
+                    DiscoveryError::while_performing("listing AgentCore gateway targets")
+                })?;
             items.extend(output.items().iter().map(|target| {
                 AgentInventoryGatewayTarget {
                     target_id: target.target_id().to_owned(),
@@ -1815,7 +1827,9 @@ impl AwsDiscoveryScanner {
                 .target_id(&target.target_id)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| {
+                    DiscoveryError::while_performing("reading an AgentCore gateway target")
+                })?;
             credential_provider_types.extend(
                 details
                     .credential_provider_configurations()
@@ -1861,7 +1875,9 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| {
+                    DiscoveryError::while_performing("listing AgentCore policy engines")
+                })?;
             items.extend(
                 output
                     .policy_engines()
@@ -1895,7 +1911,7 @@ impl AwsDiscoveryScanner {
                     .set_next_token(next_token)
                     .send()
                     .await
-                    .map_err(|_| DiscoveryError)?;
+                    .map_err(|_| DiscoveryError::while_performing("listing AgentCore policies"))?;
                 findings.extend(output.policies().iter().filter_map(|policy| {
                     policy_enforcement_finding(
                         policy.policy_arn(),
@@ -2011,7 +2027,9 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| {
+                    DiscoveryError::while_performing("listing AgentCore workload identities")
+                })?;
             items.extend(output.workload_identities().iter().map(|identity| {
                 AgentInventoryWorkloadIdentity {
                     workload_identity_arn: identity.workload_identity_arn().to_owned(),
@@ -2038,7 +2056,11 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| {
+                    DiscoveryError::while_performing(
+                        "listing AgentCore API key credential providers",
+                    )
+                })?;
             providers.extend(output.credential_providers().iter().map(|provider| {
                 AgentInventoryCredentialProvider {
                     credential_provider_arn: provider.credential_provider_arn().to_owned(),
@@ -2064,7 +2086,11 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| {
+                    DiscoveryError::while_performing(
+                        "listing AgentCore OAuth credential providers",
+                    )
+                })?;
             providers.extend(output.credential_providers().iter().map(|provider| {
                 AgentInventoryCredentialProvider {
                     credential_provider_arn: provider.credential_provider_arn().to_owned(),
@@ -2090,7 +2116,11 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| {
+                    DiscoveryError::while_performing(
+                        "listing AgentCore payment credential providers",
+                    )
+                })?;
             providers.extend(output.credential_providers().iter().map(|provider| {
                 AgentInventoryCredentialProvider {
                     credential_provider_arn: provider.credential_provider_arn().to_owned(),
@@ -2125,14 +2155,30 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| DiscoveryError::while_performing("listing AgentCore memories"))?;
             for resource in output.memories() {
                 resources.push(AgentInventoryAgentCoreResource {
                     managed_by_resource_arn: resource.managed_by_resource_arn().map(str::to_owned),
                     name: None,
-                    resource_arn: resource.arn().ok_or(DiscoveryError)?.to_owned(),
-                    resource_id: resource.id().ok_or(DiscoveryError)?.to_owned(),
-                    status: resource.status().ok_or(DiscoveryError)?.as_str().to_owned(),
+                    resource_arn: resource
+                        .arn()
+                        .ok_or_else(|| {
+                            DiscoveryError::while_performing("reading AgentCore memory evidence")
+                        })?
+                        .to_owned(),
+                    resource_id: resource
+                        .id()
+                        .ok_or_else(|| {
+                            DiscoveryError::while_performing("reading AgentCore memory evidence")
+                        })?
+                        .to_owned(),
+                    status: resource
+                        .status()
+                        .ok_or_else(|| {
+                            DiscoveryError::while_performing("reading AgentCore memory evidence")
+                        })?
+                        .as_str()
+                        .to_owned(),
                 });
             }
             next_token = output.next_token().map(str::to_owned);
@@ -2154,7 +2200,9 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| {
+                    DiscoveryError::while_performing("listing AgentCore code interpreters")
+                })?;
             resources.extend(output.code_interpreter_summaries().iter().map(|resource| {
                 AgentInventoryAgentCoreResource {
                     managed_by_resource_arn: None,
@@ -2181,7 +2229,7 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| DiscoveryError::while_performing("listing AgentCore browsers"))?;
             resources.extend(output.browser_summaries().iter().map(|resource| {
                 AgentInventoryAgentCoreResource {
                     managed_by_resource_arn: None,
@@ -2258,7 +2306,7 @@ impl AwsDiscoveryScanner {
             .list_foundation_models()
             .send()
             .await
-            .map_err(|_| DiscoveryError)?;
+            .map_err(|_| DiscoveryError::while_performing("listing foundation models"))?;
         let mut resources = models
             .model_summaries()
             .iter()
@@ -2276,7 +2324,7 @@ impl AwsDiscoveryScanner {
                 .set_next_token(next_token)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| DiscoveryError::while_performing("listing inference profiles"))?;
             resources.extend(
                 profiles
                     .inference_profile_summaries()
@@ -2302,7 +2350,7 @@ impl AwsDiscoveryScanner {
             .rsplit('/')
             .next()
             .filter(|name| !name.is_empty())
-            .ok_or(DiscoveryError)?;
+            .ok_or_else(|| DiscoveryError::while_performing("reading an IAM role name"))?;
         let mut documents = Vec::new();
         let mut marker = None;
         loop {
@@ -2313,7 +2361,7 @@ impl AwsDiscoveryScanner {
                 .set_marker(marker)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| DiscoveryError::while_performing("listing IAM inline policies"))?;
             for policy_name in output.policy_names() {
                 let policy = self
                     .iam_client
@@ -2322,7 +2370,7 @@ impl AwsDiscoveryScanner {
                     .policy_name(policy_name)
                     .send()
                     .await
-                    .map_err(|_| DiscoveryError)?;
+                    .map_err(|_| DiscoveryError::while_performing("reading an IAM inline policy"))?;
                 let document = policy.policy_document();
                 documents.push(
                     decode_iam_policy_document(document).unwrap_or_else(|| document.to_owned()),
@@ -2342,20 +2390,24 @@ impl AwsDiscoveryScanner {
                 .set_marker(marker)
                 .send()
                 .await
-                .map_err(|_| DiscoveryError)?;
+                .map_err(|_| DiscoveryError::while_performing("listing IAM managed policies"))?;
             for attached in output.attached_policies() {
-                let policy_arn = attached.policy_arn().ok_or(DiscoveryError)?;
+                let policy_arn = attached.policy_arn().ok_or_else(|| {
+                    DiscoveryError::while_performing("reading IAM managed policy evidence")
+                })?;
                 let policy = self
                     .iam_client
                     .get_policy()
                     .policy_arn(policy_arn)
                     .send()
                     .await
-                    .map_err(|_| DiscoveryError)?;
+                    .map_err(|_| DiscoveryError::while_performing("reading an IAM managed policy"))?;
                 let version_id = policy
                     .policy()
                     .and_then(|policy| policy.default_version_id())
-                    .ok_or(DiscoveryError)?;
+                    .ok_or_else(|| {
+                        DiscoveryError::while_performing("reading an IAM policy version")
+                    })?;
                 let version = self
                     .iam_client
                     .get_policy_version()
@@ -2363,11 +2415,13 @@ impl AwsDiscoveryScanner {
                     .version_id(version_id)
                     .send()
                     .await
-                    .map_err(|_| DiscoveryError)?;
+                    .map_err(|_| DiscoveryError::while_performing("reading an IAM policy version"))?;
                 let document = version
                     .policy_version()
                     .and_then(|version| version.document())
-                    .ok_or(DiscoveryError)?;
+                    .ok_or_else(|| {
+                        DiscoveryError::while_performing("reading an IAM policy document")
+                    })?;
                 documents.push(
                     decode_iam_policy_document(document).unwrap_or_else(|| document.to_owned()),
                 );
@@ -2413,6 +2467,10 @@ fn apply_run_token_environment(
 impl DiscoveryScanner for AwsDiscoveryScanner {
     type Error = DiscoveryError;
 
+    fn safe_failure_operation(error: &Self::Error) -> Option<&'static str> {
+        Some(error.operation)
+    }
+
     fn scan(
         &self,
         expected_interceptors: &ExpectedInterceptors,
@@ -2422,11 +2480,23 @@ impl DiscoveryScanner for AwsDiscoveryScanner {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DiscoveryError;
+pub struct DiscoveryError {
+    operation: &'static str,
+}
+
+impl DiscoveryError {
+    const fn while_performing(operation: &'static str) -> Self {
+        Self { operation }
+    }
+}
 
 impl fmt::Display for DiscoveryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Agent inventory discovery failed.")
+        write!(
+            formatter,
+            "Agent inventory discovery failed while {}.",
+            self.operation
+        )
     }
 }
 
@@ -2507,27 +2577,27 @@ where
     let pending = control
         .pending_requests(registration)
         .await
-        .map_err(|_| DiscoveryRunError)?;
+        .map_err(|_| DiscoveryRunError::PendingRequests)?;
     if !schedule.should_scan(now, !pending.is_empty()) {
         return Ok(());
     }
     let inventory = match scanner.scan(expected_interceptors).await {
         Ok(inventory) => inventory,
-        Err(_) => {
+        Err(error) => {
             for request in &pending {
                 control
                     .fail_request(registration, request, DiscoveryFailure::Scan)
                     .await
-                    .map_err(|_| DiscoveryRunError)?;
+                    .map_err(|_| DiscoveryRunError::RecordScanFailure)?;
             }
-            return Err(DiscoveryRunError);
+            return Err(DiscoveryRunError::Scan(S::safe_failure_operation(&error)));
         }
     };
     if pending.is_empty() {
         control
             .report_inventory(registration, None, inventory)
             .await
-            .map_err(|_| DiscoveryRunError)?;
+            .map_err(|_| DiscoveryRunError::Report)?;
         schedule.record_success(now);
         return Ok(());
     }
@@ -2542,7 +2612,7 @@ where
             control
                 .fail_request(registration, request, DiscoveryFailure::Report)
                 .await
-                .map_err(|_| DiscoveryRunError)?;
+                .map_err(|_| DiscoveryRunError::RecordReportFailure)?;
             failed = true;
             continue;
         }
@@ -2555,7 +2625,7 @@ where
         }
     }
     if failed {
-        Err(DiscoveryRunError)
+        Err(DiscoveryRunError::Complete)
     } else {
         schedule.record_success(now);
         Ok(())
@@ -2563,11 +2633,38 @@ where
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DiscoveryRunError;
+pub enum DiscoveryRunError {
+    PendingRequests,
+    Scan(Option<&'static str>),
+    RecordScanFailure,
+    Report,
+    RecordReportFailure,
+    Complete,
+}
 
 impl fmt::Display for DiscoveryRunError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Inventory discovery did not complete.")
+        match self {
+            Self::PendingRequests => {
+                formatter.write_str("Inventory discovery could not read pending requests.")
+            }
+            Self::Scan(Some(operation)) => {
+                write!(formatter, "Inventory discovery failed while {operation}.")
+            }
+            Self::Scan(None) => {
+                formatter.write_str("Inventory discovery failed during the inventory scan.")
+            }
+            Self::RecordScanFailure => formatter
+                .write_str("Inventory discovery could not record the failed inventory scan."),
+            Self::Report => {
+                formatter.write_str("Inventory discovery could not report the inventory.")
+            }
+            Self::RecordReportFailure => formatter
+                .write_str("Inventory discovery could not record the failed inventory report."),
+            Self::Complete => {
+                formatter.write_str("Inventory discovery could not complete its request.")
+            }
+        }
     }
 }
 
@@ -3121,7 +3218,9 @@ fn inference_access_from_policy_documents(
 ) -> Result<AgentInventoryRoleInferenceAccess, DiscoveryError> {
     let mut access = Vec::new();
     for document in documents {
-        let policy = serde_json::from_str::<Value>(document).map_err(|_| DiscoveryError)?;
+        let policy = serde_json::from_str::<Value>(document).map_err(|_| {
+            DiscoveryError::while_performing("reading an IAM policy document")
+        })?;
         for statement in policy
             .get("Statement")
             .map(value_as_slice)
