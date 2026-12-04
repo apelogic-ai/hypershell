@@ -1551,6 +1551,18 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/Backend" }
           },
+          "heartbeats": {
+            "type": "array",
+            "description": "The last heartbeat of each backend, keyed by backend. A backend that has not sent a heartbeat yet is not listed; the field is omitted when none has.",
+            "items": {
+              "type": "object",
+              "required": ["backendId", "lastHeartbeatAt"],
+              "properties": {
+                "backendId": { "type": "string", "minLength": 1 },
+                "lastHeartbeatAt": { "type": "string", "format": "date-time" }
+              }
+            }
+          },
           "inventories": {
             "type": "array",
             "description": "Latest inventory report metadata keyed by backend. Omitted until an inventory has been reported.",

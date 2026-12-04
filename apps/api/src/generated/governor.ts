@@ -1830,6 +1830,12 @@ export interface components {
         };
         BackendList: {
             items: components["schemas"]["backend.schema"][];
+            /** @description The last heartbeat of each backend, keyed by backend. A backend that has not sent a heartbeat yet is not listed; the field is omitted when none has. */
+            heartbeats?: {
+                backendId: string;
+                /** Format: date-time */
+                lastHeartbeatAt: string;
+            }[];
             /** @description Latest inventory report metadata keyed by backend. Omitted until an inventory has been reported. */
             inventories?: ({
                 backendId: string;

@@ -61,3 +61,19 @@ test("a signed-in user reads an enrollment's status without its code", () => {
     assert.equal(backend.properties[field].format, "date-time");
   }
 });
+
+test("the backend list reports each backend's last heartbeat beside the resource", () => {
+  const list = schemas.BackendList;
+  const heartbeats = list.properties.heartbeats;
+  assert.ok(heartbeats, "BackendList.heartbeats exists");
+  assert.equal(list.required.includes("heartbeats"), false, "heartbeats is optional");
+  assert.equal(heartbeats.type, "array");
+  assert.notEqual(heartbeats.items.additionalProperties, false);
+  assert.deepEqual([...heartbeats.items.required].sort(), ["backendId", "lastHeartbeatAt"]);
+  assert.equal(heartbeats.items.properties.lastHeartbeatAt.format, "date-time");
+  assert.equal(
+    schemas.Backend.$ref ?? schemas.Backend.properties?.lastHeartbeatAt,
+    schemas.Backend.$ref,
+    "the shared Backend resource is unchanged",
+  );
+});
