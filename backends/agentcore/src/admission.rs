@@ -213,14 +213,15 @@ where
     W: HeldAuthorityWriter,
     T: RuntimeSessionStopper,
 {
-    let qualifier = runtime_endpoints
-        .get(runtime_arn)
-        .filter(|qualifier| !qualifier.is_empty())
-        .ok_or_else(AdmissionError::configuration)?;
     let caller_principal =
         normalize_iam_principal(caller_principal).ok_or_else(AdmissionError::authority_refused)?;
     store.delete_authority(run_id, &caller_principal).await?;
-    if let Some(runtime_session_id) = runtime_session_id.filter(|value| !value.is_empty()) {
+    if let (Some(runtime_session_id), Some(qualifier)) = (
+        runtime_session_id.filter(|value| !value.is_empty()),
+        runtime_endpoints
+            .get(runtime_arn)
+            .filter(|qualifier| !qualifier.is_empty()),
+    ) {
         let _ = stopper
             .stop_session(runtime_arn, runtime_session_id, Some(qualifier))
             .await;
