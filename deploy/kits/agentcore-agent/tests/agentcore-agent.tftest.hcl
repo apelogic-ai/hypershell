@@ -411,6 +411,14 @@ run "supports_vpc_networking" {
     )
     error_message = "VPC mode must create the Runtime registry path by default."
   }
+
+  assert {
+    condition = length(regexall(
+      "resource\\s+\"aws_bedrockagentcore_agent_runtime\"\\s+\"agent\"\\s+\\{.*depends_on\\s*=\\s*\\[[^]]*aws_vpc_endpoint\\.registry_interface[^]]*aws_vpc_endpoint\\.registry_s3",
+      replace(file("${path.module}/main.tf"), "\n", " ")
+    )) == 1
+    error_message = "Runtime creation must wait for its registry endpoints before retrieving the image."
+  }
 }
 
 run "uses_an_existing_vpc_registry_path" {
