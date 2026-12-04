@@ -396,13 +396,30 @@ fi
 
             files = {}
             for name, content in {
-                "api.tfvars.json": '{"names":{"function":"legacy-api"},"tags":{"Service":"proof"}}',
+                "api.tfvars.json": json.dumps(
+                    {
+                        "names": {"function": "legacy-api"},
+                        "managed_egress": {
+                            "eip_name": "legacy-ip",
+                            "nat_gateway_name": "legacy-nat",
+                            "route_table_name": "legacy-routes",
+                            "private_subnets": [
+                                {"name": "legacy-a"},
+                                {"name": "legacy-b"},
+                            ],
+                        },
+                        "tags": {"Service": "proof"},
+                    }
+                ),
                 "discovery.tfvars.json": '{"handler_contract":{},"names":{"governor_function":"legacy-governor"},"tags":{"Service":"proof"}}',
                 "full.tfvars.json": json.dumps(
                     {
                         "handler_contract": {"backend_id": full_backend_id},
                         "governor_artifact": {"source_code_hash": "old-artifact"},
                         "names": {"governor_function": "legacy-governor"},
+                        "private_network": {
+                            "names": {"runtime_boundary_policy": "legacy-boundary"}
+                        },
                         "tools": [
                             {"name": "PLACEHOLDER_ALLOWED_TOOL"},
                             {"name": "PLACEHOLDER_REFUSED_TOOL"},
@@ -607,6 +624,10 @@ fi
                             ),
                             encoding="utf-8",
                         )
+                    elif resume_mutation == "failed-step-four":
+                        manifest["progress"]["failedStep"] = 4
+                        manifest["flags"]["kitClosed"] = False
+                        closure_applied.unlink(missing_ok=True)
                     elif resume_mutation == "path-escape":
                         manifest["paths"]["states"]["backend"] = str(root / "outside.tfstate")
                     elif resume_mutation == "unsupported-schema":
@@ -862,6 +883,23 @@ fi
                 self.assertNotIn("terraform ", resumed_commands)
                 self.assertNotIn("curl ", resumed_commands)
 
+    def test_backend_reapply_never_restarts_before_the_full_backend_phase(self):
+        first, resumed, commands, _ = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            keep_on_failure=True,
+            resume_after_failure=True,
+            resume_mutation="failed-step-four",
+            reapply_backend_after_failure=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        resumed_commands = commands.split("RESUME\n", 1)[1]
+        self.assertNotIn("discovery.tfvars.json", resumed_commands)
+        self.assertNotIn("/api/v1/backends\n", resumed_commands)
+        self.assertIn("caller.py runtime", resumed_commands)
+
     def test_reapply_backend_flag_is_valid_only_with_resume(self):
         for arguments in (
             ["--dry-run", "--reapply-backend"],
@@ -898,13 +936,27 @@ fi
             }
             rendered.append(documents)
             api_names = documents["api.tfvars.json"]["names"]
+            managed_egress = documents["api.tfvars.json"]["managed_egress"]
             backend_names = documents["full.tfvars.json"]["names"]
+            network_names = documents["full.tfvars.json"]["private_network"]["names"]
             tool_names = [tool["name"] for tool in documents["full.tfvars.json"]["tools"]]
             self.assertTrue(
                 all(
                     value.startswith(prefix)
                     or value.startswith(f"/aws/lambda/{prefix}")
                     for value in api_names.values()
+                )
+            )
+            self.assertTrue(
+                all(
+                    value.startswith(prefix)
+                    for value in (
+                        managed_egress["eip_name"],
+                        managed_egress["nat_gateway_name"],
+                        managed_egress["route_table_name"],
+                        *(subnet["name"] for subnet in managed_egress["private_subnets"]),
+                        *network_names.values(),
+                    )
                 )
             )
             self.assertTrue(
