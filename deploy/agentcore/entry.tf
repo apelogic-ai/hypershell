@@ -326,8 +326,9 @@ resource "aws_lambda_function" "cancel" {
 
   environment {
     variables = {
-      HYPERSHELL_INTERCEPTOR_MODE = "run-api"
-      HYPERSHELL_AUTHORITY_TABLE  = aws_dynamodb_table.authority[0].name
+      HYPERSHELL_INTERCEPTOR_MODE  = "run-api"
+      HYPERSHELL_AUTHORITY_TABLE   = aws_dynamodb_table.authority[0].name
+      HYPERSHELL_RUNTIME_ENDPOINTS = jsonencode(local.runtime_endpoints)
     }
   }
 
@@ -387,7 +388,7 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
     http {
       agentcore_runtime {
         arn       = aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn
-        qualifier = "DEFAULT"
+        qualifier = local.install_runtime_endpoint
       }
     }
   }

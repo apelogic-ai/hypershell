@@ -31,6 +31,7 @@ async function AccountSummary({ session, backendId, returnPath }: {
       <dt>Name</dt><dd>{row.name}</dd>
       <dt>Account ID</dt><dd>{row.id}</dd>
       <dt>Registered</dt><dd>{row.registeredAt ? formatTime(row.registeredAt) : "Unknown"}</dd>
+      <dt>Last heard from</dt><dd>{row.lastHeartbeatAt ? formatTime(row.lastHeartbeatAt) : "Not heard from yet"}</dd>
       <dt>Last discovery</dt><dd>{row.lastDiscoveryAt ? formatTime(row.lastDiscoveryAt) : "Not discovered yet"}</dd>
     </dl>
   );

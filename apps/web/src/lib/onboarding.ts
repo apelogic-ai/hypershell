@@ -27,6 +27,7 @@ export interface BackendResource {
 export interface BackendList {
   items: BackendResource[];
   inventories?: Array<{ backendId: string; reportedAt: string; source: string }>;
+  heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
 }
 
 export interface DiscoveryView {
@@ -76,6 +77,17 @@ export function enrollmentText(view: EnrollmentView): string {
   }
 }
 
+// Enrollment IDs are the "enr_" token ID part of a code, so the relay can only reach that one route.
+export function isEnrollmentId(value: string): boolean {
+  return /^enr_[A-Za-z0-9-]+$/.test(value);
+}
+
+export function startFailureMessage(status: number): string {
+  return status === 403
+    ? "Only the owner of this HyperShell organization can connect an account. The owner is the first person who signed in."
+    : "HyperShell could not create a code right now. Try again in a moment.";
+}
+
 export function isSettledEnrollment(state: string): boolean {
   return state === "expired" || state === "discovered";
 }
@@ -121,6 +133,7 @@ export interface BackendRow {
   name: string;
   registeredAt: string | undefined;
   lastDiscoveryAt: string | undefined;
+  lastHeartbeatAt: string | undefined;
 }
 
 export function backendRows(list: BackendList): BackendRow[] {
@@ -129,6 +142,7 @@ export function backendRows(list: BackendList): BackendRow[] {
     name: backend.spec?.displayName ?? backend.metadata.id,
     registeredAt: backend.metadata.createdAt,
     lastDiscoveryAt: list.inventories?.find((inventory) => inventory.backendId === backend.metadata.id)?.reportedAt,
+    lastHeartbeatAt: list.heartbeats?.find((heartbeat) => heartbeat.backendId === backend.metadata.id)?.lastHeartbeatAt,
   }));
 }
 

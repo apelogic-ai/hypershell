@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 
 import { readWebConfig } from "../../src/lib/config.ts";
-import type { EnrollmentCreated } from "../../src/lib/onboarding.ts";
+import { startFailureMessage, type EnrollmentCreated } from "../../src/lib/onboarding.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "../../src/lib/user-api.ts";
 import { currentUserSession, redirectForExpiredUserToken, userSession } from "../../src/lib/user-session.ts";
 
@@ -26,13 +26,8 @@ export async function startEnrollment(
     return { kind: "created", enrollment };
   } catch (error) {
     if (error instanceof UserSignInRequired) return { kind: "sign-in" };
-    if (error instanceof UserApiError && error.status === 403) {
-      return {
-        kind: "refused",
-        message: "Only the owner of this HyperShell organization can connect an account. The owner is the first person who signed in.",
-      };
-    }
-    throw error;
+    if (error instanceof UserApiError) return { kind: "refused", message: startFailureMessage(error.status) };
+    return { kind: "refused", message: startFailureMessage(0) };
   }
 }
 

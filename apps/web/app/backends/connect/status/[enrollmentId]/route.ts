@@ -1,5 +1,5 @@
 import { readWebConfig } from "../../../../../src/lib/config.ts";
-import type { EnrollmentView } from "../../../../../src/lib/onboarding.ts";
+import { isEnrollmentId, type EnrollmentView } from "../../../../../src/lib/onboarding.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "../../../../../src/lib/user-api.ts";
 import { currentUserSession } from "../../../../../src/lib/user-session.ts";
 
@@ -13,6 +13,9 @@ export async function GET(
   { params }: { params: Promise<{ enrollmentId: string }> },
 ): Promise<Response> {
   const { enrollmentId } = await params;
+  if (!isEnrollmentId(enrollmentId)) {
+    return Response.json({ error: "not_found" }, { status: 404, headers: NO_STORE });
+  }
   const session = await currentUserSession();
   if (session === undefined) return Response.json({ error: "sign_in_required" }, { status: 401, headers: NO_STORE });
   try {
