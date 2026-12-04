@@ -543,7 +543,10 @@ fi
                     "READINESS_NON_JSON": "1" if readiness_non_json else "0",
                     "POST_CLOSURE_STATUS": str(post_closure_status),
                     "POST_CLOSURE_ERROR_TYPE": post_closure_error_type,
-                    "EXPECTED_PROBE_TOOL": f"{run_prefix.replace('-', '_')}_probe",
+                    "EXPECTED_PROBE_TOOL": (
+                        f"{run_prefix}-tools-target___"
+                        f"{run_prefix.replace('-', '_')}_probe"
+                    ),
                     "MISSING_BOTOCORE": "1" if missing_botocore else "0",
                     "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
                     "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
@@ -925,11 +928,25 @@ fi
             )
             self.assertEqual(
                 documents["flow-grant.request.json"]["toolsByStep"]["step"],
-                [f"{prefix.replace('-', '_')}_probe"],
+                [
+                    f"{prefix}-tools-target___"
+                    f"{prefix.replace('-', '_')}_probe"
+                ],
             )
             self.assertEqual(
                 documents["entry-request.json"]["repeatedCall"]["toolName"],
-                f"{prefix.replace('-', '_')}_probe",
+                f"{prefix}-tools-target___{prefix.replace('-', '_')}_probe",
+            )
+            callable_tools = [
+                f"{prefix}-tools-target___{name}" for name in tool_names
+            ]
+            self.assertTrue(
+                all(
+                    re.fullmatch(
+                        r"[a-z][a-z0-9-]*___[a-z][a-z0-9_]*", name
+                    )
+                    for name in callable_tools
+                )
             )
         rendered_names = [
             set(document["full.tfvars.json"]["names"].values())
