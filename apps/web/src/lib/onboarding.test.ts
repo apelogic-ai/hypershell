@@ -8,8 +8,10 @@ import {
   discoveryText,
   enrollmentSteps,
   enrollmentText,
+  isEnrollmentId,
   isSettledEnrollment,
   secretCommand,
+  startFailureMessage,
 } from "./onboarding.ts";
 
 test("enrollment progress walks through registration, heartbeat and discovery", () => {
@@ -72,10 +74,17 @@ test("backend rows join each backend with its latest inventory", () => {
       { metadata: { id: "b2" } },
     ],
     inventories: [{ backendId: "b1", reportedAt: "2026-12-02T00:00:00Z", source: "requested" }],
+    heartbeats: [{ backendId: "b1", lastHeartbeatAt: "2026-12-02T01:00:00Z" }],
   });
   assert.deepEqual(rows, [
-    { id: "b1", name: "Production", registeredAt: "2026-12-01T00:00:00Z", lastDiscoveryAt: "2026-12-02T00:00:00Z" },
-    { id: "b2", name: "b2", registeredAt: undefined, lastDiscoveryAt: undefined },
+    {
+      id: "b1",
+      name: "Production",
+      registeredAt: "2026-12-01T00:00:00Z",
+      lastDiscoveryAt: "2026-12-02T00:00:00Z",
+      lastHeartbeatAt: "2026-12-02T01:00:00Z",
+    },
+    { id: "b2", name: "b2", registeredAt: undefined, lastDiscoveryAt: undefined, lastHeartbeatAt: undefined },
   ]);
 });
 
@@ -90,4 +99,19 @@ test("agent rows say whether each agent is governed, in plain language", () => {
     ["a2", "a2", "Not governed"],
     ["a3", "a3", "x-new"],
   ]);
+});
+
+test("the progress relay accepts only enrollment IDs the API issues", () => {
+  assert.equal(isEnrollmentId("enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b"), true);
+  assert.equal(isEnrollmentId(`enr_${"a".repeat(64)}`), true);
+  for (const value of ["", ".", "..", "enr_", "enr_../backends", "enr_a/b", "enr_a?x=1", "gov_abc", "enr_a.secret"]) {
+    assert.equal(isEnrollmentId(value), false, JSON.stringify(value));
+  }
+});
+
+test("a refused or failed code request gets a plain-language message", () => {
+  assert.match(startFailureMessage(403), /Only the owner/);
+  for (const status of [500, 502, 503, 429, 400]) {
+    assert.match(startFailureMessage(status), /could not create a code.*Try again/i, String(status));
+  }
 });

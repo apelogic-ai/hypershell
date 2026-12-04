@@ -24,3 +24,5 @@ apps/api/test/*
 !apps/api/test/api-container-smoke.mjs
 !apps/api/test/private-enrollment-container-smoke.mjs
 apps/web/.next
+apps/web/.env*.local
+apps/web/certificates

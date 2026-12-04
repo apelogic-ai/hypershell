@@ -1830,6 +1830,12 @@ export interface components {
         };
         BackendList: {
             items: components["schemas"]["backend.schema"][];
+            /** @description For each backend, keyed by backend, the last time the backend's Governor was heard from (heartbeat or registration) after it first registered. A backend not heard from since registering is not listed; the field is omitted when none has been. */
+            heartbeats?: {
+                backendId: string;
+                /** Format: date-time */
+                lastHeartbeatAt: string;
+            }[];
             /** @description Latest inventory report metadata keyed by backend. Omitted until an inventory has been reported. */
             inventories?: ({
                 backendId: string;

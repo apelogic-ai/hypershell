@@ -1490,6 +1490,7 @@ class PortalStore {
 
   async listBackends(identity: PortalIdentity): Promise<{
     items: BackendResource[];
+    heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
     inventories?: Array<{
       backendId: string;
       reportedAt: string;
@@ -1501,10 +1502,13 @@ class PortalStore {
       const rows = await transaction<Array<BackendRow & {
         request_id: string | null;
         reported_at: Date | null;
+        last_heartbeat_at: Date | null;
       }>>`
         SELECT backend.backend_id, backend.tenant_id, backend.instance_id,
                backend.lease_generation::text, backend.active_session_id,
                backend.resource_version, backend.backend_resource, backend.created_at,
+               CASE WHEN backend.updated_at > backend.created_at THEN backend.updated_at END
+                 AS last_heartbeat_at,
                inventory.request_id, inventory.reported_at
         FROM backend_registrations AS backend
         LEFT JOIN backend_inventories AS inventory USING (backend_id)
@@ -1518,8 +1522,14 @@ class PortalStore {
         source: row.request_id === null ? "scheduled" : "requested",
         ...(row.request_id === null ? {} : { requestId: row.request_id }),
       }]);
+      // Heartbeat renewal is what moves updated_at past created_at.
+      const heartbeats = rows.flatMap((row) => row.last_heartbeat_at === null ? [] : [{
+        backendId: row.backend_id,
+        lastHeartbeatAt: row.last_heartbeat_at.toISOString(),
+      }]);
       return {
         items: rows.map((row) => row.backend_resource),
+        ...(heartbeats.length === 0 ? {} : { heartbeats }),
         ...(inventories.length === 0 ? {} : { inventories }),
       };
     });

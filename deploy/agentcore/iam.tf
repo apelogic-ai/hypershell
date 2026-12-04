@@ -2,6 +2,7 @@ locals {
   discovery_read_actions       = jsondecode(file("${path.module}/discovery-read-actions.json"))
   entry_gateway_update_actions = jsondecode(file("${path.module}/entry-gateway-update-actions.json"))
   create_install_runtime       = !var.discovery_only && var.runtime != null
+  install_runtime_endpoint     = "DEFAULT"
   existing_governed_runtimes = {
     for runtime in var.governed_runtimes : runtime.arn => {
       arn           = runtime.arn
@@ -140,6 +141,12 @@ locals {
     { for runtime in local.existing_governed_runtimes : runtime.target_name => runtime.arn },
     local.create_install_runtime ? {
       (var.names.entry_gateway_target) = one(aws_bedrockagentcore_agent_runtime.agent[*].agent_runtime_arn)
+    } : {},
+  )
+  runtime_endpoints = merge(
+    { for runtime in local.existing_governed_runtimes : runtime.arn => runtime.endpoint_name },
+    local.create_install_runtime ? {
+      (one(aws_bedrockagentcore_agent_runtime.agent[*].agent_runtime_arn)) = local.install_runtime_endpoint
     } : {},
   )
   governed_runtime_resources = flatten([

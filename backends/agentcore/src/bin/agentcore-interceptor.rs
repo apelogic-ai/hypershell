@@ -29,6 +29,7 @@ const RUN_TOKEN_KEY_ID_ENV: &str = "HYPERSHELL_RUN_TOKEN_KEY_ID";
 const RUN_TOKEN_TTL_ENV: &str = "HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS";
 const LONGEST_CALL_ENV: &str = "HYPERSHELL_LONGEST_CALL_SECONDS";
 const GOVERNED_RUNTIMES_ENV: &str = "HYPERSHELL_GOVERNED_RUNTIMES";
+const RUNTIME_ENDPOINTS_ENV: &str = "HYPERSHELL_RUNTIME_ENDPOINTS";
 const STS_DNS_SUFFIX_ENV: &str = "HYPERSHELL_STS_DNS_SUFFIX";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -158,6 +159,7 @@ fn is_response_event(event: &Value) -> bool {
 }
 
 async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
+    let runtime_endpoints = Arc::new(required_json_string_map(RUNTIME_ENDPOINTS_ENV)?);
     let authority = DynamoAuthorityStore::new(
         DynamoClient::new(sdk_config),
         required_env(AUTHORITY_TABLE_ENV)?,
@@ -166,6 +168,7 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
     let stopper = AwsRuntimeSessionStopper::new(RuntimeClient::new(sdk_config));
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
         let authority = authority.clone();
+        let runtime_endpoints = Arc::clone(&runtime_endpoints);
         let status = status.clone();
         let stopper = stopper.clone();
         async move {
@@ -186,7 +189,7 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
                     &current.agent_ref.id,
                     None,
                     caller_principal,
-                    None,
+                    runtime_endpoints.as_ref(),
                 )
                 .await
                 .is_err()

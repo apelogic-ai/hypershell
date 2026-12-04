@@ -699,6 +699,10 @@ struct ResourcePolicyAssessment {
 pub trait DiscoveryScanner: Send + Sync {
     type Error: Error + Send + Sync + 'static;
 
+    fn safe_failure_operation(_: &Self::Error) -> Option<&'static str> {
+        None
+    }
+
     fn scan(
         &self,
         expected_interceptors: &ExpectedInterceptors,
@@ -1239,27 +1243,32 @@ impl AwsDiscoveryScanner {
     pub async fn scan(
         &self,
         expected_interceptors: &ExpectedInterceptors,
-    ) -> Result<AgentInventory, DiscoveryError> {
+    ) -> Result<AgentInventory, DiscoveryScanError> {
         let mut runtimes = Vec::new();
         let mut runtime_policies = HashMap::new();
         let mut runtime_governance = HashMap::new();
         let mut supplemental_findings = Vec::new();
         let mut shared_private_network_runtimes = Vec::new();
-        for runtime in self.list_runtimes().await? {
-            let details = self
-                .client
-                .get_agent_runtime()
-                .agent_runtime_id(runtime.agent_runtime_id())
-                .agent_runtime_version(runtime.agent_runtime_version())
-                .send()
-                .await
-                .map_err(|_| DiscoveryError)?;
-            let endpoints = self
-                .list_runtime_endpoints(runtime.agent_runtime_id())
-                .await?;
-            let resource_policy = self
-                .resource_policy_document(runtime.agent_runtime_arn())
-                .await?;
+        for runtime in scan_stage(self.list_runtimes().await, "listing AgentCore runtimes")? {
+            let details = scan_stage(
+                self.client
+                    .get_agent_runtime()
+                    .agent_runtime_id(runtime.agent_runtime_id())
+                    .agent_runtime_version(runtime.agent_runtime_version())
+                    .send()
+                    .await,
+                "reading an AgentCore runtime",
+            )?;
+            let endpoints = scan_stage(
+                self.list_runtime_endpoints(runtime.agent_runtime_id())
+                    .await,
+                "listing AgentCore runtime endpoints",
+            )?;
+            let resource_policy = scan_stage(
+                self.resource_policy_document(runtime.agent_runtime_arn())
+                    .await,
+                "reading an AgentCore runtime resource policy",
+            )?;
             let assessment =
                 assess_resource_policy(resource_policy.as_deref(), runtime.agent_runtime_arn());
             runtime_policies.insert(runtime.agent_runtime_arn().to_owned(), resource_policy);
@@ -1280,12 +1289,14 @@ impl AwsDiscoveryScanner {
                 details.network_configuration(),
             ));
             if let Some(private_network) = &self.private_network {
-                let vpc_id = Self::runtime_vpc_id(
-                    &private_network.ec2_client,
-                    details.network_configuration(),
-                )
-                .await
-                .map_err(|_| DiscoveryError)?;
+                let vpc_id = scan_stage(
+                    Self::runtime_vpc_id(
+                        &private_network.ec2_client,
+                        details.network_configuration(),
+                    )
+                    .await,
+                    "building runtime network evidence",
+                )?;
                 if let Some(shared) = private_network.boundary.shared_runtime(
                     runtime.agent_runtime_arn(),
                     runtime.agent_runtime_name(),
@@ -1313,33 +1324,40 @@ impl AwsDiscoveryScanner {
             });
         }
 
-        let tool_interceptor_verification = self
-            .verify_expected_interceptor(
+        let tool_interceptor_verification = scan_stage(
+            self.verify_expected_interceptor(
                 expected_interceptors.tool.as_deref(),
                 RunTokenAudienceCardinality::Single,
             )
-            .await?;
-        let admission_interceptor_verification = self
-            .verify_expected_interceptor(
+            .await,
+            "checking interceptor configuration",
+        )?;
+        let admission_interceptor_verification = scan_stage(
+            self.verify_expected_interceptor(
                 expected_interceptors.admission.as_deref(),
                 RunTokenAudienceCardinality::OneOrMore,
             )
-            .await?;
+            .await,
+            "checking interceptor configuration",
+        )?;
         let mut gateways = Vec::new();
         let mut credential_provider_targets: HashMap<String, Vec<String>> = HashMap::new();
         let mut gateway_governance = Vec::new();
         let mut runtime_entry_roles: HashMap<String, Vec<String>> = HashMap::new();
-        for gateway in self.list_gateways().await? {
-            let details = self
-                .client
-                .get_gateway()
-                .gateway_identifier(gateway.gateway_id())
-                .send()
-                .await
-                .map_err(|_| DiscoveryError)?;
-            let targets = self
-                .list_gateway_targets(gateway.gateway_id(), details.gateway_arn(), &runtimes)
-                .await?;
+        for gateway in scan_stage(self.list_gateways().await, "listing AgentCore gateways")? {
+            let details = scan_stage(
+                self.client
+                    .get_gateway()
+                    .gateway_identifier(gateway.gateway_id())
+                    .send()
+                    .await,
+                "reading an AgentCore gateway",
+            )?;
+            let targets = scan_stage(
+                self.list_gateway_targets(gateway.gateway_id(), details.gateway_arn(), &runtimes)
+                    .await,
+                "reading AgentCore gateway targets",
+            )?;
             for (provider_arn, target_ref) in &targets.credential_provider_refs {
                 credential_provider_targets
                     .entry(provider_arn.clone())
@@ -1469,8 +1487,14 @@ impl AwsDiscoveryScanner {
             runtime.governance_gaps = governance.gaps;
         }
 
-        let policy_engines = self.list_policy_engines().await?;
-        supplemental_findings.extend(self.list_policy_findings(&policy_engines).await?);
+        let policy_engines = scan_stage(
+            self.list_policy_engines().await,
+            "listing AgentCore policy engines",
+        )?;
+        supplemental_findings.extend(scan_stage(
+            self.list_policy_findings(&policy_engines).await,
+            "listing AgentCore policies",
+        )?);
         let credential_providers = match self
             .list_credential_providers(&credential_provider_targets)
             .await
@@ -1555,7 +1579,10 @@ impl AwsDiscoveryScanner {
             inference_access: Some(inference_access),
             memories: Some(memories),
             policy_engines,
-            workload_identities: self.list_workload_identities().await?,
+            workload_identities: scan_stage(
+                self.list_workload_identities().await,
+                "listing AgentCore workload identities",
+            )?,
             findings: Vec::new(),
         };
         evaluate_findings_with_policy_reasons(
@@ -2411,7 +2438,11 @@ fn apply_run_token_environment(
 }
 
 impl DiscoveryScanner for AwsDiscoveryScanner {
-    type Error = DiscoveryError;
+    type Error = DiscoveryScanError;
+
+    fn safe_failure_operation(error: &Self::Error) -> Option<&'static str> {
+        Some(error.operation)
+    }
 
     fn scan(
         &self,
@@ -2419,6 +2450,36 @@ impl DiscoveryScanner for AwsDiscoveryScanner {
     ) -> impl Future<Output = Result<AgentInventory, Self::Error>> + Send {
         AwsDiscoveryScanner::scan(self, expected_interceptors)
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscoveryScanError {
+    operation: &'static str,
+}
+
+impl DiscoveryScanError {
+    const fn during(operation: &'static str) -> Self {
+        Self { operation }
+    }
+}
+
+impl fmt::Display for DiscoveryScanError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "Agent inventory discovery failed while {}.",
+            self.operation
+        )
+    }
+}
+
+impl Error for DiscoveryScanError {}
+
+fn scan_stage<T, E>(
+    result: Result<T, E>,
+    operation: &'static str,
+) -> Result<T, DiscoveryScanError> {
+    result.map_err(|_| DiscoveryScanError::during(operation))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2507,32 +2568,32 @@ where
     let pending = control
         .pending_requests(registration)
         .await
-        .map_err(|_| DiscoveryRunError)?;
+        .map_err(|_| DiscoveryRunError::PendingRequests)?;
     if !schedule.should_scan(now, !pending.is_empty()) {
         return Ok(());
     }
     let inventory = match scanner.scan(expected_interceptors).await {
         Ok(inventory) => inventory,
-        Err(_) => {
+        Err(error) => {
             for request in &pending {
                 control
                     .fail_request(registration, request, DiscoveryFailure::Scan)
                     .await
-                    .map_err(|_| DiscoveryRunError)?;
+                    .map_err(|_| DiscoveryRunError::RecordScanFailure)?;
             }
-            return Err(DiscoveryRunError);
+            return Err(DiscoveryRunError::Scan(S::safe_failure_operation(&error)));
         }
     };
     if pending.is_empty() {
         control
             .report_inventory(registration, None, inventory)
             .await
-            .map_err(|_| DiscoveryRunError)?;
+            .map_err(|_| DiscoveryRunError::Report)?;
         schedule.record_success(now);
         return Ok(());
     }
 
-    let mut failed = false;
+    let mut failure = None;
     for request in &pending {
         if control
             .report_inventory(registration, Some(&request.metadata.id), inventory.clone())
@@ -2542,8 +2603,8 @@ where
             control
                 .fail_request(registration, request, DiscoveryFailure::Report)
                 .await
-                .map_err(|_| DiscoveryRunError)?;
-            failed = true;
+                .map_err(|_| DiscoveryRunError::RecordReportFailure)?;
+            failure.get_or_insert(DiscoveryRunError::Report);
             continue;
         }
         if control
@@ -2551,11 +2612,11 @@ where
             .await
             .is_err()
         {
-            failed = true;
+            failure.get_or_insert(DiscoveryRunError::Complete);
         }
     }
-    if failed {
-        Err(DiscoveryRunError)
+    if let Some(error) = failure {
+        Err(error)
     } else {
         schedule.record_success(now);
         Ok(())
@@ -2563,11 +2624,38 @@ where
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DiscoveryRunError;
+pub enum DiscoveryRunError {
+    PendingRequests,
+    Scan(Option<&'static str>),
+    RecordScanFailure,
+    Report,
+    RecordReportFailure,
+    Complete,
+}
 
 impl fmt::Display for DiscoveryRunError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Inventory discovery did not complete.")
+        match self {
+            Self::PendingRequests => {
+                formatter.write_str("Inventory discovery could not read pending requests.")
+            }
+            Self::Scan(Some(operation)) => {
+                write!(formatter, "Inventory discovery failed while {operation}.")
+            }
+            Self::Scan(None) => {
+                formatter.write_str("Inventory discovery failed during the inventory scan.")
+            }
+            Self::RecordScanFailure => formatter
+                .write_str("Inventory discovery could not record the failed inventory scan."),
+            Self::Report => {
+                formatter.write_str("Inventory discovery could not report the inventory.")
+            }
+            Self::RecordReportFailure => formatter
+                .write_str("Inventory discovery could not record the failed inventory report."),
+            Self::Complete => {
+                formatter.write_str("Inventory discovery could not complete its request.")
+            }
+        }
     }
 }
 
