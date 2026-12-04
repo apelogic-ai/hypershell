@@ -373,6 +373,11 @@ run "supports_vpc_networking" {
       mode               = "VPC"
       subnet_ids         = ["subnet-example"]
       security_group_ids = ["sg-example"]
+      registry_path = {
+        vpc_id                      = "vpc-example"
+        endpoint_security_group_ids = ["sg-endpoint-example"]
+        route_table_ids             = ["rtb-example"]
+      }
     }
   }
 
@@ -384,6 +389,68 @@ run "supports_vpc_networking" {
     )
     error_message = "VPC mode must preserve the supplied subnets and security groups."
   }
+
+  assert {
+    condition = (
+      toset([for endpoint in aws_vpc_endpoint.registry_interface : endpoint.service_name]) == toset([
+        "com.amazonaws.us-east-2.ecr.api",
+        "com.amazonaws.us-east-2.ecr.dkr",
+        "com.amazonaws.us-east-2.logs",
+      ]) &&
+      alltrue([
+        for endpoint in aws_vpc_endpoint.registry_interface :
+        endpoint.vpc_endpoint_type == "Interface" &&
+        endpoint.vpc_id == "vpc-example" &&
+        toset(endpoint.subnet_ids) == toset(["subnet-example"]) &&
+        toset(endpoint.security_group_ids) == toset(["sg-endpoint-example"]) &&
+        endpoint.private_dns_enabled
+      ]) &&
+      aws_vpc_endpoint.registry_s3[0].service_name == "com.amazonaws.us-east-2.s3" &&
+      aws_vpc_endpoint.registry_s3[0].vpc_endpoint_type == "Gateway" &&
+      toset(aws_vpc_endpoint.registry_s3[0].route_table_ids) == toset(["rtb-example"])
+    )
+    error_message = "VPC mode must create the Runtime registry path by default."
+  }
+}
+
+run "uses_an_existing_vpc_registry_path" {
+  command = plan
+
+  variables {
+    network = {
+      mode               = "VPC"
+      subnet_ids         = ["subnet-example"]
+      security_group_ids = ["sg-example"]
+      registry_path = {
+        mode = "existing"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_vpc_endpoint.registry_interface) == 0 &&
+      length(aws_vpc_endpoint.registry_s3) == 0
+    )
+    error_message = "Existing registry-path mode must not create overlapping VPC endpoints."
+  }
+}
+
+run "refuses_registry_path_creation_without_coordinates" {
+  command = plan
+
+  variables {
+    network = {
+      mode               = "VPC"
+      subnet_ids         = ["subnet-example"]
+      security_group_ids = ["sg-example"]
+      registry_path = {
+        mode = "create"
+      }
+    }
+  }
+
+  expect_failures = [var.network]
 }
 
 run "attaches_an_optional_runtime_authorizer_for_external_governance" {
