@@ -32,8 +32,9 @@ mock_provider "aws" {
   override_resource {
     target = aws_bedrockagentcore_agent_runtime.agent
     values = {
-      agent_runtime_arn = "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/example"
-      agent_runtime_id  = "runtime-example"
+      agent_runtime_arn     = "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/example"
+      agent_runtime_id      = "runtime-example"
+      agent_runtime_version = "2"
     }
   }
 
@@ -502,9 +503,10 @@ run "allowlists_an_optional_runtime_handoff_header_without_changing_inbound_auth
   assert {
     condition = (
       length(aws_bedrockagentcore_agent_runtime.agent.authorizer_configuration) == 0 &&
-      toset(aws_bedrockagentcore_agent_runtime.agent.request_header_configuration[0].request_header_allowlist) == toset(var.runtime_request_header_allowlist)
+      toset(aws_bedrockagentcore_agent_runtime.agent.request_header_configuration[0].request_header_allowlist) == toset(var.runtime_request_header_allowlist) &&
+      aws_bedrockagentcore_agent_runtime_endpoint.agent.agent_runtime_version == aws_bedrockagentcore_agent_runtime.agent.agent_runtime_version
     )
-    error_message = "A closure must be able to forward its run-token header without changing the Runtime from IAM authentication."
+    error_message = "A closure must forward its run-token header through the Runtime version served by the named endpoint without changing inbound authentication."
   }
 }
 
