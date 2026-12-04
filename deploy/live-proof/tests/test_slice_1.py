@@ -1628,6 +1628,24 @@ fi
         self.assertIn(".detail.runtimeArn == $arn", source)
         self.assertNotIn('.detail.kind == "AGENTCORE_RUNTIME"', source)
 
+    def test_live_proof_consumes_the_persistent_registry_path(self):
+        source = (ROOT / "deploy" / "live-proof" / "kit" / "main.tf").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('mode = "existing"', source)
+        self.assertIn("registry_path", source)
+
+    def test_live_proof_consumes_the_persistent_gateway_path(self):
+        result, _, evidence = self.run_stubbed_live_proof(capture_evidence=True)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        full_tfvars = json.loads(evidence["full.tfvars.json"])
+        self.assertEqual(
+            full_tfvars["private_network"]["gateway_path"],
+            {"mode": "existing"},
+        )
+
     def test_teardown_failure_is_reported_after_later_cleanup_steps_run(self):
         result, commands = self.run_stubbed_live_proof(fail_backend_destroy=True)
 
