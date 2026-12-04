@@ -191,6 +191,8 @@ test("sign-in completes by redeeming the code with PKCE and exchanging the ID to
     providerId: "okta",
     email: "person@example.test",
     name: "Person Example",
+    userAccessToken: unsignedJwt({ tenant_id: "tenant-one", user_id: "user-one", sub: "user-one" }),
+    userAccessTokenExpiresAt: 1_000_300,
     expiresAt: 1_000_000 + config.sessionTtlSeconds,
   });
   const redeem = calls[0]!;
@@ -281,13 +283,15 @@ test("failure log lines carry only a reason and never a token", () => {
   );
 });
 
-test("the sealed session carries no token and refuses tampering, other purposes and expiry", () => {
+test("the sealed session protects the short-lived user token and refuses tampering, other purposes and expiry", () => {
   const session = {
     userId: "user-one",
     tenantId: "tenant-one",
     providerId: "okta",
     email: "person@example.test",
     name: "Person Example",
+    userAccessToken: "header.payload.signature",
+    userAccessTokenExpiresAt: 1_300,
     expiresAt: 2_000,
   };
   const cookie = seal(SESSION_PURPOSE, session, config.sessionSecret);
@@ -297,8 +301,7 @@ test("the sealed session carries no token and refuses tampering, other purposes 
   assert.equal(readSession(`${cookie.slice(0, -2)}AA`, config.sessionSecret, 1_000), undefined);
   assert.equal(unseal("transaction", cookie, config.sessionSecret), undefined);
   assert.equal(readSession(cookie, randomBytes(32), 1_000), undefined);
-  const opened = JSON.stringify(unseal(SESSION_PURPOSE, cookie, config.sessionSecret));
-  assert.doesNotMatch(opened, /token|eyJ/i);
+  assert.doesNotMatch(cookie, /header|payload|signature/i);
 });
 
 test("web configuration refuses unsafe or incomplete settings", () => {

@@ -7,7 +7,7 @@ A minimal sign-in page for HyperShell. The web app is a first-party portal clien
 3. It redeems the code at the provider.
 4. It exchanges the person's ID token for a HyperShell user token through the API's RFC 8693 token exchange on `/api/v1/auth/token`.
 
-The web app keeps only a sealed session cookie with the user id, tenant, provider and display names. No provider or HyperShell token reaches the browser, and none is logged.
+The web app keeps the user id, tenant, provider, display names, and short-lived HyperShell user token in an encrypted, authenticated, Secure, HTTP-only session cookie. The user token is used only by server-side held-run list, read, and decision calls. It is never rendered into a page, exposed to browser JavaScript, or logged. When that token expires, held-run pages require sign-in again without ending the rest of the portal session.
 
 ## Configuration
 
