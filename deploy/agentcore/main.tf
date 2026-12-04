@@ -158,6 +158,8 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
       HYPERSHELL_GOVERNOR_MODE                  = "renew"
       }, var.discovery_only ? {} : {
+      HYPERSHELL_AUTHORITY_KEYS                   = var.handler_contract.authority_keys
+      HYPERSHELL_AUTHORITY_TABLE                  = aws_dynamodb_table.authority[0].name
       HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
       HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
       HYPERSHELL_ADMISSION_INTERCEPTOR_ARN        = aws_lambda_alias.admission[0].arn

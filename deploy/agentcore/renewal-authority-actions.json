@@ -1,0 +1,5 @@
+[
+  "dynamodb:GetItem",
+  "dynamodb:Scan",
+  "dynamodb:UpdateItem"
+]
