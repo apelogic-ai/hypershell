@@ -59,6 +59,9 @@ class SliceOneProofTests(unittest.TestCase):
         resume_after_failure=False,
         teardown_after_failure=False,
         resume_mutation=None,
+        reapply_backend_after_failure=False,
+        refresh_backend_artifact=False,
+        run_prefix="proof-a",
         vpc_endpoint_state="not-found",
         leftover_settle_timeout_seconds="2",
         leftover_settle_retry_seconds="1",
@@ -383,7 +386,7 @@ elif [ "${2-}" = invoke ] || [ "${2-}" = cancel ]; then
       waited=$((waited + 1))
     done
     printf '%s' '{"x-amzn-bedrock-agentcore-runtime-session-id":["provider-session-1"]}' >"$headers"
-    printf '%s' '{"result":{"calls":[{"toolName":"probe","decision":"allowed"},{"toolName":"probe","decision":"refused"}]}}' >"$output"
+    printf '{"result":{"calls":[{"toolName":"%s","decision":"allowed"},{"toolName":"%s","decision":"refused"}]}}' "$EXPECTED_PROBE_TOOL" "$EXPECTED_PROBE_TOOL" >"$output"
   fi
 fi
 """,
@@ -393,21 +396,28 @@ fi
 
             files = {}
             for name, content in {
-                "api.tfvars.json": '{"tags":{"Service":"proof"}}',
-                "discovery.tfvars.json": '{"handler_contract":{},"tags":{"Service":"proof"}}',
+                "api.tfvars.json": '{"names":{"function":"legacy-api"},"tags":{"Service":"proof"}}',
+                "discovery.tfvars.json": '{"handler_contract":{},"names":{"governor_function":"legacy-governor"},"tags":{"Service":"proof"}}',
                 "full.tfvars.json": json.dumps(
                     {
                         "handler_contract": {"backend_id": full_backend_id},
+                        "governor_artifact": {"source_code_hash": "old-artifact"},
+                        "names": {"governor_function": "legacy-governor"},
+                        "tools": [
+                            {"name": "PLACEHOLDER_ALLOWED_TOOL"},
+                            {"name": "PLACEHOLDER_REFUSED_TOOL"},
+                        ],
                         "tags": {"Service": "proof"},
                     }
                 ),
-                "kit.tfvars.json": 'tags = { Service = "kit-proof" }\n',
+                "kit.tfvars.json": 'name_prefix = "legacy"\ntags = { Service = "kit-proof" }\n',
                 "portal-secret": "secret",
                 "admission-bearer": "bearer",
                 "flow-grant.json": json.dumps(
                     {
                         "backendRef": {"id": grant_backend_id},
                         "principal": {"agentRef": {"id": grant_runtime_arn}},
+                        "toolsByStep": {"step": ["PLACEHOLDER_NAMED_TOOL"]},
                     }
                 ),
                 "entry-request.json": "{}",
@@ -421,6 +431,7 @@ fi
                 "\n".join(
                     [
                         "AWS_REGION=us-east-1",
+                        f"RUN_PREFIX={run_prefix}",
                         "ACTING_USER=user",
                         *(
                             [f"BACKEND_ID={expected_backend_id}"]
@@ -529,6 +540,7 @@ fi
                     "READINESS_NON_JSON": "1" if readiness_non_json else "0",
                     "POST_CLOSURE_STATUS": str(post_closure_status),
                     "POST_CLOSURE_ERROR_TYPE": post_closure_error_type,
+                    "EXPECTED_PROBE_TOOL": f"{run_prefix.replace('-', '_')}_probe",
                     "MISSING_BOTOCORE": "1" if missing_botocore else "0",
                     "FAILURE_LOG_CAPTURE_TIMEOUT_SECONDS": capture_timeout_seconds,
                     "FAILURE_LOG_CAPTURE_RETRY_SECONDS": capture_retry_seconds,
@@ -569,11 +581,36 @@ fi
                         state = json.loads(state_path.read_text(encoding="utf-8"))
                         state["serial"] += 1
                         state_path.write_text(json.dumps(state), encoding="utf-8")
+                    elif resume_mutation in {"stale-api-state", "stale-kit-state"}:
+                        stack = resume_mutation.removeprefix("stale-").removesuffix("-state")
+                        state_path = pathlib.Path(manifest["paths"]["states"][stack])
+                        state = json.loads(state_path.read_text(encoding="utf-8"))
+                        state["serial"] += 1
+                        state_path.write_text(json.dumps(state), encoding="utf-8")
+                    elif resume_mutation == "backend-lineage":
+                        state_path = pathlib.Path(
+                            manifest["paths"]["states"]["backend"]
+                        )
+                        state = json.loads(state_path.read_text(encoding="utf-8"))
+                        state["lineage"] = "different-lineage"
+                        state_path.write_text(json.dumps(state), encoding="utf-8")
+                    elif resume_mutation == "prefix-mismatch":
+                        config.write_text(
+                            config.read_text(encoding="utf-8").replace(
+                                f"RUN_PREFIX={run_prefix}", "RUN_PREFIX=other-run"
+                            ),
+                            encoding="utf-8",
+                        )
                     elif resume_mutation == "path-escape":
                         manifest["paths"]["states"]["backend"] = str(root / "outside.tfstate")
                     elif resume_mutation == "unsupported-schema":
                         manifest["schemaVersion"] = 2
                     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                    if refresh_backend_artifact:
+                        full_tfvars = files["full.tfvars.json"]
+                        current = json.loads(full_tfvars.read_text(encoding="utf-8"))
+                        current["governor_artifact"]["source_code_hash"] = "current-artifact"
+                        full_tfvars.write_text(json.dumps(current), encoding="utf-8")
                     with log.open("a", encoding="utf-8") as destination:
                         destination.write("RESUME\n")
                     resumed_env = {**run_env, "FAIL_FLOW_GRANT": "0"}
@@ -583,6 +620,11 @@ fi
                             str(SCRIPT),
                             "--resume",
                             str(manifest_path),
+                            *(
+                                ["--reapply-backend"]
+                                if reapply_backend_after_failure
+                                else []
+                            ),
                             "--approve-aws-writes",
                         ],
                         cwd=ROOT,
@@ -626,6 +668,13 @@ fi
                         }
                         or path.name == "resume.json"
                         or path.name == "06-inventory.json"
+                        or path.name
+                        in {
+                            "api.tfvars.json",
+                            "discovery.tfvars.json",
+                            "full.tfvars.json",
+                            "flow-grant.request.json",
+                        }
                     )
                 }
             output = log.read_text(encoding="utf-8") if log.exists() else ""
@@ -685,6 +734,7 @@ fi
         self.assertEqual(manifest["progress"]["lastPassedStep"], 6)
         self.assertEqual(manifest["progress"]["failedStep"], 7)
         self.assertEqual(manifest["aws"]["region"], "us-east-1")
+        self.assertEqual(manifest["run"]["prefix"], "proof-a")
         self.assertEqual(manifest["paths"]["evidenceDir"], manifest["paths"]["manifest"].removesuffix("/resume.json"))
         self.assertNotIn("secret", evidence["resume.json"])
         self.assertNotIn("bearer", evidence["resume.json"])
@@ -752,6 +802,153 @@ fi
                 resumed_commands = commands.split("RESUME\n", 1)[1]
                 self.assertNotIn("terraform ", resumed_commands)
                 self.assertNotIn("curl ", resumed_commands)
+
+    def test_backend_reapply_accepts_only_backend_digest_drift_and_uses_current_artifacts(self):
+        first, resumed, commands, evidence = self.run_stubbed_live_proof(
+            fail_flow_grant=True,
+            keep_on_failure=True,
+            resume_after_failure=True,
+            resume_mutation="stale-state",
+            reapply_backend_after_failure=True,
+            refresh_backend_artifact=True,
+            capture_evidence=True,
+        )
+
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        resumed_commands = commands.split("RESUME\n", 1)[1]
+        backend_applies = [
+            line
+            for line in resumed_commands.splitlines()
+            if "agentcore apply" in line and "full.tfvars.json" in line
+        ]
+        self.assertEqual(len(backend_applies), 1, backend_applies)
+        self.assertNotIn(" deploy/api apply ", resumed_commands)
+        self.assertNotIn("discovery.tfvars.json", resumed_commands)
+        before_grant = resumed_commands.split("/api/v1/authority/flow-grants", 1)[0]
+        self.assertNotIn("live-proof/kit apply", before_grant)
+        self.assertIn("current-artifact", resumed_commands)
+        self.assertNotIn("old-artifact", resumed_commands)
+        self.assertEqual(json.loads(evidence["resume.json"])["status"], "torn-down")
+
+    def test_backend_reapply_keeps_other_state_digests_and_every_lineage_strict(self):
+        for mutation, message in (
+            ("stale-api-state", "api state changed"),
+            ("stale-kit-state", "kit state changed"),
+            ("backend-lineage", "backend state lineage changed"),
+            ("prefix-mismatch", "run prefix"),
+        ):
+            with self.subTest(mutation=mutation):
+                first, resumed, commands, _ = self.run_stubbed_live_proof(
+                    fail_flow_grant=True,
+                    keep_on_failure=True,
+                    resume_after_failure=True,
+                    resume_mutation=mutation,
+                    reapply_backend_after_failure=True,
+                    capture_evidence=True,
+                )
+
+                self.assertNotEqual(first.returncode, 0)
+                self.assertNotEqual(resumed.returncode, 0)
+                self.assertIn(message, resumed.stderr.lower())
+                resumed_commands = commands.split("RESUME\n", 1)[1]
+                self.assertNotIn("terraform ", resumed_commands)
+                self.assertNotIn("curl ", resumed_commands)
+
+    def test_reapply_backend_flag_is_valid_only_with_resume(self):
+        for arguments in (
+            ["--dry-run", "--reapply-backend"],
+            ["--execute", "--reapply-backend", "--approve-aws-writes"],
+        ):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(
+                    ["bash", str(SCRIPT), *arguments],
+                    cwd=ROOT,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("usage:", result.stderr)
+
+    def test_run_prefix_renders_disjoint_valid_owned_names_without_an_overlap_cap(self):
+        rendered = []
+        for prefix in ("proof-one", "proof-two", "proof-three"):
+            result, _, evidence = self.run_stubbed_live_proof(
+                run_prefix=prefix,
+                capture_evidence=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            documents = {
+                name: json.loads(evidence[name])
+                for name in (
+                    "api.tfvars.json",
+                    "discovery.tfvars.json",
+                    "full.tfvars.json",
+                    "flow-grant.request.json",
+                )
+            }
+            rendered.append(documents)
+            api_names = documents["api.tfvars.json"]["names"]
+            backend_names = documents["full.tfvars.json"]["names"]
+            tool_names = [tool["name"] for tool in documents["full.tfvars.json"]["tools"]]
+            self.assertTrue(
+                all(
+                    value.startswith(prefix)
+                    or value.startswith(f"/aws/lambda/{prefix}")
+                    for value in api_names.values()
+                )
+            )
+            self.assertTrue(
+                all(
+                    value.startswith(prefix)
+                    or value.startswith(prefix.replace("-", "_"))
+                    or value.startswith(f"/aws/lambda/{prefix}")
+                    for value in backend_names.values()
+                )
+            )
+            self.assertEqual(
+                tool_names,
+                [
+                    f"{prefix.replace('-', '_')}_allowed",
+                    f"{prefix.replace('-', '_')}_refused",
+                ],
+            )
+            self.assertTrue(
+                all(re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name) for name in tool_names)
+            )
+            self.assertEqual(
+                documents["flow-grant.request.json"]["toolsByStep"]["step"],
+                [f"{prefix.replace('-', '_')}_probe"],
+            )
+        rendered_names = [
+            set(document["full.tfvars.json"]["names"].values())
+            for document in rendered
+        ]
+        self.assertTrue(rendered_names[0].isdisjoint(rendered_names[1]))
+        self.assertTrue(rendered_names[0].isdisjoint(rendered_names[2]))
+        self.assertTrue(rendered_names[1].isdisjoint(rendered_names[2]))
+
+    def test_invalid_or_overlong_run_prefix_is_refused_before_external_writes(self):
+        for prefix in ("Upper", "ends-", "a" * 40):
+            with self.subTest(prefix=prefix):
+                result, commands = self.run_stubbed_live_proof(run_prefix=prefix)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("run_prefix", result.stderr.lower())
+                self.assertEqual(commands, "")
+
+    def test_local_config_exposes_only_the_single_run_naming_input(self):
+        example = (
+            ROOT / "deploy" / "live-proof" / "slice-1.env.example"
+        ).read_text(encoding="utf-8")
+        self.assertIn("RUN_PREFIX=", example)
+        for old_input in (
+            "GOVERNED_ENDPOINT_NAME=",
+            "PROBE_TOOL=",
+            "ALLOWED_TOOL=",
+            "REFUSED_TOOL=",
+        ):
+            self.assertNotIn(old_input, example)
 
     def test_default_failure_tears_down_without_writing_resume_state(self):
         result, commands, evidence = self.run_stubbed_live_proof(
