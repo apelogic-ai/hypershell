@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, randomUUID, verify } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 
 import { SignJWT } from "jose";
+import canonicalize from "canonicalize";
 
 import {
   createApiApplication,
@@ -164,6 +165,45 @@ function userHeaders(token: string, userId: string): Record<string, string> {
     "content-type": "application/json",
     "x-acting-user": userId,
   };
+}
+
+async function governorResources(
+  backend: { credential: string; sessionId: string },
+  limit = 100,
+  cursor?: string,
+): Promise<{
+  apiVersion: string;
+  resourceVersion: string;
+  items: Array<Record<string, any>>;
+  continue?: string;
+}> {
+  const url = new URL(`${baseUrl}/api/v1/governor/resources`);
+  url.searchParams.set("limit", String(limit));
+  if (cursor !== undefined) url.searchParams.set("continue", cursor);
+  const response = await fetch(url, { headers: governorHeaders(backend) });
+  assert.equal(response.status, 200, await response.clone().text());
+  return response.json() as Promise<{
+    apiVersion: string;
+    resourceVersion: string;
+    items: Array<Record<string, any>>;
+    continue?: string;
+  }>;
+}
+
+function assertSignedApproval(record: Record<string, any>): void {
+  const canonical = canonicalize(record.spec.signed);
+  assert.notEqual(canonical, undefined);
+  assert.equal(record.spec.signature.algorithm, "Ed25519");
+  assert.equal(record.spec.signature.keyId, "authority-key-one");
+  assert.equal(
+    verify(
+      null,
+      Buffer.from(canonical!, "utf8"),
+      createPublicKey(authorityKey),
+      Buffer.from(record.spec.signature.value, "base64url"),
+    ),
+    true,
+  );
 }
 
 before(async () => {
@@ -375,4 +415,80 @@ test("records one decision against the named identity and refuses wrong, expired
     body: JSON.stringify({ decision: "denied" }),
   });
   assert.equal(expired.status, 409);
+});
+
+test("signs approved and denied held-run decisions for only their backend", async () => {
+  const approver = await insertUser(tenants.first.tenantId);
+  const backend = await insertBackend(tenants.first.tenantId);
+  const otherBackend = await insertBackend(tenants.first.tenantId);
+  const token = await userToken(tenants.first, approver);
+  const approvedRunId = randomUUID();
+  const deniedRunId = randomUUID();
+  const approvedReport = report([approver]);
+  const deniedReport = report([approver], {
+    requestDigest: `sha256:${"2".repeat(64)}`,
+    holdExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+  });
+
+  assert.equal((await putHold(backend, approvedRunId, approvedReport)).status, 201);
+  assert.equal((await putHold(backend, deniedRunId, deniedReport)).status, 201);
+  for (const [runId, decision] of [
+    [approvedRunId, "approved"],
+    [deniedRunId, "denied"],
+  ] as const) {
+    const response = await fetch(`${baseUrl}/api/v1/held-runs/${runId}/decision`, {
+      method: "POST",
+      headers: userHeaders(token, approver),
+      body: JSON.stringify({ decision }),
+    });
+    assert.equal(response.status, 201, await response.clone().text());
+  }
+
+  const firstPage = await governorResources(backend, 1);
+  assert.equal(firstPage.items.length, 1);
+  assert.equal(typeof firstPage.continue, "string");
+  const secondPage = await governorResources(backend, 1, firstPage.continue);
+  assert.equal(secondPage.items.length, 1);
+  assert.equal(secondPage.continue, undefined);
+  const records = [...firstPage.items, ...secondPage.items];
+  const byRun = new Map(records.map((record) => [record.spec.signed.runRef.id, record]));
+
+  for (const [runId, decision, held] of [
+    [approvedRunId, "approved", approvedReport],
+    [deniedRunId, "denied", deniedReport],
+  ] as const) {
+    const record = byRun.get(runId);
+    assert.ok(record);
+    assert.equal(record.apiVersion, "v0");
+    assert.equal(record.kind, "ApprovalRecord");
+    assert.equal(record.metadata.id, record.spec.signed.approvalId);
+    assert.equal(record.spec.signed.backendRef.id, backend.backendId);
+    assert.equal(record.spec.signed.runRef.id, runId);
+    assert.equal(record.spec.signed.decisionRequestId, runId);
+    assert.equal(record.spec.signed.subjectRef, runId);
+    assert.equal(record.spec.signed.decision, decision);
+    assert.equal(record.spec.signed.notAfter, held.holdExpiresAt);
+    assert.equal(record.spec.signed.heldRun.requestDigest, held.requestDigest);
+    assert.equal(record.spec.signed.heldRun.approverRef, approver);
+    assert.equal(record.spec.signed.heldRun.useBy, held.holdExpiresAt);
+    assert.equal(record.spec.signed.heldRun.singleUse, true);
+    assert.deepEqual(
+      record.spec.signed.heldRun.grantedDifferences,
+      decision === "approved"
+        ? (held.differences as Array<Record<string, any>>).map(({ parameter, grant }) => ({
+          parameter,
+          grant,
+        }))
+        : [],
+    );
+    assertSignedApproval(record);
+  }
+
+  const otherResources = await governorResources(otherBackend);
+  assert.equal(otherResources.apiVersion, "v0");
+  assert.deepEqual(otherResources.items, []);
+  const stored = await sql<Array<{ count: string }>>`
+    SELECT count(*)::text AS count FROM authority_resources WHERE kind = 'ApprovalRecord'
+  `;
+  assert.deepEqual(stored, [{ count: "2" }]);
 });

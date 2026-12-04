@@ -1222,6 +1222,35 @@ function discoveryView(row: DiscoveryRow): {
   };
 }
 
+type ResourceCursor = readonly [kind: string, id: string];
+
+function resourceCursor(resource: { kind: string; metadata: { id: string } }): ResourceCursor {
+  return [resource.kind, resource.metadata.id];
+}
+
+function compareResourceCursor(left: ResourceCursor, right: ResourceCursor): number {
+  return left[0].localeCompare(right[0]) || left[1].localeCompare(right[1]);
+}
+
+function encodeResourceCursor(cursor: ResourceCursor): string {
+  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
+}
+
+function decodeResourceCursor(cursor: string): ResourceCursor {
+  try {
+    const decoded = Buffer.from(cursor, "base64url").toString("utf8");
+    const parsed: unknown = JSON.parse(decoded);
+    if (
+      Array.isArray(parsed) && parsed.length === 2 &&
+      parsed.every((value) => typeof value === "string") &&
+      encodeResourceCursor(parsed as unknown as ResourceCursor) === cursor
+    ) return parsed as unknown as ResourceCursor;
+  } catch {
+    // Cursors returned before the resource list included multiple kinds were plain request IDs.
+  }
+  return ["DiscoveryRequest", cursor];
+}
+
 class PortalStore {
   private readonly sql: Sql;
   private readonly config: ApiConfig;
@@ -1633,7 +1662,7 @@ class PortalStore {
     });
   }
 
-  async listDiscovery(
+  async listResources(
     token: OpaqueToken,
     sessionId: string,
     leaseGeneration: string,
@@ -1647,21 +1676,39 @@ class PortalStore {
         sessionId,
         leaseGeneration,
       );
-      const rows = await transaction<DiscoveryRow[]>`
+      const discovery = await transaction<DiscoveryRow[]>`
         SELECT request_id, tenant_id, backend_id, resource_version, resource, phase,
                failure_reason, inventory_reported_at
         FROM discovery_requests
         WHERE backend_id = ${backend.backend_id}
-          AND request_id > ${cursor ?? ""}
-        ORDER BY request_id
-        LIMIT ${transaction.numeric(limit + 1)}
       `;
-      const page = rows.slice(0, limit);
+      const approvals = await transaction<AuthorityRow[]>`
+        SELECT kind, resource_id, backend_id, resource_version, signed_digest,
+               signing_key_id, signing_public_key, document
+        FROM authority_resources
+        WHERE kind = 'ApprovalRecord' AND backend_id = ${backend.backend_id}
+      `;
+      for (const approval of approvals) validateStoredAuthority(approval);
+      const resources: Array<DiscoveryRequest | AuthorityResource> = [
+        ...discovery.map((row) => row.resource),
+        ...approvals.map((row) => row.document),
+      ];
+      resources.sort((left, right) =>
+        compareResourceCursor(resourceCursor(left), resourceCursor(right))
+      );
+      const after = cursor === undefined
+        ? resources
+        : resources.filter((resource) =>
+          compareResourceCursor(resourceCursor(resource), decodeResourceCursor(cursor)) > 0
+        );
+      const page = after.slice(0, limit);
       return {
         apiVersion: "v0",
-        resourceVersion: page.at(-1)?.resource_version ?? backend.resource_version,
-        ...(rows.length > limit ? { continue: page.at(-1)?.request_id } : {}),
-        items: page.map((row) => row.resource),
+        resourceVersion: page.at(-1)?.metadata.resourceVersion ?? backend.resource_version,
+        ...(after.length > limit
+          ? { continue: encodeResourceCursor(resourceCursor(page.at(-1)!)) }
+          : {}),
+        items: page,
       };
     });
   }
@@ -1843,9 +1890,13 @@ function heldRunView(row: HeldRunRow): Record<string, unknown> {
 
 class HeldRunStore {
   private readonly sql: Sql;
+  private readonly config: ApiConfig;
+  private readonly authorityRuntime: AuthorityRuntime;
 
-  constructor(sql: Sql) {
+  constructor(sql: Sql, config: ApiConfig, authorityRuntime: AuthorityRuntime) {
     this.sql = sql;
+    this.config = config;
+    this.authorityRuntime = authorityRuntime;
   }
 
   async report(
@@ -2009,9 +2060,38 @@ class HeldRunStore {
       if (row.decision !== null) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The held run has already been decided.");
       }
+      const decidedAt = new Date();
+      const approvalId = randomUUID();
+      await insertAuthorityResource(
+        transaction,
+        "ApprovalRecord",
+        approvalId,
+        row.backend_id,
+        {
+          approvalId,
+          backendRef: { id: row.backend_id },
+          runRef: { id: runId },
+          decisionRequestId: runId,
+          subjectRef: runId,
+          decision,
+          notAfter: row.hold_expires_at.toISOString(),
+          heldRun: {
+            requestDigest: row.request_digest,
+            grantedDifferences: decision === "approved"
+              ? row.differences.map(({ parameter, grant }) => ({ parameter, grant }))
+              : [],
+            approverRef: identity.userId,
+            useBy: row.hold_expires_at.toISOString(),
+            singleUse: true,
+          },
+        },
+        decidedAt,
+        this.config,
+        this.authorityRuntime,
+      );
       await transaction`
         INSERT INTO held_run_decisions (run_id, approver_ref, decision, decided_at)
-        VALUES (${runId}, ${transaction.uuid(identity.userId)}, ${decision}, ${new Date()})
+        VALUES (${runId}, ${transaction.uuid(identity.userId)}, ${decision}, ${decidedAt})
       `;
       return { runId, decision, approverRef: identity.userId };
     });
@@ -2045,6 +2125,53 @@ async function authorityRow(
     FOR UPDATE
   `;
   return rows[0];
+}
+
+async function insertAuthorityResource(
+  transaction: TransactionSql,
+  kind: AuthorityKind,
+  id: string,
+  backendId: string,
+  signed: Record<string, unknown>,
+  now: Date,
+  config: ApiConfig,
+  runtime: AuthorityRuntime,
+): Promise<AuthorityResource> {
+  if ((await authorityRow(transaction, kind, id)) !== undefined) {
+    throw new ApiError(409, "RESOURCE_CONFLICT", "The authority resource already exists.");
+  }
+  const resourceVersion = randomUUID();
+  const resource = {
+    apiVersion: "v0",
+    kind,
+    metadata: {
+      id,
+      generation: 1,
+      resourceVersion,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    },
+    spec: {
+      signed,
+      signature: signAuthorityPayload(
+        signed,
+        runtime.privateKey,
+        config.authoritySigningKeyId,
+      ),
+    },
+    status: { observedGeneration: 0, conditions: [] },
+  } as unknown as AuthorityResource;
+  await transaction`
+    INSERT INTO authority_resources (
+      kind, resource_id, backend_id, resource_version, signed_digest,
+      signing_key_id, signing_public_key, document, created_at, updated_at
+    ) VALUES (
+      ${kind}, ${id}, ${backendId}, ${resourceVersion}, ${authorityDigest(signed)},
+      ${config.authoritySigningKeyId}, ${runtime.publicKeyPem},
+      ${transaction.json(resource)}, ${now}, ${now}
+    )
+  `;
+  return resource;
 }
 
 function validateStoredAuthority(row: AuthorityRow): void {
@@ -2189,41 +2316,17 @@ class AuthorityStore {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The referenced Backend was not found.");
       }
       const id = authorityId(kind, signed);
-      if ((await authorityRow(transaction, kind, id)) !== undefined) {
-        throw new ApiError(409, "RESOURCE_CONFLICT", "The authority resource already exists.");
-      }
       const now = new Date();
-      const resourceVersion = randomUUID();
-      const resource = {
-        apiVersion: "v0",
+      const resource = await insertAuthorityResource(
+        transaction,
         kind,
-        metadata: {
-          id,
-          generation: 1,
-          resourceVersion,
-          createdAt: now.toISOString(),
-          updatedAt: now.toISOString(),
-        },
-        spec: {
-          signed,
-          signature: signAuthorityPayload(
-            signed,
-            this.runtime.privateKey,
-            this.config.authoritySigningKeyId,
-          ),
-        },
-        status: { observedGeneration: 0, conditions: [] },
-      } as unknown as AuthorityResource;
-      await transaction`
-        INSERT INTO authority_resources (
-          kind, resource_id, backend_id, resource_version, signed_digest,
-          signing_key_id, signing_public_key, document, created_at, updated_at
-        ) VALUES (
-          ${kind}, ${id}, ${backendId}, ${resourceVersion}, ${authorityDigest(signed)},
-          ${this.config.authoritySigningKeyId}, ${this.runtime.publicKeyPem},
-          ${transaction.json(resource)}, ${now}, ${now}
-        )
-      `;
+        id,
+        backendId,
+        signed,
+        now,
+        this.config,
+        this.runtime,
+      );
       await transaction`
         INSERT INTO authority_admission_attempts (
           idempotency_key, request_digest, response
@@ -2916,7 +3019,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   const authorities = new AuthorityStore(sql, config, authorityRuntime);
   const runs = new RunStore(sql, config, runTokenRuntime);
   const portal = new PortalStore(sql, config, runTokenRuntime);
-  const heldRuns = new HeldRunStore(sql);
+  const heldRuns = new HeldRunStore(sql, config, authorityRuntime);
   const server = createServer(async (request, response) => {
     const requestId = header(request, "x-request-id");
     try {
@@ -3204,7 +3307,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           throw new ApiError(400, "INVALID_REQUEST", "The limit parameter must be positive.");
         }
         const identity = governorRequestIdentity(request);
-        sendJson(response, 200, await portal.listDiscovery(
+        sendJson(response, 200, await portal.listResources(
           identity.token,
           identity.sessionId,
           identity.leaseGeneration,

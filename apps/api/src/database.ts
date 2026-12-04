@@ -101,7 +101,7 @@ function nodePostgresRows(result: pg.QueryResult, dataApiTimestamps = false): un
       const value = row[field.name];
       if (typeof value === "string") {
         const source = dataApiTimestamps && field.dataTypeID === pg.types.builtins.TIMESTAMPTZ
-          ? value.replace(/(?:Z|[+-]\d{2}(?::?\d{2})?)$/u, "")
+          ? new Date(value).toISOString().slice(0, -1)
           : value;
         row[field.name] = dataApiTimestamps ? dataApiDate(source) : parse(source);
       }
