@@ -81,6 +81,24 @@ where
     Ok(applied)
 }
 
+pub async fn complete_renewal<F>(
+    discovery_result: Result<(), lambda_runtime::Error>,
+    approval_sync: F,
+) -> Result<(), lambda_runtime::Error>
+where
+    F: Future<Output = Result<(), lambda_runtime::Error>>,
+{
+    let approval_result = approval_sync.await;
+    if let Err(discovery_error) = discovery_result {
+        eprintln!("{discovery_error}");
+        if let Err(approval_error) = approval_result {
+            eprintln!("{approval_error}");
+        }
+        return Err(discovery_error);
+    }
+    approval_result
+}
+
 pub async fn apply_approval_record<C, V, S>(
     clock: &C,
     verifier: &AuthorityVerifier<V>,
