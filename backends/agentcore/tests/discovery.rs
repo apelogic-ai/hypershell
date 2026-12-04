@@ -2041,6 +2041,32 @@ impl DiscoveryScanner for FakeScanner {
 }
 
 #[derive(Clone)]
+struct SafeStageFailureScanner;
+
+#[derive(Debug)]
+struct SafeStageFailure;
+
+impl std::fmt::Display for SafeStageFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("provider detail")
+    }
+}
+
+impl std::error::Error for SafeStageFailure {}
+
+impl DiscoveryScanner for SafeStageFailureScanner {
+    type Error = SafeStageFailure;
+
+    fn safe_failure_operation(_: &Self::Error) -> Option<&'static str> {
+        Some("listing AgentCore runtimes")
+    }
+
+    async fn scan(&self, _: &ExpectedInterceptors) -> Result<AgentInventory, Self::Error> {
+        Err(SafeStageFailure)
+    }
+}
+
+#[derive(Clone)]
 struct FakeControl {
     pending: Vec<hypershell_governor_core::generated::DiscoveryRequest>,
     reports: Arc<Mutex<Vec<Option<String>>>>,
@@ -2178,6 +2204,36 @@ async fn failed_scan_does_not_advance_the_interval_clock() {
     );
     assert!(!error.to_string().contains("provider detail"));
     assert!(schedule.should_scan(Duration::from_secs(11), false));
+}
+
+#[tokio::test]
+async fn failed_scan_preserves_the_safe_scanner_stage() {
+    let control = FakeControl {
+        pending: Vec::new(),
+        reports: Arc::new(Mutex::new(Vec::new())),
+        report_fails: false,
+        completed: Arc::new(Mutex::new(0)),
+        failed: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut schedule = DiscoverySchedule::new(60);
+
+    let error = run_discovery(
+        &mut schedule,
+        Duration::from_secs(10),
+        "2026-11-30T12:00:00Z",
+        &registration(),
+        &expected_interceptors(),
+        &SafeStageFailureScanner,
+        &control,
+    )
+    .await
+    .expect_err("scan fails");
+
+    assert_eq!(
+        error.to_string(),
+        "Inventory discovery failed while listing AgentCore runtimes."
+    );
+    assert!(!error.to_string().contains("provider detail"));
 }
 
 #[tokio::test]
