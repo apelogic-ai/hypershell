@@ -242,7 +242,7 @@ async fn invoke_renew(
         .await?;
     }
     let mut schedule = discovery.schedule.lock().await;
-    if let Err(error) = run_discovery(
+    run_discovery(
         &mut schedule,
         discovery.process_started.elapsed(),
         &jiff::Timestamp::now().to_string(),
@@ -251,11 +251,7 @@ async fn invoke_renew(
         &discovery.scanner,
         &discovery.control,
     )
-    .await
-    {
-        eprintln!("{error}");
-        return Err(error.into());
-    }
+    .await?;
     Ok(())
 }
 
