@@ -60,4 +60,6 @@ jobs:
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/health)" = 204
           curl --silent --fail http://127.0.0.1:3000/ | grep -q 'login?provider=smoke'
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' 'http://127.0.0.1:3000/login?provider=unknown')" = 400
+          docker exec web-smoke cat /app/.next/server/server-reference-manifest.json > "${RUNNER_TEMP}/server-actions.json"
+          node apps/web/scripts/server-actions-smoke.mjs http://127.0.0.1:3000 "${RUNNER_TEMP}/server-actions.json" https://portal.example.test
           docker stop web-smoke
