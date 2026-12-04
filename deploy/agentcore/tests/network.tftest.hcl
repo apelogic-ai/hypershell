@@ -384,16 +384,13 @@ run "closes_the_entry_gateway_by_source_address" {
   }
 }
 
-run "provides_only_the_private_runtime_service_endpoints" {
+run "creates_only_the_private_gateway_path" {
   command = plan
 
   assert {
     condition = (
       toset([for endpoint in aws_vpc_endpoint.runtime_interface : endpoint.service_name]) == toset([
         "com.amazonaws.${var.aws_region}.bedrock-agentcore.gateway",
-        "com.amazonaws.${var.aws_region}.ecr.api",
-        "com.amazonaws.${var.aws_region}.ecr.dkr",
-        "com.amazonaws.${var.aws_region}.logs",
       ]) &&
       alltrue([
         for endpoint in aws_vpc_endpoint.runtime_interface :
@@ -403,11 +400,30 @@ run "provides_only_the_private_runtime_service_endpoints" {
         toset(endpoint.security_group_ids) == var.private_network.endpoint_security_group_ids &&
         endpoint.private_dns_enabled
       ]) &&
-      aws_vpc_endpoint.runtime_s3[0].service_name == "com.amazonaws.${var.aws_region}.s3" &&
-      aws_vpc_endpoint.runtime_s3[0].vpc_endpoint_type == "Gateway" &&
-      toset(aws_vpc_endpoint.runtime_s3[0].route_table_ids) == var.private_network.route_table_ids
+      length(regexall("resource\\s+\"aws_vpc_endpoint\"\\s+\"runtime_s3\"", file("${path.module}/network.tf"))) == 0
     )
-    error_message = "The private Runtime must receive only its Gateway, ECR, Logs, and S3 endpoint path."
+    error_message = "The backend must create only the private Gateway endpoint path."
+  }
+}
+
+run "uses_an_existing_private_gateway_path" {
+  command = plan
+
+  variables {
+    private_network = merge(var.private_network, {
+      endpoint_security_group_ids = []
+      gateway_path = {
+        mode = "existing"
+      }
+    })
+  }
+
+  assert {
+    condition = (
+      length(aws_vpc_endpoint.runtime_interface) == 0 &&
+      length(regexall("resource\\s+\"aws_vpc_endpoint\"\\s+\"runtime_s3\"", file("${path.module}/network.tf"))) == 0
+    )
+    error_message = "Existing Gateway-path mode must not create overlapping VPC endpoints."
   }
 }
 
@@ -426,8 +442,7 @@ run "allows_discovery_only_without_private_network_inputs" {
       length(aws_route53_resolver_firewall_rule_group.runtime) == 0 &&
       length(aws_lambda_invocation.private_network_check) == 0 &&
       length(aws_wafv2_web_acl.entry) == 0 &&
-      length(aws_vpc_endpoint.runtime_interface) == 0 &&
-      length(aws_vpc_endpoint.runtime_s3) == 0
+      length(aws_vpc_endpoint.runtime_interface) == 0
     )
     error_message = "Discovery-only installation must not require or create Runtime network resources."
   }
@@ -575,34 +590,15 @@ run "refuses_empty_endpoint_security_group_ids" {
   expect_failures = [var.private_network]
 }
 
-run "refuses_empty_route_table_ids" {
+run "refuses_an_unknown_gateway_path_mode" {
   command = plan
 
   variables {
-    private_network = {
-      vpc_id                      = "vpc-0123456789abcdef0"
-      subnet_ids                  = ["subnet-0123456789abcdef0"]
-      runtime_security_group_ids  = ["sg-0123456789abcdef0"]
-      endpoint_security_group_ids = ["sg-0123456789abcdef1"]
-      route_table_ids             = []
-      provisioning_role_name      = "example-provisioner"
-      allowed_dns_domains         = ["updates.example.invalid"]
-      entry_ipv4_cidrs            = ["192.0.2.0/24"]
-      names = {
-        runtime_boundary_policy = "example-runtime-network-boundary"
-        dns_allow_domain_list   = "example-allowed-domains"
-        dns_block_domain_list   = "example-blocked-domains"
-        dns_rule_group          = "example-dns-firewall"
-        dns_allow_rule          = "example-dns-allow"
-        dns_block_rule          = "example-dns-block"
-        dns_association         = "example-dns-association"
-        entry_ip_set            = "example-entry-addresses"
-        entry_web_acl           = "example-entry-web-acl"
-        entry_web_acl_metric    = "example-entry-web-acl"
-        entry_allow_rule        = "example-entry-address-allow"
-        entry_allow_rule_metric = "example-entry-address-allow"
+    private_network = merge(var.private_network, {
+      gateway_path = {
+        mode = "unknown"
       }
-    }
+    })
   }
 
   expect_failures = [var.private_network]

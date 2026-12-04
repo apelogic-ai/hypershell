@@ -76,6 +76,12 @@ variable "network" {
     mode               = optional(string, "PUBLIC")
     subnet_ids         = optional(set(string), [])
     security_group_ids = optional(set(string), [])
+    registry_path = optional(object({
+      mode                        = optional(string, "create")
+      vpc_id                      = optional(string, "")
+      endpoint_security_group_ids = optional(set(string), [])
+      route_table_ids             = optional(set(string), [])
+    }), {})
   })
   default = {}
 
@@ -88,12 +94,30 @@ variable "network" {
   }
 
   validation {
+    condition     = contains(["create", "existing"], var.network.registry_path.mode)
+    error_message = "network.registry_path.mode must be create or existing."
+  }
+
+  validation {
     condition = (
       var.network.mode == "PUBLIC" ?
-      length(var.network.subnet_ids) == 0 && length(var.network.security_group_ids) == 0 :
-      length(var.network.subnet_ids) > 0 && length(var.network.security_group_ids) > 0
+      length(var.network.subnet_ids) == 0 &&
+      length(var.network.security_group_ids) == 0 &&
+      trimspace(var.network.registry_path.vpc_id) == "" &&
+      length(var.network.registry_path.endpoint_security_group_ids) == 0 &&
+      length(var.network.registry_path.route_table_ids) == 0 :
+      length(var.network.subnet_ids) > 0 &&
+      length(var.network.security_group_ids) > 0 &&
+      (
+        var.network.registry_path.mode == "existing" ||
+        (
+          trimspace(var.network.registry_path.vpc_id) != "" &&
+          length(var.network.registry_path.endpoint_security_group_ids) > 0 &&
+          length(var.network.registry_path.route_table_ids) > 0
+        )
+      )
     )
-    error_message = "PUBLIC mode must omit VPC coordinates; VPC mode requires at least one subnet and security group."
+    error_message = "PUBLIC mode must omit VPC coordinates; VPC mode requires Runtime coordinates and create-mode registry coordinates."
   }
 }
 

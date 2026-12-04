@@ -41,8 +41,13 @@ The optional `interceptor` accepts an existing Lambda ARN; the optional
 mode. The module grants the Gateway role permission to invoke only the supplied
 interceptor Lambda.
 
-For VPC networking, set `network.mode = "VPC"` and provide at least one subnet
-and security group. Public networking is the default.
+For VPC networking, set `network.mode = "VPC"` and provide at least one Runtime
+subnet and security group. The default `network.registry_path.mode = "create"`
+also requires a VPC, endpoint security group, and private route tables. The kit
+then creates private ECR API, ECR Docker, Logs, and S3 endpoints for Runtime
+image retrieval and logging. Set the mode to `"existing"` when those endpoints
+already exist in the VPC; the kit then creates none of them. Public networking
+is the default.
 
 Set `inference_resource_arn` when the Runtime must invoke one foundation model
 or inference profile. The Runtime role then receives only

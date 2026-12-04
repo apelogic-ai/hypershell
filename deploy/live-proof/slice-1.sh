@@ -343,7 +343,10 @@ render_backend_tfvars() {
       . == null or . == "" or (type == "string" and startswith("PLACEHOLDER_"));
     select(type == "object")
     | .names = names($prefix; $identifier)
-    | if .private_network? == null then . else .private_network.names = network_names($prefix) end
+    | if .private_network? == null then . else
+        .private_network.names = network_names($prefix)
+        | .private_network.gateway_path = {mode: "existing"}
+      end
     | replace_tool_placeholders
     | if $apiUrl == "" then . else .handler_contract.api_url = $apiUrl end
     | if $backend == "" then .
