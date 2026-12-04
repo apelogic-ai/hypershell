@@ -1,16 +1,32 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const webRoot = new URL("../../", import.meta.url);
 
+function lines(url: URL): string[] {
+  return readFileSync(url, "utf8").split("\n").map((line) => line.trim());
+}
+
+// Read the ignore files directly: the image build runs these tests without git or the repository root.
 test("local secrets and development certificates are never committed", () => {
-  for (const path of [".env.local", ".env.development.local", "certificates/localhost-key.pem"]) {
-    // git check-ignore exits 0 only when the path is ignored.
-    execFileSync("git", ["check-ignore", "--quiet", path], { cwd: webRoot });
+  const ignored = lines(new URL(".gitignore", webRoot));
+  for (const pattern of [".env*.local", "certificates/"]) {
+    assert.ok(ignored.includes(pattern), `apps/web/.gitignore ignores ${pattern}`);
   }
 });
+
+const dockerIgnore = new URL("../.dockerignore", new URL("../", webRoot));
+test(
+  "local secrets and development certificates never enter a web image",
+  { skip: !existsSync(dockerIgnore) && "the repository root is not present (image build)" },
+  () => {
+    const ignored = lines(dockerIgnore);
+    for (const pattern of ["apps/web/.env*.local", "apps/web/certificates"]) {
+      assert.ok(ignored.includes(pattern), `.dockerignore excludes ${pattern}`);
+    }
+  },
+);
 
 test("the local example names only settings the web app reads, with placeholders only", () => {
   const example = readFileSync(new URL(".env.local.example", webRoot), "utf8");
