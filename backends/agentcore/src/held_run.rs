@@ -93,6 +93,7 @@ where
         caller: input.caller,
         request_digest: Some(input.request_digest),
         differences: comparison.differences,
+        approval: None,
     };
     let stored = store.create_or_replay(&input.run_id, candidate).await?;
     match stored.state {

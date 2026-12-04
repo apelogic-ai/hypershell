@@ -1,4 +1,5 @@
 pub mod admission;
+pub mod approval;
 pub mod aws;
 pub mod discovery;
 pub mod entry;

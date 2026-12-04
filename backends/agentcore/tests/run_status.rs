@@ -99,6 +99,7 @@ fn record(state: RunState, expires_at: i64) -> RunRecord {
         caller: std::collections::BTreeMap::from([("principal".to_owned(), CALLER_ARN.to_owned())]),
         request_digest: None,
         differences: Vec::new(),
+        approval: None,
     }
 }
 

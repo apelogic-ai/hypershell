@@ -1,5 +1,6 @@
 use crate::{
     admission::{AdmissionError, HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
+    approval::{ApprovalApplication, ApprovalError, ApprovalStore, StoredApproval},
     governor::{GovernorEffects, GovernorError, RuntimeInvocation},
     grant_source::{FlowGrantStore, GrantReadError, GrantSnapshot},
     grant_sync::GrantSnapshotWriter,
@@ -43,7 +44,7 @@ use aws_smithy_types::Blob;
 use aws_smithy_types::config_bag::ConfigBag;
 use aws_smithy_types::error::{display::DisplayErrorContext, metadata::ProvideErrorMetadata};
 use http::{HeaderName, HeaderValue};
-use hypershell_governor_core::generated::HeldRunReport;
+use hypershell_governor_core::{authority::canonicalize_json, generated::HeldRunReport};
 use reqwest::Client as HttpClient;
 use serde_json::Value;
 use std::{
@@ -451,6 +452,19 @@ fn run_record_from_item(
         Some(value) => serde_json::from_str(value).map_err(|_| RunStatusError::unavailable())?,
         None => Vec::new(),
     };
+    let approval = match (
+        string("approval_id"),
+        string("approval_digest"),
+        string("approval_record"),
+    ) {
+        (Some(id), Some(digest), Some(document)) => Some(StoredApproval {
+            id: id.to_owned(),
+            digest: digest.to_owned(),
+            document: serde_json::from_str(document).map_err(|_| RunStatusError::unavailable())?,
+        }),
+        (None, None, None) => None,
+        _ => return Err(RunStatusError::unavailable()),
+    };
     Ok(RunRecord {
         agent_ref: string("runtime_arn")
             .ok_or_else(RunStatusError::unavailable)?
@@ -470,6 +484,7 @@ fn run_record_from_item(
         caller,
         request_digest: string("request_digest").map(str::to_owned),
         differences,
+        approval,
     })
 }
 
@@ -575,6 +590,120 @@ impl RunStatusReader for DynamoAuthorityStore {
                 return Ok(None);
             };
             run_record_from_item(&item).map(Some)
+        }
+    }
+}
+
+impl ApprovalStore for DynamoAuthorityStore {
+    fn approval_run(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<RunRecord>, ApprovalError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            let output = client
+                .get_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| ApprovalError::unavailable())?;
+            output
+                .item
+                .as_ref()
+                .map(run_record_from_item)
+                .transpose()
+                .map_err(|_| ApprovalError::unavailable())
+        }
+    }
+
+    fn apply_or_replay(
+        &self,
+        run_id: &str,
+        application: ApprovalApplication,
+    ) -> impl Future<Output = Result<(), ApprovalError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            let document = canonicalize_json(&application.approval.document)
+                .map_err(|_| ApprovalError::invalid())?;
+            let update = client
+                .update_item()
+                .table_name(&table_name)
+                .key("run_id", AttributeValue::S(run_id.clone()))
+                .update_expression(
+                    "SET #state = :state, updated_at = :updated_at, expires_at = :expires_at, approval_id = :approval_id, approval_digest = :approval_digest, approval_record = :approval_record REMOVE grant_digest, allowed_tools",
+                )
+                .condition_expression(
+                    "#state = :held AND request_digest = :request_digest AND expires_at > :updated_at",
+                )
+                .expression_attribute_names("#state", "state")
+                .expression_attribute_values(
+                    ":state",
+                    AttributeValue::S(application.state.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":held",
+                    AttributeValue::S(RunState::Held.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":request_digest",
+                    AttributeValue::S(application.request_digest.clone()),
+                )
+                .expression_attribute_values(
+                    ":updated_at",
+                    AttributeValue::N(application.updated_at.to_string()),
+                )
+                .expression_attribute_values(
+                    ":expires_at",
+                    AttributeValue::N(application.expires_at.to_string()),
+                )
+                .expression_attribute_values(
+                    ":approval_id",
+                    AttributeValue::S(application.approval.id.clone()),
+                )
+                .expression_attribute_values(
+                    ":approval_digest",
+                    AttributeValue::S(application.approval.digest.clone()),
+                )
+                .expression_attribute_values(":approval_record", AttributeValue::S(document));
+            match update.send().await {
+                Ok(_) => return Ok(()),
+                Err(error)
+                    if error
+                        .as_service_error()
+                        .is_some_and(|service| service.is_conditional_check_failed_exception()) => {
+                }
+                Err(_) => return Err(ApprovalError::unavailable()),
+            }
+            let output = client
+                .get_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| ApprovalError::unavailable())?;
+            let stored = output
+                .item
+                .as_ref()
+                .ok_or_else(ApprovalError::conflict)
+                .and_then(|item| {
+                    run_record_from_item(item).map_err(|_| ApprovalError::unavailable())
+                })?;
+            if stored.state == application.state
+                && stored.request_digest.as_deref() == Some(&application.request_digest)
+                && stored.expires_at == Some(application.expires_at)
+                && stored.approval.as_ref() == Some(&application.approval)
+            {
+                Ok(())
+            } else {
+                Err(ApprovalError::conflict())
+            }
         }
     }
 }

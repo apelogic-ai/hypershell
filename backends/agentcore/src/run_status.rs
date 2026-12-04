@@ -1,4 +1,4 @@
-use crate::admission::unverified_run_token_claims;
+use crate::{admission::unverified_run_token_claims, approval::StoredApproval};
 use hypershell_governor_core::authority::{BackendClock, normalize_iam_principal};
 use hypershell_governor_core::envelope::ParameterDifference;
 use serde::Serialize;
@@ -73,6 +73,7 @@ pub struct RunRecord {
     pub caller: BTreeMap<String, String>,
     pub request_digest: Option<String>,
     pub differences: Vec<ParameterDifference>,
+    pub approval: Option<StoredApproval>,
 }
 
 pub trait RunStatusReader: Clone + Send + Sync {

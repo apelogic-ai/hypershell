@@ -305,6 +305,7 @@ where
                             )]),
                             request_digest: None,
                             differences: Vec::new(),
+                            approval: None,
                         },
                     )
                     .await?;

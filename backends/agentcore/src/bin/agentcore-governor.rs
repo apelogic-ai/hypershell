@@ -9,6 +9,7 @@ use aws_sdk_lambda::Client as LambdaClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
     AgentCoreDriver,
+    approval::{HttpApprovalRecordClient, sync_approval_records},
     aws::{
         AwsGovernorConfig, AwsGovernorEffects, DynamoAuthorityStore, DynamoGrantStore,
         EntryGatewayUpdater, HttpLeaseClient, SecretsManagerCredentialSource,
@@ -25,7 +26,10 @@ use hypershell_agentcore::{
         load_registration_credential, register_handler, renew_registration,
     },
 };
-use hypershell_governor_core::{HttpControlPlane, authority::SystemClock};
+use hypershell_governor_core::{
+    HttpControlPlane,
+    authority::{AuthorityKeySet, AuthorityVerifier, SystemClock},
+};
 use lambda_runtime::{LambdaEvent, service_fn};
 use serde_json::Value;
 use std::{env, io, sync::Arc, time::Instant};
@@ -35,6 +39,7 @@ const RUNTIME_ARN_ENV: &str = "HYPERSHELL_RUNTIME_ARN";
 const RUNTIME_ARNS_ENV: &str = "HYPERSHELL_RUNTIME_ARNS";
 const API_URL_ENV: &str = "HYPERSHELL_API_URL";
 const AUTHORITY_TABLE_ENV: &str = "HYPERSHELL_AUTHORITY_TABLE";
+const AUTHORITY_KEYS_ENV: &str = "HYPERSHELL_AUTHORITY_KEYS";
 const BACKEND_IDENTITY_ENV: &str = "HYPERSHELL_BACKEND_IDENTITY";
 const MODE_ENV: &str = "HYPERSHELL_GOVERNOR_MODE";
 const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
@@ -62,6 +67,7 @@ struct RenewalDiscovery {
     grant_sync: Option<RenewalGrantSync>,
     entry_gateway: Option<RenewalEntryGateway>,
     held_reports: Option<RenewalHeldReports>,
+    approval_sync: Option<RenewalApprovalSync>,
 }
 
 #[derive(Clone)]
@@ -83,6 +89,13 @@ struct RenewalEntryGateway {
 struct RenewalHeldReports {
     reporter: HttpHeldRunReporter,
     store: DynamoAuthorityStore,
+}
+
+#[derive(Clone)]
+struct RenewalApprovalSync {
+    client: HttpApprovalRecordClient,
+    store: DynamoAuthorityStore,
+    keys: AuthorityKeySet,
 }
 
 #[tokio::main]
@@ -145,6 +158,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             grant_sync,
             entry_gateway,
             held_reports: renewal_held_reports(&api_url, DynamoClient::new(&sdk_config)),
+            approval_sync: renewal_approval_sync(&api_url, DynamoClient::new(&sdk_config))?,
         };
         return lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
             invoke_renew(
@@ -252,6 +266,22 @@ async fn invoke_renew(
         &discovery.control,
     )
     .await?;
+    drop(schedule);
+    if let Some(sync) = &discovery.approval_sync {
+        let verifier = AuthorityVerifier::new(
+            sync.keys.clone(),
+            SystemClock,
+            registration.backend_id.clone(),
+        )?;
+        sync_approval_records(
+            &SystemClock,
+            &verifier,
+            &registration,
+            &sync.client,
+            &sync.store,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -263,6 +293,28 @@ fn renewal_held_reports(api_url: &str, dynamo: DynamoClient) -> Option<RenewalHe
         reporter: HttpHeldRunReporter::new(api_url),
         store: DynamoAuthorityStore::new(dynamo, table_name),
     })
+}
+
+fn renewal_approval_sync(
+    api_url: &str,
+    dynamo: DynamoClient,
+) -> Result<Option<RenewalApprovalSync>, io::Error> {
+    let table_name = env::var(AUTHORITY_TABLE_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let keys = env::var(AUTHORITY_KEYS_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let (Some(table_name), Some(keys)) = (table_name, keys) else {
+        return Ok(None);
+    };
+    let keys = AuthorityKeySet::from_json(&keys)
+        .map_err(|_| io::Error::other("Approval sync configuration is invalid."))?;
+    Ok(Some(RenewalApprovalSync {
+        client: HttpApprovalRecordClient::new(api_url),
+        store: DynamoAuthorityStore::new(dynamo, table_name),
+        keys,
+    }))
 }
 
 fn renewal_operation(invocation: &Value) -> RenewalOperation {
