@@ -1,8 +1,8 @@
 use http::HeaderMap;
 use hypershell_agentcore::{
     entry::{
-        ActiveGrantSource, CallerIdentity, EntryAdmission, EntryError, HeldRunSource,
-        RunIdGenerator, RuntimeRunAdmission,
+        ActiveGrantSource, CallerIdentity, EntryAdmission, EntryAdmissionOutcome,
+        EntryAdmissionResult, EntryError, HeldRunSource, RunIdGenerator, RuntimeRunAdmission,
     },
     interceptor::HeldRunAuthority,
     run_status::{RunRecord, RunState},
@@ -344,6 +344,78 @@ async fn admits_a_new_governance_run_without_claiming_the_provider_session_id() 
             CALLER.to_owned(),
             1
         )]
+    );
+}
+
+#[tokio::test]
+async fn reports_an_admitted_request_with_only_safe_token_attachment_evidence() {
+    let result = service(
+        Ok(CALLER.to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        StubAdmitter::admitted(),
+    )
+    .handle_with_outcome(event(None), ENTRY_GATEWAY_ARN)
+    .await;
+
+    assert_eq!(result.outcome(), EntryAdmissionOutcome::Admitted);
+    assert!(result.token_header_attached());
+    assert_eq!(
+        result.safe_diagnostic(),
+        "Admission outcome: admitted; token header attached: true."
+    );
+    assert!(!result.safe_diagnostic().contains("signed-run-token"));
+}
+
+#[tokio::test]
+async fn reports_no_grant_match_separately_from_a_generic_refusal() {
+    let no_match = service(
+        Ok(CALLER.to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        StubAdmitter {
+            result: Err(EntryError::no_grant_match()),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            continuations: Arc::new(Mutex::new(Vec::new())),
+        },
+    )
+    .handle_with_outcome(event(None), ENTRY_GATEWAY_ARN)
+    .await;
+    assert_eq!(no_match.outcome(), EntryAdmissionOutcome::NoGrantMatch);
+    assert!(!no_match.token_header_attached());
+    assert_eq!(
+        no_match.safe_diagnostic(),
+        "Admission outcome: no grant match; token header attached: false."
+    );
+
+    let refused = service(
+        Err(EntryError::refused()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        StubAdmitter::admitted(),
+    )
+    .handle_with_outcome(event(None), ENTRY_GATEWAY_ARN)
+    .await;
+    assert_eq!(refused.outcome(), EntryAdmissionOutcome::Refused);
+    assert!(!refused.token_header_attached());
+    assert_eq!(
+        refused.safe_diagnostic(),
+        "Admission outcome: refused; token header attached: false."
+    );
+}
+
+#[test]
+fn reports_response_pass_through_without_a_token_header() {
+    let result = EntryAdmissionResult::passed_through(json!({
+        "interceptorOutputVersion": "1.0",
+        "http": {}
+    }));
+
+    assert_eq!(result.outcome(), EntryAdmissionOutcome::PassedThrough);
+    assert!(!result.token_header_attached());
+    assert_eq!(
+        result.safe_diagnostic(),
+        "Admission outcome: passed through; token header attached: false."
     );
 }
 
