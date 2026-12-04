@@ -53,6 +53,9 @@ const validateRunEvent = runEventAjv.compile(
 const validateAgentInventory = runEventAjv.compile(
   JSON.parse(readFileSync(new URL("agent-inventory.schema.json", contractDirectory), "utf8")),
 );
+const validateHeldRunReportSchema = runEventAjv.compile(
+  JSON.parse(readFileSync(new URL("held-run-report.schema.json", contractDirectory), "utf8")),
+);
 
 export type RegistrationRequest = components["schemas"]["RegistrationRequest"];
 export type RegistrationResponse = Omit<
@@ -65,6 +68,7 @@ export type BackendResource = components["schemas"]["Backend"];
 type HeartbeatResponse = components["schemas"]["HeartbeatResponse"];
 type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
 type DiscoveryRequest = Omit<components["schemas"]["DiscoveryRequest"], "$defs">;
+type HeldRunReport = Omit<components["schemas"]["HeldRunReport"], "$defs">;
 
 export interface PortalClient {
   tenantId: string;
@@ -229,6 +233,22 @@ interface PortalIdentity {
   tenantId: string;
   clientId: string;
   actingUser: string;
+  userId?: string;
+}
+
+interface HeldRunRow {
+  run_id: string;
+  tenant_id: string;
+  backend_id: string;
+  agent_ref: HeldRunReport["agentRef"];
+  caller: HeldRunReport["caller"];
+  request_digest: string;
+  differences: HeldRunReport["differences"];
+  hold_expires_at: Date;
+  expired: boolean;
+  report_digest: Buffer;
+  decision: "approved" | "denied" | null;
+  decided_at: Date | null;
 }
 
 interface DiscoveryRow {
@@ -1176,6 +1196,16 @@ function validateInventory(value: unknown): AgentInventory {
   return value as AgentInventory;
 }
 
+function validateHeldRunReport(value: unknown): HeldRunReport {
+  if (!validateHeldRunReportSchema(value)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The held-run report is not valid.");
+  }
+  if (!Number.isFinite(new Date((value as HeldRunReport).holdExpiresAt).getTime())) {
+    throw new ApiError(400, "INVALID_REQUEST", "The held-run report is not valid.");
+  }
+  return value as HeldRunReport;
+}
+
 function discoveryView(row: DiscoveryRow): {
   requestId: string;
   status: string;
@@ -1292,7 +1322,7 @@ class PortalStore {
     return { access_token: token, token_type: "Bearer", expires_in: validForSeconds };
   }
 
-  async authenticate(request: IncomingMessage): Promise<PortalIdentity> {
+  async authenticate(request: IncomingMessage, requireUser = false): Promise<PortalIdentity> {
     let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
     try {
       ({ payload } = await jwtVerify(jwtBearer(request), this.tokenRuntime.publicKey, {
@@ -1327,13 +1357,25 @@ class PortalStore {
           "X-Acting-User must name the user the access token was issued for.",
         );
       }
-      return { tenantId, clientId, actingUser: userId };
+      return { tenantId, clientId, actingUser: userId, userId };
+    }
+    if (requireUser) {
+      throw new ApiError(403, "PERMISSION_DENIED", "A signed-in user is required.");
     }
     return {
       tenantId,
       clientId,
       actingUser: requiredHeader(request, "x-acting-user", "X-Acting-User"),
     };
+  }
+
+  async authenticateUser(request: IncomingMessage): Promise<PortalIdentity & { userId: string }> {
+    const identity = await this.authenticate(request, true);
+    requiredHeader(request, "x-acting-user", "X-Acting-User");
+    if (identity.userId === undefined) {
+      throw new ApiError(403, "PERMISSION_DENIED", "A signed-in user is required.");
+    }
+    return { ...identity, userId: identity.userId };
   }
 
   private async audit(
@@ -1781,6 +1823,204 @@ class PortalStore {
       return resource;
     });
   }
+}
+
+function heldRunView(row: HeldRunRow): Record<string, unknown> {
+  const state = row.decision ?? (row.expired ? "expired" : "held");
+  return {
+    runId: row.run_id,
+    agentRef: row.agent_ref,
+    caller: row.caller,
+    requestDigest: row.request_digest,
+    differences: row.differences,
+    holdExpiresAt: row.hold_expires_at.toISOString(),
+    state,
+    ...(row.decision === null
+      ? {}
+      : { decision: row.decision, decidedAt: row.decided_at!.toISOString() }),
+  };
+}
+
+class HeldRunStore {
+  private readonly sql: Sql;
+
+  constructor(sql: Sql) {
+    this.sql = sql;
+  }
+
+  async report(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    runId: string,
+    value: unknown,
+  ): Promise<{ status: 200 | 201; response: Record<string, unknown> }> {
+    const report = validateHeldRunReport(value);
+    const digest = hashSecret(canonicalJson(report));
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      if (backend.tenant_id === null) {
+        throw new ApiError(403, "PERMISSION_DENIED", "The backend is not assigned to a tenant.");
+      }
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${runId}, 0))`;
+      const existing = await transaction<HeldRunRow[]>`
+        SELECT held.run_id, held.tenant_id, held.backend_id, held.agent_ref, held.caller,
+               held.request_digest, held.differences,
+               held.hold_expires_at, held.hold_expires_at <= CURRENT_TIMESTAMP AS expired,
+               held.report_digest,
+               decision.decision, decision.decided_at
+        FROM held_runs AS held
+        LEFT JOIN held_run_decisions AS decision USING (run_id)
+        WHERE held.run_id = ${runId}
+        FOR UPDATE OF held
+      `;
+      if (existing[0] !== undefined) {
+        if (
+          existing[0].backend_id === backend.backend_id &&
+          existing[0].tenant_id === backend.tenant_id &&
+          equalDigest(existing[0].report_digest, digest)
+        ) {
+          return { status: 200, response: heldRunView(existing[0]) };
+        }
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The run identity was already reported.");
+      }
+      const approverRefs = new Set(
+        report.differences.flatMap((difference) => difference.approvers),
+      );
+      for (const approverRef of approverRefs) {
+        const approvers = await transaction<Array<{ user_id: string }>>`
+          SELECT user_id::text FROM end_users
+          WHERE user_id::text = ${approverRef} AND tenant_id = ${backend.tenant_id}
+        `;
+        if (approvers[0] === undefined) {
+          throw new ApiError(400, "INVALID_REQUEST", "A named approver is not in this tenant.");
+        }
+      }
+      const now = new Date();
+      const holdExpiresAt = new Date(report.holdExpiresAt);
+      await transaction`
+        INSERT INTO held_runs (
+          run_id, tenant_id, backend_id, agent_ref, caller, request_digest,
+          differences, hold_expires_at, report_digest, created_at, updated_at
+        ) VALUES (
+          ${runId}, ${backend.tenant_id}, ${backend.backend_id}, ${transaction.json(report.agentRef)},
+          ${transaction.json(report.caller)}, ${report.requestDigest},
+          ${transaction.json(report.differences)}, ${holdExpiresAt}, ${digest}, ${now}, ${now}
+        )
+      `;
+      return {
+        status: 201,
+        response: heldRunView({
+          run_id: runId,
+          tenant_id: backend.tenant_id,
+          backend_id: backend.backend_id,
+          agent_ref: report.agentRef,
+          caller: report.caller,
+          request_digest: report.requestDigest,
+          differences: report.differences,
+          hold_expires_at: holdExpiresAt,
+          expired: holdExpiresAt.getTime() <= now.getTime(),
+          report_digest: digest,
+          decision: null,
+          decided_at: null,
+        }),
+      };
+    });
+  }
+
+  async list(identity: PortalIdentity & { userId: string }): Promise<{ items: Record<string, unknown>[] }> {
+    const rows = await this.sql<HeldRunRow[]>`
+      SELECT held.run_id, held.tenant_id, held.backend_id, held.agent_ref, held.caller,
+             held.request_digest, held.differences,
+             held.hold_expires_at, held.hold_expires_at <= CURRENT_TIMESTAMP AS expired,
+             held.report_digest,
+             decision.decision, decision.decided_at
+      FROM held_runs AS held
+      LEFT JOIN held_run_decisions AS decision USING (run_id)
+      WHERE held.tenant_id = ${identity.tenantId}
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(held.differences) AS difference
+          WHERE NOT ((difference -> 'approvers') ? ${identity.userId})
+        )
+        AND held.hold_expires_at > ${new Date()}
+        AND decision.run_id IS NULL
+      ORDER BY held.hold_expires_at, held.run_id
+    `;
+    return { items: rows.map(heldRunView) };
+  }
+
+  async read(identity: PortalIdentity & { userId: string }, runId: string): Promise<Record<string, unknown>> {
+    const rows = await this.sql<HeldRunRow[]>`
+      SELECT held.run_id, held.tenant_id, held.backend_id, held.agent_ref, held.caller,
+             held.request_digest, held.differences,
+             held.hold_expires_at, held.hold_expires_at <= CURRENT_TIMESTAMP AS expired,
+             held.report_digest,
+             decision.decision, decision.decided_at
+      FROM held_runs AS held
+      LEFT JOIN held_run_decisions AS decision USING (run_id)
+      WHERE held.run_id = ${runId} AND held.tenant_id = ${identity.tenantId}
+    `;
+    const row = rows[0];
+    if (row === undefined) {
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+    }
+    if (!canDecideHeldRun(row.differences, identity.userId)) {
+      throw new ApiError(403, "PERMISSION_DENIED", "Only the named approver may read this held run.");
+    }
+    return heldRunView(row);
+  }
+
+  async decide(
+    identity: PortalIdentity & { userId: string },
+    runId: string,
+    value: unknown,
+  ): Promise<{ runId: string; decision: "approved" | "denied"; approverRef: string }> {
+    const input = record(value);
+    if (input === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The decision must be a JSON object.");
+    }
+    exactProperties(input, ["decision"], "decision");
+    if (input.decision !== "approved" && input.decision !== "denied") {
+      throw new ApiError(400, "INVALID_REQUEST", "The decision field is not supported.");
+    }
+    const decision = input.decision;
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<HeldRunRow[]>`
+        SELECT held.run_id, held.tenant_id, held.backend_id, held.agent_ref, held.caller,
+               held.request_digest, held.differences,
+               held.hold_expires_at, held.hold_expires_at <= CURRENT_TIMESTAMP AS expired,
+               held.report_digest,
+               stored.decision, stored.decided_at
+        FROM held_runs AS held
+        LEFT JOIN held_run_decisions AS stored USING (run_id)
+        WHERE held.run_id = ${runId} AND held.tenant_id = ${identity.tenantId}
+        FOR UPDATE OF held
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (!canDecideHeldRun(row.differences, identity.userId)) {
+        throw new ApiError(403, "PERMISSION_DENIED", "Only the named approver may decide this held run.");
+      }
+      if (row.expired) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The held run has expired.");
+      }
+      if (row.decision !== null) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The held run has already been decided.");
+      }
+      await transaction`
+        INSERT INTO held_run_decisions (run_id, approver_ref, decision, decided_at)
+        VALUES (${runId}, ${transaction.uuid(identity.userId)}, ${decision}, ${new Date()})
+      `;
+      return { runId, decision, approverRef: identity.userId };
+    });
+  }
+}
+
+function canDecideHeldRun(differences: HeldRunReport["differences"], userId: string): boolean {
+  return differences.every((difference) =>
+    Array.isArray(difference.approvers) && difference.approvers.includes(userId));
 }
 
 function authorityId(kind: AuthorityKind, signed: Record<string, unknown>): string {
@@ -2676,6 +2916,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   const authorities = new AuthorityStore(sql, config, authorityRuntime);
   const runs = new RunStore(sql, config, runTokenRuntime);
   const portal = new PortalStore(sql, config, runTokenRuntime);
+  const heldRuns = new HeldRunStore(sql);
   const server = createServer(async (request, response) => {
     const requestId = header(request, "x-request-id");
     try {
@@ -2769,6 +3010,41 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         sendJson(response, 200, await portal.listBackends(await portal.authenticate(request)));
         return;
       }
+      if (request.method === "GET" && url.pathname === "/api/v1/held-runs") {
+        sendJson(response, 200, await heldRuns.list(await portal.authenticateUser(request)), {
+          "cache-control": "no-store",
+        });
+        return;
+      }
+      const heldRunMatch = url.pathname.match(/^\/api\/v1\/held-runs\/([^/]+)$/);
+      if (request.method === "GET" && heldRunMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await heldRuns.read(
+            await portal.authenticateUser(request),
+            decodeURIComponent(heldRunMatch[1]!),
+          ),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
+      const heldRunDecisionMatch = url.pathname.match(
+        /^\/api\/v1\/held-runs\/([^/]+)\/decision$/,
+      );
+      if (request.method === "POST" && heldRunDecisionMatch !== null) {
+        sendJson(
+          response,
+          201,
+          await heldRuns.decide(
+            await portal.authenticateUser(request),
+            decodeURIComponent(heldRunDecisionMatch[1]!),
+            await readJson(request),
+          ),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
       const discoveryCreateMatch = url.pathname.match(
         /^\/api\/v1\/backends\/([^/]+)\/discovery-requests$/,
       );
@@ -2837,6 +3113,23 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           ),
           { "cache-control": "no-store" },
         );
+        return;
+      }
+
+      const heldRunReportMatch = url.pathname.match(
+        /^\/api\/v1\/governor\/runs\/([^/]+)\/hold$/,
+      );
+      if (request.method === "PUT" && heldRunReportMatch !== null) {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        const result = await heldRuns.report(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          decodeURIComponent(heldRunReportMatch[1]!),
+          await readJson(request),
+        );
+        sendJson(response, result.status, result.response, { "cache-control": "no-store" });
         return;
       }
 
@@ -3050,6 +3343,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/003_runs.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/004_portal_inventory.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/005_end_user_identity.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/006_held_runs.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

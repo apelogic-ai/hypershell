@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import Link from "next/link";
 
 import { readWebConfig } from "../src/lib/config.ts";
 import { readSession, SESSION_COOKIE } from "../src/lib/session.ts";
@@ -28,6 +29,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         <dt>Tenant</dt><dd>{session.tenantId}</dd>
         <dt>Signed in with</dt><dd>{provider?.label ?? session.providerId}</dd>
       </dl>
+      <Link className="button" href="/held-runs">Held runs</Link>
       <form method="post" action="/sign-out">
         <button type="submit">Sign out</button>
       </form>
