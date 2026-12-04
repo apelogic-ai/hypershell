@@ -2087,9 +2087,7 @@ impl AwsDiscoveryScanner {
                 .send()
                 .await
                 .map_err(|_| {
-                    DiscoveryError::while_performing(
-                        "listing AgentCore OAuth credential providers",
-                    )
+                    DiscoveryError::while_performing("listing AgentCore OAuth credential providers")
                 })?;
             providers.extend(output.credential_providers().iter().map(|provider| {
                 AgentInventoryCredentialProvider {
@@ -2370,7 +2368,9 @@ impl AwsDiscoveryScanner {
                     .policy_name(policy_name)
                     .send()
                     .await
-                    .map_err(|_| DiscoveryError::while_performing("reading an IAM inline policy"))?;
+                    .map_err(|_| {
+                        DiscoveryError::while_performing("reading an IAM inline policy")
+                    })?;
                 let document = policy.policy_document();
                 documents.push(
                     decode_iam_policy_document(document).unwrap_or_else(|| document.to_owned()),
@@ -2401,7 +2401,9 @@ impl AwsDiscoveryScanner {
                     .policy_arn(policy_arn)
                     .send()
                     .await
-                    .map_err(|_| DiscoveryError::while_performing("reading an IAM managed policy"))?;
+                    .map_err(|_| {
+                        DiscoveryError::while_performing("reading an IAM managed policy")
+                    })?;
                 let version_id = policy
                     .policy()
                     .and_then(|policy| policy.default_version_id())
@@ -2415,7 +2417,9 @@ impl AwsDiscoveryScanner {
                     .version_id(version_id)
                     .send()
                     .await
-                    .map_err(|_| DiscoveryError::while_performing("reading an IAM policy version"))?;
+                    .map_err(|_| {
+                        DiscoveryError::while_performing("reading an IAM policy version")
+                    })?;
                 let document = version
                     .policy_version()
                     .and_then(|version| version.document())
@@ -2602,7 +2606,7 @@ where
         return Ok(());
     }
 
-    let mut failed = false;
+    let mut failure = None;
     for request in &pending {
         if control
             .report_inventory(registration, Some(&request.metadata.id), inventory.clone())
@@ -2613,7 +2617,7 @@ where
                 .fail_request(registration, request, DiscoveryFailure::Report)
                 .await
                 .map_err(|_| DiscoveryRunError::RecordReportFailure)?;
-            failed = true;
+            failure.get_or_insert(DiscoveryRunError::Report);
             continue;
         }
         if control
@@ -2621,11 +2625,11 @@ where
             .await
             .is_err()
         {
-            failed = true;
+            failure.get_or_insert(DiscoveryRunError::Complete);
         }
     }
-    if failed {
-        Err(DiscoveryRunError::Complete)
+    if let Some(error) = failure {
+        Err(error)
     } else {
         schedule.record_success(now);
         Ok(())
@@ -3218,9 +3222,8 @@ fn inference_access_from_policy_documents(
 ) -> Result<AgentInventoryRoleInferenceAccess, DiscoveryError> {
     let mut access = Vec::new();
     for document in documents {
-        let policy = serde_json::from_str::<Value>(document).map_err(|_| {
-            DiscoveryError::while_performing("reading an IAM policy document")
-        })?;
+        let policy = serde_json::from_str::<Value>(document)
+            .map_err(|_| DiscoveryError::while_performing("reading an IAM policy document"))?;
         for statement in policy
             .get("Statement")
             .map(value_as_slice)
