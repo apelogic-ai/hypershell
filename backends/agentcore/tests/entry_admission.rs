@@ -1,5 +1,6 @@
 use http::HeaderMap;
 use hypershell_agentcore::{
+    admission::{AdmissionError, HeldAuthorityWriter, RunAdmitter, RunTokenSigner},
     entry::{
         ActiveGrantSource, CallerIdentity, EntryAdmission, EntryAdmissionOutcome,
         EntryAdmissionResult, EntryError, HeldRunSource, RunIdGenerator, RuntimeRunAdmission,
@@ -7,6 +8,7 @@ use hypershell_agentcore::{
     interceptor::HeldRunAuthority,
     run_status::{RunRecord, RunState},
 };
+use hypershell_governor_core::authority::{AuthorityKeySet, AuthorityVerifier, BackendClock};
 use serde_json::{Value, json};
 use std::{collections::HashMap, future::Future, sync::Arc};
 use tokio::sync::Mutex;
@@ -18,6 +20,95 @@ const RUN_ID: &str = "11111111-1111-4111-8111-111111111111";
 const CALLER: &str = "arn:aws:iam::111122223333:role/example-caller";
 type AdmissionCall = (String, String, String, usize);
 type ContinuationCall = (String, String, String);
+
+#[derive(Clone, Copy)]
+struct FixedClock;
+
+impl BackendClock for FixedClock {
+    fn unix_nanoseconds(&self) -> i128 {
+        1_800_000_000_000_000_000
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NeverSigner;
+
+impl RunTokenSigner for NeverSigner {
+    fn key_id(&self) -> &str {
+        "unused-run-token-key"
+    }
+
+    async fn sign(&self, _message: &[u8]) -> Result<Vec<u8>, AdmissionError> {
+        Err(AdmissionError::signing())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NoopAuthorityWriter;
+
+impl HeldAuthorityWriter for NoopAuthorityWriter {
+    async fn hold_authority(
+        &self,
+        _run_id: &str,
+        _authority: HeldRunAuthority,
+        _expires_at: i64,
+    ) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+
+    async fn delete_authority(
+        &self,
+        _run_id: &str,
+        _caller_principal: &str,
+    ) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+}
+
+type RealAdmitter = RunAdmitter<FixedClock, NeverSigner, NoopAuthorityWriter>;
+
+fn real_admitter() -> RealAdmitter {
+    let keys = AuthorityKeySet::from_json("{}").expect("empty test key set");
+    let verifier = AuthorityVerifier::new(keys, FixedClock, "backend-example".to_owned())
+        .expect("authority verifier");
+    RunAdmitter::new(
+        verifier,
+        FixedClock,
+        NeverSigner,
+        NoopAuthorityWriter,
+        "https://issuer.example.invalid",
+        ["runtime-audience"],
+        300,
+        10,
+    )
+}
+
+struct ContinueHeldRun {
+    admitter: RealAdmitter,
+    authority: HeldRunAuthority,
+}
+
+impl RuntimeRunAdmission for ContinueHeldRun {
+    async fn admit_run(
+        &self,
+        run_id: &str,
+        _flow_grants: &[Value],
+        _runtime_arn: &str,
+        caller_principal: &str,
+    ) -> Result<String, EntryError> {
+        RuntimeRunAdmission::continue_run(&self.admitter, run_id, &self.authority, caller_principal)
+            .await
+    }
+
+    async fn continue_run(
+        &self,
+        run_id: &str,
+        authority: &HeldRunAuthority,
+        caller_principal: &str,
+    ) -> Result<String, EntryError> {
+        RuntimeRunAdmission::continue_run(&self.admitter, run_id, authority, caller_principal).await
+    }
+}
 
 #[derive(Clone)]
 struct StubIdentity(Result<String, EntryError>);
@@ -402,6 +493,49 @@ async fn reports_no_grant_match_separately_from_a_generic_refusal() {
         refused.safe_diagnostic(),
         "Admission outcome: refused; token header attached: false."
     );
+}
+
+#[tokio::test]
+async fn reports_a_real_new_run_authority_refusal_as_no_grant_match() {
+    let service = EntryAdmission::new(
+        HashMap::from([("example-target".to_owned(), RUNTIME_ARN.to_owned())]),
+        StubIdentity(Ok(CALLER.to_owned())),
+        StubGrants(Ok(Vec::new())),
+        StubHeld::new(Ok(None)),
+        StubRunIds(Ok(RUN_ID.to_owned())),
+        real_admitter(),
+    );
+
+    let result = service
+        .handle_with_outcome(event(None), ENTRY_GATEWAY_ARN)
+        .await;
+
+    assert_eq!(result.outcome(), EntryAdmissionOutcome::NoGrantMatch);
+    assert!(!result.token_header_attached());
+}
+
+#[tokio::test]
+async fn reports_a_real_held_run_authority_refusal_as_no_grant_match() {
+    let service = EntryAdmission::new(
+        HashMap::from([("example-target".to_owned(), RUNTIME_ARN.to_owned())]),
+        StubIdentity(Ok(
+            "arn:aws:iam::111122223333:role/different-caller".to_owned()
+        )),
+        StubGrants(Ok(Vec::new())),
+        StubHeld::new(Ok(None)),
+        StubRunIds(Ok(RUN_ID.to_owned())),
+        ContinueHeldRun {
+            admitter: real_admitter(),
+            authority: held(CALLER, 1_800_001_000),
+        },
+    );
+
+    let result = service
+        .handle_with_outcome(event(None), ENTRY_GATEWAY_ARN)
+        .await;
+
+    assert_eq!(result.outcome(), EntryAdmissionOutcome::NoGrantMatch);
+    assert!(!result.token_header_attached());
 }
 
 #[test]
