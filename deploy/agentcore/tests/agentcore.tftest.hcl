@@ -2066,6 +2066,10 @@ run "governs_two_existing_runtimes_without_creating_one" {
         "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
         "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
       ]) &&
+      jsondecode(aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_RUNTIME_ENDPOINTS"]) == {
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"  = "DEFAULT"
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second" = "LIVE"
+      } &&
       toset(jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"])) == toset([
         "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
         "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
@@ -2294,9 +2298,12 @@ run "plans_local_run_authority_boundaries" {
   assert {
     condition = (
       aws_lambda_function_url.cancel[0].authorization_type == "AWS_IAM" &&
-      aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_INTERCEPTOR_MODE"] == "run-api"
+      aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_INTERCEPTOR_MODE"] == "run-api" &&
+      jsondecode(aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_RUNTIME_ENDPOINTS"]) == {
+        (aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn) = "DEFAULT"
+      }
     )
-    error_message = "The in-account run API must require native AWS IAM authentication."
+    error_message = "The in-account run API must require native AWS IAM authentication and receive the install-owned Runtime endpoint."
   }
 }
 

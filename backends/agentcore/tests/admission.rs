@@ -17,6 +17,7 @@ use hypershell_governor_core::authority::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     future::Future,
     sync::{Arc, Mutex},
 };
@@ -453,6 +454,7 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
     assert!(allowed.pointer("/mcp/transformedGatewayRequest").is_some());
 
     let stopper = RecordingStopper::default();
+    let runtime_endpoints = HashMap::from([(RUNTIME_ARN.to_owned(), "LIVE".to_owned())]);
     assert!(
         cancel_run(
             &store,
@@ -461,7 +463,7 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
             RUNTIME_ARN,
             Some("provider-session"),
             "arn:aws:iam::123456789012:role/other-caller",
-            Some("endpoint-example"),
+            &runtime_endpoints,
         )
         .await
         .is_err()
@@ -480,7 +482,7 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
         RUNTIME_ARN,
         Some("provider-session"),
         ROLE_ARN,
-        Some("endpoint-example"),
+        &runtime_endpoints,
     )
     .await
     .expect("run is cancelled");
@@ -505,13 +507,14 @@ async fn cancelling_removes_authority_before_stopping_the_session() {
         vec![(
             RUNTIME_ARN.to_owned(),
             "provider-session".to_owned(),
-            Some("endpoint-example".to_owned())
+            Some("LIVE".to_owned())
         )]
     );
 }
 
 #[tokio::test]
 async fn cancellation_stays_successful_without_a_provider_session_or_when_stop_fails() {
+    let runtime_endpoints = HashMap::from([(RUNTIME_ARN.to_owned(), "DEFAULT".to_owned())]);
     for (runtime_session_id, stopper_fails) in [(None, false), (Some("provider-session"), true)] {
         let (authority_verifier, grant) = authority_fixture(SystemClock, "2099-01-01T00:00:00Z");
         let store = MemoryAuthorityStore::default();
@@ -539,7 +542,7 @@ async fn cancellation_stays_successful_without_a_provider_session_or_when_stop_f
                 RUNTIME_ARN,
                 runtime_session_id,
                 ROLE_ARN,
-                Some("endpoint-example"),
+                &runtime_endpoints,
             )
             .await
             .expect("provider stop failure cannot undo governance cancellation");
@@ -551,7 +554,7 @@ async fn cancellation_stays_successful_without_a_provider_session_or_when_stop_f
                 RUNTIME_ARN,
                 runtime_session_id,
                 ROLE_ARN,
-                Some("endpoint-example"),
+                &runtime_endpoints,
             )
             .await
             .expect("a provider session is optional for governance cancellation");
@@ -571,5 +574,11 @@ async fn cancellation_stays_successful_without_a_provider_session_or_when_stop_f
             recording.0.lock().expect("stop lock").len(),
             usize::from(runtime_session_id.is_some())
         );
+        if runtime_session_id.is_some() {
+            assert_eq!(
+                recording.0.lock().expect("stop lock")[0].2.as_deref(),
+                Some("DEFAULT")
+            );
+        }
     }
 }
