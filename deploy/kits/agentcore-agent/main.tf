@@ -67,9 +67,10 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
 }
 
 resource "aws_bedrockagentcore_agent_runtime_endpoint" "agent" {
-  agent_runtime_id = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_id
-  name             = local.endpoint_name
-  tags             = var.tags
+  agent_runtime_id      = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_id
+  agent_runtime_version = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_version
+  name                  = local.endpoint_name
+  tags                  = var.tags
 }
 
 resource "aws_vpc_endpoint" "registry_interface" {
