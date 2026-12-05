@@ -14,7 +14,8 @@ export WEB_APP_ORIGIN=https://localhost:3000
 export WEB_API_BASE_URL=https://localhost:8443
 export WEB_PORTAL_CLIENT_ID=fixture-portal
 export WEB_PORTAL_CLIENT_SECRET=fixture-only
-export WEB_SESSION_SECRET="$(openssl rand -base64 32)"
+WEB_SESSION_SECRET="$(openssl rand -base64 32)"
+export WEB_SESSION_SECRET
 export WEB_IDENTITY_PROVIDERS_JSON='[{"id":"example","label":"Example sign-in","issuer":"https://localhost:8443","clientId":"fixture-web"}]'
 
 # next dev creates certificates/ with a locally trusted certificate (mkcert) and trusts its CA for
