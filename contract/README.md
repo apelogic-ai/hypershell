@@ -14,11 +14,11 @@ IAM Signature Version 4 on every governance operation. Entry admission delivers
 the run token directly to the agent runtime; caller responses never contain
 that credential. Examples live under `run-api/v0/examples/`.
 
-After installing the pinned development dependencies with pnpm, run the local
+After installing the pinned development dependencies with `bun install --frozen-lockfile`, run the local
 contract check with:
 
 ```sh
-pnpm contract:check
+bun run contract:check
 ```
 
 The check uses Ajv to resolve the draft 2020-12 schemas and validate every

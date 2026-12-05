@@ -57,22 +57,22 @@ The control-plane interface follows the owner's v3 prototype.
 - **Fonts:** Plus Jakarta Sans and Geist Mono are self-hosted from `src/fonts`, under the SIL Open Font License (licence files alongside).
 - **Shell:** `src/components/shell` frames signed-in pages through `app/(app)/layout.tsx`. The layout reads the session once into `AppProvider` (`src/lib/app-context.tsx`) and authorizes nothing; pages and the API still check the session.
 - **Loading:** data sections stream in their own `Suspense` boundary with a skeleton from `src/components/skeletons.tsx`, plus their own error boundary.
-- **Tests:** `pnpm test` runs the `node:test` suites in `src/lib` and the component tests (`*.test.tsx`) under vitest with Testing Library.
+- **Tests:** `bun run test` runs the `node:test` suites in `src/lib` and the component tests (`*.test.tsx`) under vitest with Testing Library.
 
 ## Local development with example data
 
 Run the web app with no hosted services or secrets. A local fixture (`dev/fixture-api.mjs`) acts as both the API and an identity provider, so the real sign-in and API code paths run against example data.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm dev:fixture
+bun install --frozen-lockfile
+bun run dev:fixture
 ```
 
 Open `https://localhost:3000` and choose **Example sign-in**. You are signed in at once as an example user in an example tenant.
 
 - **Certificate:** `next dev --experimental-https` creates `certificates/` with a locally trusted certificate. The first run installs a local certificate authority with mkcert, which asks for your password once; the fixture serves with the same certificate.
 - **Example data:** one backend, two agents and one held run. Creating an enrollment walks it through registered, online and discovered, 10 seconds per step (`FIXTURE_STEP_MS`). After registration a second backend appears.
-- **Loading states:** API reads wait 700 ms (`FIXTURE_DELAY_MS`), so the loading skeletons are visible. For example, `FIXTURE_DELAY_MS=3000 pnpm dev:fixture` slows them down further.
+- **Loading states:** API reads wait 700 ms (`FIXTURE_DELAY_MS`), so the loading skeletons are visible. For example, `FIXTURE_DELAY_MS=3000 bun run dev:fixture` slows them down further.
 - **Fresh state:** the fixture keeps its state in memory, so restarting the command resets the example data.
 
 The script sets its own configuration, overriding any `.env.local`.
@@ -95,23 +95,25 @@ Then:
 2. Start the server with the client secret read from wherever you keep it, so it never sits in a file in the repository:
 
    ```sh
-   WEB_PORTAL_CLIENT_SECRET="$(cat <path to the local-development client secret>)" pnpm dev
+   WEB_PORTAL_CLIENT_SECRET="$(cat <path to the local-development client secret>)" bun run dev
    ```
 
 3. Open `https://localhost:3000` and sign in.
 
-`pnpm dev` serves HTTPS with a locally generated certificate in `certificates/`, which git also ignores. On the first run, Next.js installs a local certificate authority with mkcert, which asks for your password once. If that step fails, Next.js falls back to plain HTTP, and sign-in won't work. To use a certificate you already have, run `pnpm dev --experimental-https-key <key file> --experimental-https-cert <cert file>` instead. HTTPS is required because `WEB_APP_ORIGIN` must be an HTTPS origin and the session cookie uses the `__Host-` prefix.
+`bun run dev` serves HTTPS with a locally generated certificate in `certificates/`, which git also ignores. On the first run, Next.js installs a local certificate authority with mkcert, which asks for your password once. If that step fails, Next.js falls back to plain HTTP, and sign-in won't work. To use a certificate you already have, run `bun run dev --experimental-https-key <key file> --experimental-https-cert <cert file>` instead. HTTPS is required because `WEB_APP_ORIGIN` must be an HTTPS origin and the session cookie uses the `__Host-` prefix.
 
 You act as yourself against the hosted API, so everything is real. For example, "Create a connection code" issues a real one-time code.
 
 ## Commands
 
+These need bun 1.4.5 or later; older versions can't read `bun.lock` and stop with "lockfile is frozen".
+
 ```sh
-pnpm install --frozen-lockfile
-pnpm dev
-pnpm typecheck
-pnpm test
-pnpm build
+bun install --frozen-lockfile
+bun run dev
+bun run typecheck
+bun run test
+bun run build
 ```
 
 `Dockerfile.web` at the repository root builds the production image. The image runs the standalone server on port 3000 behind the Lambda Web Adapter, with `/health` as its readiness path.

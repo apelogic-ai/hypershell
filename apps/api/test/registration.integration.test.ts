@@ -89,8 +89,8 @@ function registrationRequest(overrides: Partial<RegistrationRequest> = {}): Regi
 
 async function issueToken(): Promise<string> {
   const { stdout, stderr } = await execFileAsync(
-    "corepack",
-    ["pnpm", "--silent", "api:enroll"],
+    "bun",
+    ["run", "--silent", "api:enroll"],
     {
       cwd: process.cwd(),
       env: {
