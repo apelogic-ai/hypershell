@@ -6,7 +6,6 @@ import {
   backendRows,
   bootstrapSnippet,
   discoveryText,
-  enrollmentSteps,
   enrollmentText,
   isEnrollmentId,
   isSettledEnrollment,
@@ -15,19 +14,6 @@ import {
   startFailureMessage,
   tokenPreview,
 } from "./onboarding.ts";
-
-test("enrollment progress walks through registration, heartbeat and discovery", () => {
-  const labels = enrollmentSteps({ enrollmentId: "enr_1", state: "pending", expiresAt: "2026-12-04T00:00:00Z" })
-    .map((step) => step.label);
-  assert.deepEqual(labels, ["Code created", "Account registered", "Heartbeat received", "Agents discovered"]);
-
-  const done = (state: string) => enrollmentSteps({ enrollmentId: "enr_1", state, expiresAt: "2026-12-04T00:00:00Z" })
-    .map((step) => step.done);
-  assert.deepEqual(done("pending"), [true, false, false, false]);
-  assert.deepEqual(done("registered"), [true, true, false, false]);
-  assert.deepEqual(done("online"), [true, true, true, false]);
-  assert.deepEqual(done("discovered"), [true, true, true, true]);
-});
 
 test("enrollment text is plain language and handles states it does not know", () => {
   const text = (state: string) => enrollmentText({ enrollmentId: "enr_1", state, expiresAt: "2026-12-04T00:00:00Z" });

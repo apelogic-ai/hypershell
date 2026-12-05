@@ -45,21 +45,6 @@ export interface AgentRuntime {
   governanceGaps?: Array<{ summary?: string }>;
 }
 
-export interface EnrollmentStep {
-  label: string;
-  done: boolean;
-}
-
-const ENROLLMENT_ORDER = ["pending", "registered", "online", "discovered"];
-
-export function enrollmentSteps(view: EnrollmentView): EnrollmentStep[] {
-  const reached = ENROLLMENT_ORDER.indexOf(view.state);
-  return ["Code created", "Account registered", "Heartbeat received", "Agents discovered"].map((label, index) => ({
-    label,
-    done: index === 0 || (reached >= 0 && index <= reached),
-  }));
-}
-
 export function enrollmentText(view: EnrollmentView): string {
   switch (view.state) {
     case "pending":
@@ -111,6 +96,24 @@ export function bootstrapSnippet(apiUrl: string): string {
     `  secret_arn = "<secret ARN from step 1>"`,
     "}",
   ].join("\n");
+}
+
+// The three real setup steps, as one block for the register page.
+export function registerSnippet(code: string, apiUrl: string): string {
+  return [
+    "# 1. Store the code in a secret in your AWS account",
+    secretCommand(code),
+    "",
+    "# 2. Register: apply deploy/agentcore-bootstrap with",
+    bootstrapSnippet(apiUrl),
+    "",
+    "# 3. Install: apply deploy/agentcore with the same secret and API URL",
+  ].join("\n");
+}
+
+// The start and end of a code, for a glance; the full code is in the setup steps.
+export function tokenPreview(code: string): string {
+  return code.length <= 20 ? code : `${code.slice(0, 12)}…${code.slice(-4)}`;
 }
 
 export function discoveryText(view: DiscoveryView): string {

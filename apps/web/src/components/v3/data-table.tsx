@@ -1,0 +1,58 @@
+import Link from "next/link";
+import type { ReactNode } from "react";
+
+// The prototype's list card: a custard header row and rows on a shared CSS grid, with a dashed empty state.
+export function DataTable({ columns, head, rows, empty, label }: {
+  columns: string;
+  head: readonly string[];
+  rows: ReactNode[][];
+  empty: string;
+  label: string;
+}) {
+  if (rows.length === 0) {
+    return (
+      <div className="rounded-card border border-dashed border-input px-6 py-8 text-center text-sm text-muted-foreground">
+        {empty}
+      </div>
+    );
+  }
+  return (
+    <div className="overflow-x-auto rounded-card border border-border bg-card">
+      <div role="table" aria-label={label} className="min-w-[720px]">
+        <div role="row" className="grid gap-4 bg-table-head px-4 py-[9px] text-xs font-semibold text-muted-foreground" style={{ gridTemplateColumns: columns }}>
+          {head.map((cell) => <span key={cell} role="columnheader">{cell}</span>)}
+        </div>
+        {rows.map((row, index) => (
+          <div key={index} role="row" className="grid items-center gap-4 border-t border-row-line px-4 py-[11px]" style={{ gridTemplateColumns: columns }}>
+            {row.map((cell, cellIndex) => <span key={cellIndex} role="cell" className="min-w-0">{cell}</span>)}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// A row's main cell: a square initials badge, the name as a link, and a muted line below.
+export function MainCell({ initials, title, href, sub }: {
+  initials: string;
+  title: string;
+  href: string;
+  sub?: string;
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-2.5">
+      <span className="inline-grid size-[30px] shrink-0 place-items-center rounded-nav bg-olive text-xs font-semibold text-black">
+        {initials}
+      </span>
+      <span className="flex min-w-0 flex-col gap-px">
+        <Link
+          href={href}
+          className="self-start text-sm font-semibold text-black underline decoration-[#C5D2C1] underline-offset-[3px] hover:bg-[#FFF2EB] hover:text-black hover:decoration-tangerine"
+        >
+          {title}
+        </Link>
+        {sub ? <span className="truncate text-xs text-muted-foreground">{sub}</span> : null}
+      </span>
+    </span>
+  );
+}

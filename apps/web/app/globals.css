@@ -211,7 +211,7 @@
   .notice {
     margin: 0;
   }
-  .page :is(.rows, .progress, .held-runs, .differences) {
+  .page :is(.rows, .held-runs, .differences) {
     display: grid;
     gap: 0.5rem;
     margin: 0;
@@ -220,15 +220,9 @@
   .page :is(ul.rows, ul.held-runs, ul.differences) {
     list-style: disc;
   }
-  .page ol.progress {
-    list-style: decimal;
-  }
   .page :is(.rows, .held-runs, .differences) li {
     display: grid;
     gap: 0.25rem;
-  }
-  .page .progress li[data-done="false"] {
-    opacity: 0.6;
   }
   .page .decisions {
     display: grid;
