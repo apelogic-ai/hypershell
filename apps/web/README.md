@@ -66,23 +66,23 @@ Then:
 2. Start the server with the client secret read from wherever you keep it, so it never sits in a file in the repository:
 
    ```sh
-   WEB_PORTAL_CLIENT_SECRET="$(cat <path to the local-development client secret>)" pnpm dev
+   WEB_PORTAL_CLIENT_SECRET="$(cat <path to the local-development client secret>)" bun run dev
    ```
 
 3. Open `https://localhost:3000` and sign in.
 
-`pnpm dev` serves HTTPS with a locally generated certificate in `certificates/`, which git also ignores. On the first run, Next.js installs a local certificate authority with mkcert, which asks for your password once. If that step fails, Next.js falls back to plain HTTP, and sign-in won't work. To use a certificate you already have, run `pnpm dev --experimental-https-key <key file> --experimental-https-cert <cert file>` instead. HTTPS is required because `WEB_APP_ORIGIN` must be an HTTPS origin and the session cookie uses the `__Host-` prefix.
+`bun run dev` serves HTTPS with a locally generated certificate in `certificates/`, which git also ignores. On the first run, Next.js installs a local certificate authority with mkcert, which asks for your password once. If that step fails, Next.js falls back to plain HTTP, and sign-in won't work. To use a certificate you already have, run `bun run dev --experimental-https-key <key file> --experimental-https-cert <cert file>` instead. HTTPS is required because `WEB_APP_ORIGIN` must be an HTTPS origin and the session cookie uses the `__Host-` prefix.
 
 You act as yourself against the hosted API, so everything is real. For example, "Create a connection code" issues a real one-time code.
 
 ## Commands
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm dev
-pnpm typecheck
-pnpm test
-pnpm build
+bun install --frozen-lockfile
+bun run dev
+bun run typecheck
+bun run test
+bun run build
 ```
 
 `Dockerfile.web` at the repository root builds the production image. The image runs the standalone server on port 3000 behind the Lambda Web Adapter, with `/health` as its readiness path.

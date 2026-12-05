@@ -1,6 +1,5 @@
 .git
 .github
-.pnpm-store
 .terraform
 .worktrees
 backends

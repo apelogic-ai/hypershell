@@ -113,7 +113,7 @@ export DATABASE_DRIVER=aws-data-api
 export DATABASE_RESOURCE_ARN=arn:aws:rds:REGION:ACCOUNT:cluster:EXAMPLE
 export DATABASE_SECRET_ARN=arn:aws:secretsmanager:REGION:ACCOUNT:secret:EXAMPLE
 export DATABASE_NAME=example_api
-corepack pnpm api:test:integration
+bun run api:test:integration
 ```
 
 The caller needs the same four Data API actions and access to the named secret.
