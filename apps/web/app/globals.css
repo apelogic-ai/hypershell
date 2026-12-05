@@ -1,7 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/* HyperShell v3 control plane theme. Values are ported from the owner's v3 prototype (portal.css), which follows
+/* HyperShell v3 control plane theme. Values are ported from the owner's v3 prototype, which follows
    the brand pack: Black #000000, Tangerine #ED8332, Hunter #495F41, Olive #AABD8C, Custard #E9E3B4. */
 
 :root {
