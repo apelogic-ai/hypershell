@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the browser journeys against a built web image and the fixture API. Used by CI and locally.
+# Runs the browser journeys against a built web image and the fixture API (dev/fixture-api.mjs). Used by CI and locally.
 # Usage: scripts/e2e-image.sh <image>   (from apps/web, with @playwright/test's Chromium installed)
 set -euo pipefail
 image="${1:?usage: e2e-image.sh <image>}"
@@ -16,7 +16,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=api.example.test" \
   -addext "subjectAltName=DNS:api.example.test,IP:127.0.0.1" \
   -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
 chmod 644 "$work/cert.pem"
-node e2e/fixture-api.mjs "$work/key.pem" "$work/cert.pem" 8443 &
+FIXTURE_TLS_KEY="$work/key.pem" FIXTURE_TLS_CERT="$work/cert.pem" FIXTURE_DELAY_MS=0 FIXTURE_STEP_MS=3600000 \
+  node dev/fixture-api.mjs &
 fixture_pid=$!
 
 secret="$(head -c 32 /dev/urandom | base64)"

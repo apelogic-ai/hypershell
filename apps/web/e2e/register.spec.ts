@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { seal } from "../src/lib/sealed.ts";
 
-// The register journey against the production image and the fixture API (e2e/fixture-api.mjs).
+// The register journey against the production image and the fixture API (dev/fixture-api.mjs).
 // WEB_SESSION_SECRET must match the image's; FIXTURE_API_URL is the fixture as this runner reaches it.
 const secret = process.env.WEB_SESSION_SECRET;
 const fixture = process.env.FIXTURE_API_URL ?? "https://127.0.0.1:8443";
@@ -46,13 +46,13 @@ test("a tenant owner registers their first backend and opens it", async ({ page 
   await expect(page.getByText(/aws secretsmanager create-secret/)).toContainText("Zml4dHVyZS1jb2RlLW9ubHk");
   await expect(page.getByRole("status")).toHaveText("Waiting for your account to register with this code.");
 
-  await setFixture("backends=one&enrollment=discovered");
+  await setFixture("enrollment=discovered");
   await page.getByRole("button", { name: "Check now" }).click();
   const open = page.getByRole("link", { name: "Open backend" });
-  await expect(open).toHaveAttribute("href", "/backends/7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01");
+  await expect(open).toHaveAttribute("href", "/backends/c4d5e6f7-1a2b-4c3d-8e9f-0a1b2c3d4e5f");
 
   await page.getByRole("link", { name: "← Backends" }).click();
-  const row = page.getByRole("row").filter({ hasText: "Production" });
-  await expect(row.getByRole("link", { name: "Production" })).toBeVisible();
+  const row = page.getByRole("row").filter({ hasText: "Staging" });
+  await expect(row.getByRole("link", { name: "Staging" })).toBeVisible();
   await expect(row.getByRole("cell").nth(1)).toHaveText(/s ago$/);
 });

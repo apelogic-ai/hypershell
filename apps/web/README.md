@@ -59,7 +59,25 @@ The control-plane interface follows the owner's v3 prototype.
 - **Loading:** data sections stream in their own `Suspense` boundary with a skeleton from `src/components/skeletons.tsx`, plus their own error boundary.
 - **Tests:** `pnpm test` runs the `node:test` suites in `src/lib` and the component tests (`*.test.tsx`) under vitest with Testing Library.
 
-## Local development
+## Local development with example data
+
+Run the web app with no hosted services or secrets. A local fixture (`dev/fixture-api.mjs`) acts as both the API and an identity provider, so the real sign-in and API code paths run against example data.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev:fixture
+```
+
+Open `https://localhost:3000` and choose **Example sign-in**. You are signed in at once as an example user in an example tenant.
+
+- **Certificate:** `next dev --experimental-https` creates `certificates/` with a locally trusted certificate. The first run installs a local certificate authority with mkcert, which asks for your password once; the fixture serves with the same certificate.
+- **Example data:** one backend, two agents and one held run. Creating an enrollment walks it through registered, online and discovered, 10 seconds per step (`FIXTURE_STEP_MS`). After registration a second backend appears.
+- **Loading states:** API reads wait 700 ms (`FIXTURE_DELAY_MS`), so the loading skeletons are visible. For example, `FIXTURE_DELAY_MS=3000 pnpm dev:fixture` slows them down further.
+- **Fresh state:** the fixture keeps its state in memory, so restarting the command resets the example data.
+
+The script sets its own configuration, overriding any `.env.local`.
+
+## Local development against a hosted API
 
 Run the web app on your machine against a hosted API, so changes show in seconds with real data.
 
