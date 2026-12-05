@@ -48,6 +48,17 @@ The server reads each one once at startup, before serving any request, and keeps
 
 The API must trust each provider's issuer, with the provider's `clientId` as the audience, for the portal client's tenant (`TRUSTED_IDENTITY_PROVIDERS_JSON`).
 
+## Interface
+
+The control-plane interface follows the owner's v3 prototype.
+
+- **Styling:** Tailwind CSS v4 through `postcss.config.mjs`. The theme is in `app/globals.css`: brand colours, radii and fonts taken from the prototype, mapped onto the shadcn/ui variables.
+- **Components:** shadcn/ui components are generated with the CLI into `src/components/ui` (configured in `components.json`) and committed as generated.
+- **Fonts:** Plus Jakarta Sans and Geist Mono are self-hosted from `src/fonts`, under the SIL Open Font License (licence files alongside).
+- **Shell:** `src/components/shell` frames signed-in pages through `app/(app)/layout.tsx`. The layout reads the session once into `AppProvider` (`src/lib/app-context.tsx`) and authorizes nothing; pages and the API still check the session.
+- **Loading:** data sections stream in their own `Suspense` boundary with a skeleton from `src/components/skeletons.tsx`, plus their own error boundary.
+- **Tests:** `pnpm test` runs the `node:test` suites in `src/lib` and the component tests (`*.test.tsx`) under vitest with Testing Library.
+
 ## Local development
 
 Run the web app on your machine against a hosted API, so changes show in seconds with real data.
