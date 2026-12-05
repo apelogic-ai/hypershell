@@ -2,7 +2,6 @@
   "name": "hypershell",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.34.9",
   "scripts": {
     "api:check": "openapi-typescript contract/governor/v0/openapi.json | diff - apps/api/src/generated/governor.ts && tsc --noEmit && node --test apps/api/test/*.unit.test.ts",
     "api:enroll": "node apps/api/src/enroll.ts",
