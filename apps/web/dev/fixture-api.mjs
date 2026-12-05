@@ -1,0 +1,178 @@
+// A local stand-in for the HyperShell API and an identity provider, for hand tests and browser journeys.
+// Never used by the production image. It answers only the endpoints the web app calls, with example data.
+//
+// Usage: node dev/fixture-api.mjs   (started by scripts/dev-fixture.sh)
+// Environment:
+//   FIXTURE_PORT          default 8443
+//   FIXTURE_TLS_KEY/CERT  default certificates/localhost-key.pem and localhost.pem, which `next dev
+//                         --experimental-https` creates; the fixture waits for them
+//   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
+//   FIXTURE_STEP_MS       time per enrollment step (registered, online, discovered); default 10000
+// POST /__state?backends=empty|one&enrollment=pending|registered|online|discovered sets what it returns.
+import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:https";
+import { randomUUID } from "node:crypto";
+
+const port = Number(process.env.FIXTURE_PORT ?? 8443);
+const keyPath = process.env.FIXTURE_TLS_KEY ?? "certificates/localhost-key.pem";
+const certPath = process.env.FIXTURE_TLS_CERT ?? "certificates/localhost.pem";
+const delayMs = Number(process.env.FIXTURE_DELAY_MS ?? 700);
+const stepMs = Number(process.env.FIXTURE_STEP_MS ?? 10_000);
+const issuer = `https://localhost:${port}`;
+
+const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+const base64url = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+// Unsigned tokens: the web app reads claims only; the real API verifies signatures.
+const token = (claims) => `${base64url({ alg: "none", typ: "JWT" })}.${base64url(claims)}.fixture`;
+
+const user = { id: "3b2a1c0d-0000-4000-8000-000000000001", tenant: "example-tenant", name: "Alex Example", email: "alex@example.test" };
+const production = { id: "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01", name: "Production" };
+const staging = { id: "c4d5e6f7-1a2b-4c3d-8e9f-0a1b2c3d4e5f", name: "Staging" };
+const enrollmentId = "enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b";
+const STEPS = ["pending", "registered", "online", "discovered"];
+const agents = [
+  {
+    agentRuntimeId: "support-agent-x1y2", agentRuntimeName: "Customer support agent", status: "READY",
+    governanceState: "ungoverned",
+    governanceGaps: [{ summary: "The resource policy admits callers outside the governed entry path." }],
+  },
+  { agentRuntimeId: "triage-agent-a9b8", agentRuntimeName: "Ticket triage agent", status: "READY", governanceState: "governed", governanceGaps: [] },
+];
+const quantity = (value, unit) => ({ kind: "quantity", value, unit });
+const heldRuns = new Map([["run-5c2e9a", {
+  runId: "run-5c2e9a",
+  agentRef: { agentRuntimeId: "support-agent-x1y2" },
+  caller: { userId: user.id },
+  requestDigest: "sha256:example",
+  differences: [{
+    parameter: "budget.usd", requested: quantity("40", "USD"), allowed: quantity("25", "USD"),
+    ceiling: quantity("100", "USD"), classification: "exception", approvers: ["tenant-owner"], grant: quantity("40", "USD"),
+  }],
+  holdExpiresAt: ago(-45),
+  state: "held",
+}]]);
+
+const state = { backends: "one", enrollment: undefined, enrollmentOverride: undefined };
+const codes = new Map();
+
+function enrollmentState() {
+  if (state.enrollment === undefined) return undefined;
+  if (state.enrollmentOverride) return state.enrollmentOverride;
+  return STEPS[Math.min(STEPS.length - 1, Math.floor((Date.now() - state.enrollment.createdAt) / stepMs))];
+}
+
+function backendList() {
+  const items = state.backends === "empty" ? [] : [production];
+  const enrolled = enrollmentState();
+  if (enrolled && enrolled !== "pending") items.push(staging);
+  return {
+    items: items.map((backend) => ({ metadata: { id: backend.id, createdAt: ago(60 * 24 * 3) }, spec: { displayName: backend.name } })),
+    inventories: items.map((backend) => ({ backendId: backend.id, reportedAt: ago(5), source: "requested" })),
+    heartbeats: items.map((backend) => ({ backendId: backend.id, lastHeartbeatAt: ago(0.2) })),
+  };
+}
+
+function enrollmentView() {
+  const current = enrollmentState() ?? "pending";
+  const view = { enrollmentId, state: current, expiresAt: new Date(state.enrollment?.expiresAt ?? Date.now()).toISOString() };
+  if (current === "pending") return view;
+  return {
+    ...view,
+    backend: {
+      id: staging.id, registeredAt: ago(1),
+      ...(current === "online" || current === "discovered" ? { lastHeartbeatAt: ago(0.1) } : {}),
+      ...(current === "discovered" ? { inventoryReportedAt: ago(0) } : {}),
+    },
+  };
+}
+
+async function body(request) {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function handle(request, response) {
+  const url = new URL(request.url ?? "/", issuer);
+  const send = (status, value) => {
+    response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+    response.end(JSON.stringify(value));
+  };
+  const route = `${request.method} ${url.pathname}`;
+
+  // Identity provider: sign in as the example user at once, no password.
+  if (route === "GET /.well-known/openid-configuration") {
+    return send(200, { issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token` });
+  }
+  if (route === "GET /authorize") {
+    const redirect = new URL(url.searchParams.get("redirect_uri") ?? "");
+    const code = randomUUID();
+    codes.set(code, { nonce: url.searchParams.get("nonce"), clientId: url.searchParams.get("client_id") });
+    redirect.searchParams.set("code", code);
+    redirect.searchParams.set("state", url.searchParams.get("state") ?? "");
+    response.writeHead(302, { location: redirect.toString() });
+    return response.end();
+  }
+  if (route === "POST /token") {
+    const form = new URLSearchParams(await body(request));
+    const grant = codes.get(form.get("code") ?? "");
+    codes.delete(form.get("code") ?? "");
+    if (!grant) return send(400, { error: "invalid_grant" });
+    const now = Math.floor(Date.now() / 1000);
+    return send(200, {
+      id_token: token({ iss: issuer, aud: grant.clientId, sub: user.id, nonce: grant.nonce, exp: now + 600, name: user.name, email: user.email }),
+    });
+  }
+
+  // API.
+  if (route === "POST /__state") {
+    for (const [key, value] of url.searchParams) {
+      if (key === "backends") state.backends = value;
+      if (key === "enrollment") state.enrollmentOverride = value;
+    }
+    return send(200, { backends: state.backends, enrollment: enrollmentState() ?? null });
+  }
+  if (route === "POST /api/v1/auth/token") {
+    const now = Math.floor(Date.now() / 1000);
+    return send(200, { access_token: token({ user_id: user.id, tenant_id: user.tenant, exp: now + 3600 }), token_type: "Bearer", expires_in: 3600 });
+  }
+  if (request.method === "GET") await new Promise((resolve) => setTimeout(resolve, delayMs));
+  if (route === "GET /api/v1/backends") return send(200, backendList());
+  const discovery = url.pathname.match(/^\/api\/v1\/backends\/([^/]+)\/discovery-requests(?:\/([^/]+))?$/u);
+  if (discovery && request.method === "POST") return send(202, { requestId: `disc-${randomUUID().slice(0, 8)}`, status: "pending" });
+  if (discovery && discovery[2]) return send(200, { requestId: discovery[2], status: "done", inventoryReportedAt: ago(0) });
+  if (route === "GET /api/v1/agents") return send(200, { items: agents });
+  const agent = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)$/u);
+  if (agent && request.method === "GET") {
+    const runtime = agents.find((item) => item.agentRuntimeId === decodeURIComponent(agent[1]));
+    return runtime ? send(200, { runtimes: [runtime], gateways: [{ gatewayId: "gw-1", name: "Support front door" }] }) : send(404, { error: "not_found" });
+  }
+  if (route === "POST /api/v1/enrollments") {
+    state.enrollment = { createdAt: Date.now(), expiresAt: Date.now() + 60 * 60_000 };
+    return send(201, { enrollmentId, code: `${enrollmentId}.Zml4dHVyZS1jb2RlLW9ubHk`, expiresAt: new Date(state.enrollment.expiresAt).toISOString() });
+  }
+  if (route === `GET /api/v1/enrollments/${enrollmentId}`) return send(200, enrollmentView());
+  if (route === "GET /api/v1/held-runs") return send(200, { items: [...heldRuns.values()].filter((run) => run.state === "held") });
+  const held = url.pathname.match(/^\/api\/v1\/held-runs\/([^/]+)(\/decision)?$/u);
+  if (held) {
+    const run = heldRuns.get(decodeURIComponent(held[1]));
+    if (!run) return send(404, { error: "not_found" });
+    if (held[2] && request.method === "POST") {
+      const { decision } = JSON.parse(await body(request) || "{}");
+      Object.assign(run, { state: decision, decision, decidedAt: new Date().toISOString() });
+    }
+    return send(200, run);
+  }
+  return send(404, { error: "not_found" });
+}
+
+for (let waited = 0; !(existsSync(keyPath) && existsSync(certPath)); waited += 1) {
+  if (waited === 240) throw new Error(`no TLS certificate at ${certPath}`);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+}
+createServer({ key: readFileSync(keyPath), cert: readFileSync(certPath) }, (request, response) => {
+  handle(request, response).catch(() => {
+    response.writeHead(500);
+    response.end();
+  });
+}).listen(port, () => console.log(`fixture API and sign-in on ${issuer}`));
