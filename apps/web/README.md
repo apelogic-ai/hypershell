@@ -48,7 +48,36 @@ The server reads each one once at startup, before serving any request, and keeps
 
 The API must trust each provider's issuer, with the provider's `clientId` as the audience, for the portal client's tenant (`TRUSTED_IDENTITY_PROVIDERS_JSON`).
 
-## Local development
+## Interface
+
+The control-plane interface follows the owner's v3 prototype.
+
+- **Styling:** Tailwind CSS v4 through `postcss.config.mjs`. The theme is in `app/globals.css`: brand colours, radii and fonts taken from the prototype, mapped onto the shadcn/ui variables.
+- **Components:** shadcn/ui components are generated with the CLI into `src/components/ui` (configured in `components.json`) and committed as generated.
+- **Fonts:** Plus Jakarta Sans and Geist Mono are self-hosted from `src/fonts`, under the SIL Open Font License (licence files alongside).
+- **Shell:** `src/components/shell` frames signed-in pages through `app/(app)/layout.tsx`. The layout reads the session once into `AppProvider` (`src/lib/app-context.tsx`) and authorizes nothing; pages and the API still check the session.
+- **Loading:** data sections stream in their own `Suspense` boundary with a skeleton from `src/components/skeletons.tsx`, plus their own error boundary.
+- **Tests:** `bun run test` runs the `node:test` suites in `src/lib` and the component tests (`*.test.tsx`) under vitest with Testing Library.
+
+## Local development with example data
+
+Run the web app with no hosted services or secrets. A local fixture (`dev/fixture-api.mjs`) acts as both the API and an identity provider, so the real sign-in and API code paths run against example data.
+
+```sh
+bun install --frozen-lockfile
+bun run dev:fixture
+```
+
+Open `https://localhost:3000` and choose **Example sign-in**. You are signed in at once as an example user in an example tenant.
+
+- **Certificate:** `next dev --experimental-https` creates `certificates/` with a locally trusted certificate. The first run installs a local certificate authority with mkcert, which asks for your password once; the fixture serves with the same certificate.
+- **Example data:** one backend, two agents and one held run. Creating an enrollment walks it through registered, online and discovered, 10 seconds per step (`FIXTURE_STEP_MS`). After registration a second backend appears.
+- **Loading states:** API reads wait 700 ms (`FIXTURE_DELAY_MS`), so the loading skeletons are visible. For example, `FIXTURE_DELAY_MS=3000 bun run dev:fixture` slows them down further.
+- **Fresh state:** the fixture keeps its state in memory, so restarting the command resets the example data.
+
+The script sets its own configuration, overriding any `.env.local`.
+
+## Local development against a hosted API
 
 Run the web app on your machine against a hosted API, so changes show in seconds with real data.
 
@@ -76,6 +105,8 @@ Then:
 You act as yourself against the hosted API, so everything is real. For example, "Create a connection code" issues a real one-time code.
 
 ## Commands
+
+These need bun 1.4.5 or later; older versions can't read `bun.lock` and stop with "lockfile is frozen".
 
 ```sh
 bun install --frozen-lockfile

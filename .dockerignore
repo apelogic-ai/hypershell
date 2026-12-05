@@ -25,3 +25,4 @@ apps/api/test/*
 apps/web/.next
 apps/web/.env*.local
 apps/web/certificates
+apps/web/dev
