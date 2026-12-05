@@ -31,13 +31,13 @@ issuer's OpenID configuration, plus `claims`, `requiredClaims`,
 Apply the forward-only plain SQL migrations:
 
 ```sh
-pnpm api:migrate
+bun run api:migrate
 ```
 
 Create a one-use enrollment token:
 
 ```sh
-pnpm --silent api:enroll
+bun run --silent api:enroll
 ```
 
 The command stores only the token's SHA-256 digest and prints the token once.
@@ -75,8 +75,8 @@ verification material.
 Start the API:
 
 ```sh
-pnpm api:start
+bun run api:start
 ```
 
-Regenerate the TypeScript contract types with `pnpm api:generate`. The
-`pnpm api:generate:check` command fails when the committed output is stale.
+Regenerate the TypeScript contract types with `bun run api:generate`. The
+`bun run api:generate:check` command fails when the committed output is stale.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the browser journeys against a built web image and the fixture API (dev/fixture-api.mjs). Used by CI and locally.
-# Usage: scripts/e2e-image.sh <image>   (from apps/web, with @playwright/test's Chromium installed)
+# Usage: scripts/e2e-image.sh <image>   (from apps/web, with bun and @playwright/test's Chromium installed)
 set -euo pipefail
 image="${1:?usage: e2e-image.sh <image>}"
 work="$(mktemp -d)"
@@ -39,4 +39,4 @@ for attempt in $(seq 1 30); do
 done
 
 WEB_SESSION_SECRET="$secret" FIXTURE_API_URL=https://127.0.0.1:8443 NODE_EXTRA_CA_CERTS="$work/cert.pem" \
-  WEB_E2E_BASE_URL=http://localhost:3000 pnpm exec playwright test
+  WEB_E2E_BASE_URL=http://localhost:3000 bunx playwright test
