@@ -3,7 +3,7 @@ import { initials } from "./initials";
 // The signed-in tenant. A session is bound to one tenant, so there is nothing to switch to yet.
 export function TenantCard({ tenantId }: { tenantId: string }) {
   return (
-    <div className="flex w-full items-center gap-2.5 rounded-[9px] border border-tenant-line bg-white px-2.5 py-2 text-black">
+    <div className="flex w-full items-center gap-2.5 rounded-[9px] border border-tenant-line bg-background px-2.5 py-2 text-foreground">
       <span className="inline-grid size-[30px] shrink-0 place-items-center rounded-nav bg-black text-xs font-semibold text-white">
         {initials(tenantId)}
       </span>

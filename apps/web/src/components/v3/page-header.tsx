@@ -12,7 +12,7 @@ export function PageHeader({ title, back, actions }: {
       {back ? (
         <Link
           href={back.href}
-          className="self-start text-[13px] font-medium text-hunter underline decoration-[#C5D2C1] underline-offset-[3px] hover:bg-[#FFF2EB] hover:decoration-tangerine"
+          className="self-start text-[13px] font-medium text-hunter underline decoration-link-underline underline-offset-[3px] hover:bg-link-hover hover:decoration-tangerine"
         >
           {back.label}
         </Link>

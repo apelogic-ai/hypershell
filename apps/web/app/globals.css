@@ -25,6 +25,7 @@
   --hover-hunter: #f0f8ed;
   --link-underline: #c5d2c1;
   --link-hover-bg: #fff2eb;
+  --nav-text: #292929;
   --code-surface: #292929;
   --code-text: #f5f5f5;
 
@@ -101,6 +102,9 @@
   --color-table-head: var(--table-head);
   --color-row-line: var(--row-line);
   --color-hover-hunter: var(--hover-hunter);
+  --color-link-underline: var(--link-underline);
+  --color-link-hover: var(--link-hover-bg);
+  --color-nav-text: var(--nav-text);
   --color-code: var(--code-surface);
   --color-code-foreground: var(--code-text);
 

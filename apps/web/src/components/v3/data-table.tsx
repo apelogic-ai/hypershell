@@ -41,13 +41,13 @@ export function MainCell({ initials, title, href, sub }: {
 }) {
   return (
     <span className="flex min-w-0 items-center gap-2.5">
-      <span className="inline-grid size-[30px] shrink-0 place-items-center rounded-nav bg-olive text-xs font-semibold text-black">
+      <span className="inline-grid size-[30px] shrink-0 place-items-center rounded-nav bg-olive text-xs font-semibold text-foreground">
         {initials}
       </span>
       <span className="flex min-w-0 flex-col gap-px">
         <Link
           href={href}
-          className="self-start text-sm font-semibold text-black underline decoration-[#C5D2C1] underline-offset-[3px] hover:bg-[#FFF2EB] hover:text-black hover:decoration-tangerine"
+          className="self-start text-sm font-semibold text-foreground underline decoration-link-underline underline-offset-[3px] hover:bg-link-hover hover:text-foreground hover:decoration-tangerine"
         >
           {title}
         </Link>

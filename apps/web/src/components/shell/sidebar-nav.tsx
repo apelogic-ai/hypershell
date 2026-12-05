@@ -40,8 +40,8 @@ export function SidebarNav() {
                   href={item.href}
                   aria-current={current ? "page" : undefined}
                   className={cn(
-                    "flex h-9 w-full items-center gap-2.5 rounded-nav px-2.5 text-sm text-[#292929] no-underline",
-                    "hover:bg-custard hover:text-[#292929]",
+                    "flex h-9 w-full items-center gap-2.5 rounded-nav px-2.5 text-sm text-nav-text no-underline",
+                    "hover:bg-custard hover:text-nav-text",
                     current && "bg-hunter font-semibold text-white hover:bg-hunter hover:text-white",
                   )}
                 >
