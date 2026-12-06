@@ -34,7 +34,9 @@ coherent change.
 
 1. For code changes, write the failing test first and then implement the
    smallest change that makes it pass.
-2. Run the checks relevant to the files you changed.
+2. Run the checks relevant to the files you changed. The JavaScript tooling uses
+   [bun](https://bun.sh) 1.4.5 or later; older versions can't read the
+   lockfiles and stop with "lockfile is frozen".
 3. Open a pull request with a clear description and the exact verification
    you performed.
 4. Address review feedback before merge.

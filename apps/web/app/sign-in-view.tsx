@@ -6,7 +6,7 @@ export function SignInView({ providers, next, failed }: {
   failed: boolean;
 }) {
   return (
-    <main>
+    <main className="sign-in">
       <h1>Sign in to HyperShell</h1>
       {failed ? <p className="notice" role="alert">Sign-in could not be completed. Try again.</p> : null}
       <div className="providers">
