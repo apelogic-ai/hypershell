@@ -69,3 +69,9 @@ jobs:
           docker exec web-smoke cat /app/.next/server/server-reference-manifest.json > "${RUNNER_TEMP}/server-actions.json"
           node apps/web/scripts/server-actions-smoke.mjs http://127.0.0.1:3000 "${RUNNER_TEMP}/server-actions.json" https://portal.example.test
           docker stop web-smoke
+
+      - name: Install the journey browser
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run the browser journeys against the image
+        run: scripts/e2e-image.sh hypershell-web-smoke

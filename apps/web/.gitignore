@@ -4,3 +4,5 @@ next-env.d.ts
 .env*.local
 certificates/
 AGENTS.md
+test-results/
+playwright-report/

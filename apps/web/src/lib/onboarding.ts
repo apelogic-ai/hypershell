@@ -45,21 +45,6 @@ export interface AgentRuntime {
   governanceGaps?: Array<{ summary?: string }>;
 }
 
-export interface EnrollmentStep {
-  label: string;
-  done: boolean;
-}
-
-const ENROLLMENT_ORDER = ["pending", "registered", "online", "discovered"];
-
-export function enrollmentSteps(view: EnrollmentView): EnrollmentStep[] {
-  const reached = ENROLLMENT_ORDER.indexOf(view.state);
-  return ["Code created", "Account registered", "Heartbeat received", "Agents discovered"].map((label, index) => ({
-    label,
-    done: index === 0 || (reached >= 0 && index <= reached),
-  }));
-}
-
 export function enrollmentText(view: EnrollmentView): string {
   switch (view.state) {
     case "pending":
@@ -111,6 +96,12 @@ export function bootstrapSnippet(apiUrl: string): string {
     `  secret_arn = "<secret ARN from step 1>"`,
     "}",
   ].join("\n");
+}
+
+// The code as shown until the reader asks to see it: the enr_ prefix and a fixed run of bullets, so the
+// length gives nothing away. Copy buttons always copy the real code.
+export function maskCode(code: string): string {
+  return `${code.startsWith("enr_") ? "enr_" : ""}${"•".repeat(16)}`;
 }
 
 export function discoveryText(view: DiscoveryView): string {

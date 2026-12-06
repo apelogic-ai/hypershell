@@ -1,0 +1,133 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { bootstrapSnippet, secretCommand } from "@/lib/onboarding.ts";
+
+import { RegisterStepOne, RegisterStepTwo, RegistrationStatusRow } from "./register-steps";
+
+const enrollment = {
+  enrollmentId: "enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b",
+  code: "enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b.Q2x0dV9leGFtcGxl",
+  expiresAt: "2026-12-04T13:00:00Z",
+};
+
+describe("register step one", () => {
+  it("offers only what the API takes: create an enrollment, or cancel", () => {
+    render(<form><RegisterStepOne pending={false} /></form>);
+    expect(screen.getByRole("button", { name: "Create enrollment" })).toBeEnabled();
+    expect(screen.getByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/backends");
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("shows a refusal in plain words and keeps the button usable", () => {
+    render(<form><RegisterStepOne pending={false} message="Only the owner can register a backend." /></form>);
+    expect(screen.getByRole("alert")).toHaveTextContent("Only the owner can register a backend.");
+  });
+
+  it("disables the button while the code is being created", () => {
+    render(<form><RegisterStepOne pending /></form>);
+    expect(screen.getByRole("button", { name: "Creating…" })).toBeDisabled();
+  });
+});
+
+describe("register step two", () => {
+  const MASKED = "enr_••••••••••••••••";
+  const SECRET_PARTS = ["6d1f0b2e", "Q2x0dV9leGFtcGxl"];
+  let writeText: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const renderStep = () => render(<RegisterStepTwo enrollment={enrollment} apiUrl="https://api.example.test" />);
+  const fragments = () => screen.getAllByTestId("code-fragment");
+
+  it("shows the expiry in UTC, the connection direction, and asks to copy the code now", () => {
+    renderStep();
+    expect(screen.getByText("Enrollment token")).toBeInTheDocument();
+    expect(screen.getByText("Dec 4 13:00 UTC · single use")).toBeInTheDocument();
+    expect(screen.getByText("Outbound from the backend only")).toBeInTheDocument();
+    expect(screen.getByText("Copy it now. It is shown only once.")).toBeInTheDocument();
+  });
+
+  it("gives each step its own fragment with a copy button, and keeps step three as prose", () => {
+    renderStep();
+    for (const name of ["Your code", "1. Store the code in your AWS account", "2. Register the account", "3. Install HyperShell"]) {
+      expect(screen.getByRole("heading", { name })).toBeInTheDocument();
+    }
+    expect(fragments()).toHaveLength(3);
+    for (const fragment of fragments()) {
+      expect(within(fragment).getByRole("button", { name: "Copy" })).toBeInTheDocument();
+    }
+    expect(fragments()[1]).toHaveTextContent("aws secretsmanager create-secret");
+    expect(fragments()[2]).toHaveTextContent("registration = {");
+    expect(screen.getByText(/Apply the HyperShell AgentCore module/)).toBeInTheDocument();
+  });
+
+  it("masks the code by default, in the code fragment, the command and the summary", () => {
+    const { container } = renderStep();
+    expect(within(fragments()[0]).getByText(MASKED)).toBeInTheDocument();
+    expect(fragments()[1]).toHaveTextContent(`--secret-string '${MASKED}'`);
+    for (const part of SECRET_PARTS) expect(container.textContent).not.toContain(part);
+    expect(screen.getAllByRole("button", { name: "Show code" })).toHaveLength(2);
+  });
+
+  it("reveals and hides the code in both places", () => {
+    renderStep();
+    fireEvent.click(within(fragments()[0]).getByRole("button", { name: "Show code" }));
+    expect(fragments()[0]).toHaveTextContent(enrollment.code);
+    expect(fragments()[1]).toHaveTextContent(enrollment.code);
+    expect(screen.getAllByRole("button", { name: "Hide code" })).toHaveLength(2);
+    fireEvent.click(within(fragments()[1]).getByRole("button", { name: "Hide code" }));
+    expect(fragments()[0]).toHaveTextContent(MASKED);
+    expect(fragments()[1]).not.toHaveTextContent(enrollment.code);
+  });
+
+  it("copies the exact real text of each fragment, even while the code is masked", async () => {
+    renderStep();
+    const expected = [enrollment.code, secretCommand(enrollment.code), bootstrapSnippet("https://api.example.test")];
+    for (const [index, text] of expected.entries()) {
+      await act(async () => {
+        fireEvent.click(within(fragments()[index]!).getByRole("button", { name: "Copy" }));
+      });
+      expect(writeText).toHaveBeenLastCalledWith(text);
+    }
+    expect(writeText.mock.calls[1]![0]).toContain(enrollment.code);
+  });
+
+  it("confirms a copy for about two seconds", async () => {
+    vi.useFakeTimers();
+    renderStep();
+    await act(async () => {
+      fireEvent.click(within(fragments()[0]).getByRole("button", { name: "Copy" }));
+    });
+    expect(within(fragments()[0]).getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(2000); });
+    expect(within(fragments()[0]).getByRole("button", { name: "Copy" })).toBeInTheDocument();
+  });
+});
+
+describe("registration status row", () => {
+  it("waits with a spinner and offers to check now", () => {
+    render(<RegistrationStatusRow status={{ kind: "view", view: { enrollmentId: "enr_1", state: "pending", expiresAt: enrollment.expiresAt } }} onCheck={() => {}} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Waiting for your account to register with this code.");
+    expect(screen.getByRole("button", { name: "Check now" })).toBeInTheDocument();
+  });
+
+  it("opens the backend once it has registered", () => {
+    render(<RegistrationStatusRow status={{ kind: "view", view: {
+      enrollmentId: "enr_1", state: "discovered", expiresAt: enrollment.expiresAt,
+      backend: { id: "b1", registeredAt: "2026-12-04T12:00:00Z" },
+    } }} onCheck={() => {}} />);
+    expect(screen.getByRole("link", { name: "Open backend" })).toHaveAttribute("href", "/backends/b1");
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+  });
+
+  it("asks to sign in again when the session expired", () => {
+    render(<RegistrationStatusRow status={{ kind: "sign-in" }} onCheck={() => {}} />);
+    expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/sign-in?next=%2Fbackends&reauth=1");
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+  });
+});

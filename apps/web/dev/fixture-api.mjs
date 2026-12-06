@@ -4,6 +4,8 @@
 // Usage: node dev/fixture-api.mjs   (started by scripts/dev-fixture.sh)
 // Environment:
 //   FIXTURE_PORT          default 8443
+//   FIXTURE_HOST          interface to listen on; default 127.0.0.1 (the browser journeys use 0.0.0.0 so
+//                         the image under test can reach it)
 //   FIXTURE_TLS_KEY/CERT  default certificates/localhost-key.pem and localhost.pem, which `next dev
 //                         --experimental-https` creates; the fixture waits for them
 //   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
@@ -14,6 +16,7 @@ import { createServer } from "node:https";
 import { randomUUID } from "node:crypto";
 
 const port = Number(process.env.FIXTURE_PORT ?? 8443);
+const host = process.env.FIXTURE_HOST ?? "127.0.0.1";
 const keyPath = process.env.FIXTURE_TLS_KEY ?? "certificates/localhost-key.pem";
 const certPath = process.env.FIXTURE_TLS_CERT ?? "certificates/localhost.pem";
 const delayMs = Number(process.env.FIXTURE_DELAY_MS ?? 700);
@@ -175,4 +178,4 @@ createServer({ key: readFileSync(keyPath), cert: readFileSync(certPath) }, (requ
     response.writeHead(500);
     response.end();
   });
-}).listen(port, () => console.log(`fixture API and sign-in on ${issuer}`));
+}).listen(port, host, () => console.log(`fixture API and sign-in on ${issuer}`));

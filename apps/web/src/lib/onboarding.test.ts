@@ -6,26 +6,13 @@ import {
   backendRows,
   bootstrapSnippet,
   discoveryText,
-  enrollmentSteps,
   enrollmentText,
   isEnrollmentId,
   isSettledEnrollment,
+  maskCode,
   secretCommand,
   startFailureMessage,
 } from "./onboarding.ts";
-
-test("enrollment progress walks through registration, heartbeat and discovery", () => {
-  const labels = enrollmentSteps({ enrollmentId: "enr_1", state: "pending", expiresAt: "2026-12-04T00:00:00Z" })
-    .map((step) => step.label);
-  assert.deepEqual(labels, ["Code created", "Account registered", "Heartbeat received", "Agents discovered"]);
-
-  const done = (state: string) => enrollmentSteps({ enrollmentId: "enr_1", state, expiresAt: "2026-12-04T00:00:00Z" })
-    .map((step) => step.done);
-  assert.deepEqual(done("pending"), [true, false, false, false]);
-  assert.deepEqual(done("registered"), [true, true, false, false]);
-  assert.deepEqual(done("online"), [true, true, true, false]);
-  assert.deepEqual(done("discovered"), [true, true, true, true]);
-});
 
 test("enrollment text is plain language and handles states it does not know", () => {
   const text = (state: string) => enrollmentText({ enrollmentId: "enr_1", state, expiresAt: "2026-12-04T00:00:00Z" });
@@ -114,4 +101,10 @@ test("a refused or failed code request gets a plain-language message", () => {
   for (const status of [500, 502, 503, 429, 400]) {
     assert.match(startFailureMessage(status), /could not create a code.*Try again/i, String(status));
   }
+});
+
+test("a masked code keeps only the enr_ prefix and never reveals the length", () => {
+  assert.equal(maskCode("enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b.Q2x0dV9leGFtcGxl"), "enr_••••••••••••••••");
+  assert.equal(maskCode("enr_x"), "enr_••••••••••••••••");
+  assert.equal(maskCode("other-code"), "••••••••••••••••");
 });

@@ -17,7 +17,7 @@ export function UserFooter({ name, email, providerLabel }: {
         <form method="post" action="/sign-out" className="pt-1">
           <button
             type="submit"
-            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-hunter underline decoration-[#C5D2C1] underline-offset-[3px] hover:decoration-tangerine"
+            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-hunter underline decoration-link-underline underline-offset-[3px] hover:decoration-tangerine"
           >
             Sign out
           </button>

@@ -1,21 +1,26 @@
 import Link from "next/link";
+import { Plus } from "lucide-react";
 import { Suspense } from "react";
-import { Page } from "@/components/page.tsx";
-import { ListSkeleton } from "@/components/skeletons.tsx";
 
+import { Page } from "@/components/page.tsx";
+import { SectionBoundary } from "@/components/section-boundary.tsx";
+import { SignInAgain } from "@/components/sections.tsx";
+import { ListSkeleton } from "@/components/skeletons.tsx";
+import { Button } from "@/components/ui/button";
+import { BackendsTable } from "@/components/v3/backends-table";
+import { PageHeader } from "@/components/v3/page-header";
 import { readWebConfig } from "@/lib/config.ts";
 import { backendRows, type BackendList } from "@/lib/onboarding.ts";
 import type { Session } from "@/lib/session.ts";
 import { userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
-import { SectionBoundary } from "@/components/section-boundary.tsx";
-import { formatTime, SignInAgain } from "@/components/sections.tsx";
 
 export const dynamic = "force-dynamic";
 
 const RETURN_PATH = "/backends";
 
-async function ConnectedAccounts({ session }: { session: Session }) {
+// Live per-user data: read on every request, never cached across requests.
+async function BackendsSection({ session }: { session: Session }) {
   let list: BackendList;
   try {
     list = await userApiRequest<BackendList>(readWebConfig(), session, "/api/v1/backends");
@@ -23,29 +28,24 @@ async function ConnectedAccounts({ session }: { session: Session }) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={RETURN_PATH} />;
     throw error;
   }
-  const rows = backendRows(list);
-  if (rows.length === 0) return <p className="notice">No accounts are connected yet.</p>;
-  return (
-    <ul className="rows">
-      {rows.map((row) => (
-        <li key={row.id}>
-          <Link href={`/backends/${encodeURIComponent(row.id)}`}>{row.name}</Link>
-          <span>{row.lastDiscoveryAt ? `Last discovery ${formatTime(row.lastDiscoveryAt)}` : "Not discovered yet"}</span>
-        </li>
-      ))}
-    </ul>
-  );
+  return <BackendsTable rows={backendRows(list)} now={Date.now()} />;
 }
 
 export default async function BackendsPage() {
   const session = await userSession(RETURN_PATH);
   return (
     <Page>
-      <h1>Connected accounts</h1>
-      <Link className="button" href="/backends/connect">Connect an AWS account</Link>
-      <SectionBoundary fallback="Connected accounts could not be loaded. Try again shortly.">
-        <Suspense fallback={<ListSkeleton label="Loading connected accounts…" />}>
-          <ConnectedAccounts session={session} />
+      <PageHeader
+        title="Backends"
+        actions={
+          <Button asChild>
+            <Link href="/backends/connect"><Plus aria-hidden="true" />Register backend</Link>
+          </Button>
+        }
+      />
+      <SectionBoundary fallback="Backends could not be loaded. Try again shortly.">
+        <Suspense fallback={<ListSkeleton label="Loading backends…" />}>
+          <BackendsSection session={session} />
         </Suspense>
       </SectionBoundary>
     </Page>
