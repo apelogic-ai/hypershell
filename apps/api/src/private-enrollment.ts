@@ -6,9 +6,13 @@ import {
   PutSecretValueCommand,
   SecretsManagerClient,
 } from "@aws-sdk/client-secrets-manager";
-import postgres from "postgres";
 
 import { migrateDatabase } from "./api.ts";
+import {
+  readDatabaseConfiguration,
+  readDatabaseDriver,
+} from "./config.ts";
+import { createDatabase, type DatabaseConfiguration } from "./database.ts";
 import { resolveDatabaseUrl } from "./runtime-secrets.ts";
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -46,8 +50,8 @@ interface SecretsManagerClientLike {
 
 export interface PrivateEnrollmentEnvironmentDependencies {
   createSecretsManagerClient: () => SecretsManagerClientLike;
-  migrateDatabase: (databaseUrl: string) => Promise<void>;
-  createEnrollmentStore: (databaseUrl: string) => StoreEnrollment;
+  migrateDatabase: (database: DatabaseConfiguration) => Promise<void>;
+  createEnrollmentStore: (database: DatabaseConfiguration) => StoreEnrollment;
   randomSecret: () => string;
   now: () => Date;
 }
@@ -96,11 +100,13 @@ export async function provisionPrivateEnrollment(
   return { success: true };
 }
 
-export function databaseEnrollmentStore(databaseUrl: string): StoreEnrollment {
+export function databaseEnrollmentStore(
+  database: DatabaseConfiguration,
+): StoreEnrollment {
   return async (record, publish) => {
-    const sql = postgres(databaseUrl, { max: 1 });
+    const connection = createDatabase(database);
     try {
-      await sql.begin(async (transaction) => {
+      await connection.begin(async (transaction) => {
         const inserted = await transaction<{ token_id: string }[]>`
           INSERT INTO enrollment_tokens (token_id, tenant_id, secret_digest, expires_at)
           VALUES (${record.tokenId}, ${record.tenantId}, ${record.secretDigest}, ${record.expiresAt})
@@ -111,7 +117,7 @@ export function databaseEnrollmentStore(databaseUrl: string): StoreEnrollment {
         await publish();
       });
     } finally {
-      await sql.end();
+      await connection.end();
     }
   };
 }
@@ -146,8 +152,11 @@ export async function provisionPrivateEnrollmentFromEnvironment(
       ? undefined
       : Buffer.from(response.SecretBinary).toString("utf8");
   };
-  const databaseUrl = await resolveDatabaseUrl(environment, readSecret);
-  await dependencies.migrateDatabase(databaseUrl);
+  const databaseDriver = readDatabaseDriver(environment);
+  const database = databaseDriver === "aws-data-api"
+    ? readDatabaseConfiguration(environment)
+    : nodePostgresConfiguration(await resolveDatabaseUrl(environment, readSecret));
+  await dependencies.migrateDatabase(database);
   const config = {
     credentialSecretArn: required(environment, "GOVERNOR_CREDENTIAL_SECRET_ARN"),
     tenantId: required(environment, "ENROLLMENT_TENANT_ID"),
@@ -156,11 +165,30 @@ export async function provisionPrivateEnrollmentFromEnvironment(
   return provisionPrivateEnrollment(config, {
     randomSecret: dependencies.randomSecret,
     now: dependencies.now,
-    storeEnrollment: dependencies.createEnrollmentStore(databaseUrl),
+    storeEnrollment: dependencies.createEnrollmentStore(database),
     writeSecret: async (secretArn, value) => {
       await client.send(new PutSecretValueCommand({ SecretId: secretArn, SecretString: value }));
     },
   });
+}
+
+function nodePostgresConfiguration(
+  databaseUrl: string,
+): DatabaseConfiguration {
+  return { driver: "node-postgres", url: databaseUrl, maxConnections: 1 };
+}
+
+function sanitizedError(error: unknown): string {
+  const name = error instanceof Error && error.name.length > 0 ? error.name : "Error";
+  const message = error instanceof Error && error.message.length > 0
+    ? error.message
+    : "Unknown private enrollment failure.";
+  const sanitized = message
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/giu, "[redacted-url]")
+    .replace(/\barn:[^\s]+/gu, "[redacted-arn]")
+    .replace(/\benr_[0-9a-f]{64}\.[A-Za-z0-9_-]+\b/gu, "[redacted-token]")
+    .replace(/[\r\n]+/gu, " ");
+  return `${name.replace(/[\r\n]+/gu, " ")}: ${sanitized}`;
 }
 
 export function createPrivateEnrollmentServer(
@@ -184,7 +212,12 @@ export function createPrivateEnrollmentServer(
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify(result));
     } catch (error) {
-      response.statusCode = error instanceof PrivateEnrollmentAlreadyProvisionedError ? 409 : 500;
+      if (error instanceof PrivateEnrollmentAlreadyProvisionedError) {
+        response.statusCode = 409;
+      } else {
+        console.error(`Private enrollment failed: ${sanitizedError(error)}`);
+        response.statusCode = 500;
+      }
       response.end();
     }
   });

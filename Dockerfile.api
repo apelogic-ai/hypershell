@@ -1,19 +1,35 @@
 FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 AS lambda-adapter
+FROM oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa AS bun
+
+# Bun installs the production packages; the API itself runs on Node.
+FROM node:24.11.1-bookworm-slim@sha256:48abc13a19400ca3985071e287bd405a1d99306770eb81d61202fb6b65cf0b57 AS deps
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --production --frozen-lockfile
+
 FROM node:24.11.1-bookworm-slim@sha256:48abc13a19400ca3985071e287bd405a1d99306770eb81d61202fb6b65cf0b57
+
+ADD --checksum=sha256:90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34ea2f21b \
+    https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
+    /etc/ssl/certs/aws-rds-global-bundle.pem
+RUN chmod 0444 /etc/ssl/certs/aws-rds-global-bundle.pem
 
 COPY --from=lambda-adapter /lambda-adapter /opt/extensions/lambda-adapter
 
 ENV AWS_LWA_PORT=8080 \
     AWS_LWA_READINESS_CHECK_PATH=/.well-known/openid-configuration \
+    NODE_EXTRA_CA_CERTS=/etc/ssl/certs/aws-rds-global-bundle.pem \
     NODE_ENV=production \
     PORT=8080
 
 WORKDIR /app
-COPY package.json pnpm-lock.yaml ./
-RUN corepack enable && corepack install && pnpm install --prod --frozen-lockfile
+COPY package.json ./
+COPY --from=deps /app/node_modules ./node_modules
 
 COPY apps/api ./apps/api
 COPY contract/governor/v0/*.schema.json ./contract/governor/v0/
 
 USER node
+RUN node apps/api/test/private-enrollment-container-smoke.mjs
 CMD ["node", "apps/api/src/server.ts"]

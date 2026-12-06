@@ -13,6 +13,17 @@ variable "container_image_uri" {
   }
 }
 
+variable "database_driver" {
+  description = "Database connection used by the API runtime."
+  type        = string
+  default     = "node-postgres"
+
+  validation {
+    condition     = contains(["node-postgres", "aws-data-api"], var.database_driver)
+    error_message = "database_driver must be node-postgres or aws-data-api."
+  }
+}
+
 variable "names" {
   description = "Names for every resource created by this module."
   type = object({
@@ -32,15 +43,16 @@ variable "names" {
 }
 
 variable "network" {
-  description = "Existing VPC, optional existing private subnets, and the outbound HTTPS path."
+  description = "Existing VPC, optional existing private subnets, and outbound HTTPS path for node-postgres."
   type = object({
     vpc_id             = string
     private_subnet_ids = optional(list(string), [])
     egress_path        = string
   })
+  default = null
 
   validation {
-    condition = (
+    condition = var.network == null ? var.database_driver == "aws-data-api" : (
       trimspace(var.network.vpc_id) != "" &&
       (length(var.network.private_subnet_ids) == 0 || length(var.network.private_subnet_ids) >= 2) &&
       alltrue([for subnet_id in var.network.private_subnet_ids : trimspace(subnet_id) != ""]) &&
@@ -67,6 +79,8 @@ variable "managed_egress" {
 
   validation {
     condition = var.managed_egress == null ? true : (
+      var.database_driver == "node-postgres" &&
+      var.network != null &&
       trimspace(var.managed_egress.public_subnet_id) != "" &&
       trimspace(var.managed_egress.eip_name) != "" &&
       trimspace(var.managed_egress.nat_gateway_name) != "" &&
@@ -96,6 +110,17 @@ variable "database_username" {
   type        = string
 }
 
+variable "database_credential_kms_key_arn" {
+  description = "Optional customer-managed key for the RDS-managed database credential secret."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.database_credential_kms_key_arn == null || trimspace(var.database_credential_kms_key_arn) != ""
+    error_message = "database_credential_kms_key_arn must be null or a non-empty ARN."
+  }
+}
+
 variable "database" {
   description = "Small PostgreSQL instance settings."
   type = object({
@@ -118,6 +143,39 @@ variable "database" {
   }
 }
 
+variable "data_api_database" {
+  description = "Aurora Serverless v2 settings used only by the Data API option."
+  type = object({
+    engine_version        = string
+    min_capacity          = number
+    max_capacity          = number
+    auto_pause_seconds    = number
+    backup_retention_days = number
+    deletion_protection   = bool
+    skip_final_snapshot   = bool
+  })
+  default = {
+    engine_version        = "16.15"
+    min_capacity          = 0
+    max_capacity          = 1
+    auto_pause_seconds    = 300
+    backup_retention_days = 7
+    deletion_protection   = true
+    skip_final_snapshot   = false
+  }
+
+  validation {
+    condition = (
+      trimspace(var.data_api_database.engine_version) != "" &&
+      var.data_api_database.min_capacity >= 0 &&
+      var.data_api_database.max_capacity >= var.data_api_database.min_capacity &&
+      var.data_api_database.auto_pause_seconds >= 300 &&
+      var.data_api_database.backup_retention_days >= 1
+    )
+    error_message = "data_api_database must set an engine, ordered capacities, at least 300 seconds before auto-pause, and at least one backup day."
+  }
+}
+
 variable "function" {
   description = "Lambda container sizing and architecture."
   type = object({
@@ -130,6 +188,12 @@ variable "function" {
     memory_mb    = 512
     timeout      = 30
   }
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch Logs retention in days for both Lambda functions; zero preserves logs indefinitely."
+  type        = number
+  default     = 0
 }
 
 variable "signing_secrets" {
@@ -155,6 +219,7 @@ variable "runtime" {
     run_token_valid_seconds           = number
     portal_token_audience             = string
     portal_token_valid_seconds        = number
+    public_origin                     = optional(string)
   })
 
   validation {
@@ -165,6 +230,7 @@ variable "runtime" {
       var.runtime.run_token_valid_seconds > 0 &&
       var.runtime.portal_token_valid_seconds > 0 &&
       var.runtime.portal_token_audience != var.runtime.run_token_audience &&
+      (var.runtime.public_origin == null || trimspace(var.runtime.public_origin) != "") &&
       alltrue([
         for value in [
           var.runtime.authority_key_id,
@@ -229,4 +295,72 @@ variable "tags" {
   description = "Tags applied to taggable resources."
   type        = map(string)
   default     = {}
+}
+
+variable "trusted_identity_providers" {
+  description = "Identity providers each tenant trusts for end-user sign-in through the API's token exchange. Empty leaves end-user sign-in unconfigured."
+  type = list(object({
+    tenant_id   = string
+    provider_id = string
+    issuer      = string
+    audiences   = list(string)
+    jwks_uri    = optional(string)
+    algorithms  = list(string)
+    claims = optional(object({
+      subject        = optional(string)
+      email          = optional(string)
+      email_verified = optional(string)
+    }), {})
+    required_claims    = optional(map(string), {})
+    email_verification = optional(string, "required")
+    link_by_email      = optional(bool, false)
+  }))
+  default = []
+
+  validation {
+    condition = alltrue([
+      for provider in var.trusted_identity_providers :
+      trimspace(provider.tenant_id) != "" &&
+      trimspace(provider.provider_id) != "" &&
+      can(regex("^https://[^/@[:space:]]+(/[^[:space:]]*)?$", provider.issuer)) &&
+      length(provider.audiences) > 0 &&
+      alltrue([for audience in provider.audiences : trimspace(audience) != ""]) &&
+      (provider.jwks_uri == null || can(regex("^https://[^/@[:space:]]+(/[^[:space:]]*)?$", coalesce(provider.jwks_uri, "-")))) &&
+      alltrue([
+        for value in [provider.claims.subject, provider.claims.email, provider.claims.email_verified] :
+        try(trimspace(value) != "", true)
+      ]) &&
+      alltrue([for name, value in provider.required_claims : trimspace(name) != "" && value != ""]) &&
+      length(provider.algorithms) > 0 &&
+      alltrue([
+        for algorithm in provider.algorithms :
+        contains(["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"], algorithm)
+      ]) &&
+      contains(["required", "not_required"], provider.email_verification)
+    ])
+    error_message = "Each trusted identity provider needs a tenant, a provider id, an HTTPS issuer and JWKS URI without user info, at least one audience, asymmetric algorithms only, non-empty claim names and required claim values, and an email_verification of required or not_required."
+  }
+
+  validation {
+    condition = (
+      length(distinct(flatten([
+        for provider in var.trusted_identity_providers : [for audience in provider.audiences : "${provider.issuer} ${audience}"]
+      ]))) == length(flatten([for provider in var.trusted_identity_providers : provider.audiences])) &&
+      length(distinct([
+        for provider in var.trusted_identity_providers : "${provider.tenant_id} ${provider.provider_id}"
+      ])) == length(var.trusted_identity_providers)
+    )
+    error_message = "Each issuer and audience pair must map to one trusted identity provider, and provider ids must be unique within a tenant."
+  }
+}
+
+variable "user_token_valid_seconds" {
+  description = "Lifetime of the user tokens the API issues through token exchange."
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = floor(var.user_token_valid_seconds) == var.user_token_valid_seconds && var.user_token_valid_seconds >= 1 && var.user_token_valid_seconds <= 3600
+    error_message = "user_token_valid_seconds must be a whole number from 1 through 3600."
+  }
 }

@@ -81,7 +81,7 @@ runtime = {
 
 # Existing Runtimes remain owned by their current Terraform configurations.
 # Apply deploy/agentcore-runtime-closure there, then list each Runtime here so
-# the entry Gateway creates one admission-controlled passthrough target. Each
+# the entry Gateway creates one admission-controlled native target. Each
 # target name is derived from names.entry_gateway_target and the Runtime ARN;
 # read governed_runtime_targets after apply for the exact caller path.
 governed_runtimes = [
@@ -107,6 +107,8 @@ handler_contract = {
 governor_credential_secret = {
   secret_arn  = "GOVERNOR_CREDENTIAL_SECRET_ARN"
   kms_key_arn = "GOVERNOR_CREDENTIAL_KMS_KEY_ARN"
+  # Set only when enrollment is written by a role in another account.
+  # hosted_enrollment_role_arn = "HOSTED_ENROLLMENT_ROLE_ARN"
 }
 
 run_token_authorizer = {

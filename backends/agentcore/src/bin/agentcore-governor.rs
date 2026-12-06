@@ -1,27 +1,35 @@
 use aws_config::BehaviorVersion;
+use aws_sdk_bedrock::Client as BedrockClient;
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcorecontrol::Client as ControlClient;
 use aws_sdk_dynamodb::Client as DynamoClient;
+use aws_sdk_ec2::Client as Ec2Client;
+use aws_sdk_iam::Client as IamClient;
 use aws_sdk_lambda::Client as LambdaClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
     AgentCoreDriver,
+    approval::{HttpApprovalRecordClient, complete_renewal, sync_approval_records},
     aws::{
-        AwsGovernorConfig, AwsGovernorEffects, DynamoGrantStore, EntryGatewayUpdater,
-        HttpLeaseClient, SecretsManagerCredentialSource,
+        AwsGovernorConfig, AwsGovernorEffects, DynamoAuthorityStore, DynamoGrantStore,
+        EntryGatewayUpdater, HttpLeaseClient, SecretsManagerCredentialSource,
     },
     discovery::{
         AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, HttpDiscoveryControl,
-        run_discovery,
+        PrivateNetworkBoundary, run_discovery,
     },
     governor::{RunInput, execute_durably},
     grant_sync::{HttpFlowGrantClient, sync_flow_grants},
+    held_run::{HttpHeldRunReporter, report_held_runs},
     startup::{
         RegistrationInvocationResult, RegistrationSecret, StartupConfig, StartupMode,
         load_registration_credential, register_handler, renew_registration,
     },
 };
-use hypershell_governor_core::{HttpControlPlane, authority::SystemClock};
+use hypershell_governor_core::{
+    HttpControlPlane,
+    authority::{AuthorityKeySet, AuthorityVerifier, SystemClock},
+};
 use lambda_runtime::{LambdaEvent, service_fn};
 use serde_json::Value;
 use std::{env, io, sync::Arc, time::Instant};
@@ -31,6 +39,7 @@ const RUNTIME_ARN_ENV: &str = "HYPERSHELL_RUNTIME_ARN";
 const RUNTIME_ARNS_ENV: &str = "HYPERSHELL_RUNTIME_ARNS";
 const API_URL_ENV: &str = "HYPERSHELL_API_URL";
 const AUTHORITY_TABLE_ENV: &str = "HYPERSHELL_AUTHORITY_TABLE";
+const AUTHORITY_KEYS_ENV: &str = "HYPERSHELL_AUTHORITY_KEYS";
 const BACKEND_IDENTITY_ENV: &str = "HYPERSHELL_BACKEND_IDENTITY";
 const MODE_ENV: &str = "HYPERSHELL_GOVERNOR_MODE";
 const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
@@ -39,6 +48,14 @@ const ADMISSION_INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_ADMISSION_INTERCEPTOR_AR
 const ENTRY_GATEWAY_ID_ENV: &str = "HYPERSHELL_ENTRY_GATEWAY_ID";
 const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const GRANT_SNAPSHOT_VALID_FOR_ENV: &str = "HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS";
+const PRIVATE_NETWORK_VPC_ENV: &str = "HYPERSHELL_PRIVATE_NETWORK_VPC_ID";
+const VALIDATE_PRIVATE_NETWORK_OPERATION: &str = "validatePrivateNetwork";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RenewalOperation {
+    Renew,
+    ValidatePrivateNetwork,
+}
 
 #[derive(Clone)]
 struct RenewalDiscovery {
@@ -49,6 +66,8 @@ struct RenewalDiscovery {
     expected_interceptors: ExpectedInterceptors,
     grant_sync: Option<RenewalGrantSync>,
     entry_gateway: Option<RenewalEntryGateway>,
+    held_reports: Option<RenewalHeldReports>,
+    approval_sync: Option<RenewalApprovalSync>,
 }
 
 #[derive(Clone)]
@@ -64,6 +83,19 @@ struct RenewalEntryGateway {
     updater: EntryGatewayUpdater,
     gateway_id: String,
     interceptor_arn: String,
+}
+
+#[derive(Clone)]
+struct RenewalHeldReports {
+    reporter: HttpHeldRunReporter,
+    store: DynamoAuthorityStore,
+}
+
+#[derive(Clone)]
+struct RenewalApprovalSync {
+    client: HttpApprovalRecordClient,
+    store: DynamoAuthorityStore,
+    keys: AuthorityKeySet,
 }
 
 #[tokio::main]
@@ -108,24 +140,33 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             ControlClient::new(&sdk_config),
             expected_admission_interceptor_arn.as_deref(),
         )?;
+        let mut scanner = AwsDiscoveryScanner::new(
+            ControlClient::new(&sdk_config),
+            LambdaClient::new(&sdk_config),
+            IamClient::new(&sdk_config),
+            BedrockClient::new(&sdk_config),
+        );
+        if let Some(private_network) = renewal_private_network()? {
+            scanner = scanner.with_private_network(private_network, Ec2Client::new(&sdk_config));
+        }
         let discovery = RenewalDiscovery {
-            scanner: AwsDiscoveryScanner::new(
-                ControlClient::new(&sdk_config),
-                LambdaClient::new(&sdk_config),
-            ),
+            scanner,
             control: HttpDiscoveryControl::new(api_url.clone()),
             schedule: Arc::new(Mutex::new(DiscoverySchedule::new(interval_minutes))),
             process_started: Instant::now(),
             expected_interceptors,
             grant_sync,
             entry_gateway,
+            held_reports: renewal_held_reports(&api_url, DynamoClient::new(&sdk_config)),
+            approval_sync: renewal_approval_sync(&api_url, DynamoClient::new(&sdk_config))?,
         };
-        return lambda_runtime::run(service_fn(move |_: LambdaEvent<Value>| {
+        return lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
             invoke_renew(
                 startup.clone(),
                 secret_store.clone(),
                 api_url.clone(),
                 discovery.clone(),
+                event.payload,
             )
         }))
         .await;
@@ -174,7 +215,12 @@ async fn invoke_renew(
     secret_store: SecretsManagerCredentialSource,
     api_url: String,
     discovery: RenewalDiscovery,
+    invocation: Value,
 ) -> Result<(), lambda_runtime::Error> {
+    if renewal_operation(&invocation) == RenewalOperation::ValidatePrivateNetwork {
+        discovery.scanner.validate_private_network().await?;
+        return Ok(());
+    }
     let stored = load_registration_credential(&startup, secret_store).await?;
     let registration = RegistrationSecret::from_json(&stored)?;
     if let Err(error) = renew_registration(&registration, HttpLeaseClient::new(api_url)).await {
@@ -200,8 +246,17 @@ async fn invoke_renew(
             .enable_streaming_responses(&entry_gateway.gateway_id, &entry_gateway.interceptor_arn)
             .await?;
     }
+    if let Some(held_reports) = &discovery.held_reports {
+        report_held_runs(
+            &SystemClock,
+            &registration,
+            &held_reports.store,
+            &held_reports.reporter,
+        )
+        .await?;
+    }
     let mut schedule = discovery.schedule.lock().await;
-    run_discovery(
+    let discovery_result = run_discovery(
         &mut schedule,
         discovery.process_started.elapsed(),
         &jiff::Timestamp::now().to_string(),
@@ -210,8 +265,98 @@ async fn invoke_renew(
         &discovery.scanner,
         &discovery.control,
     )
-    .await?;
-    Ok(())
+    .await
+    .map_err(|error| -> lambda_runtime::Error { error.into() });
+    drop(schedule);
+
+    complete_renewal(discovery_result, async {
+        if let Some(sync) = &discovery.approval_sync {
+            let verifier = AuthorityVerifier::new(
+                sync.keys.clone(),
+                SystemClock,
+                registration.backend_id.clone(),
+            )?;
+            sync_approval_records(
+                &SystemClock,
+                &verifier,
+                &registration,
+                &sync.client,
+                &sync.store,
+            )
+            .await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn renewal_held_reports(api_url: &str, dynamo: DynamoClient) -> Option<RenewalHeldReports> {
+    let table_name = env::var(AUTHORITY_TABLE_ENV)
+        .ok()
+        .filter(|value| !value.is_empty())?;
+    Some(RenewalHeldReports {
+        reporter: HttpHeldRunReporter::new(api_url),
+        store: DynamoAuthorityStore::new(dynamo, table_name),
+    })
+}
+
+fn renewal_approval_sync(
+    api_url: &str,
+    dynamo: DynamoClient,
+) -> Result<Option<RenewalApprovalSync>, io::Error> {
+    let table_name = env::var(AUTHORITY_TABLE_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let keys = env::var(AUTHORITY_KEYS_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let (Some(table_name), Some(keys)) = (table_name, keys) else {
+        return Ok(None);
+    };
+    let keys = AuthorityKeySet::from_json(&keys)
+        .map_err(|_| io::Error::other("Approval sync configuration is invalid."))?;
+    Ok(Some(RenewalApprovalSync {
+        client: HttpApprovalRecordClient::new(api_url),
+        store: DynamoAuthorityStore::new(dynamo, table_name),
+        keys,
+    }))
+}
+
+fn renewal_operation(invocation: &Value) -> RenewalOperation {
+    if invocation.get("operation").and_then(Value::as_str)
+        == Some(VALIDATE_PRIVATE_NETWORK_OPERATION)
+    {
+        RenewalOperation::ValidatePrivateNetwork
+    } else {
+        RenewalOperation::Renew
+    }
+}
+
+fn renewal_private_network() -> Result<Option<PrivateNetworkBoundary>, io::Error> {
+    let vpc_id = env::var(PRIVATE_NETWORK_VPC_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let runtime_arns = optional_json_string_list(RUNTIME_ARNS_ENV)?;
+    match (vpc_id, runtime_arns) {
+        (None, None) => Ok(None),
+        (Some(vpc_id), Some(runtime_arns)) if !runtime_arns.is_empty() => {
+            Ok(Some(PrivateNetworkBoundary::new(vpc_id, runtime_arns)))
+        }
+        _ => Err(io::Error::other(
+            "Private network runtime check configuration is invalid.",
+        )),
+    }
+}
+
+fn optional_json_string_list(name: &str) -> Result<Option<Vec<String>>, io::Error> {
+    let Some(value) = env::var(name).ok().filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    serde_json::from_str::<Vec<String>>(&value)
+        .ok()
+        .filter(|values| values.iter().all(|value| !value.is_empty()))
+        .map(Some)
+        .ok_or_else(|| io::Error::other("Private network runtime check configuration is invalid."))
 }
 
 fn renewal_entry_gateway(
@@ -275,4 +420,27 @@ fn required_env(name: &str) -> Result<String, io::Error> {
         .ok()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| io::Error::other("Required Governor configuration is missing."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_only_the_private_network_check_operation() {
+        assert_eq!(
+            renewal_operation(&serde_json::json!({
+                "operation": "validatePrivateNetwork"
+            })),
+            RenewalOperation::ValidatePrivateNetwork
+        );
+        assert_eq!(
+            renewal_operation(&serde_json::json!({})),
+            RenewalOperation::Renew
+        );
+        assert_eq!(
+            renewal_operation(&serde_json::json!({ "operation": "unknown" })),
+            RenewalOperation::Renew
+        );
+    }
 }

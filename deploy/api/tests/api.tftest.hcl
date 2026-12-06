@@ -21,6 +21,16 @@ mock_provider "aws" {
       port    = 5432
     }
   }
+  mock_resource "aws_rds_cluster" {
+    defaults = {
+      arn = "arn:aws:rds:us-east-2:123456789012:cluster:example-api-db"
+      master_user_secret = [{
+        kms_key_id    = "arn:aws:kms:us-east-2:123456789012:key/database"
+        secret_arn    = "arn:aws:secretsmanager:us-east-2:123456789012:secret:data-api-database"
+        secret_status = "active"
+      }]
+    }
+  }
   mock_resource "aws_cloudwatch_log_group" {
     defaults = {
       arn = "arn:aws:logs:us-east-2:123456789012:log-group:/aws/lambda/example-api"
@@ -71,6 +81,7 @@ variables {
     run_token_valid_seconds           = 300
     portal_token_audience             = "hypershell-portal"
     portal_token_valid_seconds        = 300
+    public_origin                     = "https://api.example.test"
   }
   portal_clients = [{
     tenant_id     = "tenant-one"
@@ -89,8 +100,12 @@ variables {
 run "hosts_the_api_with_managed_credentials" {
   command = plan
 
+  variables {
+    log_retention_days = 30
+  }
+
   override_resource {
-    target          = aws_db_instance.api
+    target          = aws_db_instance.api[0]
     override_during = plan
     values = {
       master_user_secret = [{
@@ -104,26 +119,23 @@ run "hosts_the_api_with_managed_credentials" {
   }
 
   override_resource {
-    target          = aws_security_group.lambda
+    target          = aws_security_group.lambda[0]
     override_during = plan
     values          = { id = "sg-lambda" }
-  }
-
-  override_resource {
-    target          = aws_iam_role_policy.api
-    override_during = plan
-    values          = { id = "api-policy" }
-  }
-
-  override_resource {
-    target          = aws_iam_role_policy.private_enrollment
-    override_during = plan
-    values          = { id = "private-enrollment-policy" }
   }
 
   assert {
     condition     = aws_lambda_function.api.package_type == "Image" && aws_lambda_function.api.image_uri == var.container_image_uri
     error_message = "The API must use the supplied immutable container image."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.api.environment[0].variables["PUBLIC_ORIGIN"] == var.runtime.public_origin &&
+      aws_cloudwatch_log_group.api.retention_in_days == var.log_retention_days &&
+      aws_cloudwatch_log_group.private_enrollment.retention_in_days == var.log_retention_days
+    )
+    error_message = "The API must use the configured public origin and both function log groups must use the configured retention period."
   }
 
   assert {
@@ -146,10 +158,10 @@ run "hosts_the_api_with_managed_credentials" {
     condition = (
       time_sleep.iam_propagation.create_duration == "15s" &&
       length(time_sleep.iam_propagation.triggers) == 2 &&
-      time_sleep.iam_propagation.triggers["api_policy_id"] == "api-policy" &&
-      time_sleep.iam_propagation.triggers["private_enrollment_policy_id"] == "private-enrollment-policy"
+      time_sleep.iam_propagation.triggers["api_policy_sha256"] == sha256(aws_iam_role_policy.api.policy) &&
+      time_sleep.iam_propagation.triggers["private_enrollment_policy_sha256"] == sha256(aws_iam_role_policy.private_enrollment.policy)
     )
-    error_message = "Lambda creation must wait after both role policies are attached."
+    error_message = "Lambda creation must wait after both role policies are attached, and any change to either policy document must restart that wait."
   }
 
   assert {
@@ -159,10 +171,10 @@ run "hosts_the_api_with_managed_credentials" {
 
   assert {
     condition = (
-      aws_db_instance.api.manage_master_user_password &&
-      aws_db_instance.api.storage_encrypted &&
-      !aws_db_instance.api.publicly_accessible &&
-      aws_db_instance.api.engine == "postgres"
+      aws_db_instance.api[0].manage_master_user_password &&
+      aws_db_instance.api[0].storage_encrypted &&
+      !aws_db_instance.api[0].publicly_accessible &&
+      aws_db_instance.api[0].engine == "postgres"
     )
     error_message = "PostgreSQL must use an RDS-managed password, encrypted storage, and no public endpoint."
   }
@@ -190,6 +202,11 @@ run "hosts_the_api_with_managed_credentials" {
   }
 
   assert {
+    condition     = try(aws_lambda_function.api.environment[0].variables["AWS_LWA_ASYNC_INIT"], "") == "true"
+    error_message = "The API must allow the web adapter to finish a long cold start asynchronously."
+  }
+
+  assert {
     condition = (
       aws_lambda_function.api.environment[0].variables["PORTAL_TOKEN_AUDIENCE"] == var.runtime.portal_token_audience &&
       aws_lambda_function.api.environment[0].variables["PORTAL_TOKEN_VALID_FOR_SECONDS"] == tostring(var.runtime.portal_token_valid_seconds) &&
@@ -200,6 +217,14 @@ run "hosts_the_api_with_managed_credentials" {
       }])
     )
     error_message = "The API must receive only tenant-bound portal client digests and token settings."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.api.environment[0].variables["TRUSTED_IDENTITY_PROVIDERS_JSON"] == "[]" &&
+      aws_lambda_function.api.environment[0].variables["USER_TOKEN_VALID_FOR_SECONDS"] == "300"
+    )
+    error_message = "End-user sign-in must stay unconfigured, with the default user token lifetime, unless providers are given."
   }
 
   assert {
@@ -216,12 +241,12 @@ run "hosts_the_api_with_managed_credentials" {
 
   assert {
     condition = (
-      aws_vpc_security_group_ingress_rule.database_lambda.from_port == 5432 &&
-      aws_vpc_security_group_ingress_rule.database_lambda.to_port == 5432 &&
-      aws_vpc_security_group_egress_rule.lambda_database.from_port == 5432 &&
-      aws_vpc_security_group_egress_rule.lambda_database.to_port == 5432 &&
-      aws_vpc_security_group_egress_rule.lambda_https.from_port == 443 &&
-      aws_vpc_security_group_egress_rule.lambda_https.to_port == 443
+      aws_vpc_security_group_ingress_rule.database_lambda[0].from_port == 5432 &&
+      aws_vpc_security_group_ingress_rule.database_lambda[0].to_port == 5432 &&
+      aws_vpc_security_group_egress_rule.lambda_database[0].from_port == 5432 &&
+      aws_vpc_security_group_egress_rule.lambda_database[0].to_port == 5432 &&
+      aws_vpc_security_group_egress_rule.lambda_https[0].from_port == 443 &&
+      aws_vpc_security_group_egress_rule.lambda_https[0].to_port == 443
     )
     error_message = "The database must accept PostgreSQL only from Lambda, whose only public egress rule is HTTPS."
   }
@@ -281,7 +306,9 @@ run "hosts_the_api_with_managed_credentials" {
       aws_lambda_function.private_enrollment.environment[0].variables["GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.private_enrollment.credential_secret_arn &&
       aws_lambda_function.private_enrollment.environment[0].variables["ENROLLMENT_TENANT_ID"] == var.private_enrollment.tenant_id &&
       aws_lambda_function.private_enrollment.environment[0].variables["ENROLLMENT_TOKEN_TTL_SECONDS"] == tostring(var.private_enrollment.token_ttl_seconds) &&
+      try(aws_lambda_function.private_enrollment.environment[0].variables["AWS_LWA_ASYNC_INIT"], "") == "true" &&
       toset(keys(aws_lambda_function.private_enrollment.environment[0].variables)) == toset([
+        "AWS_LWA_ASYNC_INIT",
         "AWS_LWA_ERROR_STATUS_CODES",
         "AWS_LWA_PASS_THROUGH_PATH",
         "AWS_LWA_READINESS_CHECK_PATH",
@@ -379,6 +406,152 @@ run "hosts_the_api_with_managed_credentials" {
 
 }
 
+run "preserves_logs_indefinitely_by_default" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.api.retention_in_days == 0 &&
+      aws_cloudwatch_log_group.private_enrollment.retention_in_days == 0
+    )
+    error_message = "Both function log groups must preserve logs indefinitely when retention is not configured."
+  }
+}
+
+run "hosts_the_api_over_the_data_api_without_runtime_networking" {
+  command = plan
+
+  variables {
+    database_driver                 = "aws-data-api"
+    database_credential_kms_key_arn = "arn:aws:kms:us-east-2:123456789012:key/database"
+    network                         = null
+    managed_egress                  = null
+  }
+
+  override_resource {
+    target          = aws_rds_cluster.api[0]
+    override_during = plan
+    values = {
+      arn = "arn:aws:rds:us-east-2:123456789012:cluster:example-api-db"
+      master_user_secret = [{
+        kms_key_id    = "arn:aws:kms:us-east-2:123456789012:key/database"
+        secret_arn    = "arn:aws:secretsmanager:us-east-2:123456789012:secret:data-api-database"
+        secret_status = "active"
+      }]
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_db_instance.api) == 0 &&
+      length(aws_rds_cluster.api) == 1 &&
+      length(aws_rds_cluster_instance.api) == 1 &&
+      length(aws_security_group.lambda) == 0 &&
+      length(aws_security_group.database) == 0 &&
+      length(aws_db_subnet_group.api) == 0 &&
+      length(aws_lambda_function.api.vpc_config) == 0 &&
+      length(aws_lambda_function.private_enrollment.vpc_config) == 0 &&
+      length(aws_subnet.api_private) == 0 &&
+      length(aws_eip.api) == 0 &&
+      length(aws_nat_gateway.api) == 0 &&
+      length(aws_route_table.api_private) == 0
+    )
+    error_message = "The Data API option must run both Lambda functions without VPC attachment or managed NAT resources."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.api.timeout == 60 &&
+      aws_lambda_function.private_enrollment.timeout == 60 &&
+      aws_lambda_function.api.timeout > local.data_api_statement_timeout_seconds &&
+      aws_lambda_function.api.timeout < local.data_api_transaction_idle_timeout_seconds &&
+      aws_lambda_function.api.timeout < local.data_api_transaction_max_seconds
+    )
+    error_message = "Data API callers must allow the 45-second statement timeout plus response time while staying within the three-minute idle and one-hour transaction timeouts."
+  }
+
+  assert {
+    condition = (
+      aws_rds_cluster.api[0].engine == "aurora-postgresql" &&
+      aws_rds_cluster.api[0].engine_mode == "provisioned" &&
+      aws_rds_cluster.api[0].enable_http_endpoint &&
+      aws_rds_cluster.api[0].storage_encrypted &&
+      aws_rds_cluster.api[0].deletion_protection == var.data_api_database.deletion_protection &&
+      aws_rds_cluster.api[0].backup_retention_period == var.data_api_database.backup_retention_days &&
+      aws_rds_cluster.api[0].master_user_secret_kms_key_id == var.database_credential_kms_key_arn &&
+      aws_rds_cluster_instance.api[0].instance_class == "db.serverless" &&
+      !aws_rds_cluster_instance.api[0].publicly_accessible
+    )
+    error_message = "The Data API database must be private, encrypted Aurora Serverless v2 with configurable protection and backups."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.api.environment[0].variables["DATABASE_DRIVER"] == "aws-data-api" &&
+      aws_lambda_function.api.environment[0].variables["DATABASE_RESOURCE_ARN"] == "arn:aws:rds:us-east-2:123456789012:cluster:example-api-db" &&
+      aws_lambda_function.api.environment[0].variables["DATABASE_SECRET_ARN"] == "arn:aws:secretsmanager:us-east-2:123456789012:secret:data-api-database" &&
+      aws_lambda_function.api.environment[0].variables["DATABASE_NAME"] == var.database_name &&
+      !contains(keys(aws_lambda_function.api.environment[0].variables), "DATABASE_HOST") &&
+      !contains(keys(aws_lambda_function.api.environment[0].variables), "DATABASE_PORT") &&
+      aws_lambda_function.private_enrollment.environment[0].variables["DATABASE_DRIVER"] == "aws-data-api" &&
+      aws_lambda_function.private_enrollment.environment[0].variables["DATABASE_RESOURCE_ARN"] == "arn:aws:rds:us-east-2:123456789012:cluster:example-api-db" &&
+      !contains(keys(aws_lambda_function.private_enrollment.environment[0].variables), "DATABASE_HOST") &&
+      !contains(keys(aws_lambda_function.private_enrollment.environment[0].variables), "DATABASE_PORT")
+    )
+    error_message = "Both Lambda functions must receive only the Data API coordinates."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.api.policy).Statement : statement.Resource
+      if toset(statement.Action) == toset([
+        "rds-data:BeginTransaction",
+        "rds-data:CommitTransaction",
+        "rds-data:ExecuteStatement",
+        "rds-data:RollbackTransaction",
+      ])
+    ]) == ["arn:aws:rds:us-east-2:123456789012:cluster:example-api-db"]
+    error_message = "The API role must use only the exact four transactional Data API actions on its cluster."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.api.policy).Statement : statement
+      if toset(statement.Action) == toset(["kms:Decrypt"]) && can(statement.Condition)
+      ]) == {
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [var.database_credential_kms_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+        }
+      }
+    }
+    error_message = "The API role must decrypt the database credential only with its exact key through regional Secrets Manager."
+  }
+
+  assert {
+    condition = (
+      length(flatten([
+        for statement in jsondecode(aws_iam_role_policy.api.policy).Statement : [
+          for action in statement.Action : action if startswith(action, "ec2:")
+        ]
+      ])) == 0 &&
+      one([
+        for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement.Resource
+        if toset(statement.Action) == toset([
+          "rds-data:BeginTransaction",
+          "rds-data:CommitTransaction",
+          "rds-data:ExecuteStatement",
+          "rds-data:RollbackTransaction",
+        ])
+      ]) == ["arn:aws:rds:us-east-2:123456789012:cluster:example-api-db"]
+    )
+    error_message = "Data API roles must have no VPC actions and private enrollment must use only the selected cluster."
+  }
+}
+
 run "omits_private_enrollment_kms_without_a_customer_key" {
   command = plan
 
@@ -396,6 +569,44 @@ run "omits_private_enrollment_kms_without_a_customer_key" {
       if anytrue([for action in statement.Action : startswith(lower(action), "kms:")])
     ]) == 0
     error_message = "Private enrollment must receive no KMS permissions when no credential key is configured."
+  }
+}
+
+run "keeps_cross_account_enrollment_identity_permissions_exact" {
+  command = plan
+
+  variables {
+    private_enrollment = {
+      credential_secret_arn  = "arn:aws:secretsmanager:us-east-2:210987654321:secret:governor-credential"
+      credential_kms_key_arn = "arn:aws:kms:us-east-2:210987654321:key/governor-credential"
+      tenant_id              = "tenant-one"
+      token_ttl_seconds      = 600
+    }
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement.Resource
+      if toset(statement.Action) == toset(["secretsmanager:PutSecretValue"])
+    ]) == [var.private_enrollment.credential_secret_arn]
+    error_message = "Cross-account enrollment must write only the configured credential secret ARN."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.private_enrollment.policy).Statement : statement
+      if toset(statement.Action) == toset(["kms:Encrypt", "kms:GenerateDataKey"])
+      ]) == {
+      Effect   = "Allow"
+      Action   = ["kms:GenerateDataKey", "kms:Encrypt"]
+      Resource = [var.private_enrollment.credential_kms_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
+        }
+      }
+    }
+    error_message = "Cross-account enrollment must encrypt only with the configured key through regional Secrets Manager."
   }
 }
 
@@ -428,7 +639,7 @@ run "creates_opt_in_managed_egress" {
   }
 
   override_resource {
-    target          = aws_db_instance.api
+    target          = aws_db_instance.api[0]
     override_during = plan
     values = {
       master_user_secret = [{
@@ -523,11 +734,11 @@ run "creates_opt_in_managed_egress" {
     condition = (
       toset(aws_lambda_function.api.vpc_config[0].subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
       toset(aws_lambda_function.private_enrollment.vpc_config[0].subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
-      toset(aws_db_subnet_group.api.subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
+      toset(aws_db_subnet_group.api[0].subnet_ids) == toset(["subnet-private-a", "subnet-private-b"]) &&
       !contains(aws_lambda_function.api.vpc_config[0].subnet_ids, var.managed_egress.public_subnet_id) &&
       !contains(aws_lambda_function.private_enrollment.vpc_config[0].subnet_ids, var.managed_egress.public_subnet_id) &&
-      !contains(aws_db_subnet_group.api.subnet_ids, var.managed_egress.public_subnet_id) &&
-      !aws_db_instance.api.publicly_accessible
+      !contains(aws_db_subnet_group.api[0].subnet_ids, var.managed_egress.public_subnet_id) &&
+      !aws_db_instance.api[0].publicly_accessible
     )
     error_message = "Both Lambda functions and RDS must use only the created private subnets, and RDS must remain private."
   }
@@ -574,7 +785,7 @@ run "refuses_a_public_runtime_subnet" {
   }
 
   expect_failures = [
-    aws_db_subnet_group.api,
+    aws_db_subnet_group.api[0],
   ]
 }
 
@@ -590,4 +801,232 @@ run "refuses_an_implicit_egress_path" {
   }
 
   expect_failures = [var.network]
+}
+
+run "passes_trusted_identity_providers_to_the_api" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id          = "tenant-one"
+        provider_id        = "directory"
+        issuer             = "https://directory.example.test"
+        audiences          = ["portal-client"]
+        algorithms         = ["RS256"]
+        email_verification = "not_required"
+        link_by_email      = true
+      },
+      {
+        tenant_id       = "tenant-one"
+        provider_id     = "accounts"
+        issuer          = "https://accounts.example.test"
+        audiences       = ["accounts-client"]
+        jwks_uri        = "https://accounts.example.test/keys"
+        algorithms      = ["RS256", "ES256"]
+        claims          = { email = "mail" }
+        required_claims = { hd = "example.test" }
+      },
+    ]
+    user_token_valid_seconds = 120
+  }
+
+  assert {
+    condition = jsondecode(aws_lambda_function.api.environment[0].variables["TRUSTED_IDENTITY_PROVIDERS_JSON"]) == jsondecode(jsonencode([
+      {
+        tenantId          = "tenant-one"
+        providerId        = "directory"
+        issuer            = "https://directory.example.test"
+        audiences         = ["portal-client"]
+        algorithms        = ["RS256"]
+        claims            = {}
+        requiredClaims    = {}
+        emailVerification = "not_required"
+        linkByEmail       = true
+      },
+      {
+        tenantId          = "tenant-one"
+        providerId        = "accounts"
+        issuer            = "https://accounts.example.test"
+        audiences         = ["accounts-client"]
+        jwksUri           = "https://accounts.example.test/keys"
+        algorithms        = ["RS256", "ES256"]
+        claims            = { email = "mail" }
+        requiredClaims    = { hd = "example.test" }
+        emailVerification = "required"
+        linkByEmail       = false
+      },
+    ]))
+    error_message = "Each trusted identity provider must reach the API with its configured fields and safe defaults."
+  }
+
+  assert {
+    condition     = aws_lambda_function.api.environment[0].variables["USER_TOKEN_VALID_FOR_SECONDS"] == "120"
+    error_message = "The configured user token lifetime must reach the API."
+  }
+}
+
+run "refuses_unsafe_or_ambiguous_identity_providers" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "https://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["HS256"]
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_a_non_https_identity_provider_issuer" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "http://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_one_issuer_and_audience_for_two_providers" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "https://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+      },
+      {
+        tenant_id   = "tenant-two"
+        provider_id = "directory"
+        issuer      = "https://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_an_unknown_email_verification_policy" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id          = "tenant-one"
+        provider_id        = "directory"
+        issuer             = "https://directory.example.test"
+        audiences          = ["portal-client"]
+        algorithms         = ["RS256"]
+        email_verification = "sometimes"
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_an_out_of_range_user_token_lifetime" {
+  command = plan
+
+  variables {
+    user_token_valid_seconds = 0
+  }
+
+  expect_failures = [var.user_token_valid_seconds]
+}
+
+run "refuses_an_identity_provider_issuer_with_user_info" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "https://user:secret@directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_a_bare_or_credentialed_jwks_uri" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "https://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+        jwks_uri    = "https://"
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_an_empty_claim_mapping" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id   = "tenant-one"
+        provider_id = "directory"
+        issuer      = "https://directory.example.test"
+        audiences   = ["portal-client"]
+        algorithms  = ["RS256"]
+        claims      = { email = "" }
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
+}
+
+run "refuses_an_empty_required_claim_value" {
+  command = plan
+
+  variables {
+    trusted_identity_providers = [
+      {
+        tenant_id       = "tenant-one"
+        provider_id     = "directory"
+        issuer          = "https://directory.example.test"
+        audiences       = ["portal-client"]
+        algorithms      = ["RS256"]
+        required_claims = { hd = "" }
+      },
+    ]
+  }
+
+  expect_failures = [var.trusted_identity_providers]
 }

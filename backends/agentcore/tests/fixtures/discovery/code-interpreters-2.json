@@ -1,0 +1,9 @@
+{
+  "codeInterpreterSummaries": [{
+    "codeInterpreterId": "code-two",
+    "codeInterpreterArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:code-interpreter/code-two",
+    "name": "code-two",
+    "status": "READY",
+    "createdAt": "2026-11-30T11:00:00Z"
+  }]
+}

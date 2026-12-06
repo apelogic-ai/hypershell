@@ -1,6 +1,5 @@
 .git
 .github
-.pnpm-store
 .terraform
 .worktrees
 backends
@@ -19,3 +18,10 @@ node_modules
 **/.terraform
 **/test
 **/tests
+!apps/api/test/
+apps/api/test/*
+!apps/api/test/api-container-smoke.mjs
+!apps/api/test/private-enrollment-container-smoke.mjs
+apps/web/.next
+apps/web/.env*.local
+apps/web/certificates

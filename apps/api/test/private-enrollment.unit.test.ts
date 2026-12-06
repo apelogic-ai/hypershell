@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 
@@ -15,12 +16,27 @@ import {
   type EnrollmentRecord,
   type StoreEnrollment,
 } from "../src/private-enrollment.ts";
+import type { DatabaseConfiguration } from "../src/database.ts";
 
 const config = {
   credentialSecretArn: "arn:aws:secretsmanager:us-east-2:123456789012:secret:governor-credential",
   tenantId: "tenant-one",
   ttlSeconds: 600,
 };
+
+test("the private enrollment entrypoint reports startup failures", () => {
+  const result = spawnSync(
+    process.execPath,
+    [new URL("../src/private-enrollment-server.ts", import.meta.url).pathname],
+    {
+      encoding: "utf8",
+      env: { ...process.env, PORT: "not-a-port" },
+    },
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Private enrollment server failed to start\./);
+});
 
 async function captureAllOutput(operation: () => Promise<void>): Promise<string> {
   const output: string[] = [];
@@ -48,6 +64,20 @@ async function captureAllOutput(operation: () => Promise<void>): Promise<string>
     for (const method of consoleMethods) console[method] = originals.get(method)!;
     process.stdout.write = stdoutWrite;
     process.stderr.write = stderrWrite;
+  }
+  return output.join("\n");
+}
+
+async function captureErrorOutput(operation: () => Promise<void>): Promise<string> {
+  const output: string[] = [];
+  const original = console.error;
+  console.error = (...values: unknown[]) => {
+    output.push(values.map(String).join(" "));
+  };
+  try {
+    await operation();
+  } finally {
+    console.error = original;
   }
   return output.join("\n");
 }
@@ -130,8 +160,8 @@ test("never writes the raw enrollment token to console, stdout, or stderr", asyn
 
 test("production wiring reads the database, migrates, and writes exactly one credential secret", async () => {
   const commands: Array<GetSecretValueCommand | PutSecretValueCommand> = [];
-  const migrated: string[] = [];
-  const stores: string[] = [];
+  const migrated: DatabaseConfiguration[] = [];
+  const stores: DatabaseConfiguration[] = [];
   let result: { success: true } | undefined;
   const output = await captureAllOutput(async () => {
     result = await provisionPrivateEnrollmentFromEnvironment({
@@ -157,11 +187,11 @@ test("production wiring reads the database, migrates, and writes exactly one cre
           return {};
         },
       }),
-      migrateDatabase: async (databaseUrl) => {
-        migrated.push(databaseUrl);
+      migrateDatabase: async (database) => {
+        migrated.push(database);
       },
-      createEnrollmentStore: (databaseUrl) => {
-        stores.push(databaseUrl);
+      createEnrollmentStore: (database) => {
+        stores.push(database);
         return async (_record, publish) => publish();
       },
       randomSecret: () => "wiring-test-secret",
@@ -170,10 +200,15 @@ test("production wiring reads the database, migrates, and writes exactly one cre
   });
 
   const expectedDatabaseUrl =
-    "postgres://api%20user:database%20password@database.example.test:5432/hypershell?sslmode=require";
+    "postgres://api%20user:database%20password@database.example.test:5432/hypershell?sslmode=verify-full";
   assert.deepEqual(result, { success: true });
-  assert.deepEqual(migrated, [expectedDatabaseUrl]);
-  assert.deepEqual(stores, [expectedDatabaseUrl]);
+  const expectedDatabase = {
+    driver: "node-postgres",
+    url: expectedDatabaseUrl,
+    maxConnections: 1,
+  };
+  assert.deepEqual(migrated, [expectedDatabase]);
+  assert.deepEqual(stores, [expectedDatabase]);
   assert.equal(commands.length, 2);
   assert.ok(commands[0] instanceof GetSecretValueCommand);
   assert.deepEqual(commands[0].input, { SecretId: "database-secret" });
@@ -182,6 +217,49 @@ test("production wiring reads the database, migrates, and writes exactly one cre
   const rawToken = commands[1].input.SecretString ?? "";
   assert.match(rawToken, /^enr_[0-9a-f]{64}\.wiring-test-secret$/);
   assert.equal(output.includes(rawToken), false);
+});
+
+test("Data API private enrollment never reads or returns the database credential", async () => {
+  const commands: Array<GetSecretValueCommand | PutSecretValueCommand> = [];
+  const databases: DatabaseConfiguration[] = [];
+  await provisionPrivateEnrollmentFromEnvironment({
+    DATABASE_DRIVER: "aws-data-api",
+    DATABASE_RESOURCE_ARN: "cluster-arn",
+    DATABASE_SECRET_ARN: "database-secret",
+    DATABASE_NAME: "example_api",
+    ENROLLMENT_TOKEN_TTL_SECONDS: "600",
+    GOVERNOR_CREDENTIAL_SECRET_ARN: "credential-secret",
+    ENROLLMENT_TENANT_ID: "tenant-one",
+  }, {
+    createSecretsManagerClient: () => ({
+      async send(command: GetSecretValueCommand | PutSecretValueCommand) {
+        commands.push(command);
+        if (command instanceof GetSecretValueCommand) {
+          throw new Error("The Data API credential must remain in Secrets Manager.");
+        }
+        return {};
+      },
+    }),
+    migrateDatabase: async (database) => {
+      databases.push(database);
+    },
+    createEnrollmentStore: (database) => {
+      databases.push(database);
+      return async (_record, publish) => publish();
+    },
+    randomSecret: () => "wiring-test-secret",
+    now: () => new Date("2026-11-30T00:00:00.000Z"),
+  });
+
+  const expectedDatabase = {
+    driver: "aws-data-api",
+    resourceArn: "cluster-arn",
+    secretArn: "database-secret",
+    database: "example_api",
+  };
+  assert.deepEqual(databases, [expectedDatabase, expectedDatabase]);
+  assert.equal(commands.length, 1);
+  assert.ok(commands[0] instanceof PutSecretValueCommand);
 });
 
 test("the invocation endpoint returns only a success marker", async () => {
@@ -204,6 +282,45 @@ test("the invocation endpoint returns only a success marker", async () => {
       server.close((error) => error === undefined ? resolve() : reject(error))
     );
   }
+});
+
+test("the invocation endpoint logs a sanitized error class and message", async () => {
+  const databaseUrl = "postgres://api-user:database-password@database.example.test:5432/example";
+  const secretArn = "arn:aws:secretsmanager:us-east-2:123456789012:secret:database-secret";
+  const enrollmentToken = `enr_${"a".repeat(64)}.raw-enrollment-secret`;
+  let responseStatus: number | undefined;
+  const output = await captureErrorOutput(async () => {
+    const server = createPrivateEnrollmentServer(async () => {
+      throw new TypeError(
+        `Database connection failed at ${databaseUrl} for ${secretArn} using ${enrollmentToken}`,
+      );
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const address = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${address.port}/events`, {
+        method: "POST",
+        body: "{}",
+      });
+      responseStatus = response.status;
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => error === undefined ? resolve() : reject(error))
+      );
+    }
+  });
+
+  assert.equal(responseStatus, 500);
+  assert.match(
+    output,
+    /Private enrollment failed: TypeError: Database connection failed at \[redacted-url\] for \[redacted-arn\] using \[redacted-token\]/,
+  );
+  assert.equal(output.includes("database-password"), false);
+  assert.equal(output.includes(secretArn), false);
+  assert.equal(output.includes(enrollmentToken), false);
 });
 
 test("the invocation endpoint refuses re-invocation without returning data", async () => {

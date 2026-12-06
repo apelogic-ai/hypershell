@@ -87,7 +87,7 @@ export interface paths {
         put?: never;
         /**
          * Issue a tenant-bound portal access token
-         * @description Authenticates a configured portal service client with OAuth client credentials. The tenant is derived from the client credential.
+         * @description Authenticates a configured portal service client with OAuth client credentials. The tenant is derived from the client credential. With the client_credentials grant, the token represents the service client. With the RFC 8693 token-exchange grant, the client also presents a signed-in user's ID token from an identity provider its tenant trusts, and the token represents that user.
          */
         post: {
             parameters: {
@@ -101,6 +101,13 @@ export interface paths {
                     "application/x-www-form-urlencoded": {
                         /** @constant */
                         grant_type: "client_credentials";
+                    } | {
+                        /** @constant */
+                        grant_type: "urn:ietf:params:oauth:grant-type:token-exchange";
+                        /** @description The signed-in user's ID token from a trusted identity provider. */
+                        subject_token: string;
+                        /** @constant */
+                        subject_token_type: "urn:ietf:params:oauth:token-type:id_token";
                     };
                 };
             };
@@ -167,6 +174,148 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/held-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List held runs the signed-in user can decide
+         * @description Returns the tenant's held runs where the user identified by X-Acting-User is named as an approver on every approvable difference.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The held runs the user can decide are returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HeldRunList"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/held-runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one held run
+         * @description Returns one of the tenant's held runs. Only a user named as an approver on every difference may read it.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The held run is returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HeldRunView"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/held-runs/{run_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide a held run
+         * @description Records the signed-in user's decision. Only a user named as an approver on every difference may decide. A held run is decided once: a replay or a second decision returns 409 because it has already been decided, and an expired hold returns 409.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["HeldRunDecisionRequest"];
+                };
+            };
+            responses: {
+                /** @description The decision is recorded. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HeldRunDecision"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/{agent_id}": {
         parameters: {
             query?: never;
@@ -201,6 +350,97 @@ export interface paths {
                         "application/json": components["schemas"]["agent-inventory.schema"];
                     };
                 };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/enrollments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start connecting an account
+         * @description Issues a one-time enrollment code for the signed-in user's tenant. Only the tenant owner, the first verified user to sign in to the tenant, may call it. The code is returned once; a Governor consumes it through PUT /api/v1/governor/registration.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The enrollment code is issued. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EnrollmentCreated"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/enrollments/{enrollment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an enrollment's progress
+         * @description Returns how far the account connection has come, for a signed-in user of the tenant. The code is never returned again.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    enrollment_id: components["parameters"]["EnrollmentId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The enrollment's progress is returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EnrollmentView"];
+                    };
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
                 default: components["responses"]["Error"];
             };
         };
@@ -1097,6 +1337,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/governor/runs/{run_id}/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Report a held run
+         * @description Reports a run held because its start request goes beyond the envelope. The run ID is the idempotency key. The tenant and backend come only from the authenticated Governor session. Delivery is at-least-once.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    "X-Request-Id": components["parameters"]["XRequestId"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["held-run-report.schema"];
+                };
+            };
+            responses: {
+                /** @description An identical report for this run is replayed. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HeldRunView"];
+                    };
+                };
+                /** @description The held run is stored. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HeldRunView"];
+                    };
+                };
+                409: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/governor/authority:renew": {
         parameters: {
             query?: never;
@@ -1500,12 +1798,44 @@ export interface components {
             /** @constant */
             token_type: "Bearer";
             expires_in: number;
+            /** @description Present for token exchange; the RFC 8693 type of the issued token. */
+            issued_token_type?: string;
         };
         AgentList: {
             items: components["schemas"]["runtime"][];
         };
+        EnrollmentCreated: {
+            enrollmentId: string;
+            /** @description The one-time enrollment code. Store it in the Governor credential secret; it is not shown again. */
+            code: string;
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        EnrollmentView: {
+            enrollmentId: string;
+            /** @description Known values: pending (the code is unused), expired (the code expired unused), registered (a Governor registered), online (its heartbeat was seen), discovered (its inventory was reported). Clients handle unknown values. */
+            state: string;
+            /** Format: date-time */
+            expiresAt: string;
+            /** @description The backend registered with this enrollment. */
+            backend?: {
+                id: string;
+                /** Format: date-time */
+                registeredAt: string;
+                /** Format: date-time */
+                lastHeartbeatAt?: string;
+                /** Format: date-time */
+                inventoryReportedAt?: string;
+            };
+        };
         BackendList: {
             items: components["schemas"]["backend.schema"][];
+            /** @description For each backend, keyed by backend, the last time the backend's Governor was heard from (heartbeat or registration) after it first registered. A backend not heard from since registering is not listed; the field is omitted when none has been. */
+            heartbeats?: {
+                backendId: string;
+                /** Format: date-time */
+                lastHeartbeatAt: string;
+            }[];
             /** @description Latest inventory report metadata keyed by backend. Omitted until an inventory has been reported. */
             inventories?: ({
                 backendId: string;
@@ -1532,6 +1862,48 @@ export interface components {
         FlowGrantAdmissionRequest: components["schemas"]["signed"];
         BudgetLeaseAdmissionRequest: components["schemas"]["$defs-signed"];
         ApprovalRecordAdmissionRequest: components["schemas"]["approval-record.schema_$defs-signed"];
+        HeldRunReport: components["schemas"]["held-run-report.schema"];
+        HeldRunView: {
+            runId: string;
+            agentRef: components["schemas"]["objectReference"];
+            /** @description The caller fields exactly as the Governor reported them. */
+            caller: Record<string, never>;
+            requestDigest: string;
+            /** @description The differences exactly as the Governor reported them, in order. */
+            differences: Record<string, never>[];
+            /** Format: date-time */
+            holdExpiresAt: string;
+            /** @description Known values: held, expired, approved, denied. Clients handle unknown values. */
+            state: string;
+            /**
+             * @description Strict because the decision is security-critical. Present once the held run is decided.
+             * @enum {unknown}
+             */
+            decision?: "approved" | "denied";
+            /** Format: date-time */
+            decidedAt?: string;
+        };
+        /** @description Strict because a decision is security-critical: the approver comes only from the signed-in user, and nothing else may be granted through this request. */
+        HeldRunDecisionRequest: {
+            /**
+             * @description Strict because any other decision value would change approval authority.
+             * @enum {unknown}
+             */
+            decision: "approved" | "denied";
+        };
+        HeldRunDecision: {
+            runId: string;
+            /**
+             * @description Strict because the decision is security-critical.
+             * @enum {unknown}
+             */
+            decision: "approved" | "denied";
+            /** @description The stable control-plane user ID of the deciding user. */
+            approverRef: string;
+        };
+        HeldRunList: {
+            items: components["schemas"]["HeldRunView"][];
+        };
         RegistrationRequest: {
             instanceId?: string;
             leaseGeneration?: string;
@@ -1780,6 +2152,13 @@ export interface components {
             requestId?: string;
             details?: Record<string, never>;
         };
+        runtimeNetwork: {
+            /** @description Known modes include PUBLIC and VPC; consumers must handle unknown modes. */
+            mode: string;
+            subnetIds?: string[];
+            securityGroupIds?: string[];
+            requiresServiceS3Endpoint?: boolean;
+        };
         runtimeEndpoint: {
             agentRuntimeEndpointArn: string;
             id: string;
@@ -1792,21 +2171,57 @@ export interface components {
             present: boolean;
             callerRestricted: boolean;
         };
+        governanceGap: {
+            /** @description Stable grouping value; consumers must handle unknown kinds. */
+            kind: string;
+            /** @description Plain-language explanation of what keeps the agent from its next governance state. */
+            summary: string;
+            evidence: {
+                [key: string]: unknown;
+            };
+        };
         runtime: {
             agentRuntimeArn: string;
             agentRuntimeId: string;
             agentRuntimeName: string;
             agentRuntimeVersion: string;
             status: string;
+            /** @description Known types include IAM and CUSTOM_JWT; consumers must handle unknown types. */
+            authorizerType?: string;
+            network?: components["schemas"]["runtimeNetwork"];
+            executionRoleArn?: string;
             endpoints: components["schemas"]["runtimeEndpoint"][];
             resourcePolicy: components["schemas"]["resourcePolicySummary"];
+            /** @description Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states. */
+            governanceState?: string;
+            governanceGaps?: components["schemas"]["governanceGap"][];
             workloadIdentityArn?: string;
+        };
+        objectReference: {
+            id: string;
+            generation?: number;
+            resourceVersion?: string;
+        };
+        gatewayTargetDetail: {
+            /** @description Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds. */
+            kind: string;
+            runtimeArn?: string;
+            qualifier?: string;
+            lambdaArn?: string;
+            restApiId?: string;
+            stage?: string;
+            connectorId?: string;
+            connectorVersion?: string;
+            endpointHost?: string;
+            /** @description Known sources include INLINE and S3; consumers must handle unknown sources. */
+            schemaSource?: string;
         };
         gatewayTarget: {
             targetId: string;
             name: string;
             status: string;
             targetType: string;
+            detail?: components["schemas"]["gatewayTargetDetail"];
         };
         gatewayInterceptor: {
             interceptionPoints: string[];
@@ -1815,6 +2230,15 @@ export interface components {
         gatewayPolicyEngine: {
             arn: string;
             mode: string;
+        };
+        inferenceResourceAccess: {
+            /** @description Known effects include ALLOW and DENY; consumers must handle unknown effects. */
+            effect: string;
+            resourceArn: string;
+            /** @description Known types include FOUNDATION_MODEL and INFERENCE_PROFILE; consumers must handle unknown types. */
+            resourceType: string;
+            resourceId: string;
+            actions: string[];
         };
         gateway: {
             gatewayArn: string;
@@ -1837,10 +2261,29 @@ export interface components {
             workloadIdentityArn: string;
             name: string;
         };
+        credentialProvider: {
+            credentialProviderArn: string;
+            name: string;
+            /** @description Known types include API_KEY, OAUTH2, and PAYMENT; consumers must handle unknown types. */
+            type: string;
+            vendor?: string;
+            targetRefs: string[];
+        };
+        roleInferenceAccess: {
+            executionRoleArn: string;
+            resources: components["schemas"]["inferenceResourceAccess"][];
+        };
+        agentCoreResource: {
+            resourceArn: string;
+            resourceId: string;
+            name?: string;
+            status: string;
+            managedByResourceArn?: string;
+        };
         finding: {
             /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
             topic: string;
-            /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, and policy.enforcement.evidence-missing; consumers must handle unknown codes. */
+            /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
             code: string;
             resourceRef: string;
             evidence: {
@@ -1853,6 +2296,11 @@ export interface components {
             gateways: components["schemas"]["gateway"][];
             policyEngines: components["schemas"]["policyEngine"][];
             workloadIdentities: components["schemas"]["workloadIdentity"][];
+            credentialProviders?: components["schemas"]["credentialProvider"][];
+            inferenceAccess?: components["schemas"]["roleInferenceAccess"][];
+            memories?: components["schemas"]["agentCoreResource"][];
+            codeInterpreters?: components["schemas"]["agentCoreResource"][];
+            browsers?: components["schemas"]["agentCoreResource"][];
             findings: components["schemas"]["finding"][];
             $defs: {
                 runtimeEndpoint: {
@@ -1867,21 +2315,59 @@ export interface components {
                     present: boolean;
                     callerRestricted: boolean;
                 };
+                governanceGap: {
+                    /** @description Stable grouping value; consumers must handle unknown kinds. */
+                    kind: string;
+                    /** @description Plain-language explanation of what keeps the agent from its next governance state. */
+                    summary: string;
+                    evidence: {
+                        [key: string]: unknown;
+                    };
+                };
+                runtimeNetwork: {
+                    /** @description Known modes include PUBLIC and VPC; consumers must handle unknown modes. */
+                    mode: string;
+                    subnetIds?: string[];
+                    securityGroupIds?: string[];
+                    requiresServiceS3Endpoint?: boolean;
+                };
                 runtime: {
                     agentRuntimeArn: string;
                     agentRuntimeId: string;
                     agentRuntimeName: string;
                     agentRuntimeVersion: string;
                     status: string;
+                    /** @description Known types include IAM and CUSTOM_JWT; consumers must handle unknown types. */
+                    authorizerType?: string;
+                    network?: components["schemas"]["runtimeNetwork"];
+                    executionRoleArn?: string;
                     endpoints: components["schemas"]["runtimeEndpoint"][];
                     resourcePolicy: components["schemas"]["resourcePolicySummary"];
+                    /** @description Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states. */
+                    governanceState?: string;
+                    governanceGaps?: components["schemas"]["governanceGap"][];
                     workloadIdentityArn?: string;
+                };
+                gatewayTargetDetail: {
+                    /** @description Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds. */
+                    kind: string;
+                    runtimeArn?: string;
+                    qualifier?: string;
+                    lambdaArn?: string;
+                    restApiId?: string;
+                    stage?: string;
+                    connectorId?: string;
+                    connectorVersion?: string;
+                    endpointHost?: string;
+                    /** @description Known sources include INLINE and S3; consumers must handle unknown sources. */
+                    schemaSource?: string;
                 };
                 gatewayTarget: {
                     targetId: string;
                     name: string;
                     status: string;
                     targetType: string;
+                    detail?: components["schemas"]["gatewayTargetDetail"];
                 };
                 gatewayInterceptor: {
                     interceptionPoints: string[];
@@ -1912,10 +2398,38 @@ export interface components {
                     workloadIdentityArn: string;
                     name: string;
                 };
+                credentialProvider: {
+                    credentialProviderArn: string;
+                    name: string;
+                    /** @description Known types include API_KEY, OAUTH2, and PAYMENT; consumers must handle unknown types. */
+                    type: string;
+                    vendor?: string;
+                    targetRefs: string[];
+                };
+                inferenceResourceAccess: {
+                    /** @description Known effects include ALLOW and DENY; consumers must handle unknown effects. */
+                    effect: string;
+                    resourceArn: string;
+                    /** @description Known types include FOUNDATION_MODEL and INFERENCE_PROFILE; consumers must handle unknown types. */
+                    resourceType: string;
+                    resourceId: string;
+                    actions: string[];
+                };
+                roleInferenceAccess: {
+                    executionRoleArn: string;
+                    resources: components["schemas"]["inferenceResourceAccess"][];
+                };
+                agentCoreResource: {
+                    resourceArn: string;
+                    resourceId: string;
+                    name?: string;
+                    status: string;
+                    managedByResourceArn?: string;
+                };
                 finding: {
                     /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
                     topic: string;
-                    /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, and policy.enforcement.evidence-missing; consumers must handle unknown codes. */
+                    /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
                     code: string;
                     resourceRef: string;
                     evidence: {
@@ -1989,14 +2503,9 @@ export interface components {
             generation?: number;
             resourceVersion?: string;
         };
-        objectReference: {
-            id: string;
-            generation?: number;
-            resourceVersion?: string;
-        };
         /** Contract error */
         "error.schema": {
-            /** @description Known values are INVALID_REQUEST, AUTHENTICATION_FAILED, PERMISSION_DENIED, RESOURCE_NOT_FOUND, RESOURCE_CONFLICT, RESOURCE_VERSION_CONFLICT, CURSOR_EXPIRED, IDEMPOTENCY_CONFLICT, POLICY_SNAPSHOT_INVALID, CONNECTION_UNAVAILABLE, BACKEND_UNAVAILABLE, ATTEMPT_LOST, and INTERNAL_ERROR; consumers must handle unknown values. */
+            /** @description Known values are INVALID_REQUEST, AUTHENTICATION_FAILED, PERMISSION_DENIED, RESOURCE_NOT_FOUND, RESOURCE_CONFLICT, RESOURCE_VERSION_CONFLICT, CURSOR_EXPIRED, IDEMPOTENCY_CONFLICT, POLICY_SNAPSHOT_INVALID, CONNECTION_UNAVAILABLE, BACKEND_UNAVAILABLE, ATTEMPT_LOST, SERVICE_UNAVAILABLE, and INTERNAL_ERROR; consumers must handle unknown values. */
             code: string;
             /** @description Plain-English explanation suitable for people; never an internal code. */
             reason: string;
@@ -2154,6 +2663,109 @@ export interface components {
                 digest: components["schemas"]["strictDigest"];
             }[];
         };
+        /** @description Strict because unknown fields would change the meaning of a signed grant. */
+        quantity: {
+            /**
+             * @description Strict because the kind selects how the value is compared with the envelope.
+             * @enum {string}
+             */
+            kind: "quantity";
+            /** @description A non-negative decimal represented as a string without exponent notation. */
+            value: string;
+            /** @description Open unit name, such as a currency code. */
+            unit: string;
+        };
+        /** @description Strict because unknown fields would change the meaning of a signed grant. */
+        set: {
+            /**
+             * @description Strict because the kind selects how the value is compared with the envelope.
+             * @enum {string}
+             */
+            kind: "set";
+            values: string[];
+        };
+        value: components["schemas"]["quantity"] | components["schemas"]["set"];
+        /** @description Harness-neutral identity and reference fields of the caller that started the run. Known field: principal. Values are flat strings so no structured task content can be carried. */
+        caller: {
+            principal?: string;
+        } & {
+            [key: string]: string;
+        };
+        /** @description SHA-256 of the held start request, as lowercase hex. */
+        requestDigest: string;
+        /** @description Strict because the grant is signed unchanged into an ApprovalRecord and applied by the Governor. */
+        difference: {
+            /** @description The envelope parameter name. Open: parameters are declared by the envelope. */
+            parameter: string;
+            requested: components["schemas"]["value"];
+            allowed: components["schemas"]["value"];
+            ceiling: components["schemas"]["value"];
+            /** @description Known values: approvable, aboveCeiling. A held run reports only approvable differences. Clients handle unknown values. */
+            classification: string;
+            /** @description Stable control-plane user IDs the envelope names as approvers for this difference. */
+            approvers: string[];
+            /** @description The exact exception an approval adds for this difference: the requested value. The control plane signs it unchanged. */
+            grant: components["schemas"]["value"];
+        };
+        /**
+         * HeldRunReport
+         * @description Strict because no task content, tenant, backend, channel or other undeclared data may ride along with a held-run report. The run ID in the request path is the idempotency key; the tenant and backend come only from the authenticated Governor session.
+         */
+        "held-run-report.schema": {
+            agentRef: components["schemas"]["strictObjectReference"];
+            caller: components["schemas"]["caller"];
+            requestDigest: components["schemas"]["requestDigest"];
+            /** @description Each way the start request goes beyond the envelope, in the Governor's order. A run is held only when every difference is approvable; a request with any difference above the ceiling is refused, not held. */
+            differences: components["schemas"]["difference"][];
+            /** Format: date-time */
+            holdExpiresAt: string;
+            $defs: {
+                /** @description Harness-neutral identity and reference fields of the caller that started the run. Known field: principal. Values are flat strings so no structured task content can be carried. */
+                caller: {
+                    principal?: string;
+                } & {
+                    [key: string]: string;
+                };
+                /** @description SHA-256 of the held start request, as lowercase hex. */
+                requestDigest: string;
+                /** @description Strict because the grant is signed unchanged into an ApprovalRecord and applied by the Governor. */
+                difference: {
+                    /** @description The envelope parameter name. Open: parameters are declared by the envelope. */
+                    parameter: string;
+                    requested: components["schemas"]["value"];
+                    allowed: components["schemas"]["value"];
+                    ceiling: components["schemas"]["value"];
+                    /** @description Known values: approvable, aboveCeiling. A held run reports only approvable differences. Clients handle unknown values. */
+                    classification: string;
+                    /** @description Stable control-plane user IDs the envelope names as approvers for this difference. */
+                    approvers: string[];
+                    /** @description The exact exception an approval adds for this difference: the requested value. The control plane signs it unchanged. */
+                    grant: components["schemas"]["value"];
+                };
+                value: components["schemas"]["quantity"] | components["schemas"]["set"];
+                /** @description Strict because unknown fields would change the meaning of a signed grant. */
+                quantity: {
+                    /**
+                     * @description Strict because the kind selects how the value is compared with the envelope.
+                     * @enum {string}
+                     */
+                    kind: "quantity";
+                    /** @description A non-negative decimal represented as a string without exponent notation. */
+                    value: string;
+                    /** @description Open unit name, such as a currency code. */
+                    unit: string;
+                };
+                /** @description Strict because unknown fields would change the meaning of a signed grant. */
+                set: {
+                    /**
+                     * @description Strict because the kind selects how the value is compared with the envelope.
+                     * @enum {string}
+                     */
+                    kind: "set";
+                    values: string[];
+                };
+            };
+        };
         /** @description Strict because unknown monetary fields would change canonical signed spending authority. */
         money: {
             /** @description A non-negative decimal amount represented as a string without exponent notation. */
@@ -2273,6 +2885,29 @@ export interface components {
                 };
             };
         };
+        /** @description Strict because unknown fields would change signed approval authority. */
+        grantedDifference: {
+            parameter: string;
+            grant: components["schemas"]["value"];
+        };
+        /** @description Strict because unknown fields would change signed approval authority. Present only on a decision about a held run; every field is then required. A denial must grant nothing: authority validation refuses a denied record with granted differences. */
+        heldRun: {
+            requestDigest: components["schemas"]["requestDigest"];
+            /** @description The exact exceptions granted beyond the envelope, each copied unchanged from the held-run report's grant. */
+            grantedDifferences: components["schemas"]["grantedDifference"][];
+            /** @description The stable control-plane user ID of the deciding user. */
+            approverRef: string;
+            /**
+             * Format: date-time
+             * @description The time by which the Governor must apply the approval to the held run.
+             */
+            useBy: string;
+            /**
+             * @description Strict because a held-run approval applies to exactly one start of the held run.
+             * @constant
+             */
+            singleUse: true;
+        };
         /** @description Strict because unknown fields would change the canonical signed approval authority. */
         "approval-record.schema_$defs-signed": {
             approvalId: string;
@@ -2287,6 +2922,7 @@ export interface components {
             decision: "approved" | "denied";
             /** Format: date-time */
             notAfter: string;
+            heldRun?: components["schemas"]["heldRun"];
         };
         /** ApprovalRecord */
         "approval-record.schema": {
@@ -2315,6 +2951,30 @@ export interface components {
                     decision: "approved" | "denied";
                     /** Format: date-time */
                     notAfter: string;
+                    heldRun?: components["schemas"]["heldRun"];
+                };
+                /** @description Strict because unknown fields would change signed approval authority. Present only on a decision about a held run; every field is then required. A denial must grant nothing: authority validation refuses a denied record with granted differences. */
+                heldRun: {
+                    requestDigest: components["schemas"]["requestDigest"];
+                    /** @description The exact exceptions granted beyond the envelope, each copied unchanged from the held-run report's grant. */
+                    grantedDifferences: components["schemas"]["grantedDifference"][];
+                    /** @description The stable control-plane user ID of the deciding user. */
+                    approverRef: string;
+                    /**
+                     * Format: date-time
+                     * @description The time by which the Governor must apply the approval to the held run.
+                     */
+                    useBy: string;
+                    /**
+                     * @description Strict because a held-run approval applies to exactly one start of the held run.
+                     * @constant
+                     */
+                    singleUse: true;
+                };
+                /** @description Strict because unknown fields would change signed approval authority. */
+                grantedDifference: {
+                    parameter: string;
+                    grant: components["schemas"]["value"];
                 };
             };
         };
@@ -2464,6 +3124,7 @@ export interface components {
         RunId: string;
         ArtifactId: string;
         ConnectionId: string;
+        EnrollmentId: string;
         RequestId: string;
         IfMatch: string;
         /** @description Artifact digest in `sha-256=<base64 digest>` form. */

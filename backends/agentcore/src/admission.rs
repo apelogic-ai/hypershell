@@ -6,8 +6,8 @@ use hypershell_governor_core::authority::{
     AuthorityError, AuthorityVerifier, BackendClock, normalize_iam_principal,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::{error::Error, fmt, future::Future};
+use serde_json::{Map, Value};
+use std::{collections::HashMap, error::Error, fmt, future::Future};
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 const TOKEN_EXPIRY_TAIL_SECONDS: u64 = 60;
@@ -45,7 +45,7 @@ pub trait RuntimeSessionStopper: Send + Sync {
     fn stop_session(
         &self,
         runtime_arn: &str,
-        run_id: &str,
+        runtime_session_id: &str,
         qualifier: Option<&str>,
     ) -> impl Future<Output = Result<(), AdmissionError>> + Send;
 }
@@ -125,15 +125,15 @@ where
         {
             return Err(AdmissionError::configuration());
         }
-        let claims = RunTokenClaims {
-            run: run_id.to_owned(),
-            runtime: runtime_arn.to_owned(),
-            authority: authority.grant_digest().to_owned(),
-            iss: self.issuer.clone(),
-            aud: self.audiences.clone(),
-            iat: i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
-            exp: i64::try_from(expires_at).map_err(|_| AdmissionError::configuration())?,
-        };
+        let claims = RunTokenClaims::new(
+            run_id,
+            runtime_arn,
+            authority.grant_digest(),
+            &self.issuer,
+            self.audiences.clone(),
+            i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
+            i64::try_from(expires_at).map_err(|_| AdmissionError::configuration())?,
+        );
         let token = mint_token(&self.signer, &claims).await?;
         self.store
             .hold_authority(
@@ -183,15 +183,15 @@ where
         {
             return Err(AdmissionError::authority_refused());
         }
-        let claims = RunTokenClaims {
-            run: run_id.to_owned(),
-            runtime: held.runtime_arn.clone(),
-            authority: held.grant_digest.clone(),
-            iss: self.issuer.clone(),
-            aud: self.audiences.clone(),
-            iat: i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
-            exp: held.expires_at,
-        };
+        let claims = RunTokenClaims::new(
+            run_id,
+            &held.runtime_arn,
+            &held.grant_digest,
+            &self.issuer,
+            self.audiences.clone(),
+            i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
+            held.expires_at,
+        );
         let token = mint_token(&self.signer, &claims).await?;
         Ok(AdmittedRuntimeRun {
             token,
@@ -205,8 +205,9 @@ pub async fn cancel_run<W, T>(
     stopper: &T,
     run_id: &str,
     runtime_arn: &str,
+    runtime_session_id: Option<&str>,
     caller_principal: &str,
-    qualifier: Option<&str>,
+    runtime_endpoints: &HashMap<String, String>,
 ) -> Result<(), AdmissionError>
 where
     W: HeldAuthorityWriter,
@@ -215,7 +216,40 @@ where
     let caller_principal =
         normalize_iam_principal(caller_principal).ok_or_else(AdmissionError::authority_refused)?;
     store.delete_authority(run_id, &caller_principal).await?;
-    stopper.stop_session(runtime_arn, run_id, qualifier).await
+    if let (Some(runtime_session_id), Some(qualifier)) = (
+        runtime_session_id.filter(|value| !value.is_empty()),
+        runtime_endpoints
+            .get(runtime_arn)
+            .filter(|qualifier| !qualifier.is_empty()),
+    ) {
+        let _ = stopper
+            .stop_session(runtime_arn, runtime_session_id, Some(qualifier))
+            .await;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UnverifiedRunTokenError {
+    Empty,
+    Malformed,
+}
+
+pub(crate) fn unverified_run_token_claims(
+    token: &str,
+) -> Result<Map<String, Value>, UnverifiedRunTokenError> {
+    if token.is_empty() {
+        return Err(UnverifiedRunTokenError::Empty);
+    }
+    let mut parts = token.split('.');
+    let header = parts.next().ok_or(UnverifiedRunTokenError::Malformed)?;
+    let payload = parts.next().ok_or(UnverifiedRunTokenError::Malformed)?;
+    let signature = parts.next().ok_or(UnverifiedRunTokenError::Malformed)?;
+    if header.is_empty() || payload.is_empty() || signature.is_empty() || parts.next().is_some() {
+        return Err(UnverifiedRunTokenError::Malformed);
+    }
+    let payload = decode_segment(payload).map_err(|_| UnverifiedRunTokenError::Malformed)?;
+    serde_json::from_slice(&payload).map_err(|_| UnverifiedRunTokenError::Malformed)
 }
 
 async fn mint_token<S>(signer: &S, claims: &RunTokenClaims) -> Result<String, AdmissionError>
@@ -494,6 +528,27 @@ pub struct RunTokenClaims {
 }
 
 impl RunTokenClaims {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        run: impl Into<String>,
+        runtime: impl Into<String>,
+        authority: impl Into<String>,
+        issuer: impl Into<String>,
+        audiences: impl IntoIterator<Item = impl Into<String>>,
+        issued_at: i64,
+        expires_at: i64,
+    ) -> Self {
+        Self {
+            run: run.into(),
+            runtime: runtime.into(),
+            authority: authority.into(),
+            iss: issuer.into(),
+            aud: audiences.into_iter().map(Into::into).collect(),
+            iat: issued_at,
+            exp: expires_at,
+        }
+    }
+
     #[must_use]
     pub fn run_id(&self) -> &str {
         &self.run
@@ -584,6 +639,11 @@ impl AdmissionError {
 
     pub const fn runtime() -> Self {
         Self::new(AdmissionErrorKind::Runtime)
+    }
+
+    #[must_use]
+    pub const fn is_authority_refusal(&self) -> bool {
+        matches!(self.kind, AdmissionErrorKind::Authority)
     }
 }
 

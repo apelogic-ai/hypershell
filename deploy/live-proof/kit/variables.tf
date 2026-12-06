@@ -8,6 +8,11 @@ variable "container_image_uri" {
   type        = string
 }
 
+variable "inference_resource_arn" {
+  description = "Foundation model or inference profile ARN the proof Runtime may invoke."
+  type        = string
+}
+
 variable "network" {
   description = "Runtime network settings passed to the agent kit."
   type        = any
@@ -37,11 +42,8 @@ variable "runtime_environment" {
 variable "governance" {
   description = "Optional closure handoff from the full governed backend."
   type = object({
-    entry_gateway_role_arn = string
-    jwt_authorizer = object({
-      discovery_url = string
-      audience      = string
-    })
+    entry_gateway_role_arn   = string
+    request_header_allowlist = set(string)
   })
   default  = null
   nullable = true

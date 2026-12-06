@@ -2,18 +2,68 @@
 #[doc = "`AgentInventory`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventory {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub browsers: ::std::option::Option<::std::vec::Vec<AgentInventoryAgentCoreResource>>,
+    #[serde(
+        rename = "codeInterpreters",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub code_interpreters: ::std::option::Option<::std::vec::Vec<AgentInventoryAgentCoreResource>>,
+    #[serde(
+        rename = "credentialProviders",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub credential_providers:
+        ::std::option::Option<::std::vec::Vec<AgentInventoryCredentialProvider>>,
     pub findings: ::std::vec::Vec<AgentInventoryFinding>,
     pub gateways: ::std::vec::Vec<AgentInventoryGateway>,
+    #[serde(
+        rename = "inferenceAccess",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub inference_access: ::std::option::Option<::std::vec::Vec<AgentInventoryRoleInferenceAccess>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub memories: ::std::option::Option<::std::vec::Vec<AgentInventoryAgentCoreResource>>,
     #[serde(rename = "policyEngines")]
     pub policy_engines: ::std::vec::Vec<AgentInventoryPolicyEngine>,
     pub runtimes: ::std::vec::Vec<AgentInventoryRuntime>,
     #[serde(rename = "workloadIdentities")]
     pub workload_identities: ::std::vec::Vec<AgentInventoryWorkloadIdentity>,
 }
+#[doc = "`AgentInventoryAgentCoreResource`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryAgentCoreResource {
+    #[serde(
+        rename = "managedByResourceArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub managed_by_resource_arn: ::std::option::Option<std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<std::string::String>,
+    #[serde(rename = "resourceArn")]
+    pub resource_arn: std::string::String,
+    #[serde(rename = "resourceId")]
+    pub resource_id: std::string::String,
+    pub status: std::string::String,
+}
+#[doc = "`AgentInventoryCredentialProvider`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryCredentialProvider {
+    #[serde(rename = "credentialProviderArn")]
+    pub credential_provider_arn: std::string::String,
+    pub name: std::string::String,
+    #[serde(rename = "targetRefs")]
+    pub target_refs: ::std::vec::Vec<std::string::String>,
+    #[doc = "Known types include API_KEY, OAUTH2, and PAYMENT; consumers must handle unknown types."]
+    #[serde(rename = "type")]
+    pub type_: std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub vendor: ::std::option::Option<std::string::String>,
+}
 #[doc = "`AgentInventoryFinding`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryFinding {
-    #[doc = "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, and policy.enforcement.evidence-missing; consumers must handle unknown codes."]
+    #[doc = "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes."]
     pub code: std::string::String,
     pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[serde(rename = "resourceRef")]
@@ -62,12 +112,83 @@ pub struct AgentInventoryGatewayPolicyEngine {
 #[doc = "`AgentInventoryGatewayTarget`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryGatewayTarget {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub detail: ::std::option::Option<AgentInventoryGatewayTargetDetail>,
     pub name: std::string::String,
     pub status: std::string::String,
     #[serde(rename = "targetId")]
     pub target_id: std::string::String,
     #[serde(rename = "targetType")]
     pub target_type: std::string::String,
+}
+#[doc = "`AgentInventoryGatewayTargetDetail`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayTargetDetail {
+    #[serde(
+        rename = "connectorId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub connector_id: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "connectorVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub connector_version: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "endpointHost",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub endpoint_host: ::std::option::Option<std::string::String>,
+    #[doc = "Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds."]
+    pub kind: std::string::String,
+    #[serde(
+        rename = "lambdaArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub lambda_arn: ::std::option::Option<std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub qualifier: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "restApiId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub rest_api_id: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "runtimeArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub runtime_arn: ::std::option::Option<std::string::String>,
+    #[doc = "Known sources include INLINE and S3; consumers must handle unknown sources."]
+    #[serde(
+        rename = "schemaSource",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub schema_source: ::std::option::Option<std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub stage: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryGovernanceGap`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceGap {
+    pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[doc = "Stable grouping value; consumers must handle unknown kinds."]
+    pub kind: std::string::String,
+    #[doc = "Plain-language explanation of what keeps the agent from its next governance state."]
+    pub summary: std::string::String,
+}
+#[doc = "`AgentInventoryInferenceResourceAccess`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryInferenceResourceAccess {
+    pub actions: ::std::vec::Vec<std::string::String>,
+    #[doc = "Known effects include ALLOW and DENY; consumers must handle unknown effects."]
+    pub effect: std::string::String,
+    #[serde(rename = "resourceArn")]
+    pub resource_arn: std::string::String,
+    #[serde(rename = "resourceId")]
+    pub resource_id: std::string::String,
+    #[doc = "Known types include FOUNDATION_MODEL and INFERENCE_PROFILE; consumers must handle unknown types."]
+    #[serde(rename = "resourceType")]
+    pub resource_type: std::string::String,
 }
 #[doc = "`AgentInventoryPolicyEngine`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -86,6 +207,13 @@ pub struct AgentInventoryResourcePolicySummary {
     pub caller_restricted: bool,
     pub present: bool,
 }
+#[doc = "`AgentInventoryRoleInferenceAccess`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryRoleInferenceAccess {
+    #[serde(rename = "executionRoleArn")]
+    pub execution_role_arn: std::string::String,
+    pub resources: ::std::vec::Vec<AgentInventoryInferenceResourceAccess>,
+}
 #[doc = "`AgentInventoryRuntime`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryRuntime {
@@ -97,7 +225,25 @@ pub struct AgentInventoryRuntime {
     pub agent_runtime_name: std::string::String,
     #[serde(rename = "agentRuntimeVersion")]
     pub agent_runtime_version: std::string::String,
+    #[doc = "Known types include IAM and CUSTOM_JWT; consumers must handle unknown types."]
+    #[serde(
+        rename = "authorizerType",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub authorizer_type: ::std::option::Option<std::string::String>,
     pub endpoints: ::std::vec::Vec<AgentInventoryRuntimeEndpoint>,
+    #[serde(
+        rename = "executionRoleArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub execution_role_arn: ::std::option::Option<std::string::String>,
+    #[serde(rename = "governanceGaps")]
+    pub governance_gaps: ::std::vec::Vec<AgentInventoryGovernanceGap>,
+    #[doc = "Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states."]
+    #[serde(rename = "governanceState")]
+    pub governance_state: std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub network: ::std::option::Option<AgentInventoryRuntimeNetwork>,
     #[serde(rename = "resourcePolicy")]
     pub resource_policy: AgentInventoryResourcePolicySummary,
     pub status: std::string::String,
@@ -126,6 +272,27 @@ pub struct AgentInventoryRuntimeEndpoint {
     )]
     pub target_version: ::std::option::Option<std::string::String>,
 }
+#[doc = "`AgentInventoryRuntimeNetwork`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryRuntimeNetwork {
+    #[doc = "Known modes include PUBLIC and VPC; consumers must handle unknown modes."]
+    pub mode: std::string::String,
+    #[serde(
+        rename = "requiresServiceS3Endpoint",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub requires_service_s3_endpoint: ::std::option::Option<bool>,
+    #[serde(
+        rename = "securityGroupIds",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub security_group_ids: ::std::option::Option<::std::vec::Vec<std::string::String>>,
+    #[serde(
+        rename = "subnetIds",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub subnet_ids: ::std::option::Option<::std::vec::Vec<std::string::String>>,
+}
 #[doc = "`AgentInventoryWorkloadIdentity`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryWorkloadIdentity {
@@ -143,6 +310,32 @@ pub struct ApprovalRecord {
     pub spec: ApprovalRecordSpec,
     pub status: ResourceStatus,
 }
+#[doc = "Strict because unknown fields would change signed approval authority."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRecordGrantedDifference {
+    pub grant: HeldRunValue,
+    pub parameter: std::string::String,
+}
+#[doc = "Strict because unknown fields would change signed approval authority. Present only on a decision about a held run; every field is then required. A denial must grant nothing: authority validation refuses a denied record with granted differences."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRecordHeldRun {
+    #[doc = "The stable control-plane user ID of the deciding user."]
+    #[serde(rename = "approverRef")]
+    pub approver_ref: std::string::String,
+    #[doc = "The exact exceptions granted beyond the envelope, each copied unchanged from the held-run report's grant."]
+    #[serde(rename = "grantedDifferences")]
+    pub granted_differences: ::std::vec::Vec<ApprovalRecordGrantedDifference>,
+    #[serde(rename = "requestDigest")]
+    pub request_digest: HeldRunRequestDigest,
+    #[doc = "Strict because a held-run approval applies to exactly one start of the held run."]
+    #[serde(rename = "singleUse")]
+    pub single_use: bool,
+    #[doc = "The time by which the Governor must apply the approval to the held run."]
+    #[serde(rename = "useBy")]
+    pub use_by: std::string::String,
+}
 #[doc = "Strict because unknown fields would change the canonical signed approval authority."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +348,11 @@ pub struct ApprovalRecordSigned {
     pub decision: ApprovalRecordSignedDecision,
     #[serde(rename = "decisionRequestId")]
     pub decision_request_id: std::string::String,
+    #[serde(
+        rename = "heldRun",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub held_run: ::std::option::Option<ApprovalRecordHeldRun>,
     #[serde(rename = "notAfter")]
     pub not_after: std::string::String,
     #[serde(rename = "runRef")]
@@ -600,6 +798,194 @@ impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json:
 {
     fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
         Self(value)
+    }
+}
+#[doc = "Harness-neutral identity and reference fields of the caller that started the run. Known field: principal. Values are flat strings so no structured task content can be carried."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct HeldRunCaller {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub principal: ::std::option::Option<std::string::String>,
+    #[serde(flatten)]
+    pub extra: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+}
+#[doc = "Strict because the grant is signed unchanged into an ApprovalRecord and applied by the Governor."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRunDifference {
+    pub allowed: HeldRunValue,
+    #[doc = "Stable control-plane user IDs the envelope names as approvers for this difference."]
+    pub approvers: ::std::vec::Vec<std::string::String>,
+    pub ceiling: HeldRunValue,
+    #[doc = "Known values: approvable, aboveCeiling. A held run reports only approvable differences. Clients handle unknown values."]
+    pub classification: std::string::String,
+    #[doc = "The exact exception an approval adds for this difference: the requested value. The control plane signs it unchanged."]
+    pub grant: HeldRunValue,
+    #[doc = "The envelope parameter name. Open: parameters are declared by the envelope."]
+    pub parameter: std::string::String,
+    pub requested: HeldRunValue,
+}
+#[doc = "Strict because unknown fields would change the meaning of a signed grant."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRunQuantity {
+    #[doc = "Strict because the kind selects how the value is compared with the envelope."]
+    pub kind: HeldRunQuantityKind,
+    #[doc = "Open unit name, such as a currency code."]
+    pub unit: std::string::String,
+    #[doc = "A non-negative decimal represented as a string without exponent notation."]
+    pub value: std::string::String,
+}
+#[doc = "Strict because the kind selects how the value is compared with the envelope."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum HeldRunQuantityKind {
+    #[serde(rename = "quantity")]
+    Quantity,
+}
+impl ::std::fmt::Display for HeldRunQuantityKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Quantity => f.write_str("quantity"),
+        }
+    }
+}
+impl ::std::str::FromStr for HeldRunQuantityKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "quantity" => Ok(Self::Quantity),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HeldRunQuantityKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HeldRunQuantityKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Strict because no task content, tenant, backend, channel or other undeclared data may ride along with a held-run report. The run ID in the request path is the idempotency key; the tenant and backend come only from the authenticated Governor session."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRunReport {
+    #[serde(rename = "agentRef")]
+    pub agent_ref: StrictObjectReference,
+    pub caller: HeldRunCaller,
+    #[doc = "Each way the start request goes beyond the envelope, in the Governor's order. A run is held only when every difference is approvable; a request with any difference above the ceiling is refused, not held."]
+    pub differences: ::std::vec::Vec<HeldRunDifference>,
+    #[serde(rename = "holdExpiresAt")]
+    pub hold_expires_at: std::string::String,
+    #[serde(rename = "requestDigest")]
+    pub request_digest: HeldRunRequestDigest,
+}
+#[doc = "SHA-256 of the held start request, as lowercase hex."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct HeldRunRequestDigest(pub std::string::String);
+impl ::std::ops::Deref for HeldRunRequestDigest {
+    type Target = std::string::String;
+    fn deref(&self) -> &std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HeldRunRequestDigest> for std::string::String {
+    fn from(value: HeldRunRequestDigest) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<std::string::String> for HeldRunRequestDigest {
+    fn from(value: std::string::String) -> Self {
+        Self(value)
+    }
+}
+#[doc = "Strict because unknown fields would change the meaning of a signed grant."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRunSet {
+    #[doc = "Strict because the kind selects how the value is compared with the envelope."]
+    pub kind: HeldRunSetKind,
+    pub values: ::std::vec::Vec<std::string::String>,
+}
+#[doc = "Strict because the kind selects how the value is compared with the envelope."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum HeldRunSetKind {
+    #[serde(rename = "set")]
+    Set,
+}
+impl ::std::fmt::Display for HeldRunSetKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Set => f.write_str("set"),
+        }
+    }
+}
+impl ::std::str::FromStr for HeldRunSetKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "set" => Ok(Self::Set),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HeldRunSetKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HeldRunSetKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`HeldRunValue`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum HeldRunValue {
+    Quantity(HeldRunQuantity),
+    Set(HeldRunSet),
+}
+impl ::std::convert::From<HeldRunQuantity> for HeldRunValue {
+    fn from(value: HeldRunQuantity) -> Self {
+        Self::Quantity(value)
+    }
+}
+impl ::std::convert::From<HeldRunSet> for HeldRunValue {
+    fn from(value: HeldRunSet) -> Self {
+        Self::Set(value)
     }
 }
 #[doc = "`InventoryReport`"]

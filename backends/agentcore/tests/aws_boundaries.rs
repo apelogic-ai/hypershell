@@ -11,21 +11,28 @@ use aws_smithy_types::body::SdkBody;
 use http::{Request, Response};
 use hypershell_agentcore::{
     admission::{HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
+    approval::{ApprovalApplication, ApprovalStore, StoredApproval},
     aws::{
         AwsGovernorConfig, AwsGovernorEffects, AwsRuntimeSessionStopper, DynamoAuthorityStore,
-        DynamoGrantStore, KmsRunTokenSigner, streaming_interceptor_configurations,
+        DynamoGrantStore, EntryGatewayUpdater, KmsRunTokenSigner,
+        streaming_interceptor_configurations,
     },
     governor::{GovernorEffects, RuntimeInvocation},
     grant_source::FlowGrantStore,
     grant_sync::GrantSnapshotWriter,
+    held_run::HeldRunStore,
     interceptor::{AuthorityStore, HeldRunAuthority},
-    run_status::{RunState, RunStatusReader, RunStatusWriter},
+    run_status::{RunRecord, RunState, RunStatusReader, RunStatusWriter},
 };
+use hypershell_governor_core::envelope::ParameterDifference;
 use serde_json::json;
 
-use aws_sdk_bedrockagentcorecontrol::types::{
-    GatewayInterceptionPoint, GatewayInterceptorConfiguration, InterceptorConfiguration,
-    LambdaInterceptorConfiguration, ResponseInterceptionMode,
+use aws_sdk_bedrockagentcorecontrol::{
+    Client as ControlClient,
+    types::{
+        GatewayInterceptionPoint, GatewayInterceptorConfiguration, InterceptorConfiguration,
+        LambdaInterceptorConfiguration, ResponseInterceptionMode,
+    },
 };
 
 const EXPECTED_RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
@@ -66,6 +73,325 @@ fn entry_response_interception_is_atomic_and_streaming() {
             .max_events_per_invocation(),
         Some(10)
     );
+}
+
+#[test]
+fn gateway_updater_and_deployment_policy_share_the_exact_action_set() {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../deploy/agentcore/entry-gateway-update-actions.json"
+    ))
+    .expect("entry Gateway update action manifest");
+    let actions = manifest["resourceless"]
+        .as_array()
+        .expect("resource-less Gateway actions")
+        .iter()
+        .chain(manifest["gateway"].as_array().expect("Gateway actions"))
+        .chain(std::iter::once(&manifest["passRole"]["action"]))
+        .map(|action| action.as_str().expect("IAM action"))
+        .collect::<Vec<_>>();
+
+    assert_eq!(actions, EntryGatewayUpdater::required_iam_actions());
+    assert_eq!(
+        manifest["passRole"]["passedToService"],
+        "bedrock-agentcore.amazonaws.com"
+    );
+}
+
+#[test]
+fn renewal_authority_store_and_deployment_policy_share_the_exact_action_set() {
+    let manifest: Vec<String> = serde_json::from_str(include_str!(
+        "../../../deploy/agentcore/renewal-authority-actions.json"
+    ))
+    .expect("renewal authority action manifest");
+
+    assert_eq!(
+        manifest,
+        DynamoAuthorityStore::required_renewal_iam_actions()
+    );
+}
+
+#[tokio::test]
+async fn gateway_update_failure_keeps_only_the_aws_error_code() {
+    let events = [
+        ReplayEvent::new(
+            Request::builder()
+                .method("GET")
+                .uri("https://control.invalid/gateways/example")
+                .body(SdkBody::empty())
+                .expect("get request"),
+            Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(SdkBody::from(
+                    include_str!("fixtures/discovery/gateway.json")
+                        .as_bytes()
+                        .to_vec(),
+                ))
+                .expect("get response"),
+        ),
+        ReplayEvent::new(
+            Request::builder()
+                .method("PUT")
+                .uri("https://control.invalid/gateways/example")
+                .body(SdkBody::empty())
+                .expect("update request"),
+            Response::builder()
+                .status(400)
+                .header("content-type", "application/json")
+                .header("x-amzn-errortype", "ValidationException")
+                .body(SdkBody::from(
+                    br#"{"message":"Response detail that must not be logged."}"#.to_vec(),
+                ))
+                .expect("update error response"),
+        ),
+    ];
+    let http = StaticReplayClient::new(events.into());
+    let client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(http)
+            .build(),
+    );
+
+    let error = EntryGatewayUpdater::new(client)
+        .enable_streaming_responses(
+            "example",
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live",
+        )
+        .await
+        .expect_err("update must fail");
+    let diagnostic = error.to_string();
+
+    assert_eq!(
+        diagnostic,
+        "The entry Gateway response interceptor could not be configured (AWS error code: ValidationException)."
+    );
+    assert!(!diagnostic.contains("Response detail"));
+}
+
+#[tokio::test]
+async fn gateway_updater_preserves_an_absent_http_protocol_type() {
+    let body =
+        successful_gateway_update_request(include_str!("fixtures/gateway-update-http.json")).await;
+
+    assert_eq!(
+        body,
+        json!({
+            "name": "example-gateway",
+            "description": "Example gateway",
+            "roleArn": "arn:aws:iam::123456789012:role/example-caller",
+            "workloadIdentityTemplateArn": "arn:aws:iam::123456789012:workload-identity-template/example",
+            "authorizerType": "NONE",
+            "interceptorConfigurations": [{
+                "interceptor": {
+                    "lambda": {
+                        "arn": "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live"
+                    }
+                },
+                "interceptionPoints": ["REQUEST", "RESPONSE"],
+                "inputConfiguration": {
+                    "passRequestHeaders": true
+                },
+                "responseInterceptionMode": "STREAM",
+                "responseStreamingConfiguration": {
+                    "maxEventsPerInvocation": 10
+                }
+            }],
+            "wafConfiguration": {
+                "failureMode": "FAIL_CLOSE"
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn gateway_updater_preserves_an_explicit_mcp_protocol_type() {
+    let body =
+        successful_gateway_update_request(include_str!("fixtures/gateway-update-mcp.json")).await;
+
+    assert_eq!(
+        body,
+        json!({
+            "name": "example-gateway",
+            "roleArn": "arn:aws:iam::123456789012:role/example-caller",
+            "protocolType": "MCP",
+            "authorizerType": "CUSTOM_JWT",
+            "authorizerConfiguration": {
+                "customJWTAuthorizer": {
+                    "discoveryUrl": "https://tokens.example.invalid/.well-known/openid-configuration",
+                    "allowedAudience": ["runtime-audience"]
+                }
+            },
+            "interceptorConfigurations": [{
+                "interceptor": {
+                    "lambda": {
+                        "arn": "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live"
+                    }
+                },
+                "interceptionPoints": ["REQUEST", "RESPONSE"],
+                "responseInterceptionMode": "STREAM",
+                "responseStreamingConfiguration": {
+                    "maxEventsPerInvocation": 10
+                }
+            }],
+            "policyEngineConfiguration": {
+                "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
+                "mode": "ENFORCE"
+            }
+        })
+    );
+}
+
+// A live HTTP connector delivers a streaming body; in-memory bodies hide reads made before buffering.
+fn streamed(body: &str) -> SdkBody {
+    SdkBody::from_body_1_x(http_body_util::Full::new(bytes::Bytes::from(
+        body.as_bytes().to_vec(),
+    )))
+}
+
+fn gateway_control_client(events: Vec<ReplayEvent>) -> (ControlClient, StaticReplayClient) {
+    let http = StaticReplayClient::new(events);
+    let client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+    (client, http)
+}
+
+fn streamed_get_gateway(status: u16, body: &str) -> ReplayEvent {
+    ReplayEvent::new(
+        Request::builder()
+            .method("GET")
+            .uri("https://control.invalid/gateways/example")
+            .body(SdkBody::empty())
+            .expect("get request"),
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(streamed(body))
+            .expect("get response"),
+    )
+}
+
+#[tokio::test]
+async fn gateway_update_failure_names_an_unmatched_interceptor() {
+    let (client, _) = gateway_control_client(vec![streamed_get_gateway(
+        200,
+        include_str!("fixtures/gateway-update-http.json"),
+    )]);
+
+    let error = EntryGatewayUpdater::new(client)
+        .enable_streaming_responses(
+            "example",
+            "arn:aws:lambda:us-west-2:123456789012:function:other-admission:live",
+        )
+        .await
+        .expect_err("an unmatched interceptor must fail");
+
+    assert_eq!(
+        error.to_string(),
+        "The entry Gateway response interceptor could not be configured (interceptor configuration: expected exactly one interceptor with the configured ARN, found 0)."
+    );
+}
+
+#[tokio::test]
+async fn gateway_update_failure_names_the_sdk_failure_kind_without_a_service_code() {
+    let (client, _) = gateway_control_client(Vec::new());
+
+    let error = EntryGatewayUpdater::new(client)
+        .enable_streaming_responses(
+            "",
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live",
+        )
+        .await
+        .expect_err("an unbuildable request must fail");
+    let diagnostic = error.to_string();
+
+    assert!(
+        diagnostic.starts_with(
+            "The entry Gateway response interceptor could not be configured (GetGateway: construction failure: "
+        ),
+        "{diagnostic}"
+    );
+}
+
+#[tokio::test]
+async fn gateway_update_failure_without_a_service_code_names_the_http_status() {
+    let (client, _) = gateway_control_client(vec![streamed_get_gateway(200, "{")]);
+
+    let error = EntryGatewayUpdater::new(client)
+        .enable_streaming_responses(
+            "example",
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live",
+        )
+        .await
+        .expect_err("an unreadable response must fail");
+
+    assert_eq!(
+        error.to_string(),
+        "The entry Gateway response interceptor could not be configured (GetGateway: service failure without an AWS error code (HTTP 200))."
+    );
+}
+
+async fn successful_gateway_update_request(gateway: &str) -> serde_json::Value {
+    let events = [
+        ReplayEvent::new(
+            Request::builder()
+                .method("GET")
+                .uri("https://control.invalid/gateways/example")
+                .body(SdkBody::empty())
+                .expect("get request"),
+            Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(streamed(gateway))
+                .expect("get response"),
+        ),
+        ReplayEvent::new(
+            Request::builder()
+                .method("PUT")
+                .uri("https://control.invalid/gateways/example")
+                .body(SdkBody::empty())
+                .expect("update request"),
+            Response::builder()
+                .status(202)
+                .header("content-type", "application/json")
+                .body(SdkBody::from(gateway.as_bytes().to_vec()))
+                .expect("update response"),
+        ),
+    ];
+    let http = StaticReplayClient::new(events.into());
+    let client = ControlClient::from_conf(
+        aws_sdk_bedrockagentcorecontrol::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://control.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+
+    EntryGatewayUpdater::new(client)
+        .enable_streaming_responses(
+            "example",
+            "arn:aws:lambda:us-west-2:123456789012:function:governor-admission:live",
+        )
+        .await
+        .expect("gateway update succeeds");
+
+    let requests = http.actual_requests().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2);
+    let body = requests[1].body().bytes().expect("update request body");
+    assert_eq!(
+        requests[1].headers().get("content-length"),
+        Some(body.len().to_string().as_str())
+    );
+    serde_json::from_slice(body).expect("update request JSON")
 }
 
 fn effects(response: Option<Response<SdkBody>>) -> (AwsGovernorEffects, CaptureRequestReceiver) {
@@ -270,6 +596,327 @@ async fn held_authority_writes_safe_status_metadata_with_the_authority() {
     assert!(body["Item"].get("run_token").is_none());
 }
 
+fn held_run_record() -> RunRecord {
+    RunRecord {
+        agent_ref: "agent-example".to_owned(),
+        caller_principal: "caller-example".to_owned(),
+        state: RunState::Held,
+        created_at: 1_800_000_000,
+        updated_at: 1_800_000_000,
+        expires_at: Some(1_800_000_600),
+        caller: std::collections::BTreeMap::from([(
+            "principal".to_owned(),
+            "caller-example".to_owned(),
+        )]),
+        request_digest: Some(
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+        ),
+        differences: serde_json::from_value::<Vec<ParameterDifference>>(json!([{
+            "parameter": "open-parameter",
+            "requested": { "kind": "quantity", "value": "15", "unit": "unit-example" },
+            "allowed": { "kind": "quantity", "value": "10", "unit": "unit-example" },
+            "ceiling": { "kind": "quantity", "value": "20", "unit": "unit-example" },
+            "classification": "approvable",
+            "approvers": ["approver-example"],
+            "grant": { "kind": "quantity", "value": "15", "unit": "unit-example" }
+        }]))
+        .expect("differences"),
+        approval: None,
+    }
+}
+
+#[tokio::test]
+async fn held_run_create_is_conditional_and_stores_only_reportable_evidence() {
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(br#"{}"#.to_vec()))
+        .expect("DynamoDB response");
+    let (http_client, request) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let store = DynamoAuthorityStore::new(dynamo, "authority");
+
+    store
+        .create_or_replay("run-example", held_run_record())
+        .await
+        .expect("held row");
+
+    let request = request.expect_request();
+    assert_eq!(
+        request.headers().get("x-amz-target"),
+        Some("DynamoDB_20120810.PutItem")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+            .expect("DynamoDB request JSON");
+    assert_eq!(body["ConditionExpression"], "attribute_not_exists(run_id)");
+    assert_eq!(body["Item"]["state"]["S"], "held");
+    assert_eq!(body["Item"]["runtime_arn"]["S"], "agent-example");
+    assert_eq!(body["Item"]["caller_principal"]["S"], "caller-example");
+    assert_eq!(body["Item"]["expires_at"]["N"], "1800000600");
+    assert_eq!(
+        body["Item"]["request_digest"]["S"],
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    );
+    assert!(body["Item"].get("run_token").is_none());
+    assert!(body["Item"].get("task").is_none());
+    assert!(body["Item"].get("inputs").is_none());
+}
+
+#[tokio::test]
+async fn approval_application_is_conditional_and_stores_signed_evidence() {
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(br#"{}"#.to_vec()))
+        .expect("DynamoDB response");
+    let (http_client, request) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let document = json!({ "kind": "ApprovalRecord", "marker": "signed" });
+    DynamoAuthorityStore::new(dynamo, "authority")
+        .apply_or_replay(
+            "run-example",
+            ApprovalApplication {
+                request_digest:
+                    "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                        .to_owned(),
+                state: RunState::Approved,
+                updated_at: 1_800_000_000,
+                expires_at: 1_800_000_300,
+                approval: StoredApproval {
+                    id: "approval-example".to_owned(),
+                    digest:
+                        "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+                            .to_owned(),
+                    document: document.clone(),
+                },
+            },
+        )
+        .await
+        .expect("approval stored");
+
+    let request = request.expect_request();
+    assert_eq!(
+        request.headers().get("x-amz-target"),
+        Some("DynamoDB_20120810.UpdateItem")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+            .expect("DynamoDB request JSON");
+    assert_eq!(
+        body["ConditionExpression"],
+        "#state = :held AND request_digest = :request_digest AND expires_at > :updated_at"
+    );
+    assert_eq!(body["ExpressionAttributeValues"][":state"]["S"], "approved");
+    assert_eq!(
+        body["ExpressionAttributeValues"][":approval_id"]["S"],
+        "approval-example"
+    );
+    assert_eq!(
+        body["ExpressionAttributeValues"][":approval_digest"]["S"],
+        "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            body["ExpressionAttributeValues"][":approval_record"]["S"]
+                .as_str()
+                .expect("approval document"),
+        )
+        .expect("stored approval JSON"),
+        document
+    );
+    assert!(body.to_string().find("run_token").is_none());
+}
+
+#[tokio::test]
+async fn approved_run_read_restores_the_exact_signed_evidence() {
+    let record = held_run_record();
+    let document = json!({ "kind": "ApprovalRecord", "marker": "signed" });
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(
+            json!({
+                "Item": {
+                    "run_id": { "S": "run-example" },
+                    "runtime_arn": { "S": record.agent_ref },
+                    "caller_principal": { "S": record.caller_principal },
+                    "caller": { "S": serde_json::to_string(&record.caller).expect("caller") },
+                    "state": { "S": "approved" },
+                    "created_at": { "N": "1800000000" },
+                    "updated_at": { "N": "1800000000" },
+                    "expires_at": { "N": "1800000300" },
+                    "request_digest": { "S": record.request_digest.expect("digest") },
+                    "differences": { "S": serde_json::to_string(&record.differences).expect("differences") },
+                    "approval_id": { "S": "approval-example" },
+                    "approval_digest": { "S": "sha256:2222222222222222222222222222222222222222222222222222222222222222" },
+                    "approval_record": { "S": document.to_string() }
+                }
+            })
+            .to_string()
+            .into_bytes(),
+        ))
+        .expect("DynamoDB response");
+    let (http_client, _) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+
+    let stored = DynamoAuthorityStore::new(dynamo, "authority")
+        .run_record("run-example")
+        .await
+        .expect("run read")
+        .expect("run");
+    assert_eq!(stored.state, RunState::Approved);
+    assert!(!stored.state.authorizes_tools());
+    let approval = stored.approval.expect("approval evidence");
+    assert_eq!(approval.id, "approval-example");
+    assert_eq!(approval.document, document);
+}
+
+#[tokio::test]
+async fn approval_conflict_refuses_different_stored_signed_evidence() {
+    let record = held_run_record();
+    let stored_document = json!({ "kind": "ApprovalRecord", "marker": "stored" });
+    let events = [
+        dynamo_event_status(
+            400,
+            r#"{"__type":"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException","Message":"The run changed."}"#,
+        ),
+        dynamo_event(
+            &json!({
+                "Item": {
+                    "run_id": { "S": "run-example" },
+                    "runtime_arn": { "S": record.agent_ref },
+                    "caller_principal": { "S": record.caller_principal },
+                    "caller": { "S": serde_json::to_string(&record.caller).expect("caller") },
+                    "state": { "S": "approved" },
+                    "created_at": { "N": "1800000000" },
+                    "updated_at": { "N": "1800000000" },
+                    "expires_at": { "N": "1800000300" },
+                    "request_digest": { "S": record.request_digest.expect("digest") },
+                    "differences": { "S": serde_json::to_string(&record.differences).expect("differences") },
+                    "approval_id": { "S": "approval-example" },
+                    "approval_digest": { "S": "sha256:2222222222222222222222222222222222222222222222222222222222222222" },
+                    "approval_record": { "S": stored_document.to_string() }
+                }
+            })
+            .to_string(),
+        ),
+    ];
+    let http = StaticReplayClient::new(events.into());
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http.clone())
+            .build(),
+    );
+    let result = DynamoAuthorityStore::new(dynamo, "authority")
+        .apply_or_replay(
+            "run-example",
+            ApprovalApplication {
+                request_digest:
+                    "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                        .to_owned(),
+                state: RunState::Approved,
+                updated_at: 1_800_000_000,
+                expires_at: 1_800_000_300,
+                approval: StoredApproval {
+                    id: "approval-example".to_owned(),
+                    digest:
+                        "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+                            .to_owned(),
+                    document: json!({ "kind": "ApprovalRecord", "marker": "attempted" }),
+                },
+            },
+        )
+        .await;
+
+    assert!(result.is_err());
+    let requests = http.actual_requests().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(dynamo_target(requests[0]), "DynamoDB_20120810.UpdateItem");
+    assert_eq!(dynamo_target(requests[1]), "DynamoDB_20120810.GetItem");
+}
+
+#[tokio::test]
+async fn pending_report_scan_reads_only_unexpired_held_rows() {
+    let record = held_run_record();
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(SdkBody::from(
+            json!({
+                "Items": [{
+                    "run_id": { "S": "run-example" },
+                    "runtime_arn": { "S": record.agent_ref },
+                    "caller_principal": { "S": record.caller_principal },
+                    "caller": { "S": serde_json::to_string(&record.caller).expect("caller") },
+                    "state": { "S": "held" },
+                    "created_at": { "N": "1800000000" },
+                    "updated_at": { "N": "1800000000" },
+                    "expires_at": { "N": "1800000600" },
+                    "request_digest": { "S": record.request_digest.expect("digest") },
+                    "differences": { "S": serde_json::to_string(&record.differences).expect("differences") }
+                }]
+            })
+            .to_string()
+            .into_bytes(),
+        ))
+        .expect("DynamoDB response");
+    let (http_client, request) = capture_request(Some(response));
+    let dynamo = DynamoClient::from_conf(
+        aws_sdk_dynamodb::Config::builder()
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("test", "test", None, None, "test"))
+            .endpoint_url("https://dynamodb.invalid")
+            .http_client(http_client)
+            .build(),
+    );
+    let reports = DynamoAuthorityStore::new(dynamo, "authority")
+        .pending_held_reports(1_800_000_100)
+        .await
+        .expect("pending reports");
+
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].0, "run-example");
+    let request = request.expect_request();
+    assert_eq!(
+        request.headers().get("x-amz-target"),
+        Some("DynamoDB_20120810.Scan")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(request.body().bytes().expect("DynamoDB request body"))
+            .expect("DynamoDB request JSON");
+    assert_eq!(
+        body["FilterExpression"],
+        "#state = :held AND expires_at > :now"
+    );
+    assert_eq!(body["ExpressionAttributeValues"][":held"]["S"], "held");
+    assert_eq!(body["ExpressionAttributeValues"][":now"]["N"], "1800000100");
+}
+
 fn stored_authority_response(state: &str) -> Response<SdkBody> {
     Response::builder()
         .status(200)
@@ -314,6 +961,20 @@ async fn an_unknown_stored_state_never_reauthorizes_the_run() {
 
     let status_store = authority_store(stored_authority_response("future-state"));
     assert!(status_store.run_record("run-example").await.is_err());
+}
+
+#[tokio::test]
+async fn waiting_and_refused_rows_never_return_tool_authority() {
+    for state in ["held", "approved", "refused"] {
+        let store = authority_store(stored_authority_response(state));
+        assert!(
+            store
+                .held_authority("run-example")
+                .await
+                .expect("known non-authorizing state")
+                .is_none()
+        );
+    }
 }
 
 #[tokio::test]
@@ -740,6 +1401,7 @@ fn dynamo_body(
 
 #[tokio::test]
 async fn runtime_stopper_uses_the_documented_session_operation() {
+    let run_id = "_run-with_invalid--characters-01234567890123456789";
     let (http_client, request) = capture_request(None);
     let runtime = RuntimeClient::from_conf(
         aws_sdk_bedrockagentcore::Config::builder()
@@ -754,7 +1416,7 @@ async fn runtime_stopper_uses_the_documented_session_operation() {
     let _ = stopper
         .stop_session(
             "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/runtime-example",
-            "run-example",
+            run_id,
             Some("endpoint-example"),
         )
         .await;
@@ -766,10 +1428,13 @@ async fn runtime_stopper_uses_the_documented_session_operation() {
         request
             .headers()
             .get("x-amzn-bedrock-agentcore-runtime-session-id"),
-        Some("run-example")
+        Some(run_id)
     );
     let body: serde_json::Value =
         serde_json::from_slice(request.body().bytes().expect("runtime request body"))
             .expect("runtime request JSON");
-    assert_eq!(body["clientToken"], "run-example");
+    assert_eq!(
+        body["clientToken"],
+        "d2468639530308b29f4dfe45d5e932a10533acf95c00eb621fabb1862f2a0193"
+    );
 }

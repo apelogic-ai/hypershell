@@ -1,0 +1,60 @@
+{
+  "apiVersion": "v0",
+  "kind": "ApprovalRecord",
+  "metadata": {
+    "id": "approval-held-run-1",
+    "generation": 1,
+    "resourceVersion": "approval-held-run-1-version-1",
+    "createdAt": "2026-11-29T00:00:00.000Z",
+    "updatedAt": "2026-11-29T00:00:00.000Z"
+  },
+  "spec": {
+    "signed": {
+      "approvalId": "approval-held-run-1",
+      "backendRef": {
+        "id": "backend-1"
+      },
+      "runRef": {
+        "id": "run-1"
+      },
+      "decisionRequestId": "decision-held-run-1",
+      "subjectRef": "hold-1",
+      "decision": "approved",
+      "notAfter": "2099-01-01T00:00:00Z",
+      "heldRun": {
+        "requestDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "grantedDifferences": [
+          {
+            "parameter": "budget",
+            "grant": {
+              "kind": "quantity",
+              "value": "25.00",
+              "unit": "USD"
+            }
+          },
+          {
+            "parameter": "tools",
+            "grant": {
+              "kind": "set",
+              "values": [
+                "deploy"
+              ]
+            }
+          }
+        ],
+        "approverRef": "user-2",
+        "useBy": "2099-01-01T00:00:00Z",
+        "singleUse": true
+      }
+    },
+    "signature": {
+      "algorithm": "Ed25519",
+      "keyId": "authority-vector-test-key",
+      "value": "rnKrhqdBNSlbKWy4IndlxKkOlEn1pifD-f8licJKGazpbUvt8AQBw_4kgBXky3YVnczCFlLL4zGuIzi86PkGCw"
+    }
+  },
+  "status": {
+    "observedGeneration": 0,
+    "conditions": []
+  }
+}

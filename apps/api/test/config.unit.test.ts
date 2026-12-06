@@ -43,7 +43,7 @@ test("server configuration requires the database URL and lease duration", () => 
   );
 });
 
-test("server configuration reads required values and defaults only the port", () => {
+test("server configuration reads required values and defaults only optional settings", () => {
   assert.deepEqual(
     readServerConfig({
       DATABASE_URL: databaseUrl,
@@ -51,7 +51,7 @@ test("server configuration reads required values and defaults only the port", ()
       ...authorityEnvironment,
     }),
     {
-      databaseUrl,
+      database: { driver: "node-postgres", url: databaseUrl, maxConnections: 10 },
       leaseDurationSeconds: 90,
       port: 3000,
       authoritySigningPrivateKeyFile: authorityEnvironment.AUTHORITY_SIGNING_PRIVATE_KEY_FILE,
@@ -77,8 +77,63 @@ test("server configuration reads required values and defaults only the port", ()
       }],
       portalTokenAudience: "hypershell-portal",
       portalTokenValidForSeconds: 300,
+      trustedIdentityProviders: [],
+      userTokenValidForSeconds: 300,
+      enrollmentTokenValidForSeconds: 3600,
     },
   );
+});
+
+test("server configuration reads an optional enrollment code lifetime", () => {
+  assert.equal(
+    readServerConfig({
+      DATABASE_URL: databaseUrl,
+      GOVERNOR_LEASE_DURATION_SECONDS: "90",
+      ENROLLMENT_TOKEN_TTL_SECONDS: "900",
+      ...authorityEnvironment,
+    }).enrollmentTokenValidForSeconds,
+    900,
+  );
+  assert.throws(
+    () => readServerConfig({
+      DATABASE_URL: databaseUrl,
+      GOVERNOR_LEASE_DURATION_SECONDS: "90",
+      ENROLLMENT_TOKEN_TTL_SECONDS: "0",
+      ...authorityEnvironment,
+    }),
+    /ENROLLMENT_TOKEN_TTL_SECONDS must be an integer of at least 1/,
+  );
+});
+
+test("server configuration reads an optional canonical public origin", () => {
+  assert.equal(
+    readServerConfig({
+      DATABASE_URL: databaseUrl,
+      GOVERNOR_LEASE_DURATION_SECONDS: "90",
+      PUBLIC_ORIGIN: "https://api.example.test",
+      ...authorityEnvironment,
+    }).publicOrigin,
+    "https://api.example.test",
+  );
+});
+
+test("server configuration refuses a public origin with non-origin URL parts", () => {
+  for (const publicOrigin of [
+    "not-a-url",
+    "http://api.example.test",
+    "https://api.example.test/path",
+    "https://user@api.example.test",
+  ]) {
+    assert.throws(
+      () => readServerConfig({
+        DATABASE_URL: databaseUrl,
+        GOVERNOR_LEASE_DURATION_SECONDS: "90",
+        PUBLIC_ORIGIN: publicOrigin,
+        ...authorityEnvironment,
+      }),
+      /PUBLIC_ORIGIN must be an HTTPS origin without credentials, path, query, or fragment/,
+    );
+  }
 });
 
 for (const name of [
@@ -141,6 +196,22 @@ test("server configuration refuses malformed or duplicate portal clients", () =>
   );
 });
 
+test("server configuration refuses a portal client whose secret digest is of an empty secret", () => {
+  assert.throws(
+    () => readServerConfig({
+      DATABASE_URL: databaseUrl,
+      GOVERNOR_LEASE_DURATION_SECONDS: "90",
+      ...authorityEnvironment,
+      PORTAL_SERVICE_CLIENTS_JSON: JSON.stringify([{
+        tenantId: "tenant-one",
+        clientId: "portal-client-one",
+        secretSha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      }]),
+    }),
+    /must not be the digest of an empty secret/,
+  );
+});
+
 test("server configuration refuses one audience for run and portal tokens", () => {
   assert.throws(
     () => readServerConfig({
@@ -173,5 +244,33 @@ test("enrollment configuration requires its database URL and TTL", () => {
 
 test("migration configuration requires its database URL", () => {
   assert.throws(() => readMigrationConfig({}), /DATABASE_URL is required/);
-  assert.deepEqual(readMigrationConfig({ DATABASE_URL: databaseUrl }), { databaseUrl });
+  assert.deepEqual(readMigrationConfig({ DATABASE_URL: databaseUrl }), {
+    database: { driver: "node-postgres", url: databaseUrl, maxConnections: 1 },
+  });
+});
+
+test("server, enrollment, and migration configuration share the Data API coordinates", () => {
+  const databaseEnvironment = {
+    DATABASE_DRIVER: "aws-data-api",
+    DATABASE_RESOURCE_ARN: "cluster-arn",
+    DATABASE_SECRET_ARN: "secret-arn",
+    DATABASE_NAME: "example_api",
+  };
+  const database = {
+    driver: "aws-data-api",
+    resourceArn: "cluster-arn",
+    secretArn: "secret-arn",
+    database: "example_api",
+  };
+  assert.deepEqual(readServerConfig({
+    ...databaseEnvironment,
+    GOVERNOR_LEASE_DURATION_SECONDS: "90",
+    ...authorityEnvironment,
+  }).database, database);
+  assert.deepEqual(readEnrollmentConfig({
+    ...databaseEnvironment,
+    ENROLLMENT_TENANT_ID: "tenant-one",
+    ENROLLMENT_TOKEN_TTL_SECONDS: "600",
+  }).database, database);
+  assert.deepEqual(readMigrationConfig(databaseEnvironment), { database });
 });

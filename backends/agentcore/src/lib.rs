@@ -1,4 +1,5 @@
 pub mod admission;
+pub mod approval;
 pub mod aws;
 pub mod discovery;
 pub mod entry;
@@ -6,9 +7,11 @@ pub mod entry_identity;
 pub mod governor;
 pub mod grant_source;
 pub mod grant_sync;
+pub mod held_run;
 pub mod interceptor;
 pub mod probe;
 pub mod run_status;
+pub mod run_token_settings;
 pub mod startup;
 pub mod tool_target;
 

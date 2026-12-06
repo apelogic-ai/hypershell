@@ -1,0 +1,76 @@
+{
+  "agentRef": {
+    "id": "agent-1",
+    "generation": 3
+  },
+  "caller": {
+    "principal": "user-1"
+  },
+  "requestDigest": "sha256:4f2a1c9d0e7b8a6f5c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b",
+  "differences": [
+    {
+      "parameter": "budget",
+      "requested": {
+        "kind": "quantity",
+        "value": "25.00",
+        "unit": "USD"
+      },
+      "allowed": {
+        "kind": "quantity",
+        "value": "10.00",
+        "unit": "USD"
+      },
+      "ceiling": {
+        "kind": "quantity",
+        "value": "50.00",
+        "unit": "USD"
+      },
+      "classification": "approvable",
+      "approvers": [
+        "user-2"
+      ],
+      "grant": {
+        "kind": "quantity",
+        "value": "25.00",
+        "unit": "USD"
+      }
+    },
+    {
+      "parameter": "tools",
+      "requested": {
+        "kind": "set",
+        "values": [
+          "search",
+          "deploy"
+        ]
+      },
+      "allowed": {
+        "kind": "set",
+        "values": [
+          "search"
+        ]
+      },
+      "ceiling": {
+        "kind": "set",
+        "values": [
+          "search",
+          "deploy"
+        ]
+      },
+      "classification": "approvable",
+      "approvers": [
+        "user-2"
+      ],
+      "grant": {
+        "kind": "set",
+        "values": [
+          "deploy"
+        ]
+      }
+    }
+  ],
+  "holdExpiresAt": "2026-11-10T01:00:00Z",
+  "task": {
+    "text": "Summarize the quarterly numbers"
+  }
+}

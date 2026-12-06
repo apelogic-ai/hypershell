@@ -98,6 +98,25 @@ test("API signing code reproduces committed authority vectors byte for byte", ()
     decision: "approved",
     notAfter: "2099-01-01T00:00:00Z",
   };
+  const heldRunApprovalRecord = {
+    approvalId: "vector-held-run-approval-record",
+    backendRef: { id: "backend-vector" },
+    runRef: { id: "vector-held-run" },
+    decisionRequestId: "vector-held-run-decision-request",
+    subjectRef: "vector-held-run-hold",
+    decision: "approved",
+    notAfter: "2099-01-01T00:00:00Z",
+    heldRun: {
+      requestDigest: `sha256:${"2".repeat(64)}`,
+      grantedDifferences: [
+        { parameter: "budget", grant: { kind: "quantity", value: "25.00", unit: "USD" } },
+        { parameter: "tools", grant: { kind: "set", values: ["deploy"] } },
+      ],
+      approverRef: "vector-approver",
+      useBy: "2099-01-01T00:00:00Z",
+      singleUse: true,
+    },
+  };
   const resource = (kind: string, id: string, value: unknown) => ({
     apiVersion: "v0",
     kind,
@@ -122,11 +141,17 @@ test("API signing code reproduces committed authority vectors byte for byte", ()
       approvalRecord.approvalId,
       approvalRecord,
     ),
+    "held-run-approval-record.json": resource(
+      "ApprovalRecord",
+      heldRunApprovalRecord.approvalId,
+      heldRunApprovalRecord,
+    ),
   };
   const digests = {
     "flow-grant.json": authorityDigest(flowGrant),
     "budget-lease.json": authorityDigest(budgetLease),
     "approval-record.json": authorityDigest(approvalRecord),
+    "held-run-approval-record.json": authorityDigest(heldRunApprovalRecord),
   };
   const unsignedFreshness = {
     backendId: "backend-vector",
@@ -188,7 +213,10 @@ test("verifyAuthorityResource refuses a tampered grant", () => {
 test("API startup refuses a missing authority signing key file", () => {
   assert.throws(
     () => createApiApplication({
-      databaseUrl: "postgres://postgres:postgres@127.0.0.1:5432/postgres",
+      database: {
+        driver: "node-postgres",
+        url: "postgres://postgres:postgres@127.0.0.1:5432/postgres",
+      },
       leaseDurationSeconds: 90,
       authoritySigningPrivateKeyFile: "/path/that/does/not/exist.pem",
       authoritySigningKeyId: "authority-key-1",

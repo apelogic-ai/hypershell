@@ -93,6 +93,15 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_iam_role.interceptor_updater
+    values = {
+      arn  = "arn:aws:iam::aws:role/example-interceptor-updater-role"
+      id   = "example-interceptor-updater-role"
+      name = "example-interceptor-updater-role"
+    }
+  }
+
+  override_resource {
     target = aws_cloudwatch_log_group.interceptor
     values = {
       arn                         = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/interceptor"
@@ -245,8 +254,9 @@ mock_provider "aws" {
   override_resource {
     target = aws_bedrockagentcore_gateway.entry
     values = {
-      gateway_arn = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/example-entry"
-      gateway_id  = "entry-gateway-example"
+      gateway_arn   = "arn:aws:bedrock-agentcore:us-east-2:aws:gateway/example-entry"
+      gateway_id    = "entry-gateway-example"
+      protocol_type = null
     }
   }
 
@@ -506,6 +516,11 @@ run "plans_smallest_agentcore_path" {
   command = plan
 
   assert {
+    condition     = length(aws_secretsmanager_secret_policy.governor_credential_enrollment) == 0
+    error_message = "Same-account installs must not manage a credential secret resource policy."
+  }
+
+  assert {
     condition     = contains(aws_lambda_function.interceptor[0].architectures, "arm64")
     error_message = "The request interceptor must use arm64."
   }
@@ -561,8 +576,10 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
-    condition     = contains(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist, "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token")
-    error_message = "The Runtime must accept the custom run-token handoff header."
+    condition = toset(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist) == toset([
+      "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+    ])
+    error_message = "The Runtime must accept only the run-token handoff header."
   }
 
   assert {
@@ -592,6 +609,353 @@ run "plans_smallest_agentcore_path" {
     ])
     error_message = "Each tool input schema must come from variables."
   }
+}
+
+run "allows_one_hosted_enrollment_role_to_write_the_credential_secret" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example/team!blue/hosted-enrollment"
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_secretsmanager_secret_policy.governor_credential_enrollment) == 1 &&
+      one(aws_secretsmanager_secret_policy.governor_credential_enrollment).secret_arn == var.governor_credential_secret.secret_arn
+    )
+    error_message = "Hosted enrollment must manage only the configured Governor credential secret policy."
+  }
+
+  assert {
+    condition = jsondecode(one(aws_secretsmanager_secret_policy.governor_credential_enrollment).policy).Statement == [{
+      Effect = "Allow"
+      Principal = {
+        AWS = var.governor_credential_secret.hosted_enrollment_role_arn
+      }
+      Action   = ["secretsmanager:PutSecretValue"]
+      Resource = [var.governor_credential_secret.secret_arn]
+    }]
+    error_message = "The credential secret policy must allow only the configured hosted role to put its value."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(one(aws_secretsmanager_secret_policy.governor_credential_enrollment).policy).Statement :
+      statement.Principal.AWS != "*" &&
+      statement.Resource != ["*"] &&
+      toset(statement.Action) == toset(["secretsmanager:PutSecretValue"])
+    ])
+    error_message = "Hosted enrollment must never grant a wildcard principal, wildcard resource, or another secret action."
+  }
+}
+
+run "allows_the_maximum_iam_role_path_length" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/${join("", [for index in range(510) : "a"])}/r"
+    }
+  }
+}
+
+run "refuses_hosted_enrollment_without_a_customer_key" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_a_wildcard_hosted_enrollment_principal" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "*"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_a_non_role_hosted_enrollment_principal" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:root"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_an_iam_user_as_the_hosted_enrollment_principal" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:user/example-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_an_assumed_role_as_the_hosted_enrollment_principal" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:sts::210987654321:assumed-role/example-enrollment/example-session"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_a_wildcard_in_the_hosted_enrollment_role_arn" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-*"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_an_invalid_hosted_enrollment_role_name" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/not a role"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_an_overlong_hosted_enrollment_role_path" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/${join("", [for index in range(511) : "a"])}/r"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_a_space_in_the_hosted_enrollment_role_path" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/team blue/hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_a_question_mark_in_the_hosted_enrollment_role_path" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/team?blue/hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_an_overlong_hosted_enrollment_role_name" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/${join("", [for index in range(65) : "a"])}"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_a_bare_wildcard_hosted_enrollment_secret" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "*"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_an_arn_wildcard_hosted_enrollment_secret" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:*"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_a_question_wildcard_hosted_enrollment_secret" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-?"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_a_wildcard_hosted_enrollment_key" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "*"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_leading_whitespace_on_the_hosted_enrollment_role_arn" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = " arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_trailing_whitespace_on_the_hosted_enrollment_role_arn" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment "
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_leading_whitespace_on_the_hosted_enrollment_secret_arn" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = " arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_trailing_whitespace_on_the_hosted_enrollment_secret_arn" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor "
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_leading_whitespace_on_the_hosted_enrollment_key_arn" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = " arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+run "refuses_trailing_whitespace_on_the_hosted_enrollment_key_arn" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor "
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
 }
 
 run "plans_signed_interceptor_alias_boundary" {
@@ -669,12 +1033,25 @@ run "plans_signed_interceptor_alias_boundary" {
         for action in statement.Action : [for resource in statement.Resource : "${statement.Effect}|${action}|${resource}"]
       ]
       ])) == toset([
-      "Allow|lambda:UpdateAlias|${aws_lambda_alias.interceptor[0].arn}",
-      "Allow|lambda:UpdateAlias|${aws_lambda_alias.admission[0].arn}",
+      "Allow|lambda:UpdateAlias|${aws_lambda_function.interceptor[0].arn}",
+      "Allow|lambda:UpdateAlias|${aws_lambda_function.admission[0].arn}",
       "Deny|lambda:CreateAlias|${aws_lambda_function.interceptor[0].arn}",
       "Deny|lambda:CreateAlias|${aws_lambda_function.admission[0].arn}",
     ])
-    error_message = "The updater may move only the intended alias and must be explicitly denied alias creation."
+    error_message = "The updater must authorize alias updates on the two parent functions and remain explicitly denied alias creation."
+  }
+
+  assert {
+    condition = (
+      length(aws_iam_role.interceptor_updater) == 1 &&
+      aws_iam_role_policy.interceptor_updater[0].role == aws_iam_role.interceptor_updater[0].id &&
+      jsondecode(aws_iam_role.interceptor_updater[0].assume_role_policy).Statement == [{
+        Effect    = "Allow"
+        Action    = ["sts:AssumeRole"]
+        Principal = { AWS = data.aws_iam_session_context.current.issuer_arn }
+      }]
+    )
+    error_message = "The alias updater policy must attach to its created role, which only the deployment identity may assume."
   }
 }
 
@@ -697,7 +1074,7 @@ run "plans_alias_rollback_without_gateway_reconfiguration" {
       aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].input_configuration[0].pass_request_headers &&
       toset(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
       aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.admission[0].arn &&
-      aws_bedrockagentcore_gateway.entry[0].protocol_type == "MCP" &&
+      aws_bedrockagentcore_gateway.entry[0].protocol_type == null &&
       aws_bedrockagentcore_gateway.entry[0].authorizer_type == "NONE" &&
       aws_bedrockagentcore_gateway.entry[0].role_arn == aws_iam_role.execution["entry_gateway"].arn &&
       aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].input_configuration[0].pass_request_headers &&
@@ -705,6 +1082,11 @@ run "plans_alias_rollback_without_gateway_reconfiguration" {
       length(aws_bedrockagentcore_gateway.entry[0].policy_engine_configuration) == 0
     )
     error_message = "Rolling either alias back must retain both Gateways' complete existing configuration."
+  }
+
+  assert {
+    condition     = length(regexall("(?m)^  protocol_type\\s*=", file("${path.module}/entry.tf"))) == 0
+    error_message = "The HTTP entry Gateway must leave the Gateway protocol type unset."
   }
 }
 
@@ -940,6 +1322,7 @@ run "enforces_sensitive_role_permissions" {
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
                 "dynamodb:Query",
+                "dynamodb:Scan",
                 "dynamodb:TransactWriteItems",
                 "dynamodb:UpdateItem",
                 "kms:Decrypt",
@@ -986,10 +1369,12 @@ run "enforces_sensitive_role_permissions" {
           ])
           governor_renewal = concat([
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
-            "Allow|dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:Scan|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
@@ -1050,7 +1435,8 @@ run "enforces_sensitive_role_permissions" {
   assert {
     condition = (
       length(regexall("resource\\s+\"aws_iam_role\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
-      length(regexall("resource\\s+\"aws_iam_role\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role\"\\s+\"interceptor_updater\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 2 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"execution\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"entry_gateway_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
@@ -1060,7 +1446,7 @@ run "enforces_sensitive_role_permissions" {
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"interceptor_updater\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 7
     )
-    error_message = "All module roles and inline policies must come from the inventoried base table and one tested Runtime grant."
+    error_message = "All module roles and inline policies must come from the inventoried base table, the tested alias updater, and one tested Runtime grant."
   }
 }
 
@@ -1119,6 +1505,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
                 "dynamodb:GetItem",
                 "dynamodb:PutItem",
                 "dynamodb:Query",
+                "dynamodb:Scan",
                 "dynamodb:TransactWriteItems",
                 "dynamodb:UpdateItem",
                 "kms:Decrypt",
@@ -1164,10 +1551,12 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           governor_renewal = [
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
-            "Allow|dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
+            "Allow|dynamodb:Scan|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
           interceptor = [
@@ -1216,8 +1605,10 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 10 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 14 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == var.handler_contract.authority_keys &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "renew" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_DISCOVERY_INTERVAL_MINUTES"] == "60" &&
@@ -1226,9 +1617,10 @@ run "schedules_lease_renewal" {
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ENTRY_GATEWAY_ID"] == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
       jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"]) == [aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn] &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_PRIVATE_NETWORK_VPC_ID"] == var.private_network.vpc_id &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS"] == "600"
     )
-    error_message = "The renewal function must receive only its renewal, discovery, entry response, and local grant-sync coordinates."
+    error_message = "The renewal function must receive only its renewal, discovery, entry response, local grant-sync, and held-run authority coordinates."
   }
 
   assert {
@@ -1237,6 +1629,36 @@ run "schedules_lease_renewal" {
       aws_lambda_invocation.initial_grant_sync[0].lifecycle_scope == "CREATE_ONLY"
     )
     error_message = "The renewal Governor must populate the first local grant snapshot when the full profile starts."
+  }
+
+  assert {
+    condition = (
+      time_sleep.renewal_iam_propagation[0].create_duration == "60s" &&
+      length(regexall(
+        "resource\\s+\"time_sleep\"\\s+\"renewal_iam_propagation\"\\s+\\{[^}]*triggers\\s*=\\s*\\{[^}]*sha256\\(aws_iam_role_policy\\.execution\\[\"governor_renewal\"\\]\\.policy\\)[^}]*sha256\\(aws_iam_role_policy\\.governor_renewal_entry_gateway\\[0\\]\\.policy\\)",
+        replace(file("${path.module}/main.tf"), "\n", " ")
+      )) == 1 &&
+      length(regexall(
+        "resource\\s+\"aws_lambda_invocation\"\\s+\"initial_grant_sync\"\\s+\\{.*depends_on\\s*=\\s*\\[[^]]*time_sleep\\.renewal_iam_propagation",
+        replace(file("${path.module}/main.tf"), "\n", " ")
+      )) == 1
+    )
+    error_message = "Renewal invocations must wait for both renewal role policies to propagate, and any change to either policy document must restart that wait."
+  }
+
+  assert {
+    condition = (
+      contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_RENEWAL_POLICY_SHA256") &&
+      length(regexall(
+        "HYPERSHELL_RENEWAL_POLICY_SHA256\\s*=\\s*sha256\\(jsonencode\\(time_sleep\\.renewal_iam_propagation\\[0\\]\\.triggers\\)\\)",
+        file("${path.module}/main.tf")
+      )) == 1 &&
+      length(regexall(
+        "resource\\s+\"aws_lambda_function\"\\s+\"governor_renewal\"\\s+\\{.*?depends_on\\s*=\\s*\\[[^]]*time_sleep\\.renewal_iam_propagation",
+        replace(file("${path.module}/main.tf"), "\n", " ")
+      )) == 1
+    )
+    error_message = "The full-profile renewal configuration must land only after the IAM wait, and a policy change must roll it again, so no execution environment calls UpdateGateway with unpropagated policies."
   }
 
   assert {
@@ -1287,11 +1709,25 @@ run "grants_only_the_discovery_reads_used_by_the_scanner" {
         "bedrock-agentcore:GetResourcePolicy",
         "bedrock-agentcore:ListAgentRuntimeEndpoints",
         "bedrock-agentcore:ListAgentRuntimes",
+        "bedrock-agentcore:ListApiKeyCredentialProviders",
+        "bedrock-agentcore:ListBrowsers",
+        "bedrock-agentcore:ListCodeInterpreters",
         "bedrock-agentcore:ListGatewayTargets",
         "bedrock-agentcore:ListGateways",
+        "bedrock-agentcore:ListMemories",
+        "bedrock-agentcore:ListOauth2CredentialProviders",
+        "bedrock-agentcore:ListPaymentCredentialProviders",
         "bedrock-agentcore:ListPolicyEngines",
         "bedrock-agentcore:ListPolicies",
         "bedrock-agentcore:ListWorkloadIdentities",
+        "bedrock:ListFoundationModels",
+        "bedrock:ListInferenceProfiles",
+        "ec2:DescribeSubnets",
+        "iam:GetPolicy",
+        "iam:GetPolicyVersion",
+        "iam:GetRolePolicy",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRolePolicies",
         "lambda:GetAlias",
         "lambda:GetFunctionCodeSigningConfig",
         "lambda:GetFunctionConfiguration",
@@ -1299,6 +1735,20 @@ run "grants_only_the_discovery_reads_used_by_the_scanner" {
       statement.Resource == ["*"]
     ]) != null
     error_message = "The renewal function must receive exactly the discovery reads used by the scanner."
+  }
+}
+
+run "grants_only_the_authority_calls_used_by_renewal" {
+  command = plan
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement : statement
+      if statement.Effect == "Allow" &&
+      toset(statement.Action) == toset(jsondecode(file("${path.module}/renewal-authority-actions.json"))) &&
+      statement.Resource == [aws_dynamodb_table.authority[0].arn]
+    ]) != null
+    error_message = "Renewal must receive exactly the authority-table calls used for held reports and approval application."
   }
 }
 
@@ -1536,26 +1986,26 @@ run "plans_entry_admission_and_runtime_closure" {
   assert {
     condition = (
       aws_bedrockagentcore_gateway_target.entry[0].gateway_identifier == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
-      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].endpoint == "https://bedrock-agentcore.${var.aws_region}.${data.aws_partition.current.dns_suffix}/runtimes/${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_id}" &&
-      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].protocol_type == "CUSTOM" &&
-      jsonencode(aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].passthrough[0].static_query_parameters) == jsonencode({
-        accountId = data.aws_caller_identity.current.account_id
-        qualifier = "DEFAULT"
-      }) &&
+      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].agentcore_runtime[0].arn == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
+      aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].agentcore_runtime[0].qualifier == "DEFAULT" &&
       length(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role) == 1 &&
-      length(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration) == 0
+      one(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role).service == null &&
+      one(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role).region == null &&
+      toset(aws_bedrockagentcore_gateway_target.entry[0].metadata_configuration[0].allowed_request_headers) == toset([
+        "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+      ])
     )
-    error_message = "The entry target must pass through to this Runtime without allowing callers to supply admission-owned headers."
+    error_message = "The native Runtime target must use the empty Gateway role block and only admission's run-token header."
   }
 
   assert {
     condition = (
-      length(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration) == 1 &&
-      aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == local.run_token_discovery_url &&
-      toset(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset([var.run_token_authorizer.runtime_audience]) &&
-      contains(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist, "Authorization")
+      length(aws_bedrockagentcore_agent_runtime.agent[0].authorizer_configuration) == 0 &&
+      toset(aws_bedrockagentcore_agent_runtime.agent[0].request_header_configuration[0].request_header_allowlist) == toset([
+        "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+      ])
     )
-    error_message = "The Runtime must validate the in-account run token and accept admission's Authorization handoff."
+    error_message = "The Runtime must remain IAM-authenticated and forward only admission's run-token header."
   }
 
   assert {
@@ -1580,6 +2030,14 @@ run "plans_entry_admission_and_runtime_closure" {
       output.authority_table_name == aws_dynamodb_table.authority[0].name
     )
     error_message = "The live handoff outputs must expose only the deployed invocation coordinates."
+  }
+
+  assert {
+    condition = length(regexall(
+      "resource\\s+\"aws_lambda_invocation\"\\s+\"initial_grant_sync\"\\s+\\{.*depends_on\\s*=\\s*\\[[^]]*aws_bedrockagentcore_gateway_target\\.entry,[^]]*aws_bedrockagentcore_gateway_target\\.governed,",
+      replace(file("${path.module}/main.tf"), "\n", " ")
+    )) == 1
+    error_message = "The initial grant sync must wait for every entry Gateway target."
   }
 }
 
@@ -1612,18 +2070,18 @@ run "governs_two_existing_runtimes_without_creating_one" {
   assert {
     condition = (
       length(aws_bedrockagentcore_gateway_target.governed) == 2 &&
-      endswith(
-        aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].endpoint,
-        "/runtimes/first",
-      ) &&
-      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "DEFAULT" &&
-      endswith(
-        aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].endpoint,
-        "/runtimes/second",
-      ) &&
-      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].passthrough[0].static_query_parameters.qualifier == "LIVE"
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].agentcore_runtime[0].arn == "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first" &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].agentcore_runtime[0].qualifier == "DEFAULT" &&
+      one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].credential_provider_configuration[0].gateway_iam_role).service == null &&
+      one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].credential_provider_configuration[0].gateway_iam_role).region == null &&
+      toset(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].metadata_configuration[0].allowed_request_headers) == toset(["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"]) &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].agentcore_runtime[0].arn == "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second" &&
+      aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].target_configuration[0].http[0].agentcore_runtime[0].qualifier == "LIVE" &&
+      one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].credential_provider_configuration[0].gateway_iam_role).service == null &&
+      one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].credential_provider_configuration[0].gateway_iam_role).region == null &&
+      toset(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second"].metadata_configuration[0].allowed_request_headers) == toset(["X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"])
     )
-    error_message = "Each governed Runtime must receive one passthrough entry target with its selected endpoint."
+    error_message = "Each governed Runtime must receive one native entry target with its selected endpoint and empty Gateway role block."
   }
 
   assert {
@@ -1632,6 +2090,10 @@ run "governs_two_existing_runtimes_without_creating_one" {
         "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
         "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
       ]) &&
+      jsondecode(aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_RUNTIME_ENDPOINTS"]) == {
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"  = "DEFAULT"
+        "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second" = "LIVE"
+      } &&
       toset(jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"])) == toset([
         "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
         "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
@@ -1663,7 +2125,9 @@ run "governs_two_existing_runtimes_without_creating_one" {
       ]
       ])) == toset([
       "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first",
+      "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first/runtime-endpoint/*",
       "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second",
+      "bedrock-agentcore:StopRuntimeSession|arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/second/runtime-endpoint/*",
     ])
     error_message = "Cancellation may stop sessions on every and only declared governed Runtime."
   }
@@ -1671,10 +2135,9 @@ run "governs_two_existing_runtimes_without_creating_one" {
   assert {
     condition = output.runtime_closure_configuration == {
       entry_gateway_role_arn = aws_iam_role.execution["entry_gateway"].arn
-      jwt_authorizer = {
-        discovery_url = local.run_token_discovery_url
-        audience      = var.run_token_authorizer.runtime_audience
-      }
+      request_header_allowlist = [
+        "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+      ]
     }
     error_message = "The full install must expose exactly the values a Runtime owner needs to apply the separate closure module."
   }
@@ -1722,13 +2185,42 @@ run "publishes_the_in_account_run_token_issuer" {
   assert {
     condition = one([
       for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Allow" &&
+      try(statement.Principal.AWS, "") == data.aws_iam_session_context.current.issuer_arn &&
+      statement.Action == "s3:GetObject" &&
+      try(toset(statement.Resource), toset([statement.Resource])) == toset([
+        "${aws_s3_bucket.run_token_issuer[0].arn}/.well-known/openid-configuration",
+        "${aws_s3_bucket.run_token_issuer[0].arn}/.well-known/jwks.json",
+      ])
+    ]) != null
+    error_message = "The deployment identity may read only the two issuer documents that Terraform reconciles."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
       if statement.Effect == "Deny" &&
       statement.Principal == "*" &&
       statement.Action == "s3:GetObject" &&
       statement.Resource == "${aws_s3_bucket.run_token_issuer[0].arn}/*" &&
-      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn
+      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn &&
+      try(statement.Condition.ArnNotEquals["aws:PrincipalArn"], "") == data.aws_iam_session_context.current.issuer_arn
     ]) != null
-    error_message = "Issuer objects must refuse every direct reader except this CloudFront distribution."
+    error_message = "Issuer objects must refuse direct readers except this CloudFront distribution and the deployment identity used for object reconciliation."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_s3_bucket_policy.run_token_issuer[0].policy).Statement : statement
+      if statement.Effect == "Deny" &&
+      try(statement.Principal.AWS, "") == data.aws_iam_session_context.current.issuer_arn &&
+      statement.Action == "s3:GetObject" &&
+      try(toset(statement.NotResource), toset([])) == toset([
+        "${aws_s3_bucket.run_token_issuer[0].arn}/.well-known/openid-configuration",
+        "${aws_s3_bucket.run_token_issuer[0].arn}/.well-known/jwks.json",
+      ])
+    ]) != null
+    error_message = "The deployment identity must remain denied from reading every other issuer-bucket object."
   }
 
   assert {
@@ -1738,9 +2230,10 @@ run "publishes_the_in_account_run_token_issuer" {
       statement.Principal == "*" &&
       statement.Action == "s3:ListBucket" &&
       statement.Resource == aws_s3_bucket.run_token_issuer[0].arn &&
-      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn
+      try(statement.Condition.StringNotEquals["AWS:SourceArn"], "") == aws_cloudfront_distribution.run_token_issuer[0].arn &&
+      try(statement.Condition.ArnNotEquals["aws:PrincipalArn"], "") == data.aws_iam_session_context.current.issuer_arn
     ]) != null
-    error_message = "The issuer bucket must refuse every direct listing except this CloudFront distribution."
+    error_message = "The issuer bucket must refuse every direct listing except this CloudFront distribution and the deployment identity, which needs HeadBucket so refresh and destroy keep the bucket in state."
   }
 
   assert {
@@ -1829,9 +2322,12 @@ run "plans_local_run_authority_boundaries" {
   assert {
     condition = (
       aws_lambda_function_url.cancel[0].authorization_type == "AWS_IAM" &&
-      aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_INTERCEPTOR_MODE"] == "run-api"
+      aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_INTERCEPTOR_MODE"] == "run-api" &&
+      jsondecode(aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_RUNTIME_ENDPOINTS"]) == {
+        (aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn) = "DEFAULT"
+      }
     )
-    error_message = "The in-account run API must require native AWS IAM authentication."
+    error_message = "The in-account run API must require native AWS IAM authentication and receive the install-owned Runtime endpoint."
   }
 }
 
@@ -1903,6 +2399,7 @@ run "grants_each_admission_action_to_only_its_role" {
         ]
       ])) == toset([
       "bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}",
+      "bedrock-agentcore:StopRuntimeSession|${aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn}/runtime-endpoint/*",
     ])
     error_message = "The run API may only read and update run state, write its logs, and stop this Runtime session."
   }
@@ -1923,27 +2420,64 @@ run "grants_each_admission_action_to_only_its_role" {
       "bedrock-agentcore:GetResourcePolicy|*",
       "bedrock-agentcore:ListAgentRuntimeEndpoints|*",
       "bedrock-agentcore:ListAgentRuntimes|*",
+      "bedrock-agentcore:ListApiKeyCredentialProviders|*",
+      "bedrock-agentcore:ListBrowsers|*",
+      "bedrock-agentcore:ListCodeInterpreters|*",
       "bedrock-agentcore:ListGatewayTargets|*",
       "bedrock-agentcore:ListGateways|*",
+      "bedrock-agentcore:ListMemories|*",
+      "bedrock-agentcore:ListOauth2CredentialProviders|*",
+      "bedrock-agentcore:ListPaymentCredentialProviders|*",
       "bedrock-agentcore:ListPolicies|*",
       "bedrock-agentcore:ListPolicyEngines|*",
       "bedrock-agentcore:ListWorkloadIdentities|*",
+      "bedrock:ListFoundationModels|*",
+      "bedrock:ListInferenceProfiles|*",
+      "ec2:DescribeSubnets|*",
       "dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:PutItem|${aws_dynamodb_table.grants[0].arn}",
       "dynamodb:Query|${aws_dynamodb_table.grants[0].arn}",
-      "dynamodb:TransactWriteItems|${aws_dynamodb_table.grants[0].arn}",
+      "dynamodb:Scan|${aws_dynamodb_table.authority[0].arn}",
+      "dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
       "lambda:GetAlias|*",
       "lambda:GetFunctionCodeSigningConfig|*",
       "lambda:GetFunctionConfiguration|*",
+      "iam:GetPolicy|*",
+      "iam:GetPolicyVersion|*",
+      "iam:GetRolePolicy|*",
+      "iam:ListAttachedRolePolicies|*",
+      "iam:ListRolePolicies|*",
       ]) && toset(flatten([
         for statement in jsondecode(aws_iam_role_policy.governor_renewal_entry_gateway[0].policy).Statement : [
           for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
         ]
       ])) == toset([
+      "bedrock-agentcore:CreateGateway|*",
+      "bedrock-agentcore:GetGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
       "bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
+      "iam:PassRole|${aws_iam_role.execution["entry_gateway"].arn}",
     ])
-    error_message = "Renewal may use only its registration, discovery, entry response, local grant-snapshot, decryption, and logging calls."
+    error_message = "Renewal may use only its registration, discovery, entry response, local grant-snapshot, held-run authority, decryption, and logging calls."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.governor_renewal_entry_gateway[0].policy).Statement : statement
+      if toset(statement.Action) == toset(["iam:PassRole"]) &&
+      statement.Resource == [aws_iam_role.execution["entry_gateway"].arn] &&
+      statement.Condition.StringEquals["iam:PassedToService"] == "bedrock-agentcore.amazonaws.com"
+    ]) != null
+    error_message = "Renewal may pass only the entry Gateway role and only to the AgentCore service."
+  }
+
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.governor_renewal_entry_gateway[0].policy).Statement : statement
+      if statement.Resource == ["*"]
+    ]).Action == ["bedrock-agentcore:CreateGateway"]
+    error_message = "UpdateGateway authorizes CreateGateway, which has no resource type; only that action may be granted on every resource."
   }
 }
 

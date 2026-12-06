@@ -1,9 +1,15 @@
+import type { DatabaseConfiguration } from "./database.ts";
+import { ALLOWED_PROVIDER_ALGORITHMS, type IdentityProvider } from "./identity.ts";
+
 type Environment = Readonly<Record<string, string | undefined>>;
 
+export type DatabaseDriver = DatabaseConfiguration["driver"];
+
 export interface ServerConfig {
-  databaseUrl: string;
+  database: DatabaseConfiguration;
   leaseDurationSeconds: number;
   port: number;
+  publicOrigin?: string;
   authoritySigningPrivateKeyFile: string;
   authoritySigningKeyId: string;
   authorityFreshnessValidForSeconds: number;
@@ -17,6 +23,138 @@ export interface ServerConfig {
   portalClients: readonly PortalClientConfig[];
   portalTokenAudience: string;
   portalTokenValidForSeconds: number;
+  trustedIdentityProviders: readonly IdentityProvider[];
+  userTokenValidForSeconds: number;
+  enrollmentTokenValidForSeconds: number;
+}
+
+function httpsUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" && parsed.username === "" && parsed.password === "";
+  } catch {
+    return false;
+  }
+}
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function stringRecord(value: unknown): value is Record<string, string> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.values(value).every(nonEmptyString);
+}
+
+// Reads TRUSTED_IDENTITY_PROVIDERS_JSON: the identity providers each tenant trusts for
+// end-user sign-in. Absent means no end-user sign-in is configured.
+export function readTrustedIdentityProviders(source: string | undefined): IdentityProvider[] {
+  if (source === undefined) return [];
+  let value: unknown;
+  try {
+    value = JSON.parse(source);
+  } catch {
+    throw new Error("TRUSTED_IDENTITY_PROVIDERS_JSON must be a JSON array.");
+  }
+  if (!Array.isArray(value)) throw new Error("TRUSTED_IDENTITY_PROVIDERS_JSON must be a JSON array.");
+  const providers = value.map((item): IdentityProvider => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("Each trusted identity provider must be an object.");
+    }
+    const input = item as Record<string, unknown>;
+    if (!nonEmptyString(input.tenantId) || !nonEmptyString(input.providerId)) {
+      throw new Error("Each trusted identity provider must name its tenantId and providerId.");
+    }
+    if (!httpsUrl(input.issuer)) {
+      throw new Error("Each trusted identity provider issuer must be an HTTPS URL.");
+    }
+    if (!Array.isArray(input.audiences) || input.audiences.length === 0 ||
+      !input.audiences.every(nonEmptyString)) {
+      throw new Error("Each trusted identity provider must list at least one audience in audiences.");
+    }
+    if (input.jwksUri !== undefined && !httpsUrl(input.jwksUri)) {
+      throw new Error("A trusted identity provider jwksUri must be an HTTPS URL.");
+    }
+    if (!Array.isArray(input.algorithms) || input.algorithms.length === 0 ||
+      !input.algorithms.every((algorithm) =>
+        typeof algorithm === "string" && ALLOWED_PROVIDER_ALGORITHMS.has(algorithm)
+      )) {
+      throw new Error(
+        "Each trusted identity provider must list asymmetric signature algorithms in algorithms.",
+      );
+    }
+    const claims = input.claims ?? {};
+    if (!stringRecord(claims)) {
+      throw new Error("A trusted identity provider claims mapping must contain claim names.");
+    }
+    const requiredClaims = input.requiredClaims ?? {};
+    if (!stringRecord(requiredClaims)) {
+      throw new Error("A trusted identity provider requiredClaims must map claim names to strings.");
+    }
+    const emailVerification = input.emailVerification ?? "required";
+    if (emailVerification !== "required" && emailVerification !== "not_required") {
+      throw new Error("A trusted identity provider emailVerification must be required or not_required.");
+    }
+    const linkByEmail = input.linkByEmail ?? false;
+    if (typeof linkByEmail !== "boolean") {
+      throw new Error("A trusted identity provider linkByEmail must be true or false.");
+    }
+    return {
+      tenantId: input.tenantId,
+      providerId: input.providerId,
+      issuer: input.issuer,
+      audiences: input.audiences,
+      ...(input.jwksUri === undefined ? {} : { jwksUri: input.jwksUri as string }),
+      algorithms: input.algorithms as string[],
+      claims: {
+        subject: claims.subject ?? "sub",
+        email: claims.email ?? "email",
+        emailVerified: claims.emailVerified ?? "email_verified",
+      },
+      requiredClaims,
+      emailVerification,
+      linkByEmail,
+    };
+  });
+  const bindings = new Set<string>();
+  const providerIds = new Set<string>();
+  for (const provider of providers) {
+    for (const audience of provider.audiences) {
+      const binding = `${provider.issuer}\u0000${audience}`;
+      if (bindings.has(binding)) {
+        throw new Error("Each trusted identity provider issuer and audience pair must map to one provider.");
+      }
+      bindings.add(binding);
+    }
+    const providerId = `${provider.tenantId}\u0000${provider.providerId}`;
+    if (providerIds.has(providerId)) {
+      throw new Error("Each trusted identity provider providerId must be unique within its tenant.");
+    }
+    providerIds.add(providerId);
+  }
+  return providers;
+}
+
+function publicOrigin(environment: Environment): string | undefined {
+  const value = environment.PUBLIC_ORIGIN;
+  if (value === undefined) return undefined;
+  try {
+    const parsed = new URL(value);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      value !== parsed.origin
+    ) {
+      throw new Error();
+    }
+    return parsed.origin;
+  } catch {
+    throw new Error(
+      "PUBLIC_ORIGIN must be an HTTPS origin without credentials, path, query, or fragment.",
+    );
+  }
 }
 
 export interface PortalClientConfig {
@@ -26,13 +164,13 @@ export interface PortalClientConfig {
 }
 
 export interface EnrollmentConfig {
-  databaseUrl: string;
+  database: DatabaseConfiguration;
   tenantId: string;
   ttlSeconds: number;
 }
 
 export interface MigrationConfig {
-  databaseUrl: string;
+  database: DatabaseConfiguration;
 }
 
 function requiredValue(environment: Environment, name: string): string {
@@ -41,6 +179,34 @@ function requiredValue(environment: Environment, name: string): string {
     throw new Error(`${name} is required.`);
   }
   return value;
+}
+
+export function readDatabaseDriver(environment: Environment = process.env): DatabaseDriver {
+  const driver = environment.DATABASE_DRIVER ?? "node-postgres";
+  if (driver !== "node-postgres" && driver !== "aws-data-api") {
+    throw new Error("DATABASE_DRIVER must name a supported database driver.");
+  }
+  return driver;
+}
+
+export function readDatabaseConfiguration(
+  environment: Environment = process.env,
+  maxConnections?: number,
+): DatabaseConfiguration {
+  const driver = readDatabaseDriver(environment);
+  if (driver === "aws-data-api") {
+    return {
+      driver,
+      resourceArn: requiredValue(environment, "DATABASE_RESOURCE_ARN"),
+      secretArn: requiredValue(environment, "DATABASE_SECRET_ARN"),
+      database: requiredValue(environment, "DATABASE_NAME"),
+    };
+  }
+  return {
+    driver,
+    url: requiredValue(environment, "DATABASE_URL"),
+    ...(maxConnections === undefined ? {} : { maxConnections }),
+  };
 }
 
 function integer(
@@ -65,6 +231,8 @@ function integer(
   }
   return value;
 }
+
+const EMPTY_SECRET_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 function portalClients(environment: Environment): readonly PortalClientConfig[] {
   let value: unknown;
@@ -94,6 +262,9 @@ function portalClients(environment: Environment): readonly PortalClientConfig[] 
     ) {
       throw new Error("Each portal client must contain a tenantId, clientId, and lowercase SHA-256 digest.");
     }
+    if (secretSha256 === EMPTY_SECRET_SHA256) {
+      throw new Error("A portal client secretSha256 must not be the digest of an empty secret.");
+    }
     return { tenantId, clientId, secretDigest: Buffer.from(secretSha256, "hex") };
   });
   if (new Set(clients.map((client) => client.clientId)).size !== clients.length) {
@@ -114,12 +285,14 @@ export function readServerConfig(environment: Environment = process.env): Server
   if (portalTokenAudience === runTokenAudience) {
     throw new Error("PORTAL_TOKEN_AUDIENCE must differ from RUN_TOKEN_AUDIENCE.");
   }
+  const configuredPublicOrigin = publicOrigin(environment);
   return {
-    databaseUrl: requiredValue(environment, "DATABASE_URL"),
+    database: readDatabaseConfiguration(environment, 10),
     leaseDurationSeconds: integer(environment, "GOVERNOR_LEASE_DURATION_SECONDS", {
       minimum: 1,
     }),
     port: integer(environment, "PORT", { defaultValue: 3000, minimum: 0, maximum: 65535 }),
+    ...(configuredPublicOrigin === undefined ? {} : { publicOrigin: configuredPublicOrigin }),
     authoritySigningPrivateKeyFile: requiredValue(
       environment,
       "AUTHORITY_SIGNING_PRIVATE_KEY_FILE",
@@ -145,17 +318,29 @@ export function readServerConfig(environment: Environment = process.env): Server
     portalTokenValidForSeconds: integer(environment, "PORTAL_TOKEN_VALID_FOR_SECONDS", {
       minimum: 1,
     }),
+    trustedIdentityProviders: readTrustedIdentityProviders(
+      environment.TRUSTED_IDENTITY_PROVIDERS_JSON,
+    ),
+    userTokenValidForSeconds: integer(environment, "USER_TOKEN_VALID_FOR_SECONDS", {
+      defaultValue: 300,
+      minimum: 1,
+      maximum: 3600,
+    }),
+    enrollmentTokenValidForSeconds: integer(environment, "ENROLLMENT_TOKEN_TTL_SECONDS", {
+      defaultValue: 3600,
+      minimum: 1,
+    }),
   };
 }
 
 export function readEnrollmentConfig(environment: Environment = process.env): EnrollmentConfig {
   return {
-    databaseUrl: requiredValue(environment, "DATABASE_URL"),
+    database: readDatabaseConfiguration(environment, 1),
     tenantId: requiredValue(environment, "ENROLLMENT_TENANT_ID"),
     ttlSeconds: integer(environment, "ENROLLMENT_TOKEN_TTL_SECONDS", { minimum: 1 }),
   };
 }
 
 export function readMigrationConfig(environment: Environment = process.env): MigrationConfig {
-  return { databaseUrl: requiredValue(environment, "DATABASE_URL") };
+  return { database: readDatabaseConfiguration(environment, 1) };
 }

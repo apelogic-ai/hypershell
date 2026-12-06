@@ -18,9 +18,26 @@ import { fileURLToPath } from "node:url";
 import canonicalize from "canonicalize";
 import Ajv2020Module from "ajv/dist/2020.js";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
-import postgres, { type Sql, type TransactionSql } from "postgres";
 
+import type { RDSDataClient } from "@aws-sdk/client-rds-data";
+
+import {
+  createDatabase,
+  isDatabaseResuming,
+  type Database as Sql,
+  type DatabaseConfiguration,
+  type DatabaseSession as TransactionSql,
+} from "./database.ts";
 import type { components } from "./generated/governor.ts";
+import {
+  IdentityRefused,
+  ProviderKeysUnavailable,
+  remoteProviderKeys,
+  resolveUser,
+  verifyProviderToken,
+  type IdentityProvider,
+  type ProviderKeys,
+} from "./identity.ts";
 
 const contractDirectory = new URL("../../../contract/governor/v0/", import.meta.url);
 const runEventAjv = new Ajv2020Module.default({
@@ -36,6 +53,9 @@ const validateRunEvent = runEventAjv.compile(
 const validateAgentInventory = runEventAjv.compile(
   JSON.parse(readFileSync(new URL("agent-inventory.schema.json", contractDirectory), "utf8")),
 );
+const validateHeldRunReportSchema = runEventAjv.compile(
+  JSON.parse(readFileSync(new URL("held-run-report.schema.json", contractDirectory), "utf8")),
+);
 
 export type RegistrationRequest = components["schemas"]["RegistrationRequest"];
 export type RegistrationResponse = Omit<
@@ -48,6 +68,7 @@ export type BackendResource = components["schemas"]["Backend"];
 type HeartbeatResponse = components["schemas"]["HeartbeatResponse"];
 type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
 type DiscoveryRequest = Omit<components["schemas"]["DiscoveryRequest"], "$defs">;
+type HeldRunReport = Omit<components["schemas"]["HeldRunReport"], "$defs">;
 
 export interface PortalClient {
   tenantId: string;
@@ -56,8 +77,9 @@ export interface PortalClient {
 }
 
 export interface ApiConfig {
-  databaseUrl: string;
+  database: DatabaseConfiguration;
   leaseDurationSeconds: number;
+  publicOrigin?: string;
   authoritySigningPrivateKeyFile: string;
   authoritySigningKeyId: string;
   authorityFreshnessValidForSeconds: number;
@@ -74,7 +96,34 @@ export interface ApiConfig {
   portalTokenValidForSeconds?: number;
   supportedProtocolVersions?: readonly string[];
   supportedResourceApiVersions?: readonly string[];
+  // Resolves once the database is ready (for example, after startup migration); requests that use
+  // the database wait for it and receive a retryable 503 while it fails.
+  databaseReady?: () => Promise<void>;
+  trustedIdentityProviders?: readonly IdentityProvider[];
+  userTokenValidForSeconds?: number;
+  // Lifetime of a one-time enrollment code issued through the portal. Defaults to one hour.
+  enrollmentTokenValidForSeconds?: number;
+  identityProviderKeys?: ProviderKeys;
+  dataApiClient?: RDSDataClient;
+  databaseResumeRetryDelaysMs?: readonly number[];
 }
+
+// Runs the operation on first use, shares it while it runs, and runs it again on the next use after a failure.
+export function createDatabaseGate(operation: () => Promise<void>): () => Promise<void> {
+  let pending: Promise<void> | undefined;
+  return () => {
+    pending ??= operation().catch((error: unknown) => {
+      pending = undefined;
+      throw error;
+    });
+    return pending;
+  };
+}
+
+const DATABASE_RETRY_AFTER_SECONDS = "5";
+const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
+const ID_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id_token";
+const ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
 
 export interface CiIdentity {
   repositoryId: string;
@@ -186,6 +235,33 @@ interface PortalIdentity {
   tenantId: string;
   clientId: string;
   actingUser: string;
+  // Present only when the access token was issued to a signed-in user.
+  userId?: string;
+}
+
+interface HeldRunRow {
+  run_id: string;
+  tenant_id: string;
+  backend_id: string;
+  agent_ref: HeldRunReport["agentRef"];
+  caller: HeldRunReport["caller"];
+  request_digest: string;
+  differences: HeldRunReport["differences"];
+  hold_expires_at: Date;
+  expired: boolean;
+  report_digest: Buffer;
+  decision: "approved" | "denied" | null;
+  decided_at: Date | null;
+}
+
+interface EnrollmentStatusRow {
+  token_id: string;
+  expires_at: Date;
+  consumed_at: Date | null;
+  backend_id: string | null;
+  registered_at: Date | null;
+  last_heartbeat_at: Date | null;
+  inventory_reported_at: Date | null;
 }
 
 interface DiscoveryRow {
@@ -909,7 +985,7 @@ async function registerWithEnrollment(
       backend_id, tenant_id, instance_id, lease_generation, active_session_id,
       resource_version, backend_resource, created_at, updated_at
     ) VALUES (
-      ${backendId}, ${enrollment.tenant_id}, ${instanceId}, ${leaseGeneration}, ${sessionId},
+      ${backendId}, ${enrollment.tenant_id}, ${instanceId}, ${sql.numeric(leaseGeneration)}, ${sessionId},
       ${resourceVersion}, ${sql.json(backend)}, ${now}, ${now}
     )
   `;
@@ -999,7 +1075,7 @@ async function registerWithCredential(
 
   await sql`
     UPDATE backend_registrations
-    SET instance_id = ${instanceId}, lease_generation = ${leaseGeneration},
+    SET instance_id = ${instanceId}, lease_generation = ${sql.numeric(leaseGeneration)},
         active_session_id = ${sessionId}, resource_version = ${resourceVersion},
         backend_resource = ${sql.json(backend)}, updated_at = ${now}
     WHERE backend_id = ${current.backend_id}
@@ -1133,6 +1209,16 @@ function validateInventory(value: unknown): AgentInventory {
   return value as AgentInventory;
 }
 
+function validateHeldRunReport(value: unknown): HeldRunReport {
+  if (!validateHeldRunReportSchema(value)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The held-run report is not valid.");
+  }
+  if (!Number.isFinite(new Date((value as HeldRunReport).holdExpiresAt).getTime())) {
+    throw new ApiError(400, "INVALID_REQUEST", "The held-run report is not valid.");
+  }
+  return value as HeldRunReport;
+}
+
 function discoveryView(row: DiscoveryRow): {
   requestId: string;
   status: string;
@@ -1149,10 +1235,40 @@ function discoveryView(row: DiscoveryRow): {
   };
 }
 
+type ResourceCursor = readonly [kind: string, id: string];
+
+function resourceCursor(resource: { kind: string; metadata: { id: string } }): ResourceCursor {
+  return [resource.kind, resource.metadata.id];
+}
+
+function compareResourceCursor(left: ResourceCursor, right: ResourceCursor): number {
+  return left[0].localeCompare(right[0]) || left[1].localeCompare(right[1]);
+}
+
+function encodeResourceCursor(cursor: ResourceCursor): string {
+  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
+}
+
+function decodeResourceCursor(cursor: string): ResourceCursor {
+  try {
+    const decoded = Buffer.from(cursor, "base64url").toString("utf8");
+    const parsed: unknown = JSON.parse(decoded);
+    if (
+      Array.isArray(parsed) && parsed.length === 2 &&
+      parsed.every((value) => typeof value === "string") &&
+      encodeResourceCursor(parsed as unknown as ResourceCursor) === cursor
+    ) return parsed as unknown as ResourceCursor;
+  } catch {
+    // Cursors returned before the resource list included multiple kinds were plain request IDs.
+  }
+  return ["DiscoveryRequest", cursor];
+}
+
 class PortalStore {
   private readonly sql: Sql;
   private readonly config: ApiConfig;
   private readonly tokenRuntime: RunTokenRuntime;
+  private readonly providerKeys: ProviderKeys;
 
   constructor(
     sql: Sql,
@@ -1162,6 +1278,71 @@ class PortalStore {
     this.sql = sql;
     this.config = config;
     this.tokenRuntime = tokenRuntime;
+    this.providerKeys = config.identityProviderKeys ?? remoteProviderKeys();
+  }
+
+  private authenticateClient(clientId: string, secret: string): PortalClient {
+    const client = this.config.portalClients?.find((candidate) => candidate.clientId === clientId);
+    const valid = verifySecret(secret, client?.secretDigest ?? defaultDigest);
+    if (client === undefined || !valid || secret.length === 0) {
+      throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+    }
+    return client;
+  }
+
+  // RFC 8693 exchange: the portal client fixes the tenant, the user's ID token must
+  // come from a provider that tenant trusts, and the result is a short-lived user token.
+  async exchangeToken(clientId: string, secret: string, subjectToken: string, issuer: string): Promise<{
+    access_token: string;
+    token_type: "Bearer";
+    expires_in: number;
+    issued_token_type: string;
+  }> {
+    const client = this.authenticateClient(clientId, secret);
+    let identity: Awaited<ReturnType<typeof verifyProviderToken>>;
+    try {
+      identity = await verifyProviderToken(
+        subjectToken,
+        client.tenantId,
+        this.config.trustedIdentityProviders ?? [],
+        this.providerKeys,
+      );
+    } catch (error) {
+      if (error instanceof IdentityRefused) {
+        console.error(JSON.stringify({ event: "identity_refused", ...error.details }));
+        throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+      }
+      if (error instanceof ProviderKeysUnavailable) {
+        console.error(JSON.stringify({
+          event: "identity_refused",
+          reason: "keys_unavailable",
+          providerId: error.providerId,
+        }));
+        throw new ApiError(
+          503,
+          "SERVICE_UNAVAILABLE",
+          "The identity provider's signing keys are unavailable. Retry shortly.",
+        );
+      }
+      throw error;
+    }
+    const userId = await resolveUser(this.sql, identity);
+    const validForSeconds = this.config.userTokenValidForSeconds ?? 300;
+    const token = await mintEs256Token(
+      this.tokenRuntime,
+      this.config.runTokenSigningKeyId,
+      issuer,
+      this.config.portalTokenAudience ?? "portal",
+      validForSeconds,
+      { tenant_id: client.tenantId, client_id: client.clientId, user_id: userId },
+      userId,
+    );
+    return {
+      access_token: token,
+      token_type: "Bearer",
+      expires_in: validForSeconds,
+      issued_token_type: ACCESS_TOKEN_TYPE,
+    };
   }
 
   async issueToken(clientId: string, secret: string, issuer: string): Promise<{
@@ -1169,11 +1350,7 @@ class PortalStore {
     token_type: "Bearer";
     expires_in: number;
   }> {
-    const client = this.config.portalClients?.find((candidate) => candidate.clientId === clientId);
-    const valid = verifySecret(secret, client?.secretDigest ?? defaultDigest);
-    if (client === undefined || !valid) {
-      throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
-    }
+    const client = this.authenticateClient(clientId, secret);
     const validForSeconds = this.config.portalTokenValidForSeconds ?? 300;
     const token = await mintEs256Token(
       this.tokenRuntime,
@@ -1187,11 +1364,11 @@ class PortalStore {
     return { access_token: token, token_type: "Bearer", expires_in: validForSeconds };
   }
 
-  async authenticate(request: IncomingMessage): Promise<PortalIdentity> {
+  async authenticate(request: IncomingMessage, requireUser = false): Promise<PortalIdentity> {
     let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
     try {
       ({ payload } = await jwtVerify(jwtBearer(request), this.tokenRuntime.publicKey, {
-        issuer: requestOrigin(request),
+        issuer: this.config.publicOrigin ?? requestOrigin(request),
         audience: this.config.portalTokenAudience ?? "portal",
         algorithms: ["ES256"],
       }));
@@ -1209,11 +1386,38 @@ class PortalStore {
     ) {
       throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
     }
+    if (payload.user_id !== undefined) {
+      const userId = payload.user_id;
+      if (typeof userId !== "string" || userId.length === 0 || payload.sub !== userId) {
+        throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");
+      }
+      const named = header(request, "x-acting-user");
+      if (named !== undefined && named !== userId) {
+        throw new ApiError(
+          403,
+          "PERMISSION_DENIED",
+          "X-Acting-User must name the user the access token was issued for.",
+        );
+      }
+      return { tenantId, clientId, actingUser: userId, userId };
+    }
+    if (requireUser) {
+      throw new ApiError(403, "PERMISSION_DENIED", "A signed-in user is required.");
+    }
     return {
       tenantId,
       clientId,
       actingUser: requiredHeader(request, "x-acting-user", "X-Acting-User"),
     };
+  }
+
+  async authenticateUser(request: IncomingMessage): Promise<PortalIdentity & { userId: string }> {
+    const identity = await this.authenticate(request, true);
+    requiredHeader(request, "x-acting-user", "X-Acting-User");
+    if (identity.userId === undefined) {
+      throw new ApiError(403, "PERMISSION_DENIED", "A signed-in user is required.");
+    }
+    return { ...identity, userId: identity.userId };
   }
 
   private async audit(
@@ -1226,14 +1430,67 @@ class PortalStore {
       INSERT INTO portal_read_audit (
         audit_id, tenant_id, client_id, acting_user, operation, resource_id, created_at
       ) VALUES (
-        ${randomUUID()}, ${identity.tenantId}, ${identity.clientId}, ${identity.actingUser},
+        ${transaction.uuid(randomUUID())}, ${identity.tenantId}, ${identity.clientId}, ${identity.actingUser},
         ${operation}, ${resourceId ?? null}, ${new Date()}
       )
     `;
   }
 
+  async createEnrollment(identity: PortalIdentity & { userId: string }): Promise<{
+    enrollmentId: string;
+    code: string;
+    expiresAt: string;
+  }> {
+    return this.sql.begin(async (transaction) => {
+      const owner = await transaction<Array<{ user_id: string }>>`
+        SELECT user_id FROM tenant_owners
+        WHERE tenant_id = ${identity.tenantId} AND user_id = ${transaction.uuid(identity.userId)}
+      `;
+      if (owner.length === 0) {
+        throw new ApiError(403, "PERMISSION_DENIED", "Only the tenant owner can connect an account.");
+      }
+      const issued = await insertEnrollmentToken(
+        transaction,
+        identity.tenantId,
+        this.config.enrollmentTokenValidForSeconds ?? 3600,
+      );
+      await this.audit(transaction, identity, "enrollments.create", issued.id);
+      return {
+        enrollmentId: issued.id,
+        code: issued.value,
+        expiresAt: issued.expiresAt.toISOString(),
+      };
+    });
+  }
+
+  async readEnrollment(identity: PortalIdentity, enrollmentId: string): Promise<Record<string, unknown>> {
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<EnrollmentStatusRow[]>`
+        SELECT token.token_id, token.expires_at, token.consumed_at,
+               backend.backend_id, backend.created_at AS registered_at,
+               CASE WHEN backend.updated_at > backend.created_at THEN backend.updated_at END
+                 AS last_heartbeat_at,
+               inventory.reported_at AS inventory_reported_at
+        FROM enrollment_tokens AS token
+        LEFT JOIN backend_registrations AS backend
+          ON backend.backend_id = token.registration_response->>'backendId'
+         AND backend.tenant_id = token.tenant_id
+        LEFT JOIN backend_inventories AS inventory
+          ON inventory.backend_id = backend.backend_id
+        WHERE token.token_id = ${enrollmentId} AND token.tenant_id = ${identity.tenantId}
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      await this.audit(transaction, identity, "enrollments.read", enrollmentId);
+      return enrollmentView(row, new Date());
+    });
+  }
+
   async listBackends(identity: PortalIdentity): Promise<{
     items: BackendResource[];
+    heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
     inventories?: Array<{
       backendId: string;
       reportedAt: string;
@@ -1245,10 +1502,13 @@ class PortalStore {
       const rows = await transaction<Array<BackendRow & {
         request_id: string | null;
         reported_at: Date | null;
+        last_heartbeat_at: Date | null;
       }>>`
         SELECT backend.backend_id, backend.tenant_id, backend.instance_id,
                backend.lease_generation::text, backend.active_session_id,
                backend.resource_version, backend.backend_resource, backend.created_at,
+               CASE WHEN backend.updated_at > backend.created_at THEN backend.updated_at END
+                 AS last_heartbeat_at,
                inventory.request_id, inventory.reported_at
         FROM backend_registrations AS backend
         LEFT JOIN backend_inventories AS inventory USING (backend_id)
@@ -1262,8 +1522,14 @@ class PortalStore {
         source: row.request_id === null ? "scheduled" : "requested",
         ...(row.request_id === null ? {} : { requestId: row.request_id }),
       }]);
+      // Heartbeat renewal is what moves updated_at past created_at.
+      const heartbeats = rows.flatMap((row) => row.last_heartbeat_at === null ? [] : [{
+        backendId: row.backend_id,
+        lastHeartbeatAt: row.last_heartbeat_at.toISOString(),
+      }]);
       return {
         items: rows.map((row) => row.backend_resource),
+        ...(heartbeats.length === 0 ? {} : { heartbeats }),
         ...(inventories.length === 0 ? {} : { inventories }),
       };
     });
@@ -1298,14 +1564,25 @@ class PortalStore {
           ...(runtime.workloadIdentityArn === undefined ? [] : [runtime.workloadIdentityArn]),
           ...runtime.endpoints.map((endpoint) => endpoint.agentRuntimeEndpointArn),
         ]);
-        const gateways = row.inventory.gateways;
+        const gateways = row.inventory.gateways.filter((gateway) =>
+          gateway.targets.some((target) => target.detail?.runtimeArn === runtime.agentRuntimeArn)
+        );
+        const gatewayTargetRefs = new Set<string>();
         for (const gateway of gateways) {
           references.add(gateway.gatewayArn);
           if (gateway.workloadIdentityArn !== undefined) {
             references.add(gateway.workloadIdentityArn);
           }
           if (gateway.policyEngine !== undefined) references.add(gateway.policyEngine.arn);
-          for (const target of gateway.targets) references.add(target.targetId);
+          const matchingTargets = gateway.targets.filter((target) =>
+            target.detail?.runtimeArn === runtime.agentRuntimeArn
+          );
+          for (const target of matchingTargets) {
+            references.add(target.targetId);
+            const targetRef = `${gateway.gatewayArn}/target/${target.targetId}`;
+            references.add(targetRef);
+            gatewayTargetRefs.add(targetRef);
+          }
         }
         await this.audit(transaction, identity, "agents.read", agentId);
         return {
@@ -1316,6 +1593,22 @@ class PortalStore {
           ),
           workloadIdentities: row.inventory.workloadIdentities.filter((workload) =>
             references.has(workload.workloadIdentityArn)
+          ),
+          credentialProviders: (row.inventory.credentialProviders ?? []).filter((provider) =>
+            provider.targetRefs.some((targetRef) => gatewayTargetRefs.has(targetRef))
+          ),
+          inferenceAccess: (row.inventory.inferenceAccess ?? []).filter((access) =>
+            runtime.executionRoleArn !== undefined &&
+            access.executionRoleArn === runtime.executionRoleArn
+          ),
+          memories: (row.inventory.memories ?? []).filter((resource) =>
+            resource.managedByResourceArn === runtime.agentRuntimeArn
+          ),
+          codeInterpreters: (row.inventory.codeInterpreters ?? []).filter((resource) =>
+            resource.managedByResourceArn === runtime.agentRuntimeArn
+          ),
+          browsers: (row.inventory.browsers ?? []).filter((resource) =>
+            resource.managedByResourceArn === runtime.agentRuntimeArn
           ),
           findings: row.inventory.findings.filter((finding) => references.has(finding.resourceRef)),
         };
@@ -1444,7 +1737,7 @@ class PortalStore {
     });
   }
 
-  async listDiscovery(
+  async listResources(
     token: OpaqueToken,
     sessionId: string,
     leaseGeneration: string,
@@ -1458,21 +1751,39 @@ class PortalStore {
         sessionId,
         leaseGeneration,
       );
-      const rows = await transaction<DiscoveryRow[]>`
+      const discovery = await transaction<DiscoveryRow[]>`
         SELECT request_id, tenant_id, backend_id, resource_version, resource, phase,
                failure_reason, inventory_reported_at
         FROM discovery_requests
         WHERE backend_id = ${backend.backend_id}
-          AND request_id > ${cursor ?? ""}
-        ORDER BY request_id
-        LIMIT ${limit + 1}
       `;
-      const page = rows.slice(0, limit);
+      const approvals = await transaction<AuthorityRow[]>`
+        SELECT kind, resource_id, backend_id, resource_version, signed_digest,
+               signing_key_id, signing_public_key, document
+        FROM authority_resources
+        WHERE kind = 'ApprovalRecord' AND backend_id = ${backend.backend_id}
+      `;
+      for (const approval of approvals) validateStoredAuthority(approval);
+      const resources: Array<DiscoveryRequest | AuthorityResource> = [
+        ...discovery.map((row) => row.resource),
+        ...approvals.map((row) => row.document),
+      ];
+      resources.sort((left, right) =>
+        compareResourceCursor(resourceCursor(left), resourceCursor(right))
+      );
+      const after = cursor === undefined
+        ? resources
+        : resources.filter((resource) =>
+          compareResourceCursor(resourceCursor(resource), decodeResourceCursor(cursor)) > 0
+        );
+      const page = after.slice(0, limit);
       return {
         apiVersion: "v0",
-        resourceVersion: page.at(-1)?.resource_version ?? backend.resource_version,
-        ...(rows.length > limit ? { continue: page.at(-1)?.request_id } : {}),
-        items: page.map((row) => row.resource),
+        resourceVersion: page.at(-1)?.metadata.resourceVersion ?? backend.resource_version,
+        ...(after.length > limit
+          ? { continue: encodeResourceCursor(resourceCursor(page.at(-1)!)) }
+          : {}),
+        items: page,
       };
     });
   }
@@ -1621,7 +1932,7 @@ class PortalStore {
         UPDATE discovery_requests
         SET resource_version = ${nextVersion}, resource = ${transaction.json(resource)},
             phase = ${phase}, failure_reason = ${failureReason ?? null},
-            inventory_reported_at = ${reportedAt ?? null}, updated_at = ${now}
+            inventory_reported_at = ${transaction.timestamptz(reportedAt ?? null)}, updated_at = ${now}
         WHERE request_id = ${requestId}
       `;
       await transaction`
@@ -1634,6 +1945,237 @@ class PortalStore {
       return resource;
     });
   }
+}
+
+function heldRunView(row: HeldRunRow): Record<string, unknown> {
+  const state = row.decision ?? (row.expired ? "expired" : "held");
+  return {
+    runId: row.run_id,
+    agentRef: row.agent_ref,
+    caller: row.caller,
+    requestDigest: row.request_digest,
+    differences: row.differences,
+    holdExpiresAt: row.hold_expires_at.toISOString(),
+    state,
+    ...(row.decision === null
+      ? {}
+      : { decision: row.decision, decidedAt: row.decided_at!.toISOString() }),
+  };
+}
+
+class HeldRunStore {
+  private readonly sql: Sql;
+  private readonly config: ApiConfig;
+  private readonly authorityRuntime: AuthorityRuntime;
+
+  constructor(sql: Sql, config: ApiConfig, authorityRuntime: AuthorityRuntime) {
+    this.sql = sql;
+    this.config = config;
+    this.authorityRuntime = authorityRuntime;
+  }
+
+  async report(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    runId: string,
+    value: unknown,
+  ): Promise<{ status: 200 | 201; response: Record<string, unknown> }> {
+    const report = validateHeldRunReport(value);
+    const digest = hashSecret(canonicalJson(report));
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      if (backend.tenant_id === null) {
+        throw new ApiError(403, "PERMISSION_DENIED", "The backend is not assigned to a tenant.");
+      }
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${runId}, 0))`;
+      const existing = await transaction<HeldRunRow[]>`
+        SELECT held.run_id, held.tenant_id, held.backend_id, held.agent_ref, held.caller,
+               held.request_digest, held.differences,
+               held.hold_expires_at, held.hold_expires_at <= CURRENT_TIMESTAMP AS expired,
+               held.report_digest,
+               decision.decision, decision.decided_at
+        FROM held_runs AS held
+        LEFT JOIN held_run_decisions AS decision USING (run_id)
+        WHERE held.run_id = ${runId}
+        FOR UPDATE OF held
+      `;
+      if (existing[0] !== undefined) {
+        if (
+          existing[0].backend_id === backend.backend_id &&
+          existing[0].tenant_id === backend.tenant_id &&
+          equalDigest(existing[0].report_digest, digest)
+        ) {
+          return { status: 200, response: heldRunView(existing[0]) };
+        }
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The run identity was already reported.");
+      }
+      const approverRefs = new Set(
+        report.differences.flatMap((difference) => difference.approvers),
+      );
+      for (const approverRef of approverRefs) {
+        const approvers = await transaction<Array<{ user_id: string }>>`
+          SELECT user_id::text FROM end_users
+          WHERE user_id::text = ${approverRef} AND tenant_id = ${backend.tenant_id}
+        `;
+        if (approvers[0] === undefined) {
+          throw new ApiError(400, "INVALID_REQUEST", "A named approver is not in this tenant.");
+        }
+      }
+      const now = new Date();
+      const holdExpiresAt = new Date(report.holdExpiresAt);
+      await transaction`
+        INSERT INTO held_runs (
+          run_id, tenant_id, backend_id, agent_ref, caller, request_digest,
+          differences, hold_expires_at, report_digest, created_at, updated_at
+        ) VALUES (
+          ${runId}, ${backend.tenant_id}, ${backend.backend_id}, ${transaction.json(report.agentRef)},
+          ${transaction.json(report.caller)}, ${report.requestDigest},
+          ${transaction.json(report.differences)}, ${holdExpiresAt}, ${digest}, ${now}, ${now}
+        )
+      `;
+      return {
+        status: 201,
+        response: heldRunView({
+          run_id: runId,
+          tenant_id: backend.tenant_id,
+          backend_id: backend.backend_id,
+          agent_ref: report.agentRef,
+          caller: report.caller,
+          request_digest: report.requestDigest,
+          differences: report.differences,
+          hold_expires_at: holdExpiresAt,
+          expired: holdExpiresAt.getTime() <= now.getTime(),
+          report_digest: digest,
+          decision: null,
+          decided_at: null,
+        }),
+      };
+    });
+  }
+
+  async list(identity: PortalIdentity & { userId: string }): Promise<{ items: Record<string, unknown>[] }> {
+    const rows = await this.sql<HeldRunRow[]>`
+      SELECT held.run_id, held.tenant_id, held.backend_id, held.agent_ref, held.caller,
+             held.request_digest, held.differences,
+             held.hold_expires_at, held.hold_expires_at <= CURRENT_TIMESTAMP AS expired,
+             held.report_digest,
+             decision.decision, decision.decided_at
+      FROM held_runs AS held
+      LEFT JOIN held_run_decisions AS decision USING (run_id)
+      WHERE held.tenant_id = ${identity.tenantId}
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(held.differences) AS difference
+          WHERE NOT ((difference -> 'approvers') ? ${identity.userId})
+        )
+        AND held.hold_expires_at > ${new Date()}
+        AND decision.run_id IS NULL
+      ORDER BY held.hold_expires_at, held.run_id
+    `;
+    return { items: rows.map(heldRunView) };
+  }
+
+  async read(identity: PortalIdentity & { userId: string }, runId: string): Promise<Record<string, unknown>> {
+    const rows = await this.sql<HeldRunRow[]>`
+      SELECT held.run_id, held.tenant_id, held.backend_id, held.agent_ref, held.caller,
+             held.request_digest, held.differences,
+             held.hold_expires_at, held.hold_expires_at <= CURRENT_TIMESTAMP AS expired,
+             held.report_digest,
+             decision.decision, decision.decided_at
+      FROM held_runs AS held
+      LEFT JOIN held_run_decisions AS decision USING (run_id)
+      WHERE held.run_id = ${runId} AND held.tenant_id = ${identity.tenantId}
+    `;
+    const row = rows[0];
+    if (row === undefined) {
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+    }
+    if (!canDecideHeldRun(row.differences, identity.userId)) {
+      throw new ApiError(403, "PERMISSION_DENIED", "Only the named approver may read this held run.");
+    }
+    return heldRunView(row);
+  }
+
+  async decide(
+    identity: PortalIdentity & { userId: string },
+    runId: string,
+    value: unknown,
+  ): Promise<{ runId: string; decision: "approved" | "denied"; approverRef: string }> {
+    const input = record(value);
+    if (input === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The decision must be a JSON object.");
+    }
+    exactProperties(input, ["decision"], "decision");
+    if (input.decision !== "approved" && input.decision !== "denied") {
+      throw new ApiError(400, "INVALID_REQUEST", "The decision field is not supported.");
+    }
+    const decision = input.decision;
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<HeldRunRow[]>`
+        SELECT held.run_id, held.tenant_id, held.backend_id, held.agent_ref, held.caller,
+               held.request_digest, held.differences,
+               held.hold_expires_at, held.hold_expires_at <= CURRENT_TIMESTAMP AS expired,
+               held.report_digest,
+               stored.decision, stored.decided_at
+        FROM held_runs AS held
+        LEFT JOIN held_run_decisions AS stored USING (run_id)
+        WHERE held.run_id = ${runId} AND held.tenant_id = ${identity.tenantId}
+        FOR UPDATE OF held
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (!canDecideHeldRun(row.differences, identity.userId)) {
+        throw new ApiError(403, "PERMISSION_DENIED", "Only the named approver may decide this held run.");
+      }
+      if (row.expired) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The held run has expired.");
+      }
+      if (row.decision !== null) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The held run has already been decided.");
+      }
+      const decidedAt = new Date();
+      const approvalId = randomUUID();
+      await insertAuthorityResource(
+        transaction,
+        "ApprovalRecord",
+        approvalId,
+        row.backend_id,
+        {
+          approvalId,
+          backendRef: { id: row.backend_id },
+          runRef: { id: runId },
+          decisionRequestId: runId,
+          subjectRef: runId,
+          decision,
+          notAfter: row.hold_expires_at.toISOString(),
+          heldRun: {
+            requestDigest: row.request_digest,
+            grantedDifferences: decision === "approved"
+              ? row.differences.map(({ parameter, grant }) => ({ parameter, grant }))
+              : [],
+            approverRef: identity.userId,
+            useBy: row.hold_expires_at.toISOString(),
+            singleUse: true,
+          },
+        },
+        decidedAt,
+        this.config,
+        this.authorityRuntime,
+      );
+      await transaction`
+        INSERT INTO held_run_decisions (run_id, approver_ref, decision, decided_at)
+        VALUES (${runId}, ${transaction.uuid(identity.userId)}, ${decision}, ${decidedAt})
+      `;
+      return { runId, decision, approverRef: identity.userId };
+    });
+  }
+}
+
+function canDecideHeldRun(differences: HeldRunReport["differences"], userId: string): boolean {
+  return differences.every((difference) =>
+    Array.isArray(difference.approvers) && difference.approvers.includes(userId));
 }
 
 function authorityId(kind: AuthorityKind, signed: Record<string, unknown>): string {
@@ -1658,6 +2200,53 @@ async function authorityRow(
     FOR UPDATE
   `;
   return rows[0];
+}
+
+async function insertAuthorityResource(
+  transaction: TransactionSql,
+  kind: AuthorityKind,
+  id: string,
+  backendId: string,
+  signed: Record<string, unknown>,
+  now: Date,
+  config: ApiConfig,
+  runtime: AuthorityRuntime,
+): Promise<AuthorityResource> {
+  if ((await authorityRow(transaction, kind, id)) !== undefined) {
+    throw new ApiError(409, "RESOURCE_CONFLICT", "The authority resource already exists.");
+  }
+  const resourceVersion = randomUUID();
+  const resource = {
+    apiVersion: "v0",
+    kind,
+    metadata: {
+      id,
+      generation: 1,
+      resourceVersion,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    },
+    spec: {
+      signed,
+      signature: signAuthorityPayload(
+        signed,
+        runtime.privateKey,
+        config.authoritySigningKeyId,
+      ),
+    },
+    status: { observedGeneration: 0, conditions: [] },
+  } as unknown as AuthorityResource;
+  await transaction`
+    INSERT INTO authority_resources (
+      kind, resource_id, backend_id, resource_version, signed_digest,
+      signing_key_id, signing_public_key, document, created_at, updated_at
+    ) VALUES (
+      ${kind}, ${id}, ${backendId}, ${resourceVersion}, ${authorityDigest(signed)},
+      ${config.authoritySigningKeyId}, ${runtime.publicKeyPem},
+      ${transaction.json(resource)}, ${now}, ${now}
+    )
+  `;
+  return resource;
 }
 
 function validateStoredAuthority(row: AuthorityRow): void {
@@ -1802,41 +2391,17 @@ class AuthorityStore {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The referenced Backend was not found.");
       }
       const id = authorityId(kind, signed);
-      if ((await authorityRow(transaction, kind, id)) !== undefined) {
-        throw new ApiError(409, "RESOURCE_CONFLICT", "The authority resource already exists.");
-      }
       const now = new Date();
-      const resourceVersion = randomUUID();
-      const resource = {
-        apiVersion: "v0",
+      const resource = await insertAuthorityResource(
+        transaction,
         kind,
-        metadata: {
-          id,
-          generation: 1,
-          resourceVersion,
-          createdAt: now.toISOString(),
-          updatedAt: now.toISOString(),
-        },
-        spec: {
-          signed,
-          signature: signAuthorityPayload(
-            signed,
-            this.runtime.privateKey,
-            this.config.authoritySigningKeyId,
-          ),
-        },
-        status: { observedGeneration: 0, conditions: [] },
-      } as unknown as AuthorityResource;
-      await transaction`
-        INSERT INTO authority_resources (
-          kind, resource_id, backend_id, resource_version, signed_digest,
-          signing_key_id, signing_public_key, document, created_at, updated_at
-        ) VALUES (
-          ${kind}, ${id}, ${backendId}, ${resourceVersion}, ${authorityDigest(signed)},
-          ${this.config.authoritySigningKeyId}, ${this.runtime.publicKeyPem},
-          ${transaction.json(resource)}, ${now}, ${now}
-        )
-      `;
+        id,
+        backendId,
+        signed,
+        now,
+        this.config,
+        this.runtime,
+      );
       await transaction`
         INSERT INTO authority_admission_attempts (
           idempotency_key, request_digest, response
@@ -2370,7 +2935,7 @@ class RunStore {
         await transaction`
           INSERT INTO run_events (run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at)
           VALUES (
-            ${pathRunId}, ${eventId}, ${event.sequence as number}, ${attemptId},
+            ${pathRunId}, ${eventId}, ${transaction.numeric(event.sequence as number)}, ${attemptId},
             ${hashSecret(canonicalJson(event))}, ${transaction.json(event)}, ${occurredAt}
           )
         `;
@@ -2520,17 +3085,26 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   if (ciIdentityVerifier === undefined) {
     throw new Error("GitHub OIDC issuer and audience are required.");
   }
-  const sql = postgres(config.databaseUrl, { max: 10 });
+  const sql = createDatabase(config.database, config.dataApiClient, {
+    ...(config.databaseResumeRetryDelaysMs === undefined
+      ? {}
+      : { resumeRetryDelaysMs: config.databaseResumeRetryDelaysMs }),
+  });
   const store = new RegistrationStore(sql, config);
   const authorities = new AuthorityStore(sql, config, authorityRuntime);
   const runs = new RunStore(sql, config, runTokenRuntime);
   const portal = new PortalStore(sql, config, runTokenRuntime);
+  const heldRuns = new HeldRunStore(sql, config, authorityRuntime);
   const server = createServer(async (request, response) => {
     const requestId = header(request, "x-request-id");
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
+      if (request.method === "GET" && url.pathname === "/health") {
+        response.writeHead(204).end();
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/.well-known/openid-configuration") {
-        const issuer = requestOrigin(request);
+        const issuer = config.publicOrigin ?? requestOrigin(request);
         sendJson(response, 200, {
           issuer,
           jwks_uri: `${issuer}/jwks.json`,
@@ -2544,21 +3118,52 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         });
         return;
       }
+      if (config.databaseReady !== undefined) {
+        try {
+          await config.databaseReady();
+        } catch {
+          throw new ApiError(503, "SERVICE_UNAVAILABLE", "The database is not ready. Retry shortly.");
+        }
+      }
       if (request.method === "POST" && url.pathname === "/api/v1/auth/token") {
         const form = await readForm(request);
+        const issuer = config.publicOrigin ?? requestOrigin(request);
+        if (form.get("grant_type") === TOKEN_EXCHANGE_GRANT) {
+          const fields = ["grant_type", "subject_token", "subject_token_type"];
+          if (
+            [...form.keys()].some((key) => !fields.includes(key)) ||
+            fields.some((field) => form.getAll(field).length !== 1) ||
+            form.get("subject_token_type") !== ID_TOKEN_TYPE
+          ) {
+            throw new ApiError(
+              400,
+              "INVALID_REQUEST",
+              "Token exchange requires one subject_token of the ID token type.",
+            );
+          }
+          const credentials = clientCredentials(request);
+          const result = await portal.exchangeToken(
+            credentials.clientId,
+            credentials.secret,
+            form.get("subject_token")!,
+            issuer,
+          );
+          sendJson(response, 200, result, { "cache-control": "no-store" });
+          return;
+        }
         if (
           form.get("grant_type") !== "client_credentials" ||
           [...form.keys()].some((key) => key !== "grant_type") ||
           form.getAll("grant_type").length !== 1
         ) {
-          throw new ApiError(400, "INVALID_REQUEST", "Only the client_credentials grant is supported.");
+          throw new ApiError(
+            400,
+            "INVALID_REQUEST",
+            "Only the client_credentials and token-exchange grants are supported.",
+          );
         }
         const credentials = clientCredentials(request);
-        const result = await portal.issueToken(
-          credentials.clientId,
-          credentials.secret,
-          requestOrigin(request),
-        );
+        const result = await portal.issueToken(credentials.clientId, credentials.secret, issuer);
         sendJson(response, 200, result, { "cache-control": "no-store" });
         return;
       }
@@ -2579,8 +3184,66 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         );
         return;
       }
+      if (request.method === "POST" && url.pathname === "/api/v1/enrollments") {
+        request.resume();
+        sendJson(
+          response,
+          201,
+          await portal.createEnrollment(await portal.authenticateUser(request)),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
+      const enrollmentMatch = url.pathname.match(/^\/api\/v1\/enrollments\/([^/]+)$/);
+      if (request.method === "GET" && enrollmentMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await portal.readEnrollment(
+            await portal.authenticateUser(request),
+            decodeURIComponent(enrollmentMatch[1]!),
+          ),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/v1/backends") {
         sendJson(response, 200, await portal.listBackends(await portal.authenticate(request)));
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/v1/held-runs") {
+        sendJson(response, 200, await heldRuns.list(await portal.authenticateUser(request)), {
+          "cache-control": "no-store",
+        });
+        return;
+      }
+      const heldRunMatch = url.pathname.match(/^\/api\/v1\/held-runs\/([^/]+)$/);
+      if (request.method === "GET" && heldRunMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await heldRuns.read(
+            await portal.authenticateUser(request),
+            decodeURIComponent(heldRunMatch[1]!),
+          ),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
+      const heldRunDecisionMatch = url.pathname.match(
+        /^\/api\/v1\/held-runs\/([^/]+)\/decision$/,
+      );
+      if (request.method === "POST" && heldRunDecisionMatch !== null) {
+        sendJson(
+          response,
+          201,
+          await heldRuns.decide(
+            await portal.authenticateUser(request),
+            decodeURIComponent(heldRunDecisionMatch[1]!),
+            await readJson(request),
+          ),
+          { "cache-control": "no-store" },
+        );
         return;
       }
       const discoveryCreateMatch = url.pathname.match(
@@ -2624,7 +3287,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           identity,
           idempotencyKey,
           await readJson(request),
-          requestOrigin(request),
+          config.publicOrigin ?? requestOrigin(request),
         );
         sendJson(response, result.status, result.response, { "cache-control": "no-store" });
         return;
@@ -2651,6 +3314,23 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           ),
           { "cache-control": "no-store" },
         );
+        return;
+      }
+
+      const heldRunReportMatch = url.pathname.match(
+        /^\/api\/v1\/governor\/runs\/([^/]+)\/hold$/,
+      );
+      if (request.method === "PUT" && heldRunReportMatch !== null) {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        const result = await heldRuns.report(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          decodeURIComponent(heldRunReportMatch[1]!),
+          await readJson(request),
+        );
+        sendJson(response, result.status, result.response, { "cache-control": "no-store" });
         return;
       }
 
@@ -2725,7 +3405,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           throw new ApiError(400, "INVALID_REQUEST", "The limit parameter must be positive.");
         }
         const identity = governorRequestIdentity(request);
-        sendJson(response, 200, await portal.listDiscovery(
+        sendJson(response, 200, await portal.listResources(
           identity.token,
           identity.sessionId,
           identity.leaseGeneration,
@@ -2829,8 +3509,15 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
     } catch (error) {
       const apiError = error instanceof ApiError
         ? error
+        : isDatabaseResuming(error)
+        ? new ApiError(503, "SERVICE_UNAVAILABLE", "The database is resuming. Retry shortly.")
         : new ApiError(500, "INTERNAL_ERROR", "The operation could not be completed.");
-      sendJson(response, apiError.status, errorBody(apiError, requestId));
+      sendJson(
+        response,
+        apiError.status,
+        errorBody(apiError, requestId),
+        apiError.status === 503 ? { "retry-after": DATABASE_RETRY_AFTER_SECONDS } : {},
+      );
     }
   });
 
@@ -2847,40 +3534,76 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   };
 }
 
-export async function migrateDatabase(databaseUrl: string): Promise<void> {
-  const sql = postgres(databaseUrl, { max: 1, onnotice: () => undefined });
+export async function migrateDatabase(
+  database: DatabaseConfiguration,
+): Promise<void> {
+  const sql = createDatabase(database);
   try {
     await sql.file(fileURLToPath(new URL("../migrations/001_registration.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/002_authority.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/003_runs.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/004_portal_inventory.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/005_end_user_identity.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/006_held_runs.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/007_tenant_owners.sql", import.meta.url)));
   } finally {
     await sql.end();
   }
 }
 
 export async function issueEnrollmentToken(
-  databaseUrl: string,
+  database: DatabaseConfiguration,
   tenantId: string,
   ttlSeconds: number,
 ): Promise<string> {
   if (!Number.isInteger(ttlSeconds) || ttlSeconds <= 0) {
     throw new Error("ENROLLMENT_TOKEN_TTL_SECONDS must be a positive integer.");
   }
-  const token = createOpaqueToken("enr");
-  const sql = postgres(databaseUrl, { max: 1 });
+  const sql = createDatabase(database);
   try {
-    await sql`
-      INSERT INTO enrollment_tokens (token_id, tenant_id, secret_digest, expires_at)
-      VALUES (
-        ${token.id},
-        ${tenantId},
-        ${hashSecret(token.secret)},
-        ${new Date(Date.now() + ttlSeconds * 1000)}
-      )
-    `;
-    return token.value;
+    return (await insertEnrollmentToken(sql, tenantId, ttlSeconds)).value;
   } finally {
     await sql.end();
   }
+}
+
+// Issues a one-time enrollment code for a tenant. The Governor consumes it once through
+// PUT /api/v1/governor/registration; only its digest is stored.
+async function insertEnrollmentToken(
+  sql: Sql | TransactionSql,
+  tenantId: string,
+  ttlSeconds: number,
+): Promise<OpaqueToken & { value: string; expiresAt: Date }> {
+  const token = createOpaqueToken("enr");
+  const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
+  await sql`
+    INSERT INTO enrollment_tokens (token_id, tenant_id, secret_digest, expires_at)
+    VALUES (${token.id}, ${tenantId}, ${hashSecret(token.secret)}, ${expiresAt})
+  `;
+  return { ...token, expiresAt };
+}
+
+function enrollmentView(row: EnrollmentStatusRow, now: Date): Record<string, unknown> {
+  const state = row.backend_id !== null
+    ? row.inventory_reported_at !== null
+      ? "discovered"
+      : row.last_heartbeat_at !== null ? "online" : "registered"
+    : row.consumed_at === null && row.expires_at.getTime() <= now.getTime()
+      ? "expired"
+      : "pending";
+  return {
+    enrollmentId: row.token_id,
+    state,
+    expiresAt: row.expires_at.toISOString(),
+    ...(row.backend_id === null || row.registered_at === null ? {} : {
+      backend: {
+        id: row.backend_id,
+        registeredAt: row.registered_at.toISOString(),
+        ...(row.last_heartbeat_at === null ? {} : { lastHeartbeatAt: row.last_heartbeat_at.toISOString() }),
+        ...(row.inventory_reported_at === null
+          ? {}
+          : { inventoryReportedAt: row.inventory_reported_at.toISOString() }),
+      },
+    }),
+  };
 }

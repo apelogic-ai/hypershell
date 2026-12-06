@@ -82,6 +82,16 @@ fn string_conversion_schemas(contract_directory: &Path) -> Result<Vec<Value>, Bo
                 .clone(),
         );
     }
+    let held_run_report: Value =
+        read_json(&contract_directory.join("held-run-report.schema.json"))?;
+    for pointer in ["/$defs/requestDigest", "/$defs/quantity/properties/value"] {
+        schemas.push(
+            held_run_report
+                .pointer(pointer)
+                .ok_or_else(|| format!("held-run scalar schema {pointer} is missing"))?
+                .clone(),
+        );
+    }
     schemas.push(
         openapi
             .pointer(
@@ -156,26 +166,61 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .and_then(|value| value.as_object().cloned())
         .ok_or("Agent inventory schema definitions are missing")?;
     for (source, target) in [
+        ("agentCoreResource", "AgentInventoryAgentCoreResource"),
+        ("credentialProvider", "AgentInventoryCredentialProvider"),
         ("finding", "AgentInventoryFinding"),
+        ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
         ("gatewayTarget", "AgentInventoryGatewayTarget"),
+        ("gatewayTargetDetail", "AgentInventoryGatewayTargetDetail"),
+        (
+            "inferenceResourceAccess",
+            "AgentInventoryInferenceResourceAccess",
+        ),
         ("policyEngine", "AgentInventoryPolicyEngine"),
+        ("roleInferenceAccess", "AgentInventoryRoleInferenceAccess"),
         (
             "resourcePolicySummary",
             "AgentInventoryResourcePolicySummary",
         ),
         ("runtime", "AgentInventoryRuntime"),
         ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
+        ("runtimeNetwork", "AgentInventoryRuntimeNetwork"),
         ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
     ] {
         let mut schema = inventory_definitions
             .get(source)
             .ok_or_else(|| format!("Agent inventory schema {source} is missing"))?
             .clone();
+        // Older reports may omit these fields, but the current Rust producer always emits them.
+        if source == "runtime" {
+            let required = schema
+                .get_mut("required")
+                .and_then(Value::as_array_mut)
+                .ok_or("Agent inventory runtime required fields are missing")?;
+            for field in ["governanceState", "governanceGaps"] {
+                if !required.iter().any(|value| value.as_str() == Some(field)) {
+                    required.push(Value::String(field.to_owned()));
+                }
+            }
+        }
         rewrite_inventory_references(&mut schema);
         definitions.insert(target.to_owned(), schema);
+    }
+    let current_inventory_fields = [
+        "credentialProviders",
+        "inferenceAccess",
+        "memories",
+        "codeInterpreters",
+        "browsers",
+    ];
+    for field in current_inventory_fields {
+        agent_inventory
+            .pointer_mut(&format!("/properties/{field}/type"))
+            .ok_or_else(|| format!("Agent inventory {field} type is missing"))?
+            .clone_from(&json!(["array", "null"]));
     }
     rewrite_inventory_references(&mut agent_inventory);
     definitions.insert("AgentInventory".to_owned(), agent_inventory);
@@ -209,6 +254,23 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         "#/definitions/AgentInventory",
     );
     definitions.insert("InventoryReport".to_owned(), inventory_report);
+    let mut held_run_report = read_json(&contract_directory.join("held-run-report.schema.json"))?;
+    let held_run_definitions = held_run_report
+        .as_object_mut()
+        .ok_or("Held-run report schema root is not an object")?
+        .remove("$defs")
+        .and_then(|value| value.as_object().cloned())
+        .ok_or("Held-run report schema definitions are missing")?;
+    for (source, target) in HELD_RUN_DEFINITIONS {
+        let mut schema = held_run_definitions
+            .get(*source)
+            .ok_or_else(|| format!("Held-run report schema {source} is missing"))?
+            .clone();
+        rewrite_held_run_references(&mut schema);
+        definitions.insert((*target).to_owned(), schema);
+    }
+    rewrite_held_run_references(&mut held_run_report);
+    definitions.insert("HeldRunReport".to_owned(), held_run_report);
     for (file, resource_name, signed_name) in [
         ("flow-grant.schema.json", "FlowGrant", "FlowGrantSigned"),
         (
@@ -223,10 +285,24 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ),
     ] {
         let mut resource = read_json(&contract_directory.join(file))?;
-        let signed = resource
+        let mut signed = resource
             .pointer("/$defs/signed")
             .ok_or_else(|| format!("{file} signed schema is missing"))?
             .clone();
+        if resource_name == "ApprovalRecord" {
+            for (source, target) in [
+                ("heldRun", "ApprovalRecordHeldRun"),
+                ("grantedDifference", "ApprovalRecordGrantedDifference"),
+            ] {
+                let mut schema = resource
+                    .pointer(&format!("/$defs/{source}"))
+                    .ok_or_else(|| format!("{file} {source} schema is missing"))?
+                    .clone();
+                rewrite_approval_record_references(&mut schema);
+                definitions.insert(target.to_owned(), schema);
+            }
+            rewrite_approval_record_references(&mut signed);
+        }
         resource
             .as_object_mut()
             .ok_or_else(|| format!("{file} root is not an object"))?
@@ -256,20 +332,69 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     Ok(root)
 }
 
+const HELD_RUN_DEFINITIONS: &[(&str, &str)] = &[
+    ("caller", "HeldRunCaller"),
+    ("requestDigest", "HeldRunRequestDigest"),
+    ("difference", "HeldRunDifference"),
+    ("value", "HeldRunValue"),
+    ("quantity", "HeldRunQuantity"),
+    ("set", "HeldRunSet"),
+];
+
+fn rewrite_held_run_references(value: &mut Value) {
+    for (source, target) in HELD_RUN_DEFINITIONS {
+        rewrite_exact_reference(
+            value,
+            &format!("#/$defs/{source}"),
+            &format!("#/definitions/{target}"),
+        );
+    }
+}
+
+fn rewrite_approval_record_references(value: &mut Value) {
+    for (source, target) in HELD_RUN_DEFINITIONS {
+        rewrite_exact_reference(
+            value,
+            &format!("held-run-report.schema.json#/$defs/{source}"),
+            &format!("#/definitions/{target}"),
+        );
+    }
+    for (source, target) in [
+        ("heldRun", "ApprovalRecordHeldRun"),
+        ("grantedDifference", "ApprovalRecordGrantedDifference"),
+    ] {
+        rewrite_exact_reference(
+            value,
+            &format!("#/$defs/{source}"),
+            &format!("#/definitions/{target}"),
+        );
+    }
+}
+
 fn rewrite_inventory_references(value: &mut Value) {
     for (source, target) in [
+        ("agentCoreResource", "AgentInventoryAgentCoreResource"),
+        ("credentialProvider", "AgentInventoryCredentialProvider"),
         ("finding", "AgentInventoryFinding"),
+        ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
         ("gatewayTarget", "AgentInventoryGatewayTarget"),
+        ("gatewayTargetDetail", "AgentInventoryGatewayTargetDetail"),
+        (
+            "inferenceResourceAccess",
+            "AgentInventoryInferenceResourceAccess",
+        ),
         ("policyEngine", "AgentInventoryPolicyEngine"),
+        ("roleInferenceAccess", "AgentInventoryRoleInferenceAccess"),
         (
             "resourcePolicySummary",
             "AgentInventoryResourcePolicySummary",
         ),
         ("runtime", "AgentInventoryRuntime"),
         ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
+        ("runtimeNetwork", "AgentInventoryRuntimeNetwork"),
         ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
     ] {
         rewrite_exact_reference(
@@ -381,15 +506,22 @@ mod tests {
 
         for name in [
             "AgentInventory",
+            "AgentInventoryAgentCoreResource",
+            "AgentInventoryCredentialProvider",
             "AgentInventoryFinding",
+            "AgentInventoryGovernanceGap",
             "AgentInventoryGateway",
             "AgentInventoryGatewayInterceptor",
             "AgentInventoryGatewayPolicyEngine",
             "AgentInventoryGatewayTarget",
+            "AgentInventoryGatewayTargetDetail",
+            "AgentInventoryInferenceResourceAccess",
             "AgentInventoryPolicyEngine",
             "AgentInventoryResourcePolicySummary",
             "AgentInventoryRuntime",
             "AgentInventoryRuntimeEndpoint",
+            "AgentInventoryRuntimeNetwork",
+            "AgentInventoryRoleInferenceAccess",
             "AgentInventoryWorkloadIdentity",
             "DiscoveryRequest",
             "DiscoveryRequestPhase",
@@ -408,5 +540,49 @@ mod tests {
                 .and_then(Value::as_str),
             Some("#/definitions/AgentInventoryRuntime")
         );
+        assert_eq!(
+            definitions["AgentInventoryRuntime"]["properties"]["network"]["$ref"],
+            "#/definitions/AgentInventoryRuntimeNetwork"
+        );
+        assert_eq!(
+            definitions["AgentInventoryGatewayTarget"]["properties"]["detail"]["$ref"],
+            "#/definitions/AgentInventoryGatewayTargetDetail"
+        );
+        assert_eq!(
+            definitions["AgentInventory"]["properties"]["credentialProviders"]["items"]["$ref"],
+            "#/definitions/AgentInventoryCredentialProvider"
+        );
+        assert_eq!(
+            definitions["AgentInventory"]["properties"]["inferenceAccess"]["items"]["$ref"],
+            "#/definitions/AgentInventoryRoleInferenceAccess"
+        );
+        assert_eq!(
+            definitions["AgentInventoryRoleInferenceAccess"]["properties"]["resources"]["items"]["$ref"],
+            "#/definitions/AgentInventoryInferenceResourceAccess"
+        );
+        for field in [
+            "credentialProviders",
+            "inferenceAccess",
+            "memories",
+            "codeInterpreters",
+            "browsers",
+        ] {
+            assert_eq!(
+                definitions["AgentInventory"]["properties"][field]["type"],
+                json!(["array", "null"]),
+                "current Rust producer can emit {field} while reading older reports"
+            );
+        }
+        let runtime_required = definitions["AgentInventoryRuntime"]["required"]
+            .as_array()
+            .expect("generated runtime required fields");
+        for field in ["governanceState", "governanceGaps"] {
+            assert!(
+                runtime_required
+                    .iter()
+                    .any(|value| value.as_str() == Some(field)),
+                "generated Governor runtime requires {field}"
+            );
+        }
     }
 }

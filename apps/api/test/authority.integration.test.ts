@@ -11,8 +11,6 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 
 import canonicalize from "canonicalize";
-import postgres from "postgres";
-
 import {
   authorityDigest,
   createApiApplication,
@@ -20,11 +18,8 @@ import {
   signAuthorityPayload,
   type ApiApplication,
 } from "../src/api.ts";
+import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
 
-const databaseUrl =
-  process.env.TEST_DATABASE_URL ??
-  "postgres://postgres:postgres@127.0.0.1:5432/hypershell";
-const sql = postgres(databaseUrl, { max: 1 });
 const admissionToken = "admission-token-for-tests";
 const authorityKeyId = "authority-key-1";
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -184,7 +179,7 @@ async function insertBackend(backend: typeof backends.first): Promise<void> {
       backend_id, instance_id, lease_generation, active_session_id,
       resource_version, backend_resource, created_at, updated_at
     ) VALUES (
-      ${backend.id}, ${`instance-${backend.id}`}, ${backend.leaseGeneration},
+      ${backend.id}, ${`instance-${backend.id}`}, ${sql.numeric(backend.leaseGeneration)},
       ${backend.session}, ${document.metadata.resourceVersion}, ${sql.json(document)},
       now(), now()
     )
@@ -197,7 +192,7 @@ async function insertBackend(backend: typeof backends.first): Promise<void> {
 
 before(async () => {
   application = createApiApplication({
-    databaseUrl,
+    ...integrationApiDatabase,
     leaseDurationSeconds: 90,
     authoritySigningPrivateKeyFile: privateKeyFile,
     authoritySigningKeyId: authorityKeyId,
@@ -219,7 +214,7 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE portal_read_audit, backend_inventories, discovery_status_updates,
+    TRUNCATE held_run_decisions, held_runs, portal_read_audit, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts, runs,
              authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts,

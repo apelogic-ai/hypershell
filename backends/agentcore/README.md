@@ -33,7 +33,9 @@ status at `GET /api/v1/runs/{run_id}`. Admission records `admitted` or
 `refused`; an answer that ends without a terminal marker records `responded`,
 with `updatedAt` carrying the observed response end time; cancellation records
 `cancelled`; and the API derives `expired` after the held authority lifetime
-passes.
+passes. Cancellation revokes local authority before any provider cleanup, so
+later tool calls are refused immediately. If a provider session ID is known,
+stopping that session is best effort and cannot undo governance cancellation.
 
 An agent signals a terminal response with the final STREAM event
 `hypershell.run.completed` or `hypershell.run.failed`. The response interceptor
@@ -92,18 +94,50 @@ The full profile invokes renewal once when it is first created and then on the
 configured renewal schedule. Admission refuses a missing or stale snapshot;
 the deployment keeps snapshots fresh for twice the renewal interval.
 
+## Private network ownership
+
+The governed private network must use a dedicated VPC. Its DNS firewall is
+associated with the whole VPC, so sharing that VPC with unrelated workloads
+would apply the governed DNS policy to those workloads too.
+
+The full profile gives that VPC private endpoint paths for the AgentCore tool
+Gateway, both ECR APIs used to retrieve the Runtime image, CloudWatch Logs, and
+the regional S3 service used for image layers. The DNS firewall allows those
+regional service names before blocking other queries.
+
+Before Terraform associates the DNS firewall, the renewal function lists the
+account's AgentCore Runtimes, reads their network configuration, and resolves
+their subnets to VPCs. The apply refuses with a plain list of runtime names when
+an ungoverned Runtime resolves to the governed VPC, including when it uses
+different subnets. Discovery reports the same condition as a network finding
+for the configured VPC. AgentCore does not inventory arbitrary VPC workloads,
+so the install cannot prove that other services are absent; the dedicated-VPC
+requirement remains mandatory.
+
 The tool and entry Gateways each invoke a stable Lambda alias rather than an
 unqualified interceptor function ARN. Each normal apply publishes the
 code-signed ZIP and moves both aliases to their new immutable versions. The
-configured updater role may move only these aliases and is explicitly denied
-permission to create another alias. The interceptors have no Lambda layers, so
-every deployed byte is covered by their code-signing configuration. To roll
-back without changing either Gateway, set `interceptor_alias_version` or
-`admission_alias_version` to an earlier published version. The first
-alias-enabled apply updates each Gateway once while carrying its complete
-authorizer, role, protocol, interceptor-input, and policy-engine configuration.
+configured updater role may move existing aliases on only these two functions
+and is explicitly denied permission to create another alias, keeping the alias
+set fixed. The interceptors have no Lambda layers, so every deployed byte is
+covered by their code-signing configuration. To roll back without changing
+either Gateway, set `interceptor_alias_version` or `admission_alias_version` to
+an earlier published version. The first alias-enabled apply updates each
+Gateway once while carrying its complete authorizer, role, protocol,
+interceptor-input, and policy-engine configuration.
 
 ## Governed-loop exit artifacts
+
+The entry REQUEST interceptor removes any caller-supplied run-token handoff
+header and replaces it with the token minted for the admitted run. The entry
+Gateway invokes the IAM-authenticated Runtime through a native Runtime target
+and its own narrowly scoped role, while both the target and Runtime allowlist
+`X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token` for the probe.
+
+The token's `run` claim is the governance run ID. AgentCore assigns its own
+provider session ID, and the two values are intentionally independent. The
+response interceptor therefore records status against the token claim rather
+than the provider session header.
 
 The Rust tool target accepts the tool name supplied by AgentCore Lambda client
 context rather than embedding tool names. It requires the interceptor-owned
@@ -165,6 +199,49 @@ snapshot rows in the grant table. The bootstrap role additionally needs
 `secretsmanager:PutSecretValue` on that one secret. The Governor API call uses
 its in-memory session credential over HTTPS and requires no additional IAM
 action. No other role may write the grant table.
+
+## Enrollment from another account
+
+A hosted control plane can place the one-use enrollment token directly in a
+Governor credential secret in another account:
+
+1. In the backend account, create the credential secret with a
+   customer-managed KMS key.
+2. Set `governor_credential_secret.secret_arn`, `kms_key_arn`, and
+   `hosted_enrollment_role_arn` in `deploy/agentcore`. The module attaches a
+   secret resource policy that permits only that role to call
+   `secretsmanager:PutSecretValue` on that secret.
+3. Add this statement to the customer-managed key policy, replacing the example
+   role ARN and region. In a KMS key policy, `Resource: "*"` means the key to
+   which the policy is attached.
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Principal": {
+       "AWS": "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+     },
+     "Action": [
+       "kms:GenerateDataKey",
+       "kms:Encrypt"
+     ],
+     "Resource": "*",
+     "Condition": {
+       "StringEquals": {
+         "kms:ViaService": "secretsmanager.us-east-2.amazonaws.com"
+       }
+     }
+   }
+   ```
+
+4. In `deploy/api`, set `private_enrollment.credential_secret_arn` and
+   `credential_kms_key_arn` to those exact cross-account resources. Invoke the
+   private enrollment function normally; its behavior is unchanged.
+
+Enabling `hosted_enrollment_role_arn` makes `deploy/agentcore` the owner of the
+secret's complete resource policy and replaces any existing policy. If other
+statements must remain, leave this input unset and manage a combined secret
+policy outside this module instead.
 
 ## Packaging
 

@@ -2,7 +2,6 @@
   "name": "hypershell",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.34.9",
   "scripts": {
     "api:check": "openapi-typescript contract/governor/v0/openapi.json | diff - apps/api/src/generated/governor.ts && tsc --noEmit && node --test apps/api/test/*.unit.test.ts",
     "api:enroll": "node apps/api/src/enroll.ts",
@@ -19,14 +18,18 @@
   "devDependencies": {
     "@apidevtools/swagger-parser": "13.1.0",
     "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
     "openapi-typescript": "7.13.0",
+    "postgres": "4.1.1",
     "typescript": "5.9.3"
   },
   "dependencies": {
+    "@aws-sdk/client-rds-data": "3.1180.0",
     "@aws-sdk/client-secrets-manager": "3.1180.0",
     "ajv": "8.20.0",
     "canonicalize": "5.1.0",
+    "drizzle-orm": "0.45.4",
     "jose": "6.2.18",
-    "postgres": "4.1.1"
+    "pg": "8.23.1"
   }
 }

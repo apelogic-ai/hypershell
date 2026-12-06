@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::{HeaderMap, HeaderValue};
 use hypershell_agentcore::probe::{
     GatewayClient, GatewayReply, Probe, ProbeConfig, ProbeDelay, ProbeError, ProbeInput,
-    ReqwestGateway, run_token_from_headers,
+    ReqwestGateway, RunTokenRefusal, run_token_from_headers, runtime_handoff_evidence,
 };
 use serde_json::{Value, json};
 use std::{
@@ -107,9 +107,12 @@ impl ProbeDelay for ImmediateDelay {
 }
 
 fn token() -> String {
+    token_with_payload(json!({ "run": "run-1", "authority": "sha256:authority" }))
+}
+
+fn token_with_payload(payload: Value) -> String {
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
-    let payload =
-        URL_SAFE_NO_PAD.encode(json!({ "run": "run-1", "envelope": "envelope-1" }).to_string());
+    let payload = URL_SAFE_NO_PAD.encode(payload.to_string());
     format!("{header}.{payload}.test-signature")
 }
 
@@ -144,14 +147,14 @@ fn repeating_input() -> ProbeInput {
         "repeatedCall": {
             "toolName": "configured-target___allowed",
             "intervalSeconds": 2,
-            "durationSeconds": 5
+            "durationSeconds": 20
         }
     }))
     .expect("valid repeating probe input")
 }
 
 #[tokio::test]
-async fn repeats_one_named_tool_and_returns_each_allowed_or_refused_result() {
+async fn stops_repeating_after_the_first_refused_result() {
     let gateway = FakeGateway {
         refuse_allowed_from_call: Some(3),
         ..FakeGateway::default()
@@ -377,15 +380,112 @@ fn reads_the_exact_runtime_handoff_header() {
     assert_eq!(run_token_from_headers(&headers), "run-token");
 }
 
+#[test]
+fn records_only_safe_runtime_handoff_evidence() {
+    let run_token = token();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-amzn-bedrock-agentcore-runtime-custom-run-token",
+        HeaderValue::from_str(&run_token).expect("run token header"),
+    );
+    headers.insert(
+        "x-amzn-bedrock-agentcore-runtime-session-id",
+        HeaderValue::from_static("provider-session"),
+    );
+
+    let evidence = runtime_handoff_evidence(&headers);
+
+    assert_eq!(
+        evidence,
+        json!({
+            "event": "runtimeAdmissionHandoff",
+            "allowlistedHeaderNames": [
+                "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"
+            ],
+            "runClaimMatchesRuntimeSession": false
+        })
+    );
+    let serialized = evidence.to_string();
+    assert!(!serialized.contains(&run_token));
+    assert!(!serialized.contains("provider-session"));
+}
+
+#[test]
+fn runtime_handoff_evidence_reports_missing_and_mismatched_inputs() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-amzn-bedrock-agentcore-runtime-session-id",
+        HeaderValue::from_static("provider-session"),
+    );
+
+    assert_eq!(
+        runtime_handoff_evidence(&headers),
+        json!({
+            "event": "runtimeAdmissionHandoff",
+            "allowlistedHeaderNames": [],
+            "runClaimMatchesRuntimeSession": false
+        })
+    );
+}
+
 #[tokio::test]
 async fn refuses_a_missing_handoff_token_before_any_gateway_call() {
     let gateway = FakeGateway::default();
     let observed = gateway.calls.clone();
 
-    let result = probe(gateway).run("", input()).await;
+    let error = probe(gateway)
+        .run("", input())
+        .await
+        .expect_err("empty run token is refused");
 
-    assert_eq!(result, Err(ProbeError::InvalidRunToken));
+    assert_eq!(
+        error,
+        ProbeError::InvalidRunToken {
+            reason: RunTokenRefusal::Empty,
+        }
+    );
+    assert_eq!(error.diagnostic(), "ProbeError::InvalidRunToken (empty)");
     assert!(observed.lock().expect("calls").is_empty());
+}
+
+#[tokio::test]
+async fn names_the_failed_run_token_check_without_logging_the_token() {
+    let cases = [
+        (
+            "not-a-token".to_owned(),
+            RunTokenRefusal::Malformed,
+            "ProbeError::InvalidRunToken (malformed)",
+        ),
+        (
+            "test-header.e30.".to_owned(),
+            RunTokenRefusal::Malformed,
+            "ProbeError::InvalidRunToken (malformed)",
+        ),
+        (
+            token_with_payload(json!({ "authority": "sha256:authority" })),
+            RunTokenRefusal::MissingRunClaim,
+            "ProbeError::InvalidRunToken (missing run claim)",
+        ),
+        (
+            token_with_payload(json!({ "run": "run-1" })),
+            RunTokenRefusal::MissingAuthorityClaim,
+            "ProbeError::InvalidRunToken (missing authority claim)",
+        ),
+    ];
+
+    for (run_token, reason, expected_diagnostic) in cases {
+        let gateway = FakeGateway::default();
+        let observed = gateway.calls.clone();
+        let error = probe(gateway)
+            .run(&run_token, input())
+            .await
+            .expect_err("invalid run token is refused");
+
+        assert_eq!(error, ProbeError::InvalidRunToken { reason });
+        assert_eq!(error.diagnostic(), expected_diagnostic);
+        assert!(!error.diagnostic().contains(&run_token));
+        assert!(observed.lock().expect("calls").is_empty());
+    }
 }
 
 #[tokio::test]

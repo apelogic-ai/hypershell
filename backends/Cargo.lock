@@ -194,6 +194,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-bedrock"
+version = "1.171.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1db813980763836fce5d61fd9852e35eb8a7e83dd57b73ce5f4253152e2864df"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-bedrockagentcore"
 version = "1.90.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -221,9 +244,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-bedrockagentcorecontrol"
-version = "1.107.0"
+version = "1.108.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e951697a7e4b42cfd8e32dddc609d13afe08ea9886e3a93ecbdb26e202795780"
+checksum = "bcd75c887acb9a2d9919311b4adae283f09864756f7a6ef77e2fb5bc9a83017d"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -267,6 +290,58 @@ dependencies = [
  "regex-lite",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "aws-sdk-ec2"
+version = "1.286.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "044a94c5abdb80490f7b7646c19a83908ad8c5d1266a57bd990a5e0d1737e8b8"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-query",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
+ "aws-types",
+ "fastrand",
+ "http 1.5.0",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-iam"
+version = "1.141.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aeacfc42b60ec6bb5c7944e256862729c911f7ddf1af4bbc8324f7cc2e28892e"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-query",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
+ "aws-types",
+ "fastrand",
+ "http 1.5.0",
+ "regex-lite",
+ "tracing",
 ]
 
 [[package]]
@@ -1500,9 +1575,12 @@ dependencies = [
  "aws-config",
  "aws-durable-execution-sdk",
  "aws-lc-rs",
+ "aws-sdk-bedrock",
  "aws-sdk-bedrockagentcore",
  "aws-sdk-bedrockagentcorecontrol",
  "aws-sdk-dynamodb",
+ "aws-sdk-ec2",
+ "aws-sdk-iam",
  "aws-sdk-kms",
  "aws-sdk-lambda",
  "aws-sdk-secretsmanager",
@@ -1511,7 +1589,9 @@ dependencies = [
  "aws-smithy-types",
  "axum",
  "base64 0.23.1",
+ "bytes",
  "http 1.5.0",
+ "http-body-util",
  "hypershell-governor-core",
  "jiff",
  "jsonschema",

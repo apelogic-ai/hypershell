@@ -36,4 +36,6 @@ handler_contract = {
 governor_credential_secret = {
   secret_arn  = "GOVERNOR_CREDENTIAL_SECRET_ARN"
   kms_key_arn = "GOVERNOR_CREDENTIAL_KMS_KEY_ARN"
+  # Set only when enrollment is written by a role in another account.
+  # hosted_enrollment_role_arn = "HOSTED_ENROLLMENT_ROLE_ARN"
 }

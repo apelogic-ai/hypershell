@@ -1,0 +1,9 @@
+{
+  "memories": [{
+    "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:memory/memory-two",
+    "id": "memory-two",
+    "status": "ACTIVE",
+    "createdAt": 1796036400,
+    "updatedAt": 1796040000
+  }]
+}

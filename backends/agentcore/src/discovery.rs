@@ -1,30 +1,53 @@
+use crate::run_token_settings::{
+    RUN_TOKEN_AUDIENCE_ENV, RUN_TOKEN_AUDIENCES_ENV, RunTokenAudienceCardinality,
+    RunTokenSettingsError, parse_run_token_settings,
+};
 use crate::startup::RegistrationSecret;
+use aws_sdk_bedrock::Client as BedrockClient;
 use aws_sdk_bedrockagentcorecontrol::{
     Client as ControlClient,
-    types::{InterceptorConfiguration, TargetConfiguration},
+    types::{
+        ApiSchemaConfiguration, AuthorizerConfiguration, HttpTargetConfiguration,
+        InferenceTargetConfiguration, InterceptorConfiguration, McpTargetConfiguration,
+        NetworkConfiguration, PassthroughTargetConfiguration, TargetConfiguration,
+    },
 };
+use aws_sdk_ec2::Client as Ec2Client;
+use aws_sdk_iam::Client as IamClient;
 use aws_sdk_lambda::Client as LambdaClient;
 use hypershell_governor_core::generated::{
-    AgentInventory, AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
-    AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget, AgentInventoryPolicyEngine,
-    AgentInventoryResourcePolicySummary, AgentInventoryRuntime, AgentInventoryRuntimeEndpoint,
-    AgentInventoryWorkloadIdentity, DiscoveryRequest, DiscoveryRequestPhase, InventoryReport,
-    ResourceList, StatusUpdate, StatusUpdateStatus,
+    AgentInventory, AgentInventoryAgentCoreResource, AgentInventoryCredentialProvider,
+    AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
+    AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget,
+    AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap,
+    AgentInventoryInferenceResourceAccess, AgentInventoryPolicyEngine,
+    AgentInventoryResourcePolicySummary, AgentInventoryRoleInferenceAccess, AgentInventoryRuntime,
+    AgentInventoryRuntimeEndpoint, AgentInventoryRuntimeNetwork, AgentInventoryWorkloadIdentity,
+    DiscoveryRequest, DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate,
+    StatusUpdateStatus,
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, error::Error, fmt, future::Future, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fmt,
+    future::Future,
+    time::Duration,
+};
 
 pub const GATEWAY_INTERCEPTOR_UNAPPROVED: &str = "gateway.interceptor.unapproved";
 pub const GATEWAY_AUTHORIZER_NONE: &str = "gateway.authorizer.none";
 pub const RUNTIME_RESOURCE_POLICY_UNRESTRICTED: &str = "runtime.resource-policy.unrestricted";
 pub const RUNTIME_NETWORK_PUBLIC: &str = "runtime.network.public";
 pub const RUNTIME_NETWORK_EVIDENCE_MISSING: &str = "runtime.network.evidence-missing";
+pub const RUNTIME_NETWORK_SHARED_GOVERNED_VPC: &str = "runtime.network.shared-governed-vpc";
 pub const GATEWAY_POLICY_ENFORCEMENT_LOG_ONLY: &str = "gateway.policy-enforcement.log-only";
 pub const GATEWAY_POLICY_ENFORCEMENT_EVIDENCE_MISSING: &str =
     "gateway.policy-enforcement.evidence-missing";
 pub const POLICY_ENFORCEMENT_LOG_ONLY: &str = "policy.enforcement.log-only";
 pub const POLICY_ENFORCEMENT_EVIDENCE_MISSING: &str = "policy.enforcement.evidence-missing";
+pub const INVENTORY_EVIDENCE_MISSING: &str = "inventory.evidence-missing";
 
 const POLICY_MISSING: &str = "The resource policy is missing.";
 const POLICY_UNPARSEABLE: &str = "The resource policy could not be evaluated unambiguously.";
@@ -40,6 +63,633 @@ const POLICY_WRONG_ENTRY_ROLE: &str =
     "The caller deny does not name the entry gateway role as its only exception.";
 const POLICY_ENTRY_ROLE_UNKNOWN: &str =
     "An entry gateway role targeting this runtime could not be identified.";
+const TOOL_GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GovernanceSignalStatus {
+    Pass,
+    Fail,
+    Unreadable,
+}
+
+#[derive(Clone, Debug)]
+struct GovernanceSignal {
+    status: GovernanceSignalStatus,
+    evidence: Map<String, Value>,
+    summary: Option<String>,
+}
+
+impl GovernanceSignal {
+    fn new(status: GovernanceSignalStatus, evidence: Value) -> Self {
+        Self {
+            status,
+            evidence: evidence.as_object().cloned().unwrap_or_else(Map::new),
+            summary: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GovernanceSignals {
+    entry_boundary: GovernanceSignal,
+    runtime_authorizer: GovernanceSignal,
+    tool_gateway: GovernanceSignal,
+    tool_authorizer: GovernanceSignal,
+    network: GovernanceSignal,
+    credentials: GovernanceSignal,
+}
+
+struct GovernanceAssessment {
+    state: String,
+    gaps: Vec<AgentInventoryGovernanceGap>,
+}
+
+#[derive(Clone, Debug)]
+struct RuntimeGovernanceEvidence {
+    runtime_authorizer: Option<AuthorizerConfiguration>,
+    tool_gateway_url: Option<String>,
+    network: GovernanceSignal,
+}
+
+#[derive(Clone, Debug)]
+struct GatewayGovernanceEvidence {
+    gateway_url: Option<String>,
+    tool_gateway: GovernanceSignal,
+    authorizer: GovernanceSignal,
+    credentials: GovernanceSignal,
+}
+
+fn runtime_authorizer_type(authorizer: Option<&AuthorizerConfiguration>) -> String {
+    match authorizer {
+        None => "IAM",
+        Some(AuthorizerConfiguration::CustomJwtAuthorizer(_)) => "CUSTOM_JWT",
+        Some(_) => "UNKNOWN",
+    }
+    .to_owned()
+}
+
+fn runtime_network(
+    configuration: Option<&NetworkConfiguration>,
+) -> Option<AgentInventoryRuntimeNetwork> {
+    configuration.map(|configuration| {
+        let vpc = configuration.network_mode_config();
+        AgentInventoryRuntimeNetwork {
+            mode: configuration.network_mode().as_str().to_owned(),
+            requires_service_s3_endpoint: vpc.and_then(|vpc| vpc.require_service_s3_endpoint()),
+            security_group_ids: vpc.map(|vpc| vpc.security_groups().to_vec()),
+            subnet_ids: vpc.map(|vpc| vpc.subnets().to_vec()),
+        }
+    })
+}
+
+fn endpoint_host(endpoint: &str) -> Option<String> {
+    Url::parse(endpoint)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+}
+
+fn passthrough_runtime_arn(
+    target: &PassthroughTargetConfiguration,
+    runtimes: &[AgentInventoryRuntime],
+) -> Option<String> {
+    let endpoint = Url::parse(target.endpoint()).ok()?;
+    if endpoint.scheme() != "https"
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.port().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return None;
+    }
+    let endpoint_host = endpoint.host_str()?;
+
+    let mut path = endpoint.path_segments()?;
+    if path.next() != Some("runtimes") {
+        return None;
+    }
+    let endpoint_runtime_id = path.next()?;
+    if endpoint_runtime_id.is_empty() || path.next().is_some() {
+        return None;
+    }
+
+    let parameters = target.static_query_parameters()?;
+    let endpoint_account = parameters.get("accountId")?;
+    let endpoint_qualifier = parameters.get("qualifier").map(String::as_str);
+    if endpoint_account.is_empty() || endpoint_qualifier == Some("") {
+        return None;
+    }
+
+    let mut matched = None;
+    for runtime in runtimes {
+        let mut arn = runtime.agent_runtime_arn.splitn(6, ':');
+        if arn.next() != Some("arn") {
+            continue;
+        }
+        let Some(partition) = arn.next().filter(|partition| !partition.is_empty()) else {
+            continue;
+        };
+        if arn.next() != Some("bedrock-agentcore") {
+            continue;
+        }
+        let Some(region) = arn.next().filter(|region| !region.is_empty()) else {
+            continue;
+        };
+        let Some(account) = arn.next().filter(|account| !account.is_empty()) else {
+            continue;
+        };
+        let Some(arn_runtime_id) = arn
+            .next()
+            .and_then(|resource| resource.strip_prefix("runtime/"))
+        else {
+            continue;
+        };
+        let dns_suffix = match partition {
+            "aws" | "aws-us-gov" => "amazonaws.com",
+            "aws-cn" => "amazonaws.com.cn",
+            _ => continue,
+        };
+        let expected_host = format!("bedrock-agentcore.{region}.{dns_suffix}");
+        if arn_runtime_id.is_empty()
+            || arn_runtime_id.contains('/')
+            || endpoint_host != expected_host
+            || account != endpoint_account
+            || arn_runtime_id != endpoint_runtime_id
+            || runtime.agent_runtime_id != endpoint_runtime_id
+            || endpoint_qualifier.is_some_and(|qualifier| {
+                !runtime
+                    .endpoints
+                    .iter()
+                    .any(|endpoint| endpoint.name == qualifier)
+            })
+        {
+            continue;
+        }
+        if matched.is_some() {
+            return None;
+        }
+        matched = Some(runtime.agent_runtime_arn.clone());
+    }
+    matched
+}
+
+fn schema_source(configuration: &ApiSchemaConfiguration) -> String {
+    match configuration {
+        ApiSchemaConfiguration::InlinePayload(_) => "INLINE",
+        ApiSchemaConfiguration::S3(_) => "S3",
+        _ => "UNKNOWN",
+    }
+    .to_owned()
+}
+
+fn target_detail(
+    configuration: Option<&TargetConfiguration>,
+    runtimes: &[AgentInventoryRuntime],
+) -> Option<AgentInventoryGatewayTargetDetail> {
+    let configuration = configuration?;
+    let mut detail = AgentInventoryGatewayTargetDetail {
+        connector_id: None,
+        connector_version: None,
+        endpoint_host: None,
+        kind: "UNKNOWN".to_owned(),
+        lambda_arn: None,
+        qualifier: None,
+        rest_api_id: None,
+        runtime_arn: None,
+        schema_source: None,
+        stage: None,
+    };
+    match configuration {
+        TargetConfiguration::Http(configuration) => match configuration {
+            HttpTargetConfiguration::AgentcoreRuntime(runtime) => {
+                detail.kind = "AGENTCORE_RUNTIME".to_owned();
+                detail.runtime_arn = Some(runtime.arn().to_owned());
+                detail.qualifier = runtime.qualifier().map(str::to_owned);
+                detail.schema_source = runtime
+                    .schema()
+                    .and_then(|schema| schema.source())
+                    .map(schema_source);
+            }
+            HttpTargetConfiguration::Connector(connector) => {
+                detail.kind = "HTTP_CONNECTOR".to_owned();
+                detail.connector_id = connector
+                    .source()
+                    .map(|source| source.connector_id().to_owned());
+            }
+            HttpTargetConfiguration::Passthrough(endpoint) => {
+                detail.kind = "HTTP_ENDPOINT".to_owned();
+                detail.endpoint_host = endpoint_host(endpoint.endpoint());
+                detail.qualifier = endpoint
+                    .static_query_parameters()
+                    .and_then(|parameters| parameters.get("qualifier"))
+                    .cloned();
+                detail.runtime_arn = passthrough_runtime_arn(endpoint, runtimes);
+                detail.schema_source = endpoint
+                    .schema()
+                    .and_then(|schema| schema.source())
+                    .map(schema_source);
+            }
+            _ => detail.kind = "HTTP_UNKNOWN".to_owned(),
+        },
+        TargetConfiguration::Inference(configuration) => match configuration {
+            InferenceTargetConfiguration::Connector(connector) => {
+                detail.kind = "INFERENCE_CONNECTOR".to_owned();
+                detail.connector_id = connector
+                    .source()
+                    .map(|source| source.connector_id().to_owned());
+            }
+            InferenceTargetConfiguration::Provider(provider) => {
+                detail.kind = "INFERENCE_PROVIDER".to_owned();
+                detail.endpoint_host = endpoint_host(provider.endpoint());
+            }
+            _ => detail.kind = "INFERENCE_UNKNOWN".to_owned(),
+        },
+        TargetConfiguration::Mcp(configuration) => match configuration {
+            McpTargetConfiguration::ApiGateway(api) => {
+                detail.kind = "API_GATEWAY".to_owned();
+                detail.rest_api_id = Some(api.rest_api_id().to_owned());
+                detail.stage = Some(api.stage().to_owned());
+            }
+            McpTargetConfiguration::Connector(connector) => {
+                detail.kind = "MCP_CONNECTOR".to_owned();
+                if let Some(source) = connector.source() {
+                    detail.connector_id = Some(source.connector_id().to_owned());
+                    detail.connector_version = source.version().map(str::to_owned);
+                }
+            }
+            McpTargetConfiguration::Lambda(lambda) => {
+                detail.kind = "LAMBDA".to_owned();
+                detail.lambda_arn = Some(lambda.lambda_arn().to_owned());
+            }
+            McpTargetConfiguration::McpServer(server) => {
+                detail.kind = "MCP_SERVER".to_owned();
+                detail.endpoint_host = endpoint_host(server.endpoint());
+            }
+            McpTargetConfiguration::OpenApiSchema(schema) => {
+                detail.kind = "OPENAPI".to_owned();
+                detail.schema_source = Some(schema_source(schema));
+            }
+            McpTargetConfiguration::SmithyModel(schema) => {
+                detail.kind = "SMITHY".to_owned();
+                detail.schema_source = Some(schema_source(schema));
+            }
+            _ => detail.kind = "MCP_UNKNOWN".to_owned(),
+        },
+        _ => {}
+    }
+    Some(detail)
+}
+
+fn credential_provider_arn(
+    provider: &aws_sdk_bedrockagentcorecontrol::types::CredentialProvider,
+) -> Option<&str> {
+    use aws_sdk_bedrockagentcorecontrol::types::CredentialProvider;
+    match provider {
+        CredentialProvider::ApiKeyCredentialProvider(provider) => Some(provider.provider_arn()),
+        CredentialProvider::OauthCredentialProvider(provider) => Some(provider.provider_arn()),
+        _ => None,
+    }
+}
+
+fn assess_governance(signals: GovernanceSignals) -> GovernanceAssessment {
+    let entry_gaps = [
+        governance_gap(
+            signals.entry_boundary,
+            "entry-boundary",
+            "The resource policy admits callers outside the governed entry path.",
+            "The resource policy boundary could not be read.",
+        ),
+        governance_gap(
+            signals.runtime_authorizer,
+            "runtime-authorizer",
+            "The runtime authorizer does not accept only run tokens.",
+            "The runtime authorizer configuration could not be read.",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if !entry_gaps.is_empty() {
+        return GovernanceAssessment {
+            state: "ungoverned".to_owned(),
+            gaps: entry_gaps,
+        };
+    }
+
+    let tool_gaps = [
+        governance_gap(
+            signals.tool_gateway,
+            "tool-gateway",
+            "The agent does not use a governed tool gateway.",
+            "The agent's tool gateway configuration could not be read.",
+        ),
+        governance_gap(
+            signals.tool_authorizer,
+            "tool-authorizer",
+            "The tool gateway authorizer does not accept only run tokens.",
+            "The tool gateway authorizer configuration could not be read.",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if !tool_gaps.is_empty() {
+        return GovernanceAssessment {
+            state: "closed".to_owned(),
+            gaps: tool_gaps,
+        };
+    }
+
+    let full_gaps = [
+        governance_gap(
+            signals.network,
+            "network",
+            "The agent uses public network mode.",
+            "The agent network configuration could not be read.",
+        ),
+        governance_gap(
+            signals.credentials,
+            "direct-credential",
+            "A tool target has a direct credential attached.",
+            "A tool target credential type could not be read.",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if !full_gaps.is_empty() {
+        return GovernanceAssessment {
+            state: "governed-tools".to_owned(),
+            gaps: full_gaps,
+        };
+    }
+
+    GovernanceAssessment {
+        state: "governed".to_owned(),
+        gaps: Vec::new(),
+    }
+}
+
+fn governance_gap(
+    signal: GovernanceSignal,
+    kind: &'static str,
+    failure_summary: &'static str,
+    unreadable_summary: &'static str,
+) -> Option<AgentInventoryGovernanceGap> {
+    let default_summary = match signal.status {
+        GovernanceSignalStatus::Pass => return None,
+        GovernanceSignalStatus::Fail => failure_summary,
+        GovernanceSignalStatus::Unreadable => unreadable_summary,
+    };
+    Some(AgentInventoryGovernanceGap {
+        kind: kind.to_owned(),
+        summary: signal.summary.unwrap_or_else(|| default_summary.to_owned()),
+        evidence: signal.evidence,
+    })
+}
+
+#[cfg(test)]
+impl GovernanceSignals {
+    fn from_fixture(signals: &[String; 6]) -> Self {
+        fn fixture_signal(value: &str, index: usize) -> GovernanceSignal {
+            let status = match value {
+                "pass" => GovernanceSignalStatus::Pass,
+                "fail" => GovernanceSignalStatus::Fail,
+                "unreadable" => GovernanceSignalStatus::Unreadable,
+                other => panic!("unknown fixture signal {other}"),
+            };
+            GovernanceSignal::new(status, json!({ "fixtureSignal": index, "status": value }))
+        }
+
+        Self {
+            entry_boundary: fixture_signal(&signals[0], 0),
+            runtime_authorizer: fixture_signal(&signals[1], 1),
+            tool_gateway: fixture_signal(&signals[2], 2),
+            tool_authorizer: fixture_signal(&signals[3], 3),
+            network: fixture_signal(&signals[4], 4),
+            credentials: fixture_signal(&signals[5], 5),
+        }
+    }
+}
+
+fn authorizer_signal(
+    authorizer: Option<&AuthorizerConfiguration>,
+    interceptor: Option<&InterceptorVerification>,
+) -> GovernanceSignal {
+    let Some(authorizer) = authorizer else {
+        return GovernanceSignal::new(GovernanceSignalStatus::Fail, json!({ "configured": false }));
+    };
+    let Ok(jwt) = authorizer.as_custom_jwt_authorizer() else {
+        return GovernanceSignal::new(
+            GovernanceSignalStatus::Unreadable,
+            json!({ "configured": true, "recognized": false }),
+        );
+    };
+    let discovery_url_present = !jwt.discovery_url().trim().is_empty();
+    let audience_count = jwt
+        .allowed_audience()
+        .iter()
+        .filter(|audience| !audience.trim().is_empty())
+        .count();
+    let expected_discovery_url = interceptor
+        .and_then(|verification| verification.run_token_issuer.as_deref())
+        .map(|issuer| {
+            format!(
+                "{}/.well-known/openid-configuration",
+                issuer.trim_end_matches('/')
+            )
+        });
+    let audience_matches = interceptor.is_some_and(|verification| {
+        audience_count == 1
+            && verification.run_token_audiences.iter().any(|expected| {
+                jwt.allowed_audience()
+                    .iter()
+                    .any(|actual| actual == expected)
+            })
+    });
+    let settings_error = interceptor.and_then(|verification| verification.run_token_settings_error);
+    let audience_configuration_conflict = settings_error == Some(RunTokenSettingsError::Conflict);
+    let expected_readable = expected_discovery_url.is_some()
+        && interceptor.is_some_and(|verification| {
+            verification.approved
+                && !verification.run_token_audiences.is_empty()
+                && verification.run_token_settings_error.is_none()
+        });
+    let matches_run_tokens = expected_readable
+        && expected_discovery_url.as_deref() == Some(jwt.discovery_url())
+        && audience_matches;
+    let mut signal = GovernanceSignal::new(
+        if !expected_readable {
+            GovernanceSignalStatus::Unreadable
+        } else if discovery_url_present && matches_run_tokens {
+            GovernanceSignalStatus::Pass
+        } else {
+            GovernanceSignalStatus::Fail
+        },
+        json!({
+            "configured": true,
+            "discoveryUrlPresent": discovery_url_present,
+            "allowedAudienceCount": audience_count,
+            "expectedRunTokenConfigurationReadable": expected_readable,
+            "matchesRunTokenConfiguration": matches_run_tokens,
+            "settingsError": settings_error.map(RunTokenSettingsError::as_str),
+            "conflictingVariables": audience_configuration_conflict.then_some([
+                RUN_TOKEN_AUDIENCE_ENV,
+                RUN_TOKEN_AUDIENCES_ENV,
+            ]),
+        }),
+    );
+    if audience_configuration_conflict {
+        signal.summary = Some(
+            "The run-token audience configuration has conflicting singular and plural values."
+                .to_owned(),
+        );
+    }
+    signal
+}
+
+fn runtime_authorizer_signal(
+    authorizer: Option<&AuthorizerConfiguration>,
+    interceptor: Option<&InterceptorVerification>,
+    entry_boundary: &GovernanceSignal,
+    entry_roles: &[String],
+) -> GovernanceSignal {
+    if authorizer.is_some() {
+        return authorizer_signal(authorizer, interceptor);
+    }
+    let admission_interceptor_approved =
+        interceptor.is_some_and(|verification| verification.approved);
+    let status = match entry_boundary.status {
+        GovernanceSignalStatus::Pass if admission_interceptor_approved => {
+            GovernanceSignalStatus::Pass
+        }
+        GovernanceSignalStatus::Pass => GovernanceSignalStatus::Unreadable,
+        status => status,
+    };
+    GovernanceSignal::new(
+        status,
+        json!({
+            "configured": false,
+            "inboundAuthentication": "AWS_IAM",
+            "entryBoundaryApproved": entry_boundary.status == GovernanceSignalStatus::Pass,
+            "admissionInterceptorApproved": admission_interceptor_approved,
+            "entryGatewayRoleArns": entry_roles,
+        }),
+    )
+}
+
+fn network_signal(
+    network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
+) -> GovernanceSignal {
+    match network.map(|network| network.network_mode().as_str()) {
+        Some("VPC") => {
+            let subnet_count = network
+                .and_then(|network| network.network_mode_config())
+                .map(|config| config.subnets().len());
+            GovernanceSignal::new(
+                if subnet_count.is_some_and(|count| count > 0) {
+                    GovernanceSignalStatus::Pass
+                } else {
+                    GovernanceSignalStatus::Unreadable
+                },
+                json!({ "networkMode": "VPC", "subnetCount": subnet_count }),
+            )
+        }
+        Some("PUBLIC") => GovernanceSignal::new(
+            GovernanceSignalStatus::Fail,
+            json!({ "networkMode": "PUBLIC" }),
+        ),
+        observed => GovernanceSignal::new(
+            GovernanceSignalStatus::Unreadable,
+            json!({ "observedNetworkMode": observed }),
+        ),
+    }
+}
+
+fn credential_signal(types: &[String]) -> GovernanceSignal {
+    let unreadable = types.iter().any(|kind| {
+        !aws_sdk_bedrockagentcorecontrol::types::CredentialProviderType::values()
+            .contains(&kind.as_str())
+    });
+    let direct = types.iter().any(|kind| kind != "GATEWAY_IAM_ROLE");
+    let status = if unreadable {
+        GovernanceSignalStatus::Unreadable
+    } else if direct {
+        GovernanceSignalStatus::Fail
+    } else {
+        GovernanceSignalStatus::Pass
+    };
+    GovernanceSignal::new(status, json!({ "credentialProviderTypes": types }))
+}
+
+fn entry_boundary_signal(
+    summary: &AgentInventoryResourcePolicySummary,
+    failure_reason: Option<&str>,
+) -> GovernanceSignal {
+    let status = if summary.caller_restricted {
+        GovernanceSignalStatus::Pass
+    } else if matches!(
+        failure_reason,
+        Some(POLICY_UNPARSEABLE | POLICY_ENTRY_ROLE_UNKNOWN)
+    ) {
+        GovernanceSignalStatus::Unreadable
+    } else {
+        GovernanceSignalStatus::Fail
+    };
+    GovernanceSignal::new(
+        status,
+        json!({
+            "present": summary.present,
+            "callerRestricted": summary.caller_restricted,
+            "reason": failure_reason,
+        }),
+    )
+}
+
+fn tool_gateway_signals(
+    configured_url: Option<&str>,
+    gateways: &[GatewayGovernanceEvidence],
+) -> (GovernanceSignal, GovernanceSignal, GovernanceSignal) {
+    let not_evaluated =
+        || GovernanceSignal::new(GovernanceSignalStatus::Pass, json!({ "evaluated": false }));
+    let Some(configured_url) = configured_url.filter(|url| !url.trim().is_empty()) else {
+        return (
+            GovernanceSignal::new(GovernanceSignalStatus::Fail, json!({ "configured": false })),
+            not_evaluated(),
+            not_evaluated(),
+        );
+    };
+    let matches = gateways
+        .iter()
+        .filter(|gateway| gateway.gateway_url.as_deref() == Some(configured_url))
+        .collect::<Vec<_>>();
+    if matches.len() == 1 {
+        let gateway = matches[0];
+        return (
+            gateway.tool_gateway.clone(),
+            gateway.authorizer.clone(),
+            gateway.credentials.clone(),
+        );
+    }
+    let status =
+        if matches.is_empty() && gateways.iter().all(|gateway| gateway.gateway_url.is_some()) {
+            GovernanceSignalStatus::Fail
+        } else {
+            GovernanceSignalStatus::Unreadable
+        };
+    (
+        GovernanceSignal::new(
+            status,
+            json!({
+                "configured": true,
+                "matchingGatewayCount": matches.len(),
+                "allGatewayUrlsReadable": gateways.iter().all(|gateway| gateway.gateway_url.is_some()),
+            }),
+        ),
+        not_evaluated(),
+        not_evaluated(),
+    )
+}
 
 struct ResourcePolicyAssessment {
     summary: AgentInventoryResourcePolicySummary,
@@ -48,6 +698,10 @@ struct ResourcePolicyAssessment {
 
 pub trait DiscoveryScanner: Send + Sync {
     type Error: Error + Send + Sync + 'static;
+
+    fn safe_failure_operation(_: &Self::Error) -> Option<&'static str> {
+        None
+    }
 
     fn scan(
         &self,
@@ -87,18 +741,39 @@ pub trait DiscoveryControl: Send + Sync {
 
 #[derive(Clone)]
 pub struct AwsDiscoveryScanner {
+    bedrock_client: BedrockClient,
     client: ControlClient,
+    iam_client: IamClient,
     lambda_client: LambdaClient,
+    private_network: Option<PrivateNetworkDiscovery>,
+}
+
+#[derive(Clone)]
+struct PrivateNetworkDiscovery {
+    boundary: PrivateNetworkBoundary,
+    ec2_client: Ec2Client,
 }
 
 struct GatewayTargets {
+    credential_provider_refs: Vec<(String, String)>,
     inventory: Vec<AgentInventoryGatewayTarget>,
     runtime_arns: Vec<String>,
+    credential_provider_types: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct InferenceResource {
+    arn: String,
+    id: String,
+    type_: String,
 }
 
 struct InterceptorVerification {
     approved: bool,
     evidence: Value,
+    run_token_issuer: Option<String>,
+    run_token_audiences: Vec<String>,
+    run_token_settings_error: Option<RunTokenSettingsError>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -106,6 +781,130 @@ pub struct ExpectedInterceptors {
     tool: Option<String>,
     admission: Option<String>,
 }
+
+#[derive(Clone, Debug)]
+pub struct PrivateNetworkBoundary {
+    vpc_id: String,
+    governed_runtime_arns: HashSet<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SharedPrivateNetworkRuntime {
+    arn: String,
+    name: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrivateNetworkBoundaryError {
+    runtimes: Vec<SharedPrivateNetworkRuntime>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RuntimeVpcEvidenceError {
+    NetworkConfiguration,
+    VpcConfiguration,
+    VpcSubnetConfiguration,
+    VpcSubnetEvidence,
+}
+
+impl RuntimeVpcEvidenceError {
+    const fn evidence(self) -> &'static str {
+        match self {
+            Self::NetworkConfiguration => "network configuration",
+            Self::VpcConfiguration => "VPC configuration",
+            Self::VpcSubnetConfiguration => "VPC subnet configuration",
+            Self::VpcSubnetEvidence => "VPC subnet evidence",
+        }
+    }
+}
+
+impl PrivateNetworkBoundary {
+    #[must_use]
+    pub fn new(
+        vpc_id: impl Into<String>,
+        governed_runtime_arns: impl IntoIterator<Item = String>,
+    ) -> Self {
+        Self {
+            vpc_id: vpc_id.into(),
+            governed_runtime_arns: governed_runtime_arns.into_iter().collect(),
+        }
+    }
+
+    fn shared_runtime(
+        &self,
+        runtime_arn: &str,
+        runtime_name: &str,
+        vpc_id: Option<&str>,
+    ) -> Option<SharedPrivateNetworkRuntime> {
+        if self.governed_runtime_arns.contains(runtime_arn) {
+            return None;
+        }
+        (vpc_id == Some(self.vpc_id.as_str())).then(|| SharedPrivateNetworkRuntime {
+            arn: runtime_arn.to_owned(),
+            name: runtime_name.to_owned(),
+        })
+    }
+
+    fn validate(
+        &self,
+        runtimes: &[SharedPrivateNetworkRuntime],
+    ) -> Result<(), PrivateNetworkBoundaryError> {
+        if runtimes.is_empty() {
+            Ok(())
+        } else {
+            Err(PrivateNetworkBoundaryError {
+                runtimes: sorted_shared_runtimes(runtimes),
+            })
+        }
+    }
+
+    fn finding(&self, runtimes: &[SharedPrivateNetworkRuntime]) -> Option<AgentInventoryFinding> {
+        let runtimes = sorted_shared_runtimes(runtimes);
+        (!runtimes.is_empty()).then(|| {
+            finding(
+                "network",
+                RUNTIME_NETWORK_SHARED_GOVERNED_VPC,
+                self.vpc_id.clone(),
+                json!({
+                    "ungovernedRuntimes": runtimes
+                        .iter()
+                        .map(|runtime| json!({ "arn": runtime.arn, "name": runtime.name }))
+                        .collect::<Vec<_>>()
+                }),
+            )
+        })
+    }
+}
+
+fn sorted_shared_runtimes(
+    runtimes: &[SharedPrivateNetworkRuntime],
+) -> Vec<SharedPrivateNetworkRuntime> {
+    let mut runtimes = runtimes.to_vec();
+    runtimes.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.arn.cmp(&right.arn))
+    });
+    runtimes.dedup_by(|left, right| left.arn == right.arn);
+    runtimes
+}
+
+impl fmt::Display for PrivateNetworkBoundaryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self
+            .runtimes
+            .iter()
+            .map(|runtime| runtime.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        write!(
+            formatter,
+            "The governed private network is also used by ungoverned AgentCore runtimes: {names}."
+        )
+    }
+}
+
+impl Error for PrivateNetworkBoundaryError {}
 
 impl ExpectedInterceptors {
     #[must_use]
@@ -379,11 +1178,32 @@ impl DiscoveryControl for HttpDiscoveryControl {
 
 impl AwsDiscoveryScanner {
     #[must_use]
-    pub fn new(client: ControlClient, lambda_client: LambdaClient) -> Self {
+    pub fn new(
+        client: ControlClient,
+        lambda_client: LambdaClient,
+        iam_client: IamClient,
+        bedrock_client: BedrockClient,
+    ) -> Self {
         Self {
+            bedrock_client,
             client,
+            iam_client,
             lambda_client,
+            private_network: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_private_network(
+        mut self,
+        private_network: PrivateNetworkBoundary,
+        ec2_client: Ec2Client,
+    ) -> Self {
+        self.private_network = Some(PrivateNetworkDiscovery {
+            boundary: private_network,
+            ec2_client,
+        });
+        self
     }
 
     #[must_use]
@@ -395,11 +1215,25 @@ impl AwsDiscoveryScanner {
             "bedrock-agentcore:GetResourcePolicy",
             "bedrock-agentcore:ListAgentRuntimeEndpoints",
             "bedrock-agentcore:ListAgentRuntimes",
+            "bedrock-agentcore:ListApiKeyCredentialProviders",
+            "bedrock-agentcore:ListBrowsers",
+            "bedrock-agentcore:ListCodeInterpreters",
             "bedrock-agentcore:ListGatewayTargets",
             "bedrock-agentcore:ListGateways",
+            "bedrock-agentcore:ListMemories",
+            "bedrock-agentcore:ListOauth2CredentialProviders",
+            "bedrock-agentcore:ListPaymentCredentialProviders",
             "bedrock-agentcore:ListPolicyEngines",
             "bedrock-agentcore:ListPolicies",
             "bedrock-agentcore:ListWorkloadIdentities",
+            "bedrock:ListFoundationModels",
+            "bedrock:ListInferenceProfiles",
+            "ec2:DescribeSubnets",
+            "iam:GetPolicy",
+            "iam:GetPolicyVersion",
+            "iam:GetRolePolicy",
+            "iam:ListAttachedRolePolicies",
+            "iam:ListRolePolicies",
             "lambda:GetAlias",
             "lambda:GetFunctionCodeSigningConfig",
             "lambda:GetFunctionConfiguration",
@@ -409,63 +1243,127 @@ impl AwsDiscoveryScanner {
     pub async fn scan(
         &self,
         expected_interceptors: &ExpectedInterceptors,
-    ) -> Result<AgentInventory, DiscoveryError> {
+    ) -> Result<AgentInventory, DiscoveryScanError> {
         let mut runtimes = Vec::new();
         let mut runtime_policies = HashMap::new();
+        let mut runtime_governance = HashMap::new();
         let mut supplemental_findings = Vec::new();
-        for runtime in self.list_runtimes().await? {
-            let details = self
-                .client
-                .get_agent_runtime()
-                .agent_runtime_id(runtime.agent_runtime_id())
-                .agent_runtime_version(runtime.agent_runtime_version())
-                .send()
-                .await
-                .map_err(|_| DiscoveryError)?;
-            let endpoints = self
-                .list_runtime_endpoints(runtime.agent_runtime_id())
-                .await?;
-            let resource_policy = self
-                .resource_policy_document(runtime.agent_runtime_arn())
-                .await?;
+        let mut shared_private_network_runtimes = Vec::new();
+        for runtime in scan_stage(self.list_runtimes().await, "listing AgentCore runtimes")? {
+            let details = scan_stage(
+                self.client
+                    .get_agent_runtime()
+                    .agent_runtime_id(runtime.agent_runtime_id())
+                    .agent_runtime_version(runtime.agent_runtime_version())
+                    .send()
+                    .await,
+                "reading an AgentCore runtime",
+            )?;
+            let endpoints = scan_stage(
+                self.list_runtime_endpoints(runtime.agent_runtime_id())
+                    .await,
+                "listing AgentCore runtime endpoints",
+            )?;
+            let resource_policy = scan_stage(
+                self.resource_policy_document(runtime.agent_runtime_arn())
+                    .await,
+                "reading an AgentCore runtime resource policy",
+            )?;
             let assessment =
                 assess_resource_policy(resource_policy.as_deref(), runtime.agent_runtime_arn());
             runtime_policies.insert(runtime.agent_runtime_arn().to_owned(), resource_policy);
+            runtime_governance.insert(
+                runtime.agent_runtime_arn().to_owned(),
+                RuntimeGovernanceEvidence {
+                    runtime_authorizer: details.authorizer_configuration().cloned(),
+                    tool_gateway_url: details
+                        .environment_variables()
+                        .and_then(|variables| variables.get(TOOL_GATEWAY_URL_ENV))
+                        .filter(|url| !url.trim().is_empty())
+                        .cloned(),
+                    network: network_signal(details.network_configuration()),
+                },
+            );
             supplemental_findings.extend(public_network_finding(
                 runtime.agent_runtime_arn(),
                 details.network_configuration(),
             ));
+            if let Some(private_network) = &self.private_network {
+                let vpc_id = scan_stage(
+                    Self::runtime_vpc_id(
+                        &private_network.ec2_client,
+                        details.network_configuration(),
+                    )
+                    .await,
+                    "building runtime network evidence",
+                )?;
+                if let Some(shared) = private_network.boundary.shared_runtime(
+                    runtime.agent_runtime_arn(),
+                    runtime.agent_runtime_name(),
+                    vpc_id.as_deref(),
+                ) {
+                    shared_private_network_runtimes.push(shared);
+                }
+            }
             runtimes.push(AgentInventoryRuntime {
                 agent_runtime_arn: runtime.agent_runtime_arn().to_owned(),
                 agent_runtime_id: runtime.agent_runtime_id().to_owned(),
                 agent_runtime_name: runtime.agent_runtime_name().to_owned(),
                 agent_runtime_version: runtime.agent_runtime_version().to_owned(),
                 status: runtime.status().as_str().to_owned(),
+                authorizer_type: Some(runtime_authorizer_type(details.authorizer_configuration())),
+                network: runtime_network(details.network_configuration()),
+                execution_role_arn: Some(details.role_arn().to_owned()),
                 endpoints,
                 resource_policy: assessment.summary,
+                governance_state: "ungoverned".to_owned(),
+                governance_gaps: Vec::new(),
                 workload_identity_arn: details
                     .workload_identity_details()
                     .map(|identity| identity.workload_identity_arn().to_owned()),
             });
         }
 
-        let tool_interceptor_verification = self
-            .verify_expected_interceptor(expected_interceptors.tool.as_deref())
-            .await?;
-        let admission_interceptor_verification = self
-            .verify_expected_interceptor(expected_interceptors.admission.as_deref())
-            .await?;
+        let tool_interceptor_verification = scan_stage(
+            self.verify_expected_interceptor(
+                expected_interceptors.tool.as_deref(),
+                RunTokenAudienceCardinality::Single,
+            )
+            .await,
+            "checking interceptor configuration",
+        )?;
+        let admission_interceptor_verification = scan_stage(
+            self.verify_expected_interceptor(
+                expected_interceptors.admission.as_deref(),
+                RunTokenAudienceCardinality::OneOrMore,
+            )
+            .await,
+            "checking interceptor configuration",
+        )?;
         let mut gateways = Vec::new();
+        let mut credential_provider_targets: HashMap<String, Vec<String>> = HashMap::new();
+        let mut gateway_governance = Vec::new();
         let mut runtime_entry_roles: HashMap<String, Vec<String>> = HashMap::new();
-        for gateway in self.list_gateways().await? {
-            let details = self
-                .client
-                .get_gateway()
-                .gateway_identifier(gateway.gateway_id())
-                .send()
-                .await
-                .map_err(|_| DiscoveryError)?;
-            let targets = self.list_gateway_targets(gateway.gateway_id()).await?;
+        for gateway in scan_stage(self.list_gateways().await, "listing AgentCore gateways")? {
+            let details = scan_stage(
+                self.client
+                    .get_gateway()
+                    .gateway_identifier(gateway.gateway_id())
+                    .send()
+                    .await,
+                "reading an AgentCore gateway",
+            )?;
+            let targets = scan_stage(
+                self.list_gateway_targets(gateway.gateway_id(), details.gateway_arn(), &runtimes)
+                    .await,
+                "reading AgentCore gateway targets",
+            )?;
+            for (provider_arn, target_ref) in &targets.credential_provider_refs {
+                credential_provider_targets
+                    .entry(provider_arn.clone())
+                    .or_default()
+                    .push(target_ref.clone());
+            }
             let interceptors = details
                 .interceptor_configurations()
                 .iter()
@@ -486,10 +1384,10 @@ impl AwsDiscoveryScanner {
                 .collect::<Vec<_>>();
             let entry_gateway = !targets.runtime_arns.is_empty();
             let expected_interceptor_arn = expected_interceptors.for_entry_gateway(entry_gateway);
-            let has_expected_request_interceptor =
+            let expected_request_interceptor_present =
                 has_expected_request_interceptor(&interceptors, expected_interceptor_arn);
             if entry_gateway
-                && has_expected_request_interceptor
+                && expected_request_interceptor_present
                 && let Some(role_arn) = details.role_arn()
             {
                 for runtime_arn in &targets.runtime_arns {
@@ -499,6 +1397,34 @@ impl AwsDiscoveryScanner {
                     }
                 }
             }
+            gateway_governance.push(GatewayGovernanceEvidence {
+                gateway_url: details.gateway_url().map(str::to_owned),
+                tool_gateway: GovernanceSignal::new(
+                    if !entry_gateway
+                        && has_expected_request_interceptor(
+                            &interceptors,
+                            expected_interceptors.tool.as_deref(),
+                        )
+                    {
+                        GovernanceSignalStatus::Pass
+                    } else {
+                        GovernanceSignalStatus::Fail
+                    },
+                    json!({
+                        "targetsRuntime": entry_gateway,
+                        "requestInterceptorApproved": !entry_gateway
+                            && has_expected_request_interceptor(
+                                &interceptors,
+                                expected_interceptors.tool.as_deref(),
+                            ),
+                    }),
+                ),
+                authorizer: authorizer_signal(
+                    details.authorizer_configuration(),
+                    tool_interceptor_verification.as_ref(),
+                ),
+                credentials: credential_signal(&targets.credential_provider_types),
+            });
             gateways.push(AgentInventoryGateway {
                 gateway_arn: details.gateway_arn().to_owned(),
                 gateway_id: details.gateway_id().to_owned(),
@@ -536,15 +1462,127 @@ impl AwsDiscoveryScanner {
             if let Some(reason) = assessment.failure_reason {
                 policy_failure_reasons.insert(runtime.agent_runtime_arn.clone(), reason);
             }
+            let evidence = runtime_governance
+                .remove(&runtime.agent_runtime_arn)
+                .expect("runtime governance evidence");
+            let (tool_gateway, tool_authorizer, credentials) =
+                tool_gateway_signals(evidence.tool_gateway_url.as_deref(), &gateway_governance);
+            let entry_boundary =
+                entry_boundary_signal(&runtime.resource_policy, assessment.failure_reason);
+            let runtime_authorizer = runtime_authorizer_signal(
+                evidence.runtime_authorizer.as_ref(),
+                admission_interceptor_verification.as_ref(),
+                &entry_boundary,
+                entry_roles,
+            );
+            let governance = assess_governance(GovernanceSignals {
+                entry_boundary,
+                runtime_authorizer,
+                tool_gateway,
+                tool_authorizer,
+                network: evidence.network,
+                credentials,
+            });
+            runtime.governance_state = governance.state;
+            runtime.governance_gaps = governance.gaps;
         }
 
-        let policy_engines = self.list_policy_engines().await?;
-        supplemental_findings.extend(self.list_policy_findings(&policy_engines).await?);
+        let policy_engines = scan_stage(
+            self.list_policy_engines().await,
+            "listing AgentCore policy engines",
+        )?;
+        supplemental_findings.extend(scan_stage(
+            self.list_policy_findings(&policy_engines).await,
+            "listing AgentCore policies",
+        )?);
+        let credential_providers = match self
+            .list_credential_providers(&credential_provider_targets)
+            .await
+        {
+            Ok(providers) => providers,
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "credentialProviders",
+                    &[
+                        "bedrock-agentcore:ListApiKeyCredentialProviders",
+                        "bedrock-agentcore:ListOauth2CredentialProviders",
+                        "bedrock-agentcore:ListPaymentCredentialProviders",
+                    ],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
+        let memories = match self.list_memories().await {
+            Ok(memories) => memories,
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "memories",
+                    &["bedrock-agentcore:ListMemories"],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
+        let code_interpreters = match self.list_code_interpreters().await {
+            Ok(code_interpreters) => code_interpreters,
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "codeInterpreters",
+                    &["bedrock-agentcore:ListCodeInterpreters"],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
+        let browsers = match self.list_browsers().await {
+            Ok(browsers) => browsers,
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "browsers",
+                    &["bedrock-agentcore:ListBrowsers"],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
+        let inference_access = match self.list_inference_access(&runtimes).await {
+            Ok((access, findings)) => {
+                supplemental_findings.extend(findings);
+                access
+            }
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "inferenceAccess",
+                    &[
+                        "bedrock:ListFoundationModels",
+                        "bedrock:ListInferenceProfiles",
+                    ],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
+        if let Some(finding) = self.private_network.as_ref().and_then(|private_network| {
+            private_network
+                .boundary
+                .finding(&shared_private_network_runtimes)
+        }) {
+            supplemental_findings.push(finding);
+        }
         let mut inventory = AgentInventory {
+            browsers: Some(browsers),
+            code_interpreters: Some(code_interpreters),
+            credential_providers: Some(credential_providers),
             runtimes,
             gateways,
+            inference_access: Some(inference_access),
+            memories: Some(memories),
             policy_engines,
-            workload_identities: self.list_workload_identities().await?,
+            workload_identities: scan_stage(
+                self.list_workload_identities().await,
+                "listing AgentCore workload identities",
+            )?,
             findings: Vec::new(),
         };
         evaluate_findings_with_policy_reasons(
@@ -571,6 +1609,95 @@ impl AwsDiscoveryScanner {
         inventory.findings.extend(supplemental_findings);
         sort_findings(&mut inventory.findings);
         Ok(inventory)
+    }
+
+    pub async fn validate_private_network(&self) -> Result<(), PrivateNetworkCheckError> {
+        let Some(private_network) = &self.private_network else {
+            return Ok(());
+        };
+        let mut shared = Vec::new();
+        for runtime in self
+            .list_runtimes()
+            .await
+            .map_err(|_| PrivateNetworkCheckError::Discovery)?
+        {
+            let details = self
+                .client
+                .get_agent_runtime()
+                .agent_runtime_id(runtime.agent_runtime_id())
+                .agent_runtime_version(runtime.agent_runtime_version())
+                .send()
+                .await
+                .map_err(|_| PrivateNetworkCheckError::MissingEvidence {
+                    runtime_name: runtime.agent_runtime_name().to_owned(),
+                    evidence: "runtime detail",
+                })?;
+            let vpc_id =
+                Self::runtime_vpc_id(&private_network.ec2_client, details.network_configuration())
+                    .await
+                    .map_err(|error| PrivateNetworkCheckError::MissingEvidence {
+                        runtime_name: runtime.agent_runtime_name().to_owned(),
+                        evidence: error.evidence(),
+                    })?;
+            if let Some(runtime) = private_network.boundary.shared_runtime(
+                runtime.agent_runtime_arn(),
+                runtime.agent_runtime_name(),
+                vpc_id.as_deref(),
+            ) {
+                shared.push(runtime);
+            }
+        }
+        private_network
+            .boundary
+            .validate(&shared)
+            .map_err(PrivateNetworkCheckError::Shared)
+    }
+
+    async fn runtime_vpc_id(
+        ec2_client: &Ec2Client,
+        network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
+    ) -> Result<Option<String>, RuntimeVpcEvidenceError> {
+        let network = network.ok_or(RuntimeVpcEvidenceError::NetworkConfiguration)?;
+        if network.network_mode().as_str() == "PUBLIC" {
+            return Ok(None);
+        }
+        if network.network_mode().as_str() != "VPC" {
+            return Err(RuntimeVpcEvidenceError::NetworkConfiguration);
+        }
+        let config = network
+            .network_mode_config()
+            .ok_or(RuntimeVpcEvidenceError::VpcConfiguration)?;
+        let expected_subnets = config
+            .subnets()
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        if expected_subnets.is_empty() {
+            return Err(RuntimeVpcEvidenceError::VpcSubnetConfiguration);
+        }
+        let output = ec2_client
+            .describe_subnets()
+            .set_subnet_ids(Some(config.subnets().to_vec()))
+            .send()
+            .await
+            .map_err(|_| RuntimeVpcEvidenceError::VpcSubnetEvidence)?;
+        let resolved_subnets = output
+            .subnets()
+            .iter()
+            .filter_map(|subnet| subnet.subnet_id())
+            .collect::<HashSet<_>>();
+        if resolved_subnets != expected_subnets {
+            return Err(RuntimeVpcEvidenceError::VpcSubnetEvidence);
+        }
+        let vpc_ids = output
+            .subnets()
+            .iter()
+            .filter_map(|subnet| subnet.vpc_id())
+            .collect::<HashSet<_>>();
+        if vpc_ids.len() != 1 {
+            return Err(RuntimeVpcEvidenceError::VpcSubnetEvidence);
+        }
+        Ok(vpc_ids.into_iter().next().map(str::to_owned))
     }
 
     async fn list_runtimes(
@@ -673,6 +1800,8 @@ impl AwsDiscoveryScanner {
     async fn list_gateway_targets(
         &self,
         gateway_id: &str,
+        gateway_arn: &str,
+        runtimes: &[AgentInventoryRuntime],
     ) -> Result<GatewayTargets, DiscoveryError> {
         let mut items = Vec::new();
         let mut next_token = None;
@@ -694,6 +1823,7 @@ impl AwsDiscoveryScanner {
                         .target_type()
                         .map_or("UNSPECIFIED", |kind| kind.as_str())
                         .to_owned(),
+                    detail: None,
                 }
             }));
             next_token = output.next_token().map(str::to_owned);
@@ -702,7 +1832,9 @@ impl AwsDiscoveryScanner {
             }
         }
         let mut runtime_arns = Vec::new();
-        for target in &items {
+        let mut credential_provider_refs = Vec::new();
+        let mut credential_provider_types = Vec::new();
+        for target in &mut items {
             let details = self
                 .client
                 .get_gateway_target()
@@ -711,15 +1843,38 @@ impl AwsDiscoveryScanner {
                 .send()
                 .await
                 .map_err(|_| DiscoveryError)?;
-            if let Some(TargetConfiguration::Http(configuration)) = details.target_configuration()
-                && let Ok(runtime) = configuration.as_agentcore_runtime()
+            credential_provider_types.extend(
+                details
+                    .credential_provider_configurations()
+                    .iter()
+                    .map(|configuration| {
+                        configuration.credential_provider_type().as_str().to_owned()
+                    }),
+            );
+            let target_ref = format!("{gateway_arn}/target/{}", target.target_id);
+            credential_provider_refs.extend(
+                details
+                    .credential_provider_configurations()
+                    .iter()
+                    .filter_map(|configuration| {
+                        credential_provider_arn(configuration.credential_provider()?)
+                            .map(|arn| (arn.to_owned(), target_ref.clone()))
+                    }),
+            );
+            target.detail = target_detail(details.target_configuration(), runtimes);
+            if let Some(runtime_arn) = target
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.runtime_arn.as_ref())
             {
-                runtime_arns.push(runtime.arn().to_owned());
+                runtime_arns.push(runtime_arn.clone());
             }
         }
         Ok(GatewayTargets {
+            credential_provider_refs,
             inventory: items,
             runtime_arns,
+            credential_provider_types,
         })
     }
 
@@ -786,6 +1941,7 @@ impl AwsDiscoveryScanner {
     async fn verify_expected_interceptor(
         &self,
         expected_interceptor_arn: Option<&str>,
+        audience_cardinality: RunTokenAudienceCardinality,
     ) -> Result<Option<InterceptorVerification>, DiscoveryError> {
         let Some(expected_interceptor_arn) = expected_interceptor_arn else {
             return Ok(None);
@@ -852,7 +2008,7 @@ impl AwsDiscoveryScanner {
                 )));
             }
         };
-        Ok(Some(assess_interceptor_verification(
+        let mut verification = assess_interceptor_verification(
             expected_interceptor_arn,
             alias_name,
             alias.alias_arn(),
@@ -860,7 +2016,14 @@ impl AwsDiscoveryScanner {
             configuration.version(),
             configuration.signing_job_arn(),
             signing.code_signing_config_arn(),
-        )))
+        );
+        if let Some(variables) = configuration
+            .environment()
+            .and_then(|environment| environment.variables())
+        {
+            apply_run_token_environment(&mut verification, audience_cardinality, variables);
+        }
+        Ok(Some(verification))
     }
 
     async fn list_workload_identities(
@@ -888,10 +2051,398 @@ impl AwsDiscoveryScanner {
             }
         }
     }
+
+    async fn list_credential_providers(
+        &self,
+        target_refs: &HashMap<String, Vec<String>>,
+    ) -> Result<Vec<AgentInventoryCredentialProvider>, DiscoveryError> {
+        let mut providers = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_api_key_credential_providers()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            providers.extend(output.credential_providers().iter().map(|provider| {
+                AgentInventoryCredentialProvider {
+                    credential_provider_arn: provider.credential_provider_arn().to_owned(),
+                    name: provider.name().to_owned(),
+                    target_refs: provider_target_refs(
+                        target_refs,
+                        provider.credential_provider_arn(),
+                    ),
+                    type_: "API_KEY".to_owned(),
+                    vendor: None,
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_oauth2_credential_providers()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            providers.extend(output.credential_providers().iter().map(|provider| {
+                AgentInventoryCredentialProvider {
+                    credential_provider_arn: provider.credential_provider_arn().to_owned(),
+                    name: provider.name().to_owned(),
+                    target_refs: provider_target_refs(
+                        target_refs,
+                        provider.credential_provider_arn(),
+                    ),
+                    type_: "OAUTH2".to_owned(),
+                    vendor: Some(provider.credential_provider_vendor().as_str().to_owned()),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_payment_credential_providers()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            providers.extend(output.credential_providers().iter().map(|provider| {
+                AgentInventoryCredentialProvider {
+                    credential_provider_arn: provider.credential_provider_arn().to_owned(),
+                    name: provider.name().to_owned(),
+                    target_refs: provider_target_refs(
+                        target_refs,
+                        provider.credential_provider_arn(),
+                    ),
+                    type_: "PAYMENT".to_owned(),
+                    vendor: Some(provider.credential_provider_vendor().as_str().to_owned()),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        providers.sort_by(|left, right| {
+            left.credential_provider_arn
+                .cmp(&right.credential_provider_arn)
+        });
+        Ok(providers)
+    }
+
+    async fn list_memories(&self) -> Result<Vec<AgentInventoryAgentCoreResource>, DiscoveryError> {
+        let mut resources = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_memories()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            for resource in output.memories() {
+                resources.push(AgentInventoryAgentCoreResource {
+                    managed_by_resource_arn: resource.managed_by_resource_arn().map(str::to_owned),
+                    name: None,
+                    resource_arn: resource.arn().ok_or(DiscoveryError)?.to_owned(),
+                    resource_id: resource.id().ok_or(DiscoveryError)?.to_owned(),
+                    status: resource.status().ok_or(DiscoveryError)?.as_str().to_owned(),
+                });
+            }
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(resources);
+            }
+        }
+    }
+
+    async fn list_code_interpreters(
+        &self,
+    ) -> Result<Vec<AgentInventoryAgentCoreResource>, DiscoveryError> {
+        let mut resources = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_code_interpreters()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            resources.extend(output.code_interpreter_summaries().iter().map(|resource| {
+                AgentInventoryAgentCoreResource {
+                    managed_by_resource_arn: None,
+                    name: resource.name().map(str::to_owned),
+                    resource_arn: resource.code_interpreter_arn().to_owned(),
+                    resource_id: resource.code_interpreter_id().to_owned(),
+                    status: resource.status().as_str().to_owned(),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(resources);
+            }
+        }
+    }
+
+    async fn list_browsers(&self) -> Result<Vec<AgentInventoryAgentCoreResource>, DiscoveryError> {
+        let mut resources = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_browsers()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            resources.extend(output.browser_summaries().iter().map(|resource| {
+                AgentInventoryAgentCoreResource {
+                    managed_by_resource_arn: None,
+                    name: resource.name().map(str::to_owned),
+                    resource_arn: resource.browser_arn().to_owned(),
+                    resource_id: resource.browser_id().to_owned(),
+                    status: resource.status().as_str().to_owned(),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(resources);
+            }
+        }
+    }
+
+    async fn list_inference_access(
+        &self,
+        runtimes: &[AgentInventoryRuntime],
+    ) -> Result<
+        (
+            Vec<AgentInventoryRoleInferenceAccess>,
+            Vec<AgentInventoryFinding>,
+        ),
+        DiscoveryError,
+    > {
+        let resources = self.list_inference_resources().await?;
+        let mut role_arns = runtimes
+            .iter()
+            .filter_map(|runtime| runtime.execution_role_arn.clone())
+            .collect::<Vec<_>>();
+        role_arns.sort();
+        role_arns.dedup();
+        let mut access = Vec::new();
+        let mut findings = Vec::new();
+        for role_arn in role_arns {
+            match self.role_policy_documents(&role_arn).await {
+                Ok(documents) => {
+                    match inference_access_from_policy_documents(&role_arn, &documents, &resources)
+                    {
+                        Ok(role_access) => access.push(role_access),
+                        Err(_) => findings.push(inventory_evidence_missing(
+                            "inferenceAccess",
+                            &[
+                                "iam:GetPolicy",
+                                "iam:GetPolicyVersion",
+                                "iam:GetRolePolicy",
+                                "iam:ListAttachedRolePolicies",
+                                "iam:ListRolePolicies",
+                            ],
+                            &role_arn,
+                        )),
+                    }
+                }
+                Err(_) => findings.push(inventory_evidence_missing(
+                    "inferenceAccess",
+                    &[
+                        "iam:GetPolicy",
+                        "iam:GetPolicyVersion",
+                        "iam:GetRolePolicy",
+                        "iam:ListAttachedRolePolicies",
+                        "iam:ListRolePolicies",
+                    ],
+                    &role_arn,
+                )),
+            }
+        }
+        Ok((access, findings))
+    }
+
+    async fn list_inference_resources(&self) -> Result<Vec<InferenceResource>, DiscoveryError> {
+        let models = self
+            .bedrock_client
+            .list_foundation_models()
+            .send()
+            .await
+            .map_err(|_| DiscoveryError)?;
+        let mut resources = models
+            .model_summaries()
+            .iter()
+            .map(|model| InferenceResource {
+                arn: model.model_arn().to_owned(),
+                id: model.model_id().to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            })
+            .collect::<Vec<_>>();
+        let mut next_token = None;
+        loop {
+            let profiles = self
+                .bedrock_client
+                .list_inference_profiles()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            resources.extend(
+                profiles
+                    .inference_profile_summaries()
+                    .iter()
+                    .map(|profile| InferenceResource {
+                        arn: profile.inference_profile_arn().to_owned(),
+                        id: profile.inference_profile_id().to_owned(),
+                        type_: "INFERENCE_PROFILE".to_owned(),
+                    }),
+            );
+            next_token = profiles.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        resources.sort_by(|left, right| left.arn.cmp(&right.arn));
+        resources.dedup_by(|left, right| left.arn == right.arn);
+        Ok(resources)
+    }
+
+    async fn role_policy_documents(&self, role_arn: &str) -> Result<Vec<String>, DiscoveryError> {
+        let role_name = role_arn
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .ok_or(DiscoveryError)?;
+        let mut documents = Vec::new();
+        let mut marker = None;
+        loop {
+            let output = self
+                .iam_client
+                .list_role_policies()
+                .role_name(role_name)
+                .set_marker(marker)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            for policy_name in output.policy_names() {
+                let policy = self
+                    .iam_client
+                    .get_role_policy()
+                    .role_name(role_name)
+                    .policy_name(policy_name)
+                    .send()
+                    .await
+                    .map_err(|_| DiscoveryError)?;
+                let document = policy.policy_document();
+                documents.push(
+                    decode_iam_policy_document(document).unwrap_or_else(|| document.to_owned()),
+                );
+            }
+            marker = output.marker().map(str::to_owned);
+            if marker.is_none() {
+                break;
+            }
+        }
+        let mut marker = None;
+        loop {
+            let output = self
+                .iam_client
+                .list_attached_role_policies()
+                .role_name(role_name)
+                .set_marker(marker)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            for attached in output.attached_policies() {
+                let policy_arn = attached.policy_arn().ok_or(DiscoveryError)?;
+                let policy = self
+                    .iam_client
+                    .get_policy()
+                    .policy_arn(policy_arn)
+                    .send()
+                    .await
+                    .map_err(|_| DiscoveryError)?;
+                let version_id = policy
+                    .policy()
+                    .and_then(|policy| policy.default_version_id())
+                    .ok_or(DiscoveryError)?;
+                let version = self
+                    .iam_client
+                    .get_policy_version()
+                    .policy_arn(policy_arn)
+                    .version_id(version_id)
+                    .send()
+                    .await
+                    .map_err(|_| DiscoveryError)?;
+                let document = version
+                    .policy_version()
+                    .and_then(|version| version.document())
+                    .ok_or(DiscoveryError)?;
+                documents.push(
+                    decode_iam_policy_document(document).unwrap_or_else(|| document.to_owned()),
+                );
+            }
+            marker = output.marker().map(str::to_owned);
+            if marker.is_none() {
+                break;
+            }
+        }
+        Ok(documents)
+    }
+}
+
+fn provider_target_refs(
+    target_refs: &HashMap<String, Vec<String>>,
+    provider_arn: &str,
+) -> Vec<String> {
+    let mut refs = target_refs.get(provider_arn).cloned().unwrap_or_default();
+    refs.sort();
+    refs.dedup();
+    refs
+}
+
+fn apply_run_token_environment(
+    verification: &mut InterceptorVerification,
+    audience_cardinality: RunTokenAudienceCardinality,
+    variables: &HashMap<String, String>,
+) {
+    match parse_run_token_settings(audience_cardinality, |name| variables.get(name).cloned()) {
+        Ok(settings) => {
+            verification.run_token_issuer = Some(settings.issuer);
+            verification.run_token_audiences = settings.audiences;
+            verification.run_token_settings_error = None;
+        }
+        Err(error) => {
+            verification.run_token_issuer = None;
+            verification.run_token_audiences.clear();
+            verification.run_token_settings_error = Some(error);
+        }
+    }
 }
 
 impl DiscoveryScanner for AwsDiscoveryScanner {
-    type Error = DiscoveryError;
+    type Error = DiscoveryScanError;
+
+    fn safe_failure_operation(error: &Self::Error) -> Option<&'static str> {
+        Some(error.operation)
+    }
 
     fn scan(
         &self,
@@ -899,6 +2450,36 @@ impl DiscoveryScanner for AwsDiscoveryScanner {
     ) -> impl Future<Output = Result<AgentInventory, Self::Error>> + Send {
         AwsDiscoveryScanner::scan(self, expected_interceptors)
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscoveryScanError {
+    operation: &'static str,
+}
+
+impl DiscoveryScanError {
+    const fn during(operation: &'static str) -> Self {
+        Self { operation }
+    }
+}
+
+impl fmt::Display for DiscoveryScanError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "Agent inventory discovery failed while {}.",
+            self.operation
+        )
+    }
+}
+
+impl Error for DiscoveryScanError {}
+
+fn scan_stage<T, E>(
+    result: Result<T, E>,
+    operation: &'static str,
+) -> Result<T, DiscoveryScanError> {
+    result.map_err(|_| DiscoveryScanError::during(operation))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -911,6 +2492,36 @@ impl fmt::Display for DiscoveryError {
 }
 
 impl Error for DiscoveryError {}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PrivateNetworkCheckError {
+    Discovery,
+    MissingEvidence {
+        runtime_name: String,
+        evidence: &'static str,
+    },
+    Shared(PrivateNetworkBoundaryError),
+}
+
+impl fmt::Display for PrivateNetworkCheckError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Discovery => formatter.write_str(
+                "The governed private network could not be checked against AgentCore runtimes.",
+            ),
+            Self::MissingEvidence {
+                runtime_name,
+                evidence,
+            } => write!(
+                formatter,
+                "The governed private network could not be checked because AgentCore Runtime {runtime_name} has no readable {evidence}."
+            ),
+            Self::Shared(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for PrivateNetworkCheckError {}
 
 #[derive(Clone, Debug)]
 pub struct DiscoverySchedule {
@@ -957,32 +2568,32 @@ where
     let pending = control
         .pending_requests(registration)
         .await
-        .map_err(|_| DiscoveryRunError)?;
+        .map_err(|_| DiscoveryRunError::PendingRequests)?;
     if !schedule.should_scan(now, !pending.is_empty()) {
         return Ok(());
     }
     let inventory = match scanner.scan(expected_interceptors).await {
         Ok(inventory) => inventory,
-        Err(_) => {
+        Err(error) => {
             for request in &pending {
                 control
                     .fail_request(registration, request, DiscoveryFailure::Scan)
                     .await
-                    .map_err(|_| DiscoveryRunError)?;
+                    .map_err(|_| DiscoveryRunError::RecordScanFailure)?;
             }
-            return Err(DiscoveryRunError);
+            return Err(DiscoveryRunError::Scan(S::safe_failure_operation(&error)));
         }
     };
     if pending.is_empty() {
         control
             .report_inventory(registration, None, inventory)
             .await
-            .map_err(|_| DiscoveryRunError)?;
+            .map_err(|_| DiscoveryRunError::Report)?;
         schedule.record_success(now);
         return Ok(());
     }
 
-    let mut failed = false;
+    let mut failure = None;
     for request in &pending {
         if control
             .report_inventory(registration, Some(&request.metadata.id), inventory.clone())
@@ -992,8 +2603,8 @@ where
             control
                 .fail_request(registration, request, DiscoveryFailure::Report)
                 .await
-                .map_err(|_| DiscoveryRunError)?;
-            failed = true;
+                .map_err(|_| DiscoveryRunError::RecordReportFailure)?;
+            failure.get_or_insert(DiscoveryRunError::Report);
             continue;
         }
         if control
@@ -1001,11 +2612,11 @@ where
             .await
             .is_err()
         {
-            failed = true;
+            failure.get_or_insert(DiscoveryRunError::Complete);
         }
     }
-    if failed {
-        Err(DiscoveryRunError)
+    if let Some(error) = failure {
+        Err(error)
     } else {
         schedule.record_success(now);
         Ok(())
@@ -1013,11 +2624,38 @@ where
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DiscoveryRunError;
+pub enum DiscoveryRunError {
+    PendingRequests,
+    Scan(Option<&'static str>),
+    RecordScanFailure,
+    Report,
+    RecordReportFailure,
+    Complete,
+}
 
 impl fmt::Display for DiscoveryRunError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Inventory discovery did not complete.")
+        match self {
+            Self::PendingRequests => {
+                formatter.write_str("Inventory discovery could not read pending requests.")
+            }
+            Self::Scan(Some(operation)) => {
+                write!(formatter, "Inventory discovery failed while {operation}.")
+            }
+            Self::Scan(None) => {
+                formatter.write_str("Inventory discovery failed during the inventory scan.")
+            }
+            Self::RecordScanFailure => formatter
+                .write_str("Inventory discovery could not record the failed inventory scan."),
+            Self::Report => {
+                formatter.write_str("Inventory discovery could not report the inventory.")
+            }
+            Self::RecordReportFailure => formatter
+                .write_str("Inventory discovery could not record the failed inventory report."),
+            Self::Complete => {
+                formatter.write_str("Inventory discovery could not complete its request.")
+            }
+        }
     }
 }
 
@@ -1122,10 +2760,13 @@ fn evaluate_findings_with_policy_reasons(
 }
 
 fn gateway_targets_runtime(gateway: &AgentInventoryGateway) -> bool {
-    gateway
-        .targets
-        .iter()
-        .any(|target| target.target_type == "AGENTCORE_RUNTIME")
+    gateway.targets.iter().any(|target| {
+        target
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.runtime_arn.as_ref())
+            .is_some()
+    })
 }
 
 fn has_expected_request_interceptor(
@@ -1554,6 +3195,96 @@ fn wildcard_matches(pattern: &str, value: &str) -> bool {
     pattern_index == pattern.len()
 }
 
+fn decode_iam_policy_document(document: &str) -> Option<String> {
+    let url = Url::parse(&format!("https://policy.invalid/?document={document}")).ok()?;
+    url.query_pairs()
+        .find(|(name, _)| name == "document")
+        .map(|(_, value)| value.into_owned())
+}
+
+fn inference_access_from_policy_documents(
+    execution_role_arn: &str,
+    documents: &[String],
+    resources: &[InferenceResource],
+) -> Result<AgentInventoryRoleInferenceAccess, DiscoveryError> {
+    let mut access = Vec::new();
+    for document in documents {
+        let policy = serde_json::from_str::<Value>(document).map_err(|_| DiscoveryError)?;
+        for statement in policy
+            .get("Statement")
+            .map(value_as_slice)
+            .unwrap_or_default()
+        {
+            let Some(effect) = statement.get("Effect").and_then(Value::as_str) else {
+                continue;
+            };
+            if !effect.eq_ignore_ascii_case("allow") && !effect.eq_ignore_ascii_case("deny") {
+                continue;
+            }
+            let mut actions = statement
+                .get("Action")
+                .map(value_as_slice)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(Value::as_str)
+                .filter(|action| {
+                    iam_action_matches(action, "bedrock:InvokeModel")
+                        || iam_action_matches(action, "bedrock:InvokeModelWithResponseStream")
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            actions.sort();
+            actions.dedup();
+            if actions.is_empty() {
+                continue;
+            }
+            for resource in resources.iter().filter(|resource| {
+                if let Some(patterns) = statement.get("Resource") {
+                    return value_as_slice(patterns)
+                        .iter()
+                        .filter_map(|value| value.as_str())
+                        .any(|pattern| wildcard_matches(pattern, &resource.arn));
+                }
+                statement.get("NotResource").is_some_and(|patterns| {
+                    !value_as_slice(patterns)
+                        .iter()
+                        .filter_map(|value| value.as_str())
+                        .any(|pattern| wildcard_matches(pattern, &resource.arn))
+                })
+            }) {
+                access.push(AgentInventoryInferenceResourceAccess {
+                    actions: actions.clone(),
+                    effect: effect.to_ascii_uppercase(),
+                    resource_arn: resource.arn.clone(),
+                    resource_id: resource.id.clone(),
+                    resource_type: resource.type_.clone(),
+                });
+            }
+        }
+    }
+    access.sort_by(|left, right| {
+        left.effect
+            .cmp(&right.effect)
+            .then(left.resource_arn.cmp(&right.resource_arn))
+            .then(left.actions.cmp(&right.actions))
+    });
+    access.dedup_by(|left, right| {
+        left.effect == right.effect
+            && left.resource_arn == right.resource_arn
+            && left.actions == right.actions
+    });
+    Ok(AgentInventoryRoleInferenceAccess {
+        execution_role_arn: execution_role_arn.to_owned(),
+        resources: access,
+    })
+}
+
+fn value_as_slice(value: &Value) -> Vec<&Value> {
+    value
+        .as_array()
+        .map_or_else(|| vec![value], |values| values.iter().collect())
+}
+
 fn public_network_finding(
     runtime_arn: &str,
     network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
@@ -1646,6 +3377,9 @@ fn assess_interceptor_verification(
                 "The expected alias does not resolve to a signed published version with a code-signing configuration."
             )
         }),
+        run_token_issuer: None,
+        run_token_audiences: Vec::new(),
+        run_token_settings_error: None,
     }
 }
 
@@ -1659,6 +3393,9 @@ fn unverified_interceptor(
             "expectedInterceptorArn": expected_interceptor_arn,
             "reason": reason,
         }),
+        run_token_issuer: None,
+        run_token_audiences: Vec::new(),
+        run_token_settings_error: None,
     }
 }
 
@@ -1696,6 +3433,19 @@ fn sort_findings(findings: &mut [AgentInventoryFinding]) {
     });
 }
 
+fn inventory_evidence_missing(
+    read_family: &str,
+    actions: &[&str],
+    resource_ref: &str,
+) -> AgentInventoryFinding {
+    finding(
+        "tools",
+        INVENTORY_EVIDENCE_MISSING,
+        resource_ref.to_owned(),
+        json!({ "readFamily": read_family, "actions": actions }),
+    )
+}
+
 fn finding(
     topic: &'static str,
     code: &'static str,
@@ -1713,8 +3463,390 @@ fn finding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_sdk_bedrockagentcorecontrol::config::{Credentials, Region};
+    use aws_sdk_bedrockagentcorecontrol::types as control_types;
+    use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
+    use aws_smithy_types::body::SdkBody;
+    use http::{Request, Response};
+    use serde::Deserialize;
 
     const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example";
+
+    #[test]
+    fn runtime_detail_normalizes_iam_and_public_network_defaults() {
+        assert_eq!(runtime_authorizer_type(None), "IAM");
+        let network = control_types::NetworkConfiguration::builder()
+            .network_mode(control_types::NetworkMode::Public)
+            .build()
+            .expect("public network");
+
+        let network = runtime_network(Some(&network)).expect("runtime network");
+        assert_eq!(network.mode, "PUBLIC");
+        assert_eq!(network.subnet_ids, None);
+        assert_eq!(network.security_group_ids, None);
+        assert_eq!(network.requires_service_s3_endpoint, None);
+    }
+
+    #[test]
+    fn target_details_keep_coordinates_and_omit_endpoint_paths() {
+        let runtime = TargetConfiguration::Http(HttpTargetConfiguration::AgentcoreRuntime(
+            control_types::RuntimeTargetConfiguration::builder()
+                .arn(RUNTIME_ARN)
+                .qualifier("live")
+                .build()
+                .expect("runtime target"),
+        ));
+        let runtime = target_detail(Some(&runtime), &[]).expect("runtime detail");
+        assert_eq!(runtime.kind, "AGENTCORE_RUNTIME");
+        assert_eq!(runtime.runtime_arn.as_deref(), Some(RUNTIME_ARN));
+        assert_eq!(runtime.qualifier.as_deref(), Some("live"));
+
+        let lambda = TargetConfiguration::Mcp(McpTargetConfiguration::Lambda(
+            control_types::McpLambdaTargetConfiguration::builder()
+                .lambda_arn("arn:aws:lambda:us-west-2:123456789012:function:example")
+                .build()
+                .expect("Lambda target"),
+        ));
+        let lambda = target_detail(Some(&lambda), &[]).expect("Lambda detail");
+        assert_eq!(lambda.kind, "LAMBDA");
+        assert_eq!(
+            lambda.lambda_arn.as_deref(),
+            Some("arn:aws:lambda:us-west-2:123456789012:function:example")
+        );
+
+        let server = TargetConfiguration::Mcp(McpTargetConfiguration::McpServer(
+            control_types::McpServerTargetConfiguration::builder()
+                .endpoint("https://tools.example.invalid/private/path?key=hidden")
+                .build()
+                .expect("MCP server target"),
+        ));
+        let server = target_detail(Some(&server), &[]).expect("MCP server detail");
+        assert_eq!(server.kind, "MCP_SERVER");
+        assert_eq!(
+            server.endpoint_host.as_deref(),
+            Some("tools.example.invalid")
+        );
+    }
+
+    #[test]
+    fn target_details_cover_schema_connector_and_inference_variants() {
+        let openapi = TargetConfiguration::Mcp(McpTargetConfiguration::OpenApiSchema(
+            ApiSchemaConfiguration::InlinePayload("{}".to_owned()),
+        ));
+        let openapi = target_detail(Some(&openapi), &[]).expect("OpenAPI detail");
+        assert_eq!(openapi.kind, "OPENAPI");
+        assert_eq!(openapi.schema_source.as_deref(), Some("INLINE"));
+
+        let connector = TargetConfiguration::Mcp(McpTargetConfiguration::Connector(
+            control_types::ConnectorTargetConfiguration::builder()
+                .source(
+                    control_types::ConnectorSource::builder()
+                        .connector_id("example-connector")
+                        .version("1")
+                        .build()
+                        .expect("connector source"),
+                )
+                .build(),
+        ));
+        let connector = target_detail(Some(&connector), &[]).expect("connector detail");
+        assert_eq!(connector.kind, "MCP_CONNECTOR");
+        assert_eq!(connector.connector_id.as_deref(), Some("example-connector"));
+        assert_eq!(connector.connector_version.as_deref(), Some("1"));
+
+        let inference = TargetConfiguration::Inference(InferenceTargetConfiguration::Provider(
+            control_types::InferenceProviderTargetConfiguration::builder()
+                .endpoint("https://models.example.invalid/v1/invoke")
+                .build()
+                .expect("inference target"),
+        ));
+        let inference = target_detail(Some(&inference), &[]).expect("inference detail");
+        assert_eq!(inference.kind, "INFERENCE_PROVIDER");
+        assert_eq!(
+            inference.endpoint_host.as_deref(),
+            Some("models.example.invalid")
+        );
+    }
+
+    #[test]
+    fn api_gateway_target_detail_serializes_both_coordinates() {
+        let configuration = TargetConfiguration::Mcp(McpTargetConfiguration::ApiGateway(
+            control_types::ApiGatewayTargetConfiguration::builder()
+                .rest_api_id("example-api")
+                .stage("live")
+                .build()
+                .expect("API Gateway target"),
+        ));
+        let target = AgentInventoryGatewayTarget {
+            target_id: "example-target".to_owned(),
+            name: "example-target".to_owned(),
+            status: "READY".to_owned(),
+            target_type: "MCP".to_owned(),
+            detail: target_detail(Some(&configuration), &[]),
+        };
+
+        assert_eq!(
+            serde_json::to_value(target).expect("serialize inventory target"),
+            json!({
+                "targetId": "example-target",
+                "name": "example-target",
+                "status": "READY",
+                "targetType": "MCP",
+                "detail": {
+                    "kind": "API_GATEWAY",
+                    "restApiId": "example-api",
+                    "stage": "live"
+                }
+            })
+        );
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct GovernanceCase {
+        name: String,
+        signals: [String; 6],
+        state: String,
+        gap_kinds: Vec<String>,
+        summaries: Vec<String>,
+    }
+
+    #[test]
+    fn governance_fixtures_cover_every_state_and_gap() {
+        let cases: Vec<GovernanceCase> = serde_json::from_str(include_str!(
+            "../tests/fixtures/discovery/governance-cases.json"
+        ))
+        .expect("governance cases");
+
+        for case in cases {
+            let signals = GovernanceSignals::from_fixture(&case.signals);
+            let assessment = assess_governance(signals);
+            assert_eq!(assessment.state, case.state, "{} state", case.name);
+            assert_eq!(
+                assessment
+                    .gaps
+                    .iter()
+                    .map(|gap| gap.kind.as_str())
+                    .collect::<Vec<_>>(),
+                case.gap_kinds,
+                "{} gap kinds",
+                case.name
+            );
+            assert_eq!(
+                assessment
+                    .gaps
+                    .iter()
+                    .map(|gap| gap.summary.as_str())
+                    .collect::<Vec<_>>(),
+                case.summaries,
+                "{} summaries",
+                case.name
+            );
+            assert!(
+                assessment.gaps.iter().all(|gap| !gap.evidence.is_empty()),
+                "{} evidence",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn run_token_authorizer_requires_verified_issuer_and_audience_evidence() {
+        let authorizer = AuthorizerConfiguration::CustomJwtAuthorizer(
+            aws_sdk_bedrockagentcorecontrol::types::CustomJwtAuthorizerConfiguration::builder()
+                .discovery_url("https://tokens.example.invalid/.well-known/openid-configuration")
+                .allowed_audience("runtime-audience")
+                .build()
+                .expect("authorizer"),
+        );
+        let mut verification = assess_interceptor_verification(
+            "arn:aws:lambda:us-west-2:123456789012:function:example:live",
+            "live",
+            Some("arn:aws:lambda:us-west-2:123456789012:function:example:live"),
+            Some("1"),
+            Some("1"),
+            Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
+            "arn:aws:lambda:us-west-2:123456789012:code-signing-config:example",
+        );
+        verification.run_token_issuer = Some("https://tokens.example.invalid".to_owned());
+        verification.run_token_audiences = vec!["runtime-audience".to_owned()];
+
+        assert_eq!(
+            authorizer_signal(Some(&authorizer), Some(&verification)).status,
+            GovernanceSignalStatus::Pass
+        );
+        verification.run_token_audiences = vec!["other-audience".to_owned()];
+        assert_eq!(
+            authorizer_signal(Some(&authorizer), Some(&verification)).status,
+            GovernanceSignalStatus::Fail
+        );
+        verification.approved = false;
+        assert_eq!(
+            authorizer_signal(Some(&authorizer), Some(&verification)).status,
+            GovernanceSignalStatus::Unreadable
+        );
+    }
+
+    #[test]
+    fn interceptor_settings_and_discovery_share_run_token_vectors() {
+        use crate::run_token_settings::{
+            RUN_TOKEN_ISSUER_ENV, RunTokenSettingsError, parse_run_token_settings,
+        };
+
+        let authorizer = AuthorizerConfiguration::CustomJwtAuthorizer(
+            aws_sdk_bedrockagentcorecontrol::types::CustomJwtAuthorizerConfiguration::builder()
+                .discovery_url("https://tokens.example.invalid/.well-known/openid-configuration")
+                .allowed_audience("runtime-audience")
+                .build()
+                .expect("authorizer"),
+        );
+        let raw_configuration: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/discovery/lambda-configuration-conflicting-audiences.json"
+        ))
+        .expect("raw Lambda configuration");
+        let conflict_variables =
+            serde_json::from_value(raw_configuration["Environment"]["Variables"].clone())
+                .expect("raw Lambda environment variables");
+        fn settings(values: &[(&str, &str)]) -> HashMap<String, String> {
+            let mut settings = HashMap::from([(
+                RUN_TOKEN_ISSUER_ENV.to_owned(),
+                "https://tokens.example.invalid".to_owned(),
+            )]);
+            settings.extend(
+                values
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+            );
+            settings
+        }
+        let cases = [
+            (
+                "valid single",
+                RunTokenAudienceCardinality::Single,
+                settings(&[(RUN_TOKEN_AUDIENCE_ENV, "runtime-audience")]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid plural singleton in single mode",
+                RunTokenAudienceCardinality::Single,
+                settings(&[(RUN_TOKEN_AUDIENCES_ENV, r#"["runtime-audience"]"#)]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid multiple",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(
+                    RUN_TOKEN_AUDIENCES_ENV,
+                    r#"["runtime-audience","tool-audience"]"#,
+                )]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid singular in one-or-more mode",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(RUN_TOKEN_AUDIENCE_ENV, "runtime-audience")]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "valid identical singular and plural",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[
+                    (RUN_TOKEN_AUDIENCE_ENV, "runtime-audience"),
+                    (RUN_TOKEN_AUDIENCES_ENV, r#"["runtime-audience"]"#),
+                ]),
+                None,
+                GovernanceSignalStatus::Pass,
+            ),
+            (
+                "multiple in single mode",
+                RunTokenAudienceCardinality::Single,
+                settings(&[(
+                    RUN_TOKEN_AUDIENCES_ENV,
+                    r#"["runtime-audience","tool-audience"]"#,
+                )]),
+                Some(RunTokenSettingsError::Invalid),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "empty member",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(RUN_TOKEN_AUDIENCES_ENV, r#"["runtime-audience",""]"#)]),
+                Some(RunTokenSettingsError::Invalid),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "conflict",
+                RunTokenAudienceCardinality::OneOrMore,
+                conflict_variables,
+                Some(RunTokenSettingsError::Conflict),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "missing",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[]),
+                Some(RunTokenSettingsError::Missing),
+                GovernanceSignalStatus::Unreadable,
+            ),
+            (
+                "malformed",
+                RunTokenAudienceCardinality::OneOrMore,
+                settings(&[(RUN_TOKEN_AUDIENCES_ENV, "not-json")]),
+                Some(RunTokenSettingsError::Invalid),
+                GovernanceSignalStatus::Unreadable,
+            ),
+        ];
+
+        for (name, cardinality, variables, expected_error, expected_status) in cases {
+            let parsed =
+                parse_run_token_settings(cardinality, |setting| variables.get(setting).cloned());
+            assert_eq!(
+                parsed.as_ref().err().copied(),
+                expected_error,
+                "{name} parser"
+            );
+
+            let mut verification = assess_interceptor_verification(
+                "arn:aws:lambda:us-west-2:123456789012:function:example:live",
+                "live",
+                Some("arn:aws:lambda:us-west-2:123456789012:function:example:live"),
+                Some("1"),
+                Some("1"),
+                Some("arn:aws:signer:us-west-2:123456789012:signing-job/example"),
+                "arn:aws:lambda:us-west-2:123456789012:code-signing-config:example",
+            );
+            apply_run_token_environment(&mut verification, cardinality, &variables);
+            let signal = authorizer_signal(Some(&authorizer), Some(&verification));
+            assert_eq!(signal.status, expected_status, "{name} discovery");
+
+            let passing = std::array::from_fn(|_| "pass".to_owned());
+            let mut signals = GovernanceSignals::from_fixture(&passing);
+            signals.runtime_authorizer = signal;
+            let assessment = assess_governance(signals);
+            assert_eq!(
+                assessment.state,
+                if expected_error.is_none() {
+                    "governed"
+                } else {
+                    "ungoverned"
+                },
+                "{name} state"
+            );
+            if name == "conflict" {
+                assert_eq!(
+                    assessment.gaps[0].summary,
+                    "The run-token audience configuration has conflicting singular and plural values."
+                );
+                assert_eq!(
+                    assessment.gaps[0].evidence["conflictingVariables"],
+                    json!([RUN_TOKEN_AUDIENCE_ENV, RUN_TOKEN_AUDIENCES_ENV])
+                );
+            }
+        }
+    }
 
     fn summarize_resource_policy(
         policy: Option<&str>,
@@ -1982,7 +4114,9 @@ mod tests {
                     "agentRuntimeVersion": "1",
                     "status": "READY",
                     "endpoints": [],
-                    "resourcePolicy": { "present": true, "callerRestricted": false }
+                    "resourcePolicy": { "present": true, "callerRestricted": false },
+                    "governanceState": "ungoverned",
+                    "governanceGaps": []
                 }],
                 "gateways": [],
                 "policyEngines": [],
@@ -2036,6 +4170,116 @@ mod tests {
     }
 
     #[test]
+    fn iam_runtime_is_governed_only_by_the_exact_entry_role_closure() {
+        let entry_role = "arn:aws:iam::123456789012:role/entry";
+        let closure = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                "Principal": "*",
+                "Resource": RUNTIME_ARN,
+                "Condition": { "ArnNotEquals": { "aws:PrincipalArn": entry_role } }
+            }]
+        });
+        let assessment = assess_runtime_policy(
+            Some(&closure.to_string()),
+            RUNTIME_ARN,
+            &[entry_role.to_owned()],
+        );
+        let entry_boundary = entry_boundary_signal(&assessment.summary, assessment.failure_reason);
+        let admission_interceptor = InterceptorVerification {
+            approved: true,
+            evidence: json!({}),
+            run_token_issuer: None,
+            run_token_audiences: Vec::new(),
+            run_token_settings_error: None,
+        };
+
+        assert_eq!(entry_boundary.status, GovernanceSignalStatus::Pass);
+        assert_eq!(
+            runtime_authorizer_signal(
+                None,
+                Some(&admission_interceptor),
+                &entry_boundary,
+                &[entry_role.to_owned()],
+            )
+            .status,
+            GovernanceSignalStatus::Pass
+        );
+    }
+
+    #[test]
+    fn iam_runtime_refuses_a_missing_or_unapproved_admission_interceptor() {
+        let entry_boundary = GovernanceSignal::new(GovernanceSignalStatus::Pass, json!({}));
+        let unapproved = InterceptorVerification {
+            approved: false,
+            evidence: json!({}),
+            run_token_issuer: None,
+            run_token_audiences: Vec::new(),
+            run_token_settings_error: None,
+        };
+
+        assert_ne!(
+            runtime_authorizer_signal(None, None, &entry_boundary, &[]).status,
+            GovernanceSignalStatus::Pass
+        );
+        assert_ne!(
+            runtime_authorizer_signal(None, Some(&unapproved), &entry_boundary, &[]).status,
+            GovernanceSignalStatus::Pass
+        );
+    }
+
+    #[test]
+    fn iam_runtime_without_a_resource_policy_keeps_an_entry_gap() {
+        let assessment = assess_runtime_policy(
+            None,
+            RUNTIME_ARN,
+            &["arn:aws:iam::123456789012:role/entry".to_owned()],
+        );
+        let entry_boundary = entry_boundary_signal(&assessment.summary, assessment.failure_reason);
+
+        assert_eq!(entry_boundary.status, GovernanceSignalStatus::Fail);
+        assert_eq!(
+            runtime_authorizer_signal(None, None, &entry_boundary, &[]).status,
+            GovernanceSignalStatus::Fail
+        );
+    }
+
+    #[test]
+    fn iam_runtime_closure_refuses_extra_or_wildcard_principal_exceptions() {
+        let entry_role = "arn:aws:iam::123456789012:role/entry";
+        for exception in [
+            json!([entry_role, "arn:aws:iam::123456789012:role/extra"]),
+            json!("*"),
+        ] {
+            let policy = serde_json::json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                    "Principal": "*",
+                    "Resource": RUNTIME_ARN,
+                    "Condition": { "ArnNotEquals": { "aws:PrincipalArn": exception } }
+                }]
+            });
+            let assessment = assess_runtime_policy(
+                Some(&policy.to_string()),
+                RUNTIME_ARN,
+                &[entry_role.to_owned()],
+            );
+            let entry_boundary =
+                entry_boundary_signal(&assessment.summary, assessment.failure_reason);
+
+            assert_eq!(entry_boundary.status, GovernanceSignalStatus::Fail);
+            assert_eq!(
+                runtime_authorizer_signal(None, None, &entry_boundary, &[]).status,
+                GovernanceSignalStatus::Fail
+            );
+        }
+    }
+
+    #[test]
     fn public_runtime_network_produces_network_topic_evidence() {
         let network = aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration::builder()
             .network_mode(aws_sdk_bedrockagentcorecontrol::types::NetworkMode::Public)
@@ -2065,6 +4309,67 @@ mod tests {
             .expect("network configuration");
 
         assert!(public_network_finding(RUNTIME_ARN, Some(&network)).is_none());
+    }
+
+    #[test]
+    fn private_network_boundary_names_ungoverned_runtimes_and_reports_the_shared_vpc() {
+        let boundary = PrivateNetworkBoundary::new("vpc-example", [RUNTIME_ARN.to_owned()]);
+        let shared = [
+            boundary.shared_runtime(RUNTIME_ARN, "governed", Some("vpc-example")),
+            boundary.shared_runtime(
+                "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/unrelated",
+                "unrelated",
+                Some("vpc-other"),
+            ),
+            boundary.shared_runtime(
+                "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/other",
+                "other-runtime",
+                Some("vpc-example"),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+
+        let error = boundary
+            .validate(&shared)
+            .expect_err("the ungoverned runtime must block the association");
+        assert_eq!(
+            error.to_string(),
+            "The governed private network is also used by ungoverned AgentCore runtimes: other-runtime."
+        );
+        let finding = boundary.finding(&shared).expect("shared VPC finding");
+        assert_eq!(finding.topic, "network");
+        assert_eq!(finding.code, RUNTIME_NETWORK_SHARED_GOVERNED_VPC);
+        assert_eq!(finding.resource_ref, "vpc-example");
+        assert_eq!(
+            finding.evidence["ungovernedRuntimes"],
+            json!([{
+                "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/other",
+                "name": "other-runtime"
+            }])
+        );
+    }
+
+    #[test]
+    fn private_network_boundary_allows_only_governed_or_unrelated_runtimes() {
+        let boundary = PrivateNetworkBoundary::new("vpc-example", [RUNTIME_ARN.to_owned()]);
+        let shared = [
+            boundary.shared_runtime(RUNTIME_ARN, "governed", Some("vpc-example")),
+            boundary.shared_runtime(
+                "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/unrelated",
+                "unrelated",
+                Some("vpc-other"),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+
+        boundary
+            .validate(&shared)
+            .expect("governed-only VPC is accepted");
+        assert!(boundary.finding(&shared).is_none());
     }
 
     #[test]
@@ -2237,5 +4542,261 @@ mod tests {
         let finding = unapproved_interceptor_finding("gateway/example", &verification)
             .expect("unapproved finding");
         assert_eq!(finding.code, GATEWAY_INTERCEPTOR_UNAPPROVED);
+    }
+
+    #[test]
+    fn inference_policy_records_inline_and_managed_allow_and_explicit_deny() {
+        let resources = vec![
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2::foundation-model/example-model".to_owned(),
+                id: "example-model".to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            },
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2:123456789012:inference-profile/example-profile"
+                    .to_owned(),
+                id: "example-profile".to_owned(),
+                type_: "INFERENCE_PROFILE".to_owned(),
+            },
+        ];
+        let documents = vec![
+            json!({
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": ["bedrock:InvokeModel", "logs:CreateLogStream"],
+                    "Resource": "arn:aws:bedrock:us-west-2::foundation-model/*"
+                }]
+            })
+            .to_string(),
+            json!({
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": "bedrock:InvokeModel*",
+                    "Resource": "*"
+                }]
+            })
+            .to_string(),
+        ];
+
+        let access = inference_access_from_policy_documents(
+            "arn:aws:iam::123456789012:role/example-runtime",
+            &documents,
+            &resources,
+        )
+        .expect("policy access");
+
+        assert_eq!(access.resources.len(), 3);
+        assert_eq!(access.resources[0].effect, "ALLOW");
+        assert_eq!(access.resources[0].resource_id, "example-model");
+        assert_eq!(
+            access.resources[0].actions,
+            vec!["bedrock:InvokeModel".to_owned()]
+        );
+        assert_eq!(access.resources[1].effect, "DENY");
+        assert_eq!(access.resources[2].effect, "DENY");
+    }
+
+    #[test]
+    fn inference_policy_expands_not_resource_as_the_catalog_complement() {
+        let resources = vec![
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2::foundation-model/allowed-model".to_owned(),
+                id: "allowed-model".to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            },
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2::foundation-model/denied-model".to_owned(),
+                id: "denied-model".to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            },
+        ];
+        let documents = vec![
+            json!({
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": "bedrock:InvokeModel*",
+                    "NotResource": "arn:aws:bedrock:us-west-2::foundation-model/allowed-*"
+                }]
+            })
+            .to_string(),
+        ];
+
+        let access = inference_access_from_policy_documents("role/example", &documents, &resources)
+            .expect("policy access");
+
+        assert_eq!(access.resources.len(), 1);
+        assert_eq!(access.resources[0].effect, "DENY");
+        assert_eq!(access.resources[0].resource_id, "denied-model");
+    }
+
+    #[test]
+    fn inference_policy_expands_allow_not_resource_as_the_catalog_complement() {
+        let resources = vec![
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2::foundation-model/excluded-model".to_owned(),
+                id: "excluded-model".to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            },
+            InferenceResource {
+                arn: "arn:aws:bedrock:us-west-2::foundation-model/included-model".to_owned(),
+                id: "included-model".to_owned(),
+                type_: "FOUNDATION_MODEL".to_owned(),
+            },
+        ];
+        let documents = vec![
+            json!({
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": "bedrock:InvokeModel",
+                    "NotResource": "arn:aws:bedrock:us-west-2::foundation-model/excluded-*"
+                }]
+            })
+            .to_string(),
+        ];
+
+        let access = inference_access_from_policy_documents("role/example", &documents, &resources)
+            .expect("policy access");
+
+        assert_eq!(access.resources.len(), 1);
+        assert_eq!(access.resources[0].effect, "ALLOW");
+        assert_eq!(access.resources[0].resource_id, "included-model");
+    }
+
+    #[test]
+    fn inference_policy_ignores_unrelated_actions_and_resources() {
+        let resources = vec![InferenceResource {
+            arn: "arn:aws:bedrock:us-west-2::foundation-model/example-model".to_owned(),
+            id: "example-model".to_owned(),
+            type_: "FOUNDATION_MODEL".to_owned(),
+        }];
+        let documents = vec![
+            json!({
+                "Statement": [
+                    { "Effect": "Allow", "Action": "bedrock:ListFoundationModels", "Resource": "*" },
+                    { "Effect": "Allow", "Action": "bedrock:InvokeModel", "Resource": "arn:aws:bedrock:us-east-1::foundation-model/*" }
+                ]
+            })
+            .to_string(),
+        ];
+
+        let access = inference_access_from_policy_documents("role/example", &documents, &resources)
+            .expect("policy access");
+
+        assert!(access.resources.is_empty());
+    }
+
+    #[test]
+    fn malformed_inference_policy_is_unreadable_evidence() {
+        assert!(
+            inference_access_from_policy_documents("role/example", &["not-json".to_owned()], &[])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn iam_policy_documents_are_url_decoded_before_evaluation() {
+        let encoded = "%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%7D%5D%7D";
+
+        assert_eq!(
+            decode_iam_policy_document(encoded),
+            Some(r#"{"Statement":[{"Effect":"Allow"}]}"#.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn role_policy_reads_include_inline_and_attached_managed_documents() {
+        fn iam_event(response: &'static str) -> ReplayEvent {
+            ReplayEvent::new(
+                Request::builder()
+                    .method("POST")
+                    .uri("https://iam.invalid/")
+                    .body(SdkBody::empty())
+                    .expect("request"),
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "text/xml")
+                    .body(SdkBody::from(response))
+                    .expect("response"),
+            )
+        }
+        let iam_http = StaticReplayClient::new(vec![
+            iam_event(
+                r#"<ListRolePoliciesResponse><ListRolePoliciesResult><PolicyNames><member>inline-access</member></PolicyNames><IsTruncated>false</IsTruncated></ListRolePoliciesResult></ListRolePoliciesResponse>"#,
+            ),
+            iam_event(
+                r#"<GetRolePolicyResponse><GetRolePolicyResult><RoleName>example-runtime</RoleName><PolicyName>inline-access</PolicyName><PolicyDocument>%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Action%22%3A%22bedrock%3AInvokeModel%22%2C%22Resource%22%3A%22%2A%22%7D%5D%7D</PolicyDocument></GetRolePolicyResult></GetRolePolicyResponse>"#,
+            ),
+            iam_event(
+                r#"<ListAttachedRolePoliciesResponse><ListAttachedRolePoliciesResult><AttachedPolicies><member><PolicyName>managed-access</PolicyName><PolicyArn>arn:aws:iam::123456789012:policy/managed-access</PolicyArn></member></AttachedPolicies><IsTruncated>false</IsTruncated></ListAttachedRolePoliciesResult></ListAttachedRolePoliciesResponse>"#,
+            ),
+            iam_event(
+                r#"<GetPolicyResponse><GetPolicyResult><Policy><PolicyName>managed-access</PolicyName><Arn>arn:aws:iam::123456789012:policy/managed-access</Arn><DefaultVersionId>v1</DefaultVersionId></Policy></GetPolicyResult></GetPolicyResponse>"#,
+            ),
+            iam_event(
+                r#"<GetPolicyVersionResponse><GetPolicyVersionResult><PolicyVersion><Document>%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Deny%22%2C%22Action%22%3A%22bedrock%3AInvokeModel%2A%22%2C%22Resource%22%3A%22%2A%22%7D%5D%7D</Document><VersionId>v1</VersionId><IsDefaultVersion>true</IsDefaultVersion></PolicyVersion></GetPolicyVersionResult></GetPolicyVersionResponse>"#,
+            ),
+        ]);
+        let credentials = Credentials::new("test", "test", None, None, "test");
+        let scanner = AwsDiscoveryScanner::new(
+            ControlClient::from_conf(
+                aws_sdk_bedrockagentcorecontrol::Config::builder()
+                    .region(Region::new("us-west-2"))
+                    .credentials_provider(credentials.clone())
+                    .endpoint_url("https://control.invalid")
+                    .http_client(StaticReplayClient::new(Vec::new()))
+                    .build(),
+            ),
+            LambdaClient::from_conf(
+                aws_sdk_lambda::Config::builder()
+                    .region(Region::new("us-west-2"))
+                    .credentials_provider(credentials.clone())
+                    .endpoint_url("https://lambda.invalid")
+                    .http_client(StaticReplayClient::new(Vec::new()))
+                    .build(),
+            ),
+            IamClient::from_conf(
+                aws_sdk_iam::Config::builder()
+                    .region(Region::new("us-west-2"))
+                    .credentials_provider(credentials.clone())
+                    .endpoint_url("https://iam.invalid")
+                    .http_client(iam_http.clone())
+                    .build(),
+            ),
+            BedrockClient::from_conf(
+                aws_sdk_bedrock::Config::builder()
+                    .region(Region::new("us-west-2"))
+                    .credentials_provider(credentials)
+                    .endpoint_url("https://bedrock.invalid")
+                    .http_client(StaticReplayClient::new(Vec::new()))
+                    .build(),
+            ),
+        );
+
+        let documents = scanner
+            .role_policy_documents("arn:aws:iam::123456789012:role/example-runtime")
+            .await
+            .expect("role policies");
+
+        assert_eq!(documents.len(), 2);
+        assert!(documents[0].contains(r#""Effect":"Allow""#));
+        assert!(documents[1].contains(r#""Effect":"Deny""#));
+        let request_bodies = iam_http
+            .actual_requests()
+            .map(|request| {
+                String::from_utf8_lossy(request.body().bytes().unwrap_or_default()).into_owned()
+            })
+            .collect::<Vec<_>>();
+        for action in [
+            "Action=ListRolePolicies",
+            "Action=GetRolePolicy",
+            "Action=ListAttachedRolePolicies",
+            "Action=GetPolicy",
+            "Action=GetPolicyVersion",
+        ] {
+            assert!(
+                request_bodies.iter().any(|body| body.contains(action)),
+                "{action}"
+            );
+        }
     }
 }

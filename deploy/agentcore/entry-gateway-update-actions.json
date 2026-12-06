@@ -1,0 +1,13 @@
+{
+  "resourceless": [
+    "bedrock-agentcore:CreateGateway"
+  ],
+  "gateway": [
+    "bedrock-agentcore:GetGateway",
+    "bedrock-agentcore:UpdateGateway"
+  ],
+  "passRole": {
+    "action": "iam:PassRole",
+    "passedToService": "bedrock-agentcore.amazonaws.com"
+  }
+}

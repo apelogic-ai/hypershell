@@ -34,6 +34,7 @@ const findingCodes = [
   "gateway.policy-enforcement.evidence-missing",
   "policy.enforcement.log-only",
   "policy.enforcement.evidence-missing",
+  "inventory.evidence-missing",
 ];
 const findingTopics = ["entry", "runtime", "network", "tools", "upgrades"];
 
@@ -58,9 +59,10 @@ test("portal token and inventory read operations are internal", () => {
   const token = openApi.paths["/api/v1/auth/token"].post;
   assert.equal(token["x-hypershell-stability"], "internal");
   assert.deepEqual(token.security, [{ PortalClientCredentials: [] }]);
-  assert.equal(
-    token.requestBody.content["application/x-www-form-urlencoded"].schema.properties.grant_type.const,
-    "client_credentials",
+  assert.deepEqual(
+    token.requestBody.content["application/x-www-form-urlencoded"].schema.oneOf
+      .map((grant) => grant.properties.grant_type.const),
+    ["client_credentials", "urn:ietf:params:oauth:grant-type:token-exchange"],
   );
   assert.ok(!token.parameters?.some(
     (parameter) => parameter.$ref === "#/components/parameters/ActingUser",
@@ -111,6 +113,15 @@ test("AgentInventory documents its required discovery fields and known finding c
     "endpoints",
     "resourcePolicy",
   ]);
+  assert.equal(schema.$defs.runtime.properties.governanceState.type, "string");
+  assert.equal(
+    schema.$defs.runtime.properties.governanceGaps.items.$ref,
+    "#/$defs/governanceGap",
+  );
+  assert.deepEqual(schema.$defs.governanceGap.required, ["kind", "summary", "evidence"]);
+  assert.equal(schema.$defs.governanceGap.properties.kind.type, "string");
+  assert.equal(schema.$defs.governanceGap.properties.summary.type, "string");
+  assert.equal(schema.$defs.governanceGap.properties.evidence.type, "object");
   assert.deepEqual(schema.$defs.gateway.required, [
     "gatewayArn",
     "gatewayId",
@@ -120,6 +131,124 @@ test("AgentInventory documents its required discovery fields and known finding c
     "targets",
     "interceptors",
   ]);
+});
+
+test("AgentInventory accepts the previous runtime shape without governance fields", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  assert.ok(validate);
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  delete inventory.runtimes[0].governanceState;
+  delete inventory.runtimes[0].governanceGaps;
+
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+});
+
+test("AgentInventory documents runtime and gateway target detail from existing reads", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  assert.equal(schema.$defs.runtime.properties.authorizerType.type, "string");
+  assert.equal(schema.$defs.runtime.properties.executionRoleArn.type, "string");
+  assert.equal(schema.$defs.runtime.properties.network.$ref, "#/$defs/runtimeNetwork");
+  assert.deepEqual(schema.$defs.runtimeNetwork.required, ["mode"]);
+  assert.deepEqual(
+    Object.keys(schema.$defs.runtimeNetwork.properties),
+    ["mode", "subnetIds", "securityGroupIds", "requiresServiceS3Endpoint"],
+  );
+  assert.equal(
+    schema.$defs.gatewayTarget.properties.detail.$ref,
+    "#/$defs/gatewayTargetDetail",
+  );
+  assert.deepEqual(schema.$defs.gatewayTargetDetail.required, ["kind"]);
+  assert.deepEqual(
+    Object.keys(schema.$defs.gatewayTargetDetail.properties),
+    [
+      "kind",
+      "runtimeArn",
+      "qualifier",
+      "lambdaArn",
+      "restApiId",
+      "stage",
+      "connectorId",
+      "connectorVersion",
+      "endpointHost",
+      "schemaSource",
+    ],
+  );
+
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+  assert.equal(inventory.runtimes[0].authorizerType, "IAM");
+  assert.equal(inventory.runtimes[0].network.mode, "PUBLIC");
+  assert.ok(inventory.runtimes[0].executionRoleArn);
+  assert.equal(inventory.gateways[0].targets[0].detail.kind, "AGENTCORE_RUNTIME");
+  assert.ok(inventory.gateways[0].targets[0].detail.runtimeArn);
+});
+
+test("AgentInventory still accepts reports that predate runtime and target detail", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  delete inventory.runtimes[0].authorizerType;
+  delete inventory.runtimes[0].network;
+  delete inventory.runtimes[0].executionRoleArn;
+  delete inventory.gateways[0].targets[0].detail;
+
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+});
+
+test("AgentInventory documents optional provider, inference, and AgentCore resource reads", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  assert.equal(schema.properties.credentialProviders.items.$ref, "#/$defs/credentialProvider");
+  assert.equal(schema.properties.inferenceAccess.items.$ref, "#/$defs/roleInferenceAccess");
+  for (const field of ["memories", "codeInterpreters", "browsers"]) {
+    assert.equal(schema.properties[field].items.$ref, "#/$defs/agentCoreResource");
+  }
+  assert.deepEqual(schema.$defs.credentialProvider.required, [
+    "credentialProviderArn",
+    "name",
+    "type",
+    "targetRefs",
+  ]);
+  assert.deepEqual(schema.$defs.roleInferenceAccess.required, [
+    "executionRoleArn",
+    "resources",
+  ]);
+  assert.deepEqual(schema.$defs.inferenceResourceAccess.required, [
+    "effect",
+    "resourceArn",
+    "resourceType",
+    "resourceId",
+    "actions",
+  ]);
+  assert.deepEqual(schema.$defs.agentCoreResource.required, [
+    "resourceArn",
+    "resourceId",
+    "status",
+  ]);
+
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+  assert.equal(inventory.credentialProviders[0].targetRefs.length, 1);
+  assert.equal(inventory.inferenceAccess[0].resources[0].effect, "ALLOW");
+  assert.equal(inventory.memories[0].status, "ACTIVE");
+  assert.equal(inventory.codeInterpreters[0].status, "READY");
+  assert.equal(inventory.browsers[0].status, "READY");
+});
+
+test("AgentInventory accepts reports that predate optional site resource reads", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  for (const field of [
+    "credentialProviders",
+    "inferenceAccess",
+    "memories",
+    "codeInterpreters",
+    "browsers",
+  ]) {
+    delete inventory[field];
+  }
+
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
 });
 
 test("AgentInventory accepts future fields and finding codes", async () => {
@@ -138,7 +267,23 @@ test("AgentInventory accepts future fields and finding codes", async () => {
   const inventory = await readJson("examples/agent-inventory.valid.json");
   inventory.futureField = true;
   inventory.runtimes[0].futureField = true;
+  inventory.runtimes[0].governanceState = "future-state";
+  inventory.runtimes[0].governanceGaps = [{
+    kind: "future-gap",
+    summary: "A future signal is incomplete.",
+    evidence: { futureEvidence: true },
+    futureField: true,
+  }];
+  inventory.runtimes[0].network.futureField = true;
   inventory.runtimes[0].endpoints[0].futureField = true;
+  inventory.gateways[0].targets[0].detail.kind = "future-target-kind";
+  inventory.gateways[0].targets[0].detail.futureField = true;
+  inventory.credentialProviders[0].type = "future-provider";
+  inventory.credentialProviders[0].futureField = true;
+  inventory.inferenceAccess[0].resources[0].effect = "future-effect";
+  inventory.inferenceAccess[0].resources[0].resourceType = "future-resource";
+  inventory.inferenceAccess[0].resources[0].futureField = true;
+  inventory.memories[0].futureField = true;
   inventory.findings[0].futureField = true;
   inventory.findings[0].topic = "future-topic";
   inventory.findings[0].code = "future.finding.code";

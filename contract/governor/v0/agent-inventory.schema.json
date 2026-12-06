@@ -21,6 +21,26 @@
       "type": "array",
       "items": { "$ref": "#/$defs/workloadIdentity" }
     },
+    "credentialProviders": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/credentialProvider" }
+    },
+    "inferenceAccess": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/roleInferenceAccess" }
+    },
+    "memories": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/agentCoreResource" }
+    },
+    "codeInterpreters": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/agentCoreResource" }
+    },
+    "browsers": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/agentCoreResource" }
+    },
     "findings": {
       "type": "array",
       "items": { "$ref": "#/$defs/finding" }
@@ -47,6 +67,48 @@
         "callerRestricted": { "type": "boolean" }
       }
     },
+    "governanceGap": {
+      "type": "object",
+      "required": ["kind", "summary", "evidence"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable grouping value; consumers must handle unknown kinds."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain-language explanation of what keeps the agent from its next governance state."
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "runtimeNetwork": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known modes include PUBLIC and VPC; consumers must handle unknown modes."
+        },
+        "subnetIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "securityGroupIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "requiresServiceS3Endpoint": { "type": "boolean" }
+      }
+    },
     "runtime": {
       "type": "object",
       "required": [
@@ -64,12 +126,52 @@
         "agentRuntimeName": { "type": "string", "minLength": 1 },
         "agentRuntimeVersion": { "type": "string", "minLength": 1 },
         "status": { "type": "string", "minLength": 1 },
+        "authorizerType": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known types include IAM and CUSTOM_JWT; consumers must handle unknown types."
+        },
+        "network": { "$ref": "#/$defs/runtimeNetwork" },
+        "executionRoleArn": { "type": "string", "minLength": 1 },
         "endpoints": {
           "type": "array",
           "items": { "$ref": "#/$defs/runtimeEndpoint" }
         },
         "resourcePolicy": { "$ref": "#/$defs/resourcePolicySummary" },
+        "governanceState": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states."
+        },
+        "governanceGaps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/governanceGap" }
+        },
         "workloadIdentityArn": { "type": "string", "minLength": 1 }
+      }
+    },
+    "gatewayTargetDetail": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds."
+        },
+        "runtimeArn": { "type": "string", "minLength": 1 },
+        "qualifier": { "type": "string", "minLength": 1 },
+        "lambdaArn": { "type": "string", "minLength": 1 },
+        "restApiId": { "type": "string", "minLength": 1 },
+        "stage": { "type": "string", "minLength": 1 },
+        "connectorId": { "type": "string", "minLength": 1 },
+        "connectorVersion": { "type": "string", "minLength": 1 },
+        "endpointHost": { "type": "string", "minLength": 1 },
+        "schemaSource": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known sources include INLINE and S3; consumers must handle unknown sources."
+        }
       }
     },
     "gatewayTarget": {
@@ -79,7 +181,8 @@
         "targetId": { "type": "string", "minLength": 1 },
         "name": { "type": "string", "minLength": 1 },
         "status": { "type": "string", "minLength": 1 },
-        "targetType": { "type": "string", "minLength": 1 }
+        "targetType": { "type": "string", "minLength": 1 },
+        "detail": { "$ref": "#/$defs/gatewayTargetDetail" }
       }
     },
     "gatewayInterceptor": {
@@ -150,6 +253,71 @@
         "name": { "type": "string", "minLength": 1 }
       }
     },
+    "credentialProvider": {
+      "type": "object",
+      "required": ["credentialProviderArn", "name", "type", "targetRefs"],
+      "properties": {
+        "credentialProviderArn": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known types include API_KEY, OAUTH2, and PAYMENT; consumers must handle unknown types."
+        },
+        "vendor": { "type": "string", "minLength": 1 },
+        "targetRefs": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        }
+      }
+    },
+    "inferenceResourceAccess": {
+      "type": "object",
+      "required": ["effect", "resourceArn", "resourceType", "resourceId", "actions"],
+      "properties": {
+        "effect": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known effects include ALLOW and DENY; consumers must handle unknown effects."
+        },
+        "resourceArn": { "type": "string", "minLength": 1 },
+        "resourceType": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known types include FOUNDATION_MODEL and INFERENCE_PROFILE; consumers must handle unknown types."
+        },
+        "resourceId": { "type": "string", "minLength": 1 },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        }
+      }
+    },
+    "roleInferenceAccess": {
+      "type": "object",
+      "required": ["executionRoleArn", "resources"],
+      "properties": {
+        "executionRoleArn": { "type": "string", "minLength": 1 },
+        "resources": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/inferenceResourceAccess" }
+        }
+      }
+    },
+    "agentCoreResource": {
+      "type": "object",
+      "required": ["resourceArn", "resourceId", "status"],
+      "properties": {
+        "resourceArn": { "type": "string", "minLength": 1 },
+        "resourceId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 },
+        "managedByResourceArn": { "type": "string", "minLength": 1 }
+      }
+    },
     "finding": {
       "type": "object",
       "required": ["topic", "code", "resourceRef", "evidence"],
@@ -162,7 +330,7 @@
         "code": {
           "type": "string",
           "minLength": 1,
-          "description": "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, and policy.enforcement.evidence-missing; consumers must handle unknown codes."
+          "description": "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes."
         },
         "resourceRef": { "type": "string", "minLength": 1 },
         "evidence": {

@@ -7,8 +7,6 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 
 import { importJWK, jwtVerify } from "jose";
-import postgres from "postgres";
-
 import {
   authorityDigest,
   createApiApplication,
@@ -16,11 +14,8 @@ import {
   type ApiApplication,
   type CiIdentityVerifier,
 } from "../src/api.ts";
+import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
 
-const databaseUrl =
-  process.env.TEST_DATABASE_URL ??
-  "postgres://postgres:postgres@127.0.0.1:5432/hypershell";
-const sql = postgres(databaseUrl, { max: 1 });
 const keyDirectory = mkdtempSync(join(tmpdir(), "hypershell-runs-"));
 const authorityKeyFile = join(keyDirectory, "authority.pem");
 const runTokenKeyFile = join(keyDirectory, "run-token.pem");
@@ -31,6 +26,7 @@ const ciToken = "ci-token";
 const workflowRef = "example/repository/.github/workflows/run.yml@refs/heads/main";
 const repositoryId = "12345";
 const roleRef = "role-1";
+const publicOrigin = "https://api.example.test";
 
 writeFileSync(
   authorityKeyFile,
@@ -52,6 +48,23 @@ const ciIdentityVerifier: CiIdentityVerifier = {
     return { repositoryId, workflowRef };
   },
 };
+
+function testApplication(configuredPublicOrigin?: string): ApiApplication {
+  return createApiApplication({
+    ...integrationApiDatabase,
+    leaseDurationSeconds: 90,
+    authoritySigningPrivateKeyFile: authorityKeyFile,
+    authoritySigningKeyId: authorityKeyId,
+    authorityFreshnessValidForSeconds: 60,
+    authorityAdmissionBearerDigest: hashSecret(admissionToken),
+    ciIdentityVerifier,
+    runTokenSigningPrivateKeyFile: runTokenKeyFile,
+    runTokenSigningKeyId: runTokenKeyId,
+    runTokenAudience: "hypershell-gateway",
+    runTokenValidForSeconds: 300,
+    ...(configuredPublicOrigin === undefined ? {} : { publicOrigin: configuredPublicOrigin }),
+  });
+}
 
 const backends = {
   first: {
@@ -137,9 +150,9 @@ function admissionBody(overrides: Record<string, unknown> = {}): Record<string, 
 
 async function admitRun(
   body: unknown = admissionBody(),
-  options: { token?: string; idempotencyKey?: string } = {},
+  options: { token?: string; idempotencyKey?: string; origin?: string } = {},
 ): Promise<Response> {
-  return fetch(`${baseUrl}/api/v1/runs`, {
+  return fetch(`${options.origin ?? baseUrl}/api/v1/runs`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${options.token ?? ciToken}`,
@@ -182,19 +195,7 @@ function events(runId: string) {
 }
 
 before(async () => {
-  application = createApiApplication({
-    databaseUrl,
-    leaseDurationSeconds: 90,
-    authoritySigningPrivateKeyFile: authorityKeyFile,
-    authoritySigningKeyId: authorityKeyId,
-    authorityFreshnessValidForSeconds: 60,
-    authorityAdmissionBearerDigest: hashSecret(admissionToken),
-    ciIdentityVerifier,
-    runTokenSigningPrivateKeyFile: runTokenKeyFile,
-    runTokenSigningKeyId: runTokenKeyId,
-    runTokenAudience: "hypershell-gateway",
-    runTokenValidForSeconds: 300,
-  });
+  application = testApplication(publicOrigin);
   await new Promise<void>((resolve, reject) => {
     application.server.once("error", reject);
     application.server.listen(0, "127.0.0.1", resolve);
@@ -205,7 +206,7 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE portal_read_audit, backend_inventories, discovery_status_updates,
+    TRUNCATE held_run_decisions, held_runs, portal_read_audit, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts, runs,
              authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts,
@@ -230,18 +231,46 @@ test("admits a Run from matching CI identity and publishes verifiable run-token 
   assert.deepEqual(admitted.run.spec.principal, { roleRef: { id: roleRef } });
 
   const discovery = await fetch(`${baseUrl}/.well-known/openid-configuration`).then((value) => value.json()) as any;
-  assert.equal(discovery.issuer, baseUrl);
-  assert.equal(discovery.jwks_uri, `${baseUrl}/jwks.json`);
-  const jwks = await fetch(discovery.jwks_uri).then((value) => value.json()) as any;
+  assert.equal(discovery.issuer, publicOrigin);
+  assert.equal(discovery.jwks_uri, `${publicOrigin}/jwks.json`);
+  const jwks = await fetch(`${baseUrl}/jwks.json`).then((value) => value.json()) as any;
   assert.equal(jwks.keys[0].kid, runTokenKeyId);
   const key = await importJWK(jwks.keys[0], "ES256");
   const verified = await jwtVerify(admitted.runToken, key, {
-    issuer: baseUrl,
+    issuer: publicOrigin,
     audience: "hypershell-gateway",
   });
   assert.equal(verified.payload.run, admitted.run.metadata.id);
   assert.equal(verified.payload.envelope, roleRef);
   assert.ok((verified.payload.exp as number) - (verified.payload.iat as number) <= 300);
+});
+
+test("derives discovery and the run-token issuer from the request by default", async () => {
+  const selfHostedApplication = testApplication();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      selfHostedApplication.server.once("error", reject);
+      selfHostedApplication.server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = selfHostedApplication.server.address() as AddressInfo;
+    const requestOrigin = `http://127.0.0.1:${address.port}`;
+    const response = await admitRun(admissionBody(), { origin: requestOrigin });
+    assert.equal(response.status, 201);
+    const admitted = await response.json() as any;
+
+    const discovery = await fetch(`${requestOrigin}/.well-known/openid-configuration`)
+      .then((value) => value.json()) as any;
+    assert.equal(discovery.issuer, requestOrigin);
+    assert.equal(discovery.jwks_uri, `${requestOrigin}/jwks.json`);
+    const jwks = await fetch(discovery.jwks_uri).then((value) => value.json()) as any;
+    const key = await importJWK(jwks.keys[0], "ES256");
+    await jwtVerify(admitted.runToken, key, {
+      issuer: requestOrigin,
+      audience: "hypershell-gateway",
+    });
+  } finally {
+    await selfHostedApplication.close();
+  }
 });
 
 test("refuses CI identity that does not match the signed FlowGrant principal", async () => {

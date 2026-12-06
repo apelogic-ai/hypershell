@@ -8,11 +8,12 @@ use aws_sdk_kms::{
 use hypershell_agentcore::{
     admission::{RunAdmitter, cancel_run},
     aws::{AwsRuntimeSessionStopper, DynamoAuthorityStore, DynamoGrantStore, KmsRunTokenSigner},
-    entry::{EntryAdmission, SecureRunIdGenerator},
+    entry::{EntryAdmission, EntryAdmissionResult, SecureRunIdGenerator},
     entry_identity::{IamIdentityVerifier, ReqwestStsIdentityClient, SystemIdentityClock},
     grant_source::FreshGrantSource,
     interceptor::Interceptor,
     run_status::{RunStatus, RunStatusService},
+    run_token_settings::{RunTokenAudienceCardinality, RunTokenSettings, parse_run_token_settings},
 };
 use hypershell_governor_core::authority::{AuthorityKeySet, AuthorityVerifier, SystemClock};
 use lambda_runtime::{Error, LambdaEvent, service_fn};
@@ -25,12 +26,10 @@ const AUTHORITY_KEYS_ENV: &str = "HYPERSHELL_AUTHORITY_KEYS";
 const BACKEND_ID_ENV: &str = "HYPERSHELL_BACKEND_ID";
 const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const RUN_TOKEN_KEY_ID_ENV: &str = "HYPERSHELL_RUN_TOKEN_KEY_ID";
-const RUN_TOKEN_ISSUER_ENV: &str = "HYPERSHELL_RUN_TOKEN_ISSUER";
-const RUN_TOKEN_AUDIENCE_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCE";
-const RUN_TOKEN_AUDIENCES_ENV: &str = "HYPERSHELL_RUN_TOKEN_AUDIENCES";
 const RUN_TOKEN_TTL_ENV: &str = "HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS";
 const LONGEST_CALL_ENV: &str = "HYPERSHELL_LONGEST_CALL_SECONDS";
 const GOVERNED_RUNTIMES_ENV: &str = "HYPERSHELL_GOVERNED_RUNTIMES";
+const RUNTIME_ENDPOINTS_ENV: &str = "HYPERSHELL_RUNTIME_ENDPOINTS";
 const STS_DNS_SUFFIX_ENV: &str = "HYPERSHELL_STS_DNS_SUFFIX";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,13 +64,13 @@ async fn main() -> Result<(), Error> {
 
 async fn run_tool(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
     let key_id = required_env(RUN_TOKEN_KEY_ID_ENV)?;
-    let issuer = required_env(RUN_TOKEN_ISSUER_ENV)?;
-    let audience = required_env(RUN_TOKEN_AUDIENCE_ENV)?;
+    let settings = required_run_token_settings(RunTokenAudienceCardinality::Single)?;
+    let audience = settings.audiences[0].clone();
     let table_name = required_env(AUTHORITY_TABLE_ENV)?;
     let store = DynamoAuthorityStore::new(DynamoClient::new(sdk_config), table_name);
     let public_key = load_public_key(&KmsClient::new(sdk_config), &key_id).await?;
     let interceptor = Arc::new(
-        Interceptor::new(key_id, public_key, issuer, audience, store)
+        Interceptor::new(key_id, public_key, settings.issuer, audience, store)
             .map_err(|_| io::Error::other("The interceptor configuration is invalid."))?,
     );
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
@@ -96,8 +95,7 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
     let authority_table = required_env(AUTHORITY_TABLE_ENV)?;
     let grant_table = required_env(GRANT_TABLE_ENV)?;
     let key_id = required_env(RUN_TOKEN_KEY_ID_ENV)?;
-    let issuer = required_env(RUN_TOKEN_ISSUER_ENV)?;
-    let audiences = required_json_strings(RUN_TOKEN_AUDIENCES_ENV)?;
+    let settings = required_run_token_settings(RunTokenAudienceCardinality::OneOrMore)?;
     let ttl = required_u64(RUN_TOKEN_TTL_ENV)?;
     let longest_call = required_u64(LONGEST_CALL_ENV)?;
     let keys = AuthorityKeySet::from_json(&required_env(AUTHORITY_KEYS_ENV)?)
@@ -123,8 +121,8 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
             SystemClock,
             KmsRunTokenSigner::new(KmsClient::new(sdk_config), key_id),
             authority,
-            issuer,
-            audiences,
+            settings.issuer,
+            settings.audiences,
             ttl,
             longest_call,
         ),
@@ -133,11 +131,14 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
         let service = Arc::clone(&service);
         let response_status = Arc::clone(&response_status);
         async move {
-            if event.payload.pointer("/http/gatewayResponse").is_some() {
-                return response_status
+            if is_response_event(&event.payload) {
+                let output = response_status
                     .record_response(event.payload)
                     .await
-                    .map_err(|error| -> Error { Box::new(error) });
+                    .map_err(|error| -> Error { Box::new(error) })?;
+                let result = EntryAdmissionResult::passed_through(output);
+                eprintln!("{}", result.safe_diagnostic());
+                return Ok(result.into_output());
             }
             let (_, gateway_arn) = entry_coordinates(
                 &event.context.request_id,
@@ -147,13 +148,24 @@ async fn run_admission(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> 
                     .as_ref()
                     .map(|value| &value.custom),
             )?;
-            Ok::<_, Error>(service.handle(event.payload, &gateway_arn).await)
+            let result = service
+                .handle_with_outcome(event.payload, &gateway_arn)
+                .await;
+            eprintln!("{}", result.safe_diagnostic());
+            Ok::<_, Error>(result.into_output())
         }
     }))
     .await
 }
 
+fn is_response_event(event: &Value) -> bool {
+    event
+        .pointer("/http/gatewayResponse")
+        .is_some_and(|response| !response.is_null())
+}
+
 async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
+    let runtime_endpoints = Arc::new(required_json_string_map(RUNTIME_ENDPOINTS_ENV)?);
     let authority = DynamoAuthorityStore::new(
         DynamoClient::new(sdk_config),
         required_env(AUTHORITY_TABLE_ENV)?,
@@ -162,6 +174,7 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
     let stopper = AwsRuntimeSessionStopper::new(RuntimeClient::new(sdk_config));
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
         let authority = authority.clone();
+        let runtime_endpoints = Arc::clone(&runtime_endpoints);
         let status = status.clone();
         let stopper = stopper.clone();
         async move {
@@ -180,8 +193,9 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
                     &stopper,
                     run_id,
                     &current.agent_ref.id,
-                    caller_principal,
                     None,
+                    caller_principal,
+                    runtime_endpoints.as_ref(),
                 )
                 .await
                 .is_err()
@@ -299,15 +313,11 @@ fn run_api_refusal() -> Value {
     })
 }
 
-fn required_json_strings(name: &str) -> Result<Vec<String>, io::Error> {
-    let values = serde_json::from_str::<Vec<String>>(&required_env(name)?)
-        .map_err(|_| io::Error::other("Required interceptor configuration is invalid."))?;
-    if values.is_empty() || values.iter().any(String::is_empty) {
-        return Err(io::Error::other(
-            "Required interceptor configuration is invalid.",
-        ));
-    }
-    Ok(values)
+fn required_run_token_settings(
+    cardinality: RunTokenAudienceCardinality,
+) -> Result<RunTokenSettings, io::Error> {
+    parse_run_token_settings(cardinality, |name| env::var(name).ok())
+        .map_err(|_| io::Error::other("The run token configuration is invalid."))
 }
 
 fn required_json_string_map(name: &str) -> Result<HashMap<String, String>, io::Error> {
@@ -367,7 +377,8 @@ fn required_env(name: &str) -> Result<String, io::Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        InterceptorMode, RunApiRequest, entry_coordinates, load_public_key, run_api_request,
+        InterceptorMode, RunApiRequest, entry_coordinates, is_response_event, load_public_key,
+        run_api_request,
     };
     use aws_sdk_kms::{
         Client as KmsClient,
@@ -416,6 +427,54 @@ mod tests {
             "arn:aws:bedrock-agentcore:us-east-2:111122223333:gateway/example"
         );
         assert!(entry_coordinates("", None).is_err());
+    }
+
+    #[test]
+    fn native_runtime_request_with_null_response_routes_to_admission() {
+        let event = json!({
+            "interceptorInputVersion": "1.0",
+            "http": {
+                "gatewayRequest": {
+                    "path": "/example-target/invocations",
+                    "httpMethod": "POST",
+                    "headers": {
+                        "Authorization": "caller-authorization",
+                        "Content-Type": "application/json",
+                        "Host": "gateway.example.invalid",
+                        "X-Forwarded-For": "192.0.2.1",
+                        "x-amzn-tls-version": "TLSv1.3",
+                        "x-amzn-vpc-id": "",
+                        "x-amzn-vpce-id": ""
+                    },
+                    "body": "eyJ0YXNrIjoiZXhhbXBsZSJ9"
+                },
+                "gatewayResponse": null
+            }
+        });
+
+        assert!(!is_response_event(&event));
+    }
+
+    #[test]
+    fn native_runtime_response_routes_to_status_recording() {
+        let event = json!({
+            "interceptorInputVersion": "1.0",
+            "http": {
+                "gatewayRequest": {
+                    "path": "/example-target/invocations",
+                    "httpMethod": "POST",
+                    "headers": {},
+                    "body": "e30="
+                },
+                "gatewayResponse": {
+                    "statusCode": 200,
+                    "headers": {},
+                    "body": "e30="
+                }
+            }
+        });
+
+        assert!(is_response_event(&event));
     }
 
     #[test]

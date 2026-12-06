@@ -45,7 +45,7 @@
       "post": {
         "x-hypershell-stability": "internal",
         "summary": "Issue a tenant-bound portal access token",
-        "description": "Authenticates a configured portal service client with OAuth client credentials. The tenant is derived from the client credential.",
+        "description": "Authenticates a configured portal service client with OAuth client credentials. The tenant is derived from the client credential. With the client_credentials grant, the token represents the service client. With the RFC 8693 token-exchange grant, the client also presents a signed-in user's ID token from an identity provider its tenant trusts, and the token represents that user.",
         "security": [
           { "PortalClientCredentials": [] }
         ],
@@ -54,13 +54,39 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "description": "Strict because the credential request supports only the client_credentials grant selector.",
-                "required": ["grant_type"],
-                "properties": {
-                  "grant_type": { "type": "string", "const": "client_credentials" }
-                }
+                "description": "One OAuth grant per request.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Strict because the client credentials grant takes only its grant selector.",
+                    "required": ["grant_type"],
+                    "properties": {
+                      "grant_type": { "type": "string", "const": "client_credentials" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Strict because token exchange accepts only one user ID token and no other RFC 8693 parameters.",
+                    "required": ["grant_type", "subject_token", "subject_token_type"],
+                    "properties": {
+                      "grant_type": {
+                        "type": "string",
+                        "const": "urn:ietf:params:oauth:grant-type:token-exchange"
+                      },
+                      "subject_token": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The signed-in user's ID token from a trusted identity provider."
+                      },
+                      "subject_token_type": {
+                        "type": "string",
+                        "const": "urn:ietf:params:oauth:token-type:id_token"
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
@@ -105,6 +131,93 @@
         }
       }
     },
+    "/api/v1/held-runs": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "List held runs the signed-in user can decide",
+        "description": "Returns the tenant's held runs where the user identified by X-Acting-User is named as an approver on every approvable difference.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The held runs the user can decide are returned.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HeldRunList" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/held-runs/{run_id}": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "Read one held run",
+        "description": "Returns one of the tenant's held runs. Only a user named as an approver on every difference may read it.",
+        "parameters": [
+          { "$ref": "#/components/parameters/RunId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The held run is returned.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HeldRunView" }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/held-runs/{run_id}/decision": {
+      "post": {
+        "x-hypershell-stability": "internal",
+        "summary": "Decide a held run",
+        "description": "Records the signed-in user's decision. Only a user named as an approver on every difference may decide. A held run is decided once: a replay or a second decision returns 409 because it has already been decided, and an expired hold returns 409.",
+        "parameters": [
+          { "$ref": "#/components/parameters/RunId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/HeldRunDecisionRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The decision is recorded.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HeldRunDecision" }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/agents/{agent_id}": {
       "get": {
         "x-hypershell-stability": "internal",
@@ -126,6 +239,58 @@
               }
             }
           },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/enrollments": {
+      "post": {
+        "x-hypershell-stability": "internal",
+        "summary": "Start connecting an account",
+        "description": "Issues a one-time enrollment code for the signed-in user's tenant. Only the tenant owner, the first verified user to sign in to the tenant, may call it. The code is returned once; a Governor consumes it through PUT /api/v1/governor/registration.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "201": {
+            "description": "The enrollment code is issued.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/EnrollmentCreated" }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/enrollments/{enrollment_id}": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "Read an enrollment's progress",
+        "description": "Returns how far the account connection has come, for a signed-in user of the tenant. The code is never returned again.",
+        "parameters": [
+          { "$ref": "#/components/parameters/EnrollmentId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The enrollment's progress is returned.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/EnrollmentView" }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
           "default": { "$ref": "#/components/responses/Error" }
         }
       }
@@ -743,6 +908,52 @@
         }
       }
     },
+    "/api/v1/governor/runs/{run_id}/hold": {
+      "put": {
+        "x-hypershell-stability": "internal",
+        "summary": "Report a held run",
+        "description": "Reports a run held because its start request goes beyond the envelope. The run ID is the idempotency key. The tenant and backend come only from the authenticated Governor session. Delivery is at-least-once.",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/RunId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/HeldRunReport" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "An identical report for this run is replayed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HeldRunView" }
+              }
+            }
+          },
+          "201": {
+            "description": "The held run is stored.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HeldRunView" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/governor/authority:renew": {
       "post": {
         "x-hypershell-stability": "internal",
@@ -1118,6 +1329,15 @@
         "required": true,
         "schema": { "type": "string" }
       },
+      "EnrollmentId": {
+        "name": "enrollment_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
       "RequestId": {
         "name": "request_id",
         "in": "path",
@@ -1269,7 +1489,12 @@
         "properties": {
           "access_token": { "type": "string", "minLength": 1 },
           "token_type": { "type": "string", "const": "Bearer" },
-          "expires_in": { "type": "integer", "minimum": 1 }
+          "expires_in": { "type": "integer", "minimum": 1 },
+          "issued_token_type": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Present for token exchange; the RFC 8693 type of the issued token."
+          }
         }
       },
       "AgentList": {
@@ -1282,6 +1507,42 @@
           }
         }
       },
+      "EnrollmentCreated": {
+        "type": "object",
+        "required": ["enrollmentId", "code", "expiresAt"],
+        "properties": {
+          "enrollmentId": { "type": "string", "minLength": 1 },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The one-time enrollment code. Store it in the Governor credential secret; it is not shown again."
+          },
+          "expiresAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "EnrollmentView": {
+        "type": "object",
+        "required": ["enrollmentId", "state", "expiresAt"],
+        "properties": {
+          "enrollmentId": { "type": "string", "minLength": 1 },
+          "state": {
+            "type": "string",
+            "description": "Known values: pending (the code is unused), expired (the code expired unused), registered (a Governor registered), online (its heartbeat was seen), discovered (its inventory was reported). Clients handle unknown values."
+          },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "backend": {
+            "type": "object",
+            "description": "The backend registered with this enrollment.",
+            "required": ["id", "registeredAt"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "registeredAt": { "type": "string", "format": "date-time" },
+              "lastHeartbeatAt": { "type": "string", "format": "date-time" },
+              "inventoryReportedAt": { "type": "string", "format": "date-time" }
+            }
+          }
+        }
+      },
       "BackendList": {
         "type": "object",
         "required": ["items"],
@@ -1289,6 +1550,18 @@
           "items": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/Backend" }
+          },
+          "heartbeats": {
+            "type": "array",
+            "description": "For each backend, keyed by backend, the last time the backend's Governor was heard from (heartbeat or registration) after it first registered. A backend not heard from since registering is not listed; the field is omitted when none has been.",
+            "items": {
+              "type": "object",
+              "required": ["backendId", "lastHeartbeatAt"],
+              "properties": {
+                "backendId": { "type": "string", "minLength": 1 },
+                "lastHeartbeatAt": { "type": "string", "format": "date-time" }
+              }
+            }
           },
           "inventories": {
             "type": "array",
@@ -1359,6 +1632,84 @@
       "FlowGrantAdmissionRequest": { "$ref": "./flow-grant.schema.json#/$defs/signed" },
       "BudgetLeaseAdmissionRequest": { "$ref": "./budget-lease.schema.json#/$defs/signed" },
       "ApprovalRecordAdmissionRequest": { "$ref": "./approval-record.schema.json#/$defs/signed" },
+      "HeldRunReport": { "$ref": "./held-run-report.schema.json" },
+      "HeldRunView": {
+        "type": "object",
+        "required": [
+          "runId",
+          "agentRef",
+          "caller",
+          "requestDigest",
+          "differences",
+          "holdExpiresAt",
+          "state"
+        ],
+        "properties": {
+          "runId": { "type": "string", "minLength": 1 },
+          "agentRef": { "$ref": "./common.schema.json#/$defs/objectReference" },
+          "caller": {
+            "type": "object",
+            "description": "The caller fields exactly as the Governor reported them."
+          },
+          "requestDigest": { "type": "string" },
+          "differences": {
+            "type": "array",
+            "description": "The differences exactly as the Governor reported them, in order.",
+            "items": {
+              "type": "object",
+              "description": "A reported difference: parameter, requested, allowed, ceiling, classification, approvers and grant."
+            }
+          },
+          "holdExpiresAt": { "type": "string", "format": "date-time" },
+          "state": {
+            "type": "string",
+            "description": "Known values: held, expired, approved, denied. Clients handle unknown values."
+          },
+          "decision": {
+            "enum": ["approved", "denied"],
+            "description": "Strict because the decision is security-critical. Present once the held run is decided."
+          },
+          "decidedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "HeldRunDecisionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because a decision is security-critical: the approver comes only from the signed-in user, and nothing else may be granted through this request.",
+        "required": ["decision"],
+        "properties": {
+          "decision": {
+            "enum": ["approved", "denied"],
+            "description": "Strict because any other decision value would change approval authority."
+          }
+        }
+      },
+      "HeldRunDecision": {
+        "type": "object",
+        "required": ["runId", "decision", "approverRef"],
+        "properties": {
+          "runId": { "type": "string", "minLength": 1 },
+          "decision": {
+            "enum": ["approved", "denied"],
+            "description": "Strict because the decision is security-critical."
+          },
+          "approverRef": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The stable control-plane user ID of the deciding user."
+          }
+        }
+      },
+      "HeldRunList": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/HeldRunView" }
+          }
+        }
+      },
       "RegistrationRequest": {
         "type": "object",
         "properties": {

@@ -1,11 +1,13 @@
 locals {
-  discovery_read_actions = jsondecode(file("${path.module}/discovery-read-actions.json"))
-  create_install_runtime = !var.discovery_only && var.runtime != null
+  discovery_read_actions       = jsondecode(file("${path.module}/discovery-read-actions.json"))
+  entry_gateway_update_actions = jsondecode(file("${path.module}/entry-gateway-update-actions.json"))
+  renewal_authority_actions    = jsondecode(file("${path.module}/renewal-authority-actions.json"))
+  create_install_runtime       = !var.discovery_only && var.runtime != null
+  install_runtime_endpoint     = "DEFAULT"
   existing_governed_runtimes = {
     for runtime in var.governed_runtimes : runtime.arn => {
       arn           = runtime.arn
       endpoint_name = runtime.endpoint_name
-      runtime_id    = split("/", runtime.arn)[1]
       target_name   = "${var.names.entry_gateway_target}-${substr(sha256(runtime.arn), 0, 12)}"
     }
   }
@@ -56,6 +58,15 @@ locals {
           "aws:SourceArn" = "arn:${data.aws_partition.current.partition}:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:runtime/*"
         }
       }
+    }]
+  })
+
+  interceptor_updater_assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = ["sts:AssumeRole"]
+      Principal = { AWS = data.aws_iam_session_context.current.issuer_arn }
     }]
   })
 
@@ -131,6 +142,12 @@ locals {
     { for runtime in local.existing_governed_runtimes : runtime.target_name => runtime.arn },
     local.create_install_runtime ? {
       (var.names.entry_gateway_target) = one(aws_bedrockagentcore_agent_runtime.agent[*].agent_runtime_arn)
+    } : {},
+  )
+  runtime_endpoints = merge(
+    { for runtime in local.existing_governed_runtimes : runtime.arn => runtime.endpoint_name },
+    local.create_install_runtime ? {
+      (one(aws_bedrockagentcore_agent_runtime.agent[*].agent_runtime_arn)) = local.install_runtime_endpoint
     } : {},
   )
   governed_runtime_resources = flatten([
@@ -303,9 +320,13 @@ locals {
               "dynamodb:GetItem",
               "dynamodb:PutItem",
               "dynamodb:Query",
-              "dynamodb:TransactWriteItems",
             ]
             Resource = [one(aws_dynamodb_table.grants[*].arn)]
+          },
+          {
+            Effect   = "Allow"
+            Action   = local.renewal_authority_actions
+            Resource = [one(aws_dynamodb_table.authority[*].arn)]
           },
         ],
         var.governor_credential_secret.kms_key_arn == null ? [] : [{
@@ -407,14 +428,22 @@ locals {
   }
 }
 
+resource "aws_iam_role" "interceptor_updater" {
+  count = var.discovery_only ? 0 : 1
+
+  name               = var.names.interceptor_updater_role
+  assume_role_policy = local.interceptor_updater_assume_role_policy
+  tags               = var.tags
+}
+
 resource "aws_iam_role_policy" "interceptor_updater" {
   count = var.discovery_only ? 0 : 1
 
-  # Both alias actions support resource-level permissions. Keep the updater
-  # bound to these two aliases and their two parent functions; no wildcard
-  # resource is required.
+  # UpdateAlias authorizes against the parent function, not the alias ARN.
+  # Keep the updater bound to these two functions and deny alias creation so
+  # it can move only the fixed set of existing aliases.
   name = var.names.interceptor_updater_policy
-  role = var.names.interceptor_updater_role
+  role = aws_iam_role.interceptor_updater[0].id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -422,8 +451,8 @@ resource "aws_iam_role_policy" "interceptor_updater" {
         Effect = "Allow"
         Action = ["lambda:UpdateAlias"]
         Resource = [
-          aws_lambda_alias.admission[0].arn,
-          aws_lambda_alias.interceptor[0].arn,
+          aws_lambda_function.admission[0].arn,
+          aws_lambda_function.interceptor[0].arn,
         ]
       },
       {
@@ -446,6 +475,23 @@ resource "aws_iam_role_policy" "execution" {
   policy = jsonencode({
     Version   = "2012-10-17"
     Statement = local.execution_role_policies[each.key].statements
+  })
+}
+
+resource "aws_secretsmanager_secret_policy" "governor_credential_enrollment" {
+  count = var.governor_credential_secret.hosted_enrollment_role_arn == null ? 0 : 1
+
+  secret_arn = var.governor_credential_secret.secret_arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        AWS = var.governor_credential_secret.hosted_enrollment_role_arn
+      }
+      Action   = ["secretsmanager:PutSecretValue"]
+      Resource = [var.governor_credential_secret.secret_arn]
+    }]
   })
 }
 
@@ -492,7 +538,7 @@ resource "aws_iam_role_policy" "cancel_runtime" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["bedrock-agentcore:StopRuntimeSession"]
-      Resource = local.governed_runtime_arns
+      Resource = local.governed_runtime_resources
     }]
   })
 }
@@ -504,10 +550,29 @@ resource "aws_iam_role_policy" "governor_renewal_entry_gateway" {
   role = aws_iam_role.execution["governor_renewal"].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["bedrock-agentcore:UpdateGateway"]
-      Resource = [aws_bedrockagentcore_gateway.entry[0].gateway_arn]
-    }]
+    Statement = [
+      # UpdateGateway also authorizes CreateGateway, which has no resource type and so matches only "*".
+      # PassRole stays limited to the entry role, so a directly created Gateway could use only that role.
+      {
+        Effect   = "Allow"
+        Action   = local.entry_gateway_update_actions.resourceless
+        Resource = ["*"]
+      },
+      {
+        Effect   = "Allow"
+        Action   = local.entry_gateway_update_actions.gateway
+        Resource = [aws_bedrockagentcore_gateway.entry[0].gateway_arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = [local.entry_gateway_update_actions.passRole.action]
+        Resource = [aws_iam_role.execution["entry_gateway"].arn]
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = local.entry_gateway_update_actions.passRole.passedToService
+          }
+        }
+      },
+    ]
   })
 }

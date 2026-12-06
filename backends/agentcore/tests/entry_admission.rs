@@ -1,12 +1,14 @@
 use http::HeaderMap;
 use hypershell_agentcore::{
+    admission::{AdmissionError, HeldAuthorityWriter, RunAdmitter, RunTokenSigner},
     entry::{
-        ActiveGrantSource, CallerIdentity, EntryAdmission, EntryError, HeldRunSource,
-        RunIdGenerator, RuntimeRunAdmission,
+        ActiveGrantSource, CallerIdentity, EntryAdmission, EntryAdmissionOutcome,
+        EntryAdmissionResult, EntryError, HeldRunSource, RunIdGenerator, RuntimeRunAdmission,
     },
     interceptor::HeldRunAuthority,
     run_status::{RunRecord, RunState},
 };
+use hypershell_governor_core::authority::{AuthorityKeySet, AuthorityVerifier, BackendClock};
 use serde_json::{Value, json};
 use std::{collections::HashMap, future::Future, sync::Arc};
 use tokio::sync::Mutex;
@@ -18,6 +20,95 @@ const RUN_ID: &str = "11111111-1111-4111-8111-111111111111";
 const CALLER: &str = "arn:aws:iam::111122223333:role/example-caller";
 type AdmissionCall = (String, String, String, usize);
 type ContinuationCall = (String, String, String);
+
+#[derive(Clone, Copy)]
+struct FixedClock;
+
+impl BackendClock for FixedClock {
+    fn unix_nanoseconds(&self) -> i128 {
+        1_800_000_000_000_000_000
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NeverSigner;
+
+impl RunTokenSigner for NeverSigner {
+    fn key_id(&self) -> &str {
+        "unused-run-token-key"
+    }
+
+    async fn sign(&self, _message: &[u8]) -> Result<Vec<u8>, AdmissionError> {
+        Err(AdmissionError::signing())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NoopAuthorityWriter;
+
+impl HeldAuthorityWriter for NoopAuthorityWriter {
+    async fn hold_authority(
+        &self,
+        _run_id: &str,
+        _authority: HeldRunAuthority,
+        _expires_at: i64,
+    ) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+
+    async fn delete_authority(
+        &self,
+        _run_id: &str,
+        _caller_principal: &str,
+    ) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+}
+
+type RealAdmitter = RunAdmitter<FixedClock, NeverSigner, NoopAuthorityWriter>;
+
+fn real_admitter() -> RealAdmitter {
+    let keys = AuthorityKeySet::from_json("{}").expect("empty test key set");
+    let verifier = AuthorityVerifier::new(keys, FixedClock, "backend-example".to_owned())
+        .expect("authority verifier");
+    RunAdmitter::new(
+        verifier,
+        FixedClock,
+        NeverSigner,
+        NoopAuthorityWriter,
+        "https://issuer.example.invalid",
+        ["runtime-audience"],
+        300,
+        10,
+    )
+}
+
+struct ContinueHeldRun {
+    admitter: RealAdmitter,
+    authority: HeldRunAuthority,
+}
+
+impl RuntimeRunAdmission for ContinueHeldRun {
+    async fn admit_run(
+        &self,
+        run_id: &str,
+        _flow_grants: &[Value],
+        _runtime_arn: &str,
+        caller_principal: &str,
+    ) -> Result<String, EntryError> {
+        RuntimeRunAdmission::continue_run(&self.admitter, run_id, &self.authority, caller_principal)
+            .await
+    }
+
+    async fn continue_run(
+        &self,
+        run_id: &str,
+        authority: &HeldRunAuthority,
+        caller_principal: &str,
+    ) -> Result<String, EntryError> {
+        RuntimeRunAdmission::continue_run(&self.admitter, run_id, authority, caller_principal).await
+    }
+}
 
 #[derive(Clone)]
 struct StubIdentity(Result<String, EntryError>);
@@ -157,6 +248,14 @@ fn event_for(target: &str, session_id: Option<&str>) -> Value {
             "authorization".to_owned(),
             json!("Bearer caller-forged-token"),
         ),
+        (
+            "x-amzn-bedrock-agentcore-runtime-custom-run-token".to_owned(),
+            json!("caller-forged-run-token"),
+        ),
+        (
+            "x-hypershell-admission-marker".to_owned(),
+            json!("caller-forged-marker"),
+        ),
         ("content-type".to_owned(), json!("application/json")),
         (
             "x-hypershell-aws-identity".to_owned(),
@@ -184,6 +283,30 @@ fn event_for(target: &str, session_id: Option<&str>) -> Value {
 
 fn event(session_id: Option<&str>) -> Value {
     event_for("example-target", session_id)
+}
+
+fn observed_runtime_target_event() -> Value {
+    json!({
+        "interceptorInputVersion": "1.0",
+        "http": {
+            "gatewayRequest": {
+                "path": "/example-target/invocations",
+                "httpMethod": "POST",
+                "headers": {
+                    "Host": "gateway.example.invalid",
+                    "Content-Length": "24",
+                    "Content-Type": "application/json",
+                    "Authorization": "caller-authorization",
+                    "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token": "caller-forged-run-token",
+                    "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": "caller-session",
+                    "X-Hypershell-Aws-Identity": "https://sts.example.invalid",
+                    "X-Hypershell-Entry": "entry-gateway"
+                },
+                "body": "eyJ0YXNrIjoiZXhhbXBsZSJ9"
+            },
+            "gatewayResponse": null
+        }
+    })
 }
 
 fn held(caller: &str, expires_at: i64) -> HeldRunAuthority {
@@ -236,11 +359,12 @@ async fn admits_each_configured_runtime_by_gateway_target() {
         .handle(event_for("second-target", None), ENTRY_GATEWAY_ARN)
         .await;
 
-    assert_eq!(
-        output.pointer(
-            "/http/transformedGatewayRequest/headers/X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
-        ),
-        Some(&json!(RUN_ID))
+    assert!(
+        output
+            .pointer(
+                "/http/transformedGatewayRequest/headers/X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
+            )
+            .is_none()
     );
     assert_eq!(calls.lock().await[0].1, SECOND_RUNTIME_ARN);
 }
@@ -266,7 +390,7 @@ async fn refuses_a_runtime_target_outside_the_configured_set() {
 }
 
 #[tokio::test]
-async fn admits_a_new_run_with_an_interceptor_owned_session_id() {
+async fn admits_a_new_governance_run_without_claiming_the_provider_session_id() {
     let admitter = StubAdmitter::admitted();
     let calls = Arc::clone(&admitter.calls);
     let output = service(
@@ -282,18 +406,17 @@ async fn admits_a_new_run_with_an_interceptor_owned_session_id() {
         .pointer("/http/transformedGatewayRequest/headers")
         .and_then(Value::as_object)
         .expect("transformed headers");
-    assert_eq!(
-        headers.get("Authorization"),
-        Some(&json!("Bearer signed-run-token"))
+    assert!(
+        !headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("authorization"))
     );
     assert_eq!(
-        headers.get("X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"),
-        Some(&json!(RUN_ID))
+        headers.get("X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"),
+        Some(&json!("signed-run-token"))
     );
-    assert_eq!(
-        headers.get("content-type"),
-        Some(&json!("application/json"))
-    );
+    assert!(!headers.contains_key("X-Hypershell-Admission-Marker"));
+    assert!(!headers.contains_key("X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"));
     assert!(
         !headers
             .keys()
@@ -316,7 +439,155 @@ async fn admits_a_new_run_with_an_interceptor_owned_session_id() {
 }
 
 #[tokio::test]
-async fn overrides_an_unknown_caller_supplied_session_for_a_new_run() {
+async fn reports_an_admitted_request_with_only_safe_token_attachment_evidence() {
+    let result = service(
+        Ok(CALLER.to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        StubAdmitter::admitted(),
+    )
+    .handle_with_outcome(event(None), ENTRY_GATEWAY_ARN)
+    .await;
+
+    assert_eq!(result.outcome(), EntryAdmissionOutcome::Admitted);
+    assert!(result.token_header_attached());
+    assert_eq!(
+        result.safe_diagnostic(),
+        "Admission outcome: admitted; token header attached: true."
+    );
+    assert!(!result.safe_diagnostic().contains("signed-run-token"));
+}
+
+#[tokio::test]
+async fn reports_no_grant_match_separately_from_a_generic_refusal() {
+    let no_match = service(
+        Ok(CALLER.to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        StubAdmitter {
+            result: Err(EntryError::no_grant_match()),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            continuations: Arc::new(Mutex::new(Vec::new())),
+        },
+    )
+    .handle_with_outcome(event(None), ENTRY_GATEWAY_ARN)
+    .await;
+    assert_eq!(no_match.outcome(), EntryAdmissionOutcome::NoGrantMatch);
+    assert!(!no_match.token_header_attached());
+    assert_eq!(
+        no_match.safe_diagnostic(),
+        "Admission outcome: no grant match; token header attached: false."
+    );
+
+    let refused = service(
+        Err(EntryError::refused()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        StubAdmitter::admitted(),
+    )
+    .handle_with_outcome(event(None), ENTRY_GATEWAY_ARN)
+    .await;
+    assert_eq!(refused.outcome(), EntryAdmissionOutcome::Refused);
+    assert!(!refused.token_header_attached());
+    assert_eq!(
+        refused.safe_diagnostic(),
+        "Admission outcome: refused; token header attached: false."
+    );
+}
+
+#[tokio::test]
+async fn reports_a_real_new_run_authority_refusal_as_no_grant_match() {
+    let service = EntryAdmission::new(
+        HashMap::from([("example-target".to_owned(), RUNTIME_ARN.to_owned())]),
+        StubIdentity(Ok(CALLER.to_owned())),
+        StubGrants(Ok(Vec::new())),
+        StubHeld::new(Ok(None)),
+        StubRunIds(Ok(RUN_ID.to_owned())),
+        real_admitter(),
+    );
+
+    let result = service
+        .handle_with_outcome(event(None), ENTRY_GATEWAY_ARN)
+        .await;
+
+    assert_eq!(result.outcome(), EntryAdmissionOutcome::NoGrantMatch);
+    assert!(!result.token_header_attached());
+}
+
+#[tokio::test]
+async fn reports_a_real_held_run_authority_refusal_as_no_grant_match() {
+    let service = EntryAdmission::new(
+        HashMap::from([("example-target".to_owned(), RUNTIME_ARN.to_owned())]),
+        StubIdentity(Ok(
+            "arn:aws:iam::111122223333:role/different-caller".to_owned()
+        )),
+        StubGrants(Ok(Vec::new())),
+        StubHeld::new(Ok(None)),
+        StubRunIds(Ok(RUN_ID.to_owned())),
+        ContinueHeldRun {
+            admitter: real_admitter(),
+            authority: held(CALLER, 1_800_001_000),
+        },
+    );
+
+    let result = service
+        .handle_with_outcome(event(None), ENTRY_GATEWAY_ARN)
+        .await;
+
+    assert_eq!(result.outcome(), EntryAdmissionOutcome::NoGrantMatch);
+    assert!(!result.token_header_attached());
+}
+
+#[test]
+fn reports_response_pass_through_without_a_token_header() {
+    let result = EntryAdmissionResult::passed_through(json!({
+        "interceptorOutputVersion": "1.0",
+        "http": {}
+    }));
+
+    assert_eq!(result.outcome(), EntryAdmissionOutcome::PassedThrough);
+    assert!(!result.token_header_attached());
+    assert_eq!(
+        result.safe_diagnostic(),
+        "Admission outcome: passed through; token header attached: false."
+    );
+}
+
+#[tokio::test]
+async fn returns_the_observed_runtime_target_response_with_only_owned_headers() {
+    let output = service(
+        Ok(CALLER.to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        StubAdmitter::admitted(),
+    )
+    .handle(observed_runtime_target_event(), ENTRY_GATEWAY_ARN)
+    .await;
+
+    assert_eq!(
+        output,
+        json!({
+            "interceptorOutputVersion": "1.0",
+            "http": {
+                "transformedGatewayRequest": {
+                    "headers": {
+                        "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token": "signed-run-token"
+                    },
+                    "body": "eyJ0YXNrIjoiZXhhbXBsZSJ9"
+                }
+            }
+        })
+    );
+    let headers = output
+        .pointer("/http/transformedGatewayRequest/headers")
+        .and_then(Value::as_object)
+        .expect("transformed headers");
+    assert!(!headers.contains_key("Host"));
+    assert!(!headers.contains_key("Content-Length"));
+}
+
+#[tokio::test]
+async fn ignores_a_caller_supplied_provider_session_when_admitting_a_governance_run() {
     let admitter = StubAdmitter::admitted();
     let calls = Arc::clone(&admitter.calls);
     let output = service(
@@ -331,48 +602,23 @@ async fn overrides_an_unknown_caller_supplied_session_for_a_new_run() {
     )
     .await;
 
-    assert_eq!(
-        output.pointer(
-            "/http/transformedGatewayRequest/headers/X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
-        ),
-        Some(&json!(RUN_ID))
+    assert!(
+        output
+            .pointer(
+                "/http/transformedGatewayRequest/headers/X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
+            )
+            .is_none()
     );
     assert_eq!(calls.lock().await[0].0, RUN_ID);
 }
 
 #[tokio::test]
-async fn continues_a_held_run_only_for_its_admitted_caller() {
+async fn never_uses_a_provider_session_id_to_continue_governance_authority() {
     let admitter = StubAdmitter::admitted();
     let continuations = Arc::clone(&admitter.continuations);
     let calls = Arc::clone(&admitter.calls);
     let output = service(
         Ok("arn:aws:sts::111122223333:assumed-role/example-caller/next-session".to_owned()),
-        Err(EntryError::refused()),
-        Ok(Some(held(CALLER, i64::MAX))),
-        admitter,
-    )
-    .handle(event(Some(RUN_ID)), ENTRY_GATEWAY_ARN)
-    .await;
-
-    assert_eq!(
-        output.pointer(
-            "/http/transformedGatewayRequest/headers/X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
-        ),
-        Some(&json!(RUN_ID))
-    );
-    assert!(calls.lock().await.is_empty());
-    assert_eq!(
-        continuations.lock().await.as_slice(),
-        [(RUN_ID.to_owned(), RUNTIME_ARN.to_owned(), CALLER.to_owned())]
-    );
-}
-
-#[tokio::test]
-async fn refuses_a_held_run_for_another_caller() {
-    let admitter = StubAdmitter::admitted();
-    let continuations = Arc::clone(&admitter.continuations);
-    let output = service(
-        Ok("arn:aws:iam::111122223333:role/other-caller".to_owned()),
         Ok(vec![json!({ "kind": "FlowGrant" })]),
         Ok(Some(held(CALLER, i64::MAX))),
         admitter,
@@ -380,28 +626,15 @@ async fn refuses_a_held_run_for_another_caller() {
     .handle(event(Some(RUN_ID)), ENTRY_GATEWAY_ARN)
     .await;
 
-    assert_eq!(
-        output.pointer("/http/transformedGatewayResponse/statusCode"),
-        Some(&json!(403))
+    assert!(
+        output
+            .pointer(
+                "/http/transformedGatewayRequest/headers/X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
+            )
+            .is_none()
     );
+    assert_eq!(calls.lock().await[0].0, RUN_ID);
     assert!(continuations.lock().await.is_empty());
-}
-
-#[tokio::test]
-async fn refuses_an_expired_held_run() {
-    let output = service(
-        Ok(CALLER.to_owned()),
-        Ok(vec![json!({ "kind": "FlowGrant" })]),
-        Ok(Some(held(CALLER, 0))),
-        StubAdmitter::admitted(),
-    )
-    .handle(event(Some(RUN_ID)), ENTRY_GATEWAY_ARN)
-    .await;
-
-    assert_eq!(
-        output.pointer("/http/transformedGatewayResponse/statusCode"),
-        Some(&json!(403))
-    );
 }
 
 #[tokio::test]

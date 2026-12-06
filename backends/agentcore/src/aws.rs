@@ -1,8 +1,10 @@
 use crate::{
     admission::{AdmissionError, HeldAuthorityWriter, RunTokenSigner, RuntimeSessionStopper},
+    approval::{ApprovalApplication, ApprovalError, ApprovalStore, StoredApproval},
     governor::{GovernorEffects, GovernorError, RuntimeInvocation},
     grant_source::{FlowGrantStore, GrantReadError, GrantSnapshot},
     grant_sync::GrantSnapshotWriter,
+    held_run::{HeldRunError, HeldRunStore},
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
     run_status::{
         RefusedRunWriter, RunRecord, RunState, RunStatusError, RunStatusReader, RunStatusWriter,
@@ -16,8 +18,8 @@ use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcore::operation::invoke_agent_runtime::InvokeAgentRuntimeError;
 use aws_sdk_bedrockagentcorecontrol::Client as ControlClient;
 use aws_sdk_bedrockagentcorecontrol::types::{
-    GatewayInterceptionPoint, GatewayInterceptorConfiguration, InterceptorConfiguration,
-    ResponseInterceptionMode, ResponseStreamingConfiguration,
+    GatewayInterceptionPoint, GatewayInterceptorConfiguration, GatewayProtocolType,
+    InterceptorConfiguration, ResponseInterceptionMode, ResponseStreamingConfiguration,
 };
 use aws_sdk_dynamodb::{
     Client as DynamoClient,
@@ -29,13 +31,30 @@ use aws_sdk_kms::{
     types::{MessageType, SigningAlgorithmSpec},
 };
 use aws_sdk_secretsmanager::Client as SecretsClient;
-use aws_smithy_runtime_api::client::{orchestrator::HttpResponse, result::SdkError};
+use aws_smithy_runtime_api::{
+    box_error::BoxError,
+    client::{
+        interceptors::{Intercept, context::AfterDeserializationInterceptorContextRef},
+        orchestrator::HttpResponse,
+        result::SdkError,
+        runtime_components::RuntimeComponents,
+    },
+};
 use aws_smithy_types::Blob;
-use aws_smithy_types::error::metadata::ProvideErrorMetadata;
+use aws_smithy_types::config_bag::ConfigBag;
+use aws_smithy_types::error::{display::DisplayErrorContext, metadata::ProvideErrorMetadata};
 use http::{HeaderName, HeaderValue};
+use hypershell_governor_core::{authority::canonicalize_json, generated::HeldRunReport};
 use reqwest::Client as HttpClient;
 use serde_json::Value;
-use std::future::Future;
+use std::{
+    collections::{BTreeMap, HashMap},
+    future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 
 pub const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
 
@@ -71,25 +90,140 @@ pub fn streaming_interceptor_configurations(
                         .build(),
                 )
                 .build()
-                .map_err(|_| GatewayUpdateError)?,
+                .map_err(|_| {
+                    GatewayUpdateError::configuration(
+                        "the streaming interceptor configuration could not be built".to_owned(),
+                    )
+                })?,
         );
     }
     if matched != 1 {
-        return Err(GatewayUpdateError);
+        return Err(GatewayUpdateError::configuration(format!(
+            "expected exactly one interceptor with the configured ARN, found {matched}"
+        )));
     }
     Ok(updated)
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct GatewayUpdateError;
+#[derive(Clone, Debug)]
+pub struct GatewayUpdateError {
+    aws_code: Option<String>,
+    stage: &'static str,
+    cause: String,
+}
+
+impl GatewayUpdateError {
+    fn configuration(cause: String) -> Self {
+        Self {
+            aws_code: None,
+            stage: "interceptor configuration",
+            cause,
+        }
+    }
+
+    // Service errors keep only their code because their messages may echo request content.
+    // Other SDK failures carry no service data, so their kind and source chain are kept for diagnosis.
+    fn from_sdk<E>(stage: &'static str, error: &SdkError<E, HttpResponse>) -> Self
+    where
+        E: ProvideErrorMetadata + std::error::Error + 'static,
+    {
+        let kind = match error {
+            SdkError::ConstructionFailure(_) => "construction",
+            SdkError::TimeoutError(_) => "timeout",
+            SdkError::DispatchFailure(_) => "dispatch",
+            SdkError::ResponseError(_) => "response",
+            SdkError::ServiceError(_) => "service",
+            _ => "unknown",
+        };
+        let cause = if error.as_service_error().is_some() {
+            let status = error.raw_response().map_or_else(
+                || "unknown".to_owned(),
+                |response| response.status().as_u16().to_string(),
+            );
+            format!("service failure without an AWS error code (HTTP {status})")
+        } else {
+            format!("{kind} failure: {}", DisplayErrorContext(error))
+        };
+        Self {
+            aws_code: error
+                .as_service_error()
+                .and_then(ProvideErrorMetadata::code)
+                .map(str::to_owned),
+            stage,
+            cause,
+        }
+    }
+}
 
 impl std::fmt::Display for GatewayUpdateError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("The entry Gateway response interceptor could not be configured.")
+        match &self.aws_code {
+            Some(code) => write!(
+                formatter,
+                "The entry Gateway response interceptor could not be configured (AWS error code: {code})."
+            ),
+            None => write!(
+                formatter,
+                "The entry Gateway response interceptor could not be configured ({}: {}).",
+                self.stage, self.cause
+            ),
+        }
     }
 }
 
 impl std::error::Error for GatewayUpdateError {}
+
+#[derive(Clone, Debug, Default)]
+struct ProtocolTypePresence(Arc<AtomicU8>);
+
+impl ProtocolTypePresence {
+    const ABSENT: u8 = 1;
+    const PRESENT: u8 = 2;
+
+    fn preserved(
+        &self,
+        protocol_type: &GatewayProtocolType,
+    ) -> Result<Option<GatewayProtocolType>, GatewayUpdateError> {
+        match self.0.load(Ordering::Acquire) {
+            Self::ABSENT => Ok(None),
+            Self::PRESENT => Ok(Some(protocol_type.clone())),
+            _ => Err(GatewayUpdateError::configuration(
+                "the Gateway protocol type could not be read".to_owned(),
+            )),
+        }
+    }
+}
+
+impl Intercept for ProtocolTypePresence {
+    fn name(&self) -> &'static str {
+        "ProtocolTypePresence"
+    }
+
+    // The body is buffered only after deserialization; before it, a live connector still streams it.
+    fn read_after_deserialization(
+        &self,
+        context: &AfterDeserializationInterceptorContextRef<'_>,
+        _runtime_components: &RuntimeComponents,
+        _cfg: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        if context.output_or_error().is_err() {
+            return Ok(());
+        }
+        let body = context
+            .response()
+            .body()
+            .bytes()
+            .ok_or_else(|| std::io::Error::other("Gateway response body was not buffered"))?;
+        let response: Value = serde_json::from_slice(body)?;
+        let state = if response.get("protocolType").is_some() {
+            Self::PRESENT
+        } else {
+            Self::ABSENT
+        };
+        self.0.store(state, Ordering::Release);
+        Ok(())
+    }
+}
 
 #[derive(Clone)]
 pub struct EntryGatewayUpdater {
@@ -97,6 +231,16 @@ pub struct EntryGatewayUpdater {
 }
 
 impl EntryGatewayUpdater {
+    #[must_use]
+    pub const fn required_iam_actions() -> &'static [&'static str] {
+        &[
+            "bedrock-agentcore:CreateGateway",
+            "bedrock-agentcore:GetGateway",
+            "bedrock-agentcore:UpdateGateway",
+            "iam:PassRole",
+        ]
+    }
+
     #[must_use]
     pub fn new(client: ControlClient) -> Self {
         Self { client }
@@ -107,13 +251,17 @@ impl EntryGatewayUpdater {
         gateway_id: &str,
         interceptor_arn: &str,
     ) -> Result<(), GatewayUpdateError> {
+        let protocol_type_presence = ProtocolTypePresence::default();
         let gateway = self
             .client
             .get_gateway()
             .gateway_identifier(gateway_id)
+            .customize()
+            .interceptor(protocol_type_presence.clone())
             .send()
             .await
-            .map_err(|_| GatewayUpdateError)?;
+            .map_err(|error| GatewayUpdateError::from_sdk("GetGateway", &error))?;
+        let protocol_type = protocol_type_presence.preserved(gateway.protocol_type())?;
         let interceptors = streaming_interceptor_configurations(
             gateway.interceptor_configurations(),
             interceptor_arn,
@@ -127,7 +275,7 @@ impl EntryGatewayUpdater {
             .name(gateway.name())
             .set_description(gateway.description().map(str::to_owned))
             .set_role_arn(gateway.role_arn().map(str::to_owned))
-            .protocol_type(gateway.protocol_type().clone())
+            .set_protocol_type(protocol_type)
             .set_protocol_configuration(gateway.protocol_configuration().cloned())
             .authorizer_type(gateway.authorizer_type().clone())
             .set_authorizer_configuration(gateway.authorizer_configuration().cloned())
@@ -138,9 +286,12 @@ impl EntryGatewayUpdater {
             .set_exception_level(gateway.exception_level().cloned())
             .set_waf_configuration(gateway.waf_configuration().cloned())
             .set_domain_override(gateway.domain_override().cloned())
+            .set_workload_identity_template_arn(
+                gateway.workload_identity_template_arn().map(str::to_owned),
+            )
             .send()
             .await
-            .map_err(|_| GatewayUpdateError)?;
+            .map_err(|error| GatewayUpdateError::from_sdk("UpdateGateway", &error))?;
         Ok(())
     }
 }
@@ -268,12 +419,78 @@ pub struct DynamoAuthorityStore {
 
 impl DynamoAuthorityStore {
     #[must_use]
+    pub const fn required_renewal_iam_actions() -> &'static [&'static str] {
+        &["dynamodb:GetItem", "dynamodb:Scan", "dynamodb:UpdateItem"]
+    }
+
+    #[must_use]
     pub fn new(client: DynamoClient, table_name: impl Into<String>) -> Self {
         Self {
             client,
             table_name: table_name.into(),
         }
     }
+}
+
+fn run_record_from_item(
+    item: &HashMap<String, AttributeValue>,
+) -> Result<RunRecord, RunStatusError> {
+    let string = |name: &str| {
+        item.get(name)
+            .and_then(|value| value.as_s().ok())
+            .filter(|value| !value.is_empty())
+            .map(String::as_str)
+    };
+    let number = |name: &str| {
+        item.get(name)
+            .and_then(|value| value.as_n().ok())
+            .and_then(|value| value.parse::<i64>().ok())
+    };
+    let caller_principal = string("caller_principal")
+        .ok_or_else(RunStatusError::unavailable)?
+        .to_owned();
+    let caller = match string("caller") {
+        Some(value) => serde_json::from_str(value).map_err(|_| RunStatusError::unavailable())?,
+        None => BTreeMap::from([("principal".to_owned(), caller_principal.clone())]),
+    };
+    let differences = match string("differences") {
+        Some(value) => serde_json::from_str(value).map_err(|_| RunStatusError::unavailable())?,
+        None => Vec::new(),
+    };
+    let approval = match (
+        string("approval_id"),
+        string("approval_digest"),
+        string("approval_record"),
+    ) {
+        (Some(id), Some(digest), Some(document)) => Some(StoredApproval {
+            id: id.to_owned(),
+            digest: digest.to_owned(),
+            document: serde_json::from_str(document).map_err(|_| RunStatusError::unavailable())?,
+        }),
+        (None, None, None) => None,
+        _ => return Err(RunStatusError::unavailable()),
+    };
+    Ok(RunRecord {
+        agent_ref: string("runtime_arn")
+            .ok_or_else(RunStatusError::unavailable)?
+            .to_owned(),
+        caller_principal,
+        state: match item.get("state") {
+            None => RunState::Admitted,
+            Some(value) => value
+                .as_s()
+                .ok()
+                .and_then(|value| RunState::from_stored(value))
+                .ok_or_else(RunStatusError::unavailable)?,
+        },
+        created_at: number("created_at").ok_or_else(RunStatusError::unavailable)?,
+        updated_at: number("updated_at").ok_or_else(RunStatusError::unavailable)?,
+        expires_at: number("expires_at"),
+        caller,
+        request_digest: string("request_digest").map(str::to_owned),
+        differences,
+        approval,
+    })
 }
 
 impl AuthorityStore for DynamoAuthorityStore {
@@ -296,6 +513,17 @@ impl AuthorityStore for DynamoAuthorityStore {
             let Some(item) = output.item else {
                 return Ok(None);
             };
+            let state = match item.get("state") {
+                None => RunState::Admitted,
+                Some(value) => value
+                    .as_s()
+                    .ok()
+                    .and_then(|value| RunState::from_stored(value))
+                    .ok_or(StoreError)?,
+            };
+            if !state.authorizes_tools() {
+                return Ok(None);
+            }
             let grant_digest = item
                 .get("grant_digest")
                 .and_then(|value| value.as_s().ok())
@@ -311,17 +539,6 @@ impl AuthorityStore for DynamoAuthorityStore {
                 .and_then(|value| value.as_s().ok())
                 .filter(|value| !value.is_empty())
                 .ok_or(StoreError)?;
-            let state = match item.get("state") {
-                None => RunState::Admitted,
-                Some(value) => value
-                    .as_s()
-                    .ok()
-                    .and_then(|value| RunState::from_stored(value))
-                    .ok_or(StoreError)?,
-            };
-            if !state.authorizes_tools() {
-                return Ok(None);
-            }
             let created_at = item
                 .get("created_at")
                 .and_then(|value| value.as_n().ok())
@@ -377,37 +594,238 @@ impl RunStatusReader for DynamoAuthorityStore {
             let Some(item) = output.item else {
                 return Ok(None);
             };
-            let string = |name: &str| {
-                item.get(name)
-                    .and_then(|value| value.as_s().ok())
-                    .filter(|value| !value.is_empty())
-                    .map(String::as_str)
-            };
-            let number = |name: &str| {
-                item.get(name)
-                    .and_then(|value| value.as_n().ok())
-                    .and_then(|value| value.parse::<i64>().ok())
-            };
-            let record = RunRecord {
-                agent_ref: string("runtime_arn")
-                    .ok_or_else(RunStatusError::unavailable)?
-                    .to_owned(),
-                caller_principal: string("caller_principal")
-                    .ok_or_else(RunStatusError::unavailable)?
-                    .to_owned(),
-                state: match item.get("state") {
-                    None => RunState::Admitted,
-                    Some(value) => value
-                        .as_s()
-                        .ok()
-                        .and_then(|value| RunState::from_stored(value))
-                        .ok_or_else(RunStatusError::unavailable)?,
-                },
-                created_at: number("created_at").ok_or_else(RunStatusError::unavailable)?,
-                updated_at: number("updated_at").ok_or_else(RunStatusError::unavailable)?,
-                expires_at: number("expires_at"),
-            };
-            Ok(Some(record))
+            run_record_from_item(&item).map(Some)
+        }
+    }
+}
+
+impl ApprovalStore for DynamoAuthorityStore {
+    fn approval_run(
+        &self,
+        run_id: &str,
+    ) -> impl Future<Output = Result<Option<RunRecord>, ApprovalError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            let output = client
+                .get_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| ApprovalError::unavailable())?;
+            output
+                .item
+                .as_ref()
+                .map(run_record_from_item)
+                .transpose()
+                .map_err(|_| ApprovalError::unavailable())
+        }
+    }
+
+    fn apply_or_replay(
+        &self,
+        run_id: &str,
+        application: ApprovalApplication,
+    ) -> impl Future<Output = Result<(), ApprovalError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            let document = canonicalize_json(&application.approval.document)
+                .map_err(|_| ApprovalError::invalid())?;
+            let update = client
+                .update_item()
+                .table_name(&table_name)
+                .key("run_id", AttributeValue::S(run_id.clone()))
+                .update_expression(
+                    "SET #state = :state, updated_at = :updated_at, expires_at = :expires_at, approval_id = :approval_id, approval_digest = :approval_digest, approval_record = :approval_record",
+                )
+                .condition_expression(
+                    "#state = :held AND request_digest = :request_digest AND expires_at > :updated_at",
+                )
+                .expression_attribute_names("#state", "state")
+                .expression_attribute_values(
+                    ":state",
+                    AttributeValue::S(application.state.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":held",
+                    AttributeValue::S(RunState::Held.as_str().to_owned()),
+                )
+                .expression_attribute_values(
+                    ":request_digest",
+                    AttributeValue::S(application.request_digest.clone()),
+                )
+                .expression_attribute_values(
+                    ":updated_at",
+                    AttributeValue::N(application.updated_at.to_string()),
+                )
+                .expression_attribute_values(
+                    ":expires_at",
+                    AttributeValue::N(application.expires_at.to_string()),
+                )
+                .expression_attribute_values(
+                    ":approval_id",
+                    AttributeValue::S(application.approval.id.clone()),
+                )
+                .expression_attribute_values(
+                    ":approval_digest",
+                    AttributeValue::S(application.approval.digest.clone()),
+                )
+                .expression_attribute_values(":approval_record", AttributeValue::S(document));
+            match update.send().await {
+                Ok(_) => return Ok(()),
+                Err(error)
+                    if error
+                        .as_service_error()
+                        .is_some_and(|service| service.is_conditional_check_failed_exception()) => {
+                }
+                Err(_) => return Err(ApprovalError::unavailable()),
+            }
+            let output = client
+                .get_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| ApprovalError::unavailable())?;
+            let stored = output
+                .item
+                .as_ref()
+                .ok_or_else(ApprovalError::conflict)
+                .and_then(|item| {
+                    run_record_from_item(item).map_err(|_| ApprovalError::unavailable())
+                })?;
+            if stored.state == application.state
+                && stored.request_digest.as_deref() == Some(&application.request_digest)
+                && stored.expires_at == Some(application.expires_at)
+                && stored.approval.as_ref() == Some(&application.approval)
+            {
+                Ok(())
+            } else {
+                Err(ApprovalError::conflict())
+            }
+        }
+    }
+}
+
+impl HeldRunStore for DynamoAuthorityStore {
+    fn create_or_replay(
+        &self,
+        run_id: &str,
+        candidate: RunRecord,
+    ) -> impl Future<Output = Result<RunRecord, HeldRunError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        async move {
+            let caller =
+                serde_json::to_string(&candidate.caller).map_err(|_| HeldRunError::invalid())?;
+            let differences = serde_json::to_string(&candidate.differences)
+                .map_err(|_| HeldRunError::invalid())?;
+            let mut put = client
+                .put_item()
+                .table_name(&table_name)
+                .item("run_id", AttributeValue::S(run_id.clone()))
+                .item(
+                    "runtime_arn",
+                    AttributeValue::S(candidate.agent_ref.clone()),
+                )
+                .item(
+                    "caller_principal",
+                    AttributeValue::S(candidate.caller_principal.clone()),
+                )
+                .item("caller", AttributeValue::S(caller))
+                .item(
+                    "state",
+                    AttributeValue::S(candidate.state.as_str().to_owned()),
+                )
+                .item(
+                    "created_at",
+                    AttributeValue::N(candidate.created_at.to_string()),
+                )
+                .item(
+                    "updated_at",
+                    AttributeValue::N(candidate.updated_at.to_string()),
+                )
+                .item("differences", AttributeValue::S(differences))
+                .condition_expression("attribute_not_exists(run_id)");
+            if let Some(expires_at) = candidate.expires_at {
+                put = put.item("expires_at", AttributeValue::N(expires_at.to_string()));
+            }
+            if let Some(request_digest) = &candidate.request_digest {
+                put = put.item("request_digest", AttributeValue::S(request_digest.clone()));
+            }
+            if put.send().await.is_ok() {
+                return Ok(candidate);
+            }
+            let output = client
+                .get_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .consistent_read(true)
+                .send()
+                .await
+                .map_err(|_| HeldRunError::unavailable())?;
+            let stored = output
+                .item
+                .as_ref()
+                .ok_or_else(HeldRunError::unavailable)
+                .and_then(|item| {
+                    run_record_from_item(item).map_err(|_| HeldRunError::unavailable())
+                })?;
+            if stored.same_start_as(&candidate) {
+                Ok(stored)
+            } else {
+                Err(HeldRunError::conflict())
+            }
+        }
+    }
+
+    fn pending_held_reports(
+        &self,
+        now: i64,
+    ) -> impl Future<Output = Result<Vec<(String, HeldRunReport)>, HeldRunError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        async move {
+            let mut reports = Vec::new();
+            let mut cursor = None;
+            loop {
+                let output = client
+                    .scan()
+                    .table_name(&table_name)
+                    .filter_expression("#state = :held AND expires_at > :now")
+                    .expression_attribute_names("#state", "state")
+                    .expression_attribute_values(
+                        ":held",
+                        AttributeValue::S(RunState::Held.as_str().to_owned()),
+                    )
+                    .expression_attribute_values(":now", AttributeValue::N(now.to_string()))
+                    .set_exclusive_start_key(cursor)
+                    .send()
+                    .await
+                    .map_err(|_| HeldRunError::unavailable())?;
+                for item in output.items.unwrap_or_default() {
+                    let run_id = item
+                        .get("run_id")
+                        .and_then(|value| value.as_s().ok())
+                        .filter(|value| !value.is_empty())
+                        .cloned()
+                        .ok_or_else(HeldRunError::invalid)?;
+                    let record =
+                        run_record_from_item(&item).map_err(|_| HeldRunError::invalid())?;
+                    reports.push((run_id, record.held_run_report()?));
+                }
+                cursor = output.last_evaluated_key;
+                if cursor.as_ref().is_none_or(HashMap::is_empty) {
+                    return Ok(reports);
+                }
+            }
         }
     }
 }
@@ -940,24 +1358,36 @@ impl AwsRuntimeSessionStopper {
     }
 }
 
+fn runtime_stop_client_token(runtime_session_id: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest =
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, runtime_session_id.as_bytes());
+    let mut token = String::with_capacity(digest.as_ref().len() * 2);
+    for byte in digest.as_ref() {
+        token.push(char::from(HEX[usize::from(byte >> 4)]));
+        token.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    token
+}
+
 impl RuntimeSessionStopper for AwsRuntimeSessionStopper {
     fn stop_session(
         &self,
         runtime_arn: &str,
-        run_id: &str,
+        runtime_session_id: &str,
         qualifier: Option<&str>,
     ) -> impl Future<Output = Result<(), AdmissionError>> + Send {
         let client = self.client.clone();
         let runtime_arn = runtime_arn.to_owned();
-        let run_id = run_id.to_owned();
+        let runtime_session_id = runtime_session_id.to_owned();
         let qualifier = qualifier.map(str::to_owned);
         async move {
             client
                 .stop_runtime_session()
                 .agent_runtime_arn(runtime_arn)
-                .runtime_session_id(&run_id)
+                .runtime_session_id(&runtime_session_id)
                 .set_qualifier(qualifier)
-                .client_token(run_id)
+                .client_token(runtime_stop_client_token(&runtime_session_id))
                 .send()
                 .await
                 .map_err(|_| AdmissionError::runtime())?;

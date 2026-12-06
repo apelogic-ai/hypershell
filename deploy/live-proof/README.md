@@ -32,6 +32,83 @@ bash deploy/live-proof/slice-1.sh \
 This preparation does not make AWS calls. A coordinator must separately approve
 the live test-account write before anyone runs the second command.
 
+The command above is the acceptance proof. Its fresh-run behavior is unchanged:
+any failure triggers reverse-order teardown and no resume file is written.
+
+## Keep and resume for iteration
+
+During investigation, a live run can keep its stacks after a failed phase:
+
+```console
+bash deploy/live-proof/slice-1.sh \
+  --execute \
+  --approve-aws-writes \
+  --keep-on-failure \
+  --config .evidence/slice-1.env
+```
+
+The failure still exits unsuccessfully. Before returning, the harness stops an
+active invocation, captures failure evidence, skips infrastructure teardown,
+and writes `resume.json` in that run's evidence directory. The file records the
+AWS account, region, run prefix, last completed phase, failed phase, Terraform
+state metadata, evidence-local paths, and produced resource identifiers. It
+does not contain credentials, tokens, or secret values.
+
+Resume from that file in the worktree containing the intended fix:
+
+```console
+bash deploy/live-proof/slice-1.sh \
+  --resume .evidence/slice-1-YYYYMMDDTHHMMSSZ/resume.json \
+  --approve-aws-writes
+```
+
+Resume reuses the kept states, reruns from the failed phase, and applies that
+phase's Terraform from the current worktree. It refuses a different AWS account
+or region, state whose recorded identity or content changed, unsupported resume
+schemas, and paths outside the run's evidence directory. Another failure keeps
+the environment again and updates the resume file. Success tears down and marks
+the file `torn-down`. A resumed iteration is diagnostic evidence, not a fresh
+acceptance proof.
+
+When only the backend implementation or its signed artifacts changed, reapply
+that stack without recreating the API or kit:
+
+```console
+bash deploy/live-proof/slice-1.sh \
+  --resume .evidence/slice-1-YYYYMMDDTHHMMSSZ/resume.json \
+  --reapply-backend \
+  --approve-aws-writes
+```
+
+This mode still requires the exact account, region, run prefix, paths, and all
+three Terraform lineages. API and kit state content must also be exact. Only the
+backend state digest may differ, which permits recovery from a partial backend
+apply. The harness renders the current full-backend input, reapplies only that
+stack, and continues at the recorded failed phase, never earlier than phase 05.
+It does not reapply the API, discovery profile, or kit setup. A later successful
+teardown can still remove the Runtime closure before destroying the kept stacks.
+
+To discard a kept environment without resuming the proof:
+
+```console
+bash deploy/live-proof/slice-1.sh \
+  --teardown .evidence/slice-1-YYYYMMDDTHHMMSSZ/resume.json \
+  --approve-aws-writes
+```
+
+Explicit teardown uses the recorded states in dependency order. If cleanup
+fails, the resume file stays available so teardown can be retried.
+
+## Prerequisites
+
+Live mode requires the AWS CLI, Terraform, `curl`, `jq`, and `python3` with
+`botocore` installed (the `boto3` package provides it). Verify the same Python
+interpreter the harness will use before approving writes:
+
+```console
+python3 -c 'import botocore'
+```
+
 ## Local inputs
 
 Copy `slice-1.env.example` and every referenced tfvars, JSON, and secret file
@@ -39,20 +116,50 @@ under `.evidence/`. The inputs reuse existing VPC coordinates, immutable
 container images, signing secrets, and the empty Governor credential secret;
 the harness does not create those prerequisites.
 
-The API tfvars must configure its private enrollment, one portal client, and the
+The proof VPC must also provide persistent interface endpoints for ECR API,
+ECR Docker, Logs, and the AgentCore Gateway with private DNS enabled, plus an
+S3 gateway endpoint on the private route tables. The endpoint security group
+must accept HTTPS from the Runtime security groups. The proof selects
+`existing` mode for both the kit registry path and backend Gateway path, so
+overlapping runs share these prerequisites instead of competing for private
+DNS endpoint ownership. The harness neither owns nor tears down those
+persistent endpoints.
+
+Set `RUN_PREFIX` to the unique name of this run. It begins with a lowercase
+letter, contains lowercase letters, digits, or single interior hyphens, and is
+at most 39 characters. The harness derives hyphenated AWS resource names and
+underscore-form Runtime, endpoint, and raw tool names from this one value.
+Callable tool identifiers combine the derived Gateway target and raw tool as
+`target___tool`.
+Each run therefore has disjoint owned names. The harness does not count or cap
+overlapping runs; if the provider refuses another run, that response is kept as
+ordinary failure evidence.
+
+The API tfvars must be a JSON object that configures its private enrollment,
+one portal client, and the
 SHA-256 digest of the separate authority-admission bearer. For disposable proof
 data, configure the database so its later destroy is intentional
 (`deletion_protection = false` and `skip_final_snapshot = true`). The portal
 client secret and authority-admission bearer stay in separate local files. The
 harness exchanges the former at `/api/v1/auth/token` and uses the latter only
-at `/api/v1/authority/flow-grants`.
+at `/api/v1/authority/flow-grants`. The harness writes an evidence-local copy
+with every API resource name derived from `RUN_PREFIX`; any names in the source
+object are replaced. Managed-egress names are derived the same way when that
+optional object is present.
 
 The kit tfvars configure `deploy/live-proof/kit`, which composes
 `deploy/kits/agentcore-agent` with
 `deploy/agentcore-runtime-closure`. The first apply leaves the Runtime plain
 for discovery. After the full backend exists, the same state applies the
-backend's JWT handoff and caller boundary without transferring Runtime
-ownership.
+backend's custom run-token header and IAM caller boundary without transferring
+Runtime ownership. Set `inference_resource_arn` to one foundation model or
+inference profile ARN. The kit Runtime role grants only `bedrock:InvokeModel` and
+`bedrock:InvokeModelWithResponseStream` on that configured resource so the
+inventory can prove the Runtime's model access.
+The harness overrides the kit's `name_prefix` with the underscore form of
+`RUN_PREFIX`, so the source kit tfvars do not provide another naming input.
+It also selects the kit's existing registry path because the proof preparation
+owns the persistent ECR, Logs, and S3 endpoints.
 
 The discovery and full backend tfvars are JSON tfvars objects and address the same
 `deploy/agentcore` state. The discovery file sets the discovery-only profile.
@@ -63,18 +170,110 @@ template may omit `handler_contract.backend_id` or use
 `PLACEHOLDER_BACKEND_ID`; a different concrete value is refused. Governor,
 entry Gateway, and cancellation coordinates come from the resulting Terraform
 outputs rather than prefilled values.
+All backend `names` and optional private-network names are replaced in the
+evidence-local copies. The full copy also selects the existing Gateway path
+provided by proof preparation. In the full template, use
+`PLACEHOLDER_ALLOWED_TOOL`, `PLACEHOLDER_REFUSED_TOOL`, and
+`PLACEHOLDER_NAMED_TOOL` for the three proof tool definitions; the harness
+replaces them with raw names derived from `RUN_PREFIX`.
 
 The FlowGrant template is the unsigned `spec.signed` shape from
 `contract/governor/v0/flow-grant.schema.json`. It must bind the discovered
 backend, the kit Runtime ARN in `principal.agentRef.id`, the exact caller role,
 the named tool and step, and an expiry later than the proof. Use
-`PLACEHOLDER_BACKEND_ID` and `PLACEHOLDER_RUNTIME_ARN` for the two produced
-values. The harness renders an evidence-local request after registration and
-the kit apply; a different concrete binding is refused.
+`PLACEHOLDER_BACKEND_ID`, `PLACEHOLDER_RUNTIME_ARN`, and
+`PLACEHOLDER_NAMED_TOOL` for the three bindings. The harness renders an
+evidence-local request after registration and the kit apply; a different
+concrete backend or Runtime binding is refused.
+
+The entry request uses `PLACEHOLDER_NAMED_TOOL` in
+`repeatedCall.toolName`. Its evidence-local copy and the FlowGrant receive the
+callable target-and-tool identifier built from the backend's derived raw tool
+definition.
 
 `BACKEND_ID` and `KIT_RUNTIME_ARN` in the local environment are optional
 assertions. Leave them empty for a fresh proof. If either is set, the harness
 requires it to equal the value produced during that run.
+
+Before applying the Runtime closure, the harness directly invokes the Runtime
+with the test request until the request reaches the application. A `424`
+`RuntimeClientError` whose message starts with `Received error (NNN) from
+runtime.` proves that the application handled the request. The platform's
+`Runtime health check failed or timed out.` response and other unrecognized
+responses are retried within the configured bounds. The response body is kept
+in `05-readiness-body.json`, and the local evidence records every attempt plus
+both configured bounds in `05-readiness.json` and
+`05-readiness-attempts.jsonl`. The defaults are 12 attempts within 480 seconds,
+waiting 30 seconds between retryable responses; local runs may override them
+with `RUNTIME_READINESS_MAX_ATTEMPTS`, `RUNTIME_READINESS_TIMEOUT_SECONDS`, and
+`RUNTIME_READINESS_RETRY_SECONDS`. After closure, the harness repeats the direct
+request and requires an AWS `AccessDeniedException`, recording the result in
+`06-direct-refusal.json` before continuing through the governed entry.
+
+## Caller middleware example
+
+[`caller.py`](caller.py) is a small example for invoking a governed agent and
+then using its in-account run API. It uses the same temporary AWS credentials
+for every request and depends only on Python and `botocore` (installed with
+`boto3`). Supply deployment outputs and an agent-specific request body; the
+helper does not embed a payload or resource name.
+
+```console
+python3 deploy/live-proof/caller.py invoke \
+  --region "$AWS_REGION" \
+  --entry-arn "$ENTRY_GATEWAY_ARN" \
+  --entry-url "$ENTRY_GATEWAY_URL" \
+  --invocation-path "$INVOCATION_PATH" \
+  --body-file request.json \
+  --headers-file response-headers.json \
+  --output response.json
+
+RUN_ID="$(python3 deploy/live-proof/caller.py run-id \
+  --headers-file response-headers.json)"
+
+python3 deploy/live-proof/caller.py status \
+  --region "$AWS_REGION" \
+  --run-api-url "$RUN_API_URL" \
+  --run-id "$RUN_ID" \
+  --headers-file status-headers.json \
+  --output status.json
+
+python3 deploy/live-proof/caller.py cancel \
+  --region "$AWS_REGION" \
+  --run-api-url "$RUN_API_URL" \
+  --run-id "$RUN_ID" \
+  --headers-file cancel-headers.json \
+  --output cancel.json
+```
+
+The entry request is a SigV4-signed `POST` to the deployment's invocation
+path. The example creates a 60-second presigned `sts:GetCallerIdentity` URL
+whose signature includes `x-hypershell-entry`, and sends that URL in
+`x-hypershell-aws-identity` together with the entry Gateway ARN. Creating the
+presigned URL does not call STS and needs no additional STS permission. The
+request body is passed through unchanged.
+
+On success, the entry response contains AgentCore's provider session ID in
+`X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`. That value is distinct from the
+governance run ID carried in the signed run token. The response body is the
+agent response. Status and cancellation return the governance object
+documented in `contract/run-api/v0/openapi.json`, including `runId`,
+`agentRef`, `state`, `createdAt`, and `updatedAt`.
+
+Admission can instead return an entry refusal with open `code` and `reason`
+strings; the target is not invoked. IAM authentication can return an AWS HTTP
+error before the run API executes, and the run API can return the protocol
+error shape for an unavailable run or caller mismatch. The commands preserve
+every response body and exit unsuccessfully for a non-2xx status. Callers must
+handle unknown refusal codes, governance states, and response fields.
+
+The caller role must be named exactly in the FlowGrant's
+`principal.callerPrincipals`. The entry Gateway uses its presigned identity
+header for admission; this example does not claim an additional Gateway IAM
+action. For the AWS-IAM-authenticated run API Function URL, the caller role
+needs exactly `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` on the run
+API Lambda function ARN. AWS documents both actions in
+[Using the AWS_IAM auth type](https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html#urls-auth-iam).
 
 The entry request enables the test agent's repeating-call mode:
 
@@ -95,41 +294,89 @@ The entry request enables the test agent's repeating-call mode:
 Set `CANCEL_AFTER_SECONDS` to a positive value shorter than
 `durationSeconds`. A successful call before cancellation proves the deployed
 run token reached the Runtime and was accepted by the tool Gateway. A later
-`refused` result proves cancellation reached the same governed session. The
+`refused` result proves governance cancellation revoked tool authority. The
 token itself is never returned or written. While the invocation is active, the
-harness reads the newly held run ID from its own authority table; after the
-invocation completes, it verifies that the returned session ID is identical.
+harness reads the newly held governance run ID from its own authority table.
+After the invocation completes, it records the separate provider session ID
+without requiring the two identities to match. Provider session stopping is
+best effort when that identifier is known; this proof covers cancellation and
+post-cancellation refusal, not immediate process termination.
 
-The live helper also requires Python `botocore`, the AWS CLI, Terraform,
-`curl`, and `jq`. Review the local evidence after the run, then remove it
-when it is no longer needed. Never add evidence to a commit, pull request,
-issue, or comment.
+The authority lookup is bounded and correlated to the invocation it just
+started. A candidate must name the selected Runtime, have an `admitted` or
+`running` state, and have been created at or after the entry call began. The
+harness requires exactly one candidate, ignores older rows, and refuses an
+ambiguous result. It records each lookup in `08-authority-attempts.jsonl` and
+the final status and elapsed time in `08-authority-wait.json`. The defaults are
+30 attempts within 120 seconds, waiting 2 seconds between empty results; local
+runs may override them with `AUTHORITY_WAIT_MAX_ATTEMPTS`,
+`AUTHORITY_WAIT_TIMEOUT_SECONDS`, and `AUTHORITY_WAIT_RETRY_SECONDS`.
+
+Review the local evidence after the run, then remove it when it is no longer
+needed. Never add evidence to a commit, pull request, issue, or comment.
 
 If a phase fails, the helper uses the still-present Terraform states to find
 the run's CloudWatch log groups before teardown. It also looks up the kit
-Runtime log group under that Runtime's narrow name prefix. The previous 40
-minutes are saved as numbered `failure-log-*.json` files with a local manifest.
-Collection is best effort: lookup or read errors are recorded locally and never
-delay reverse-order teardown. Only the services' own redacted log output is
-read; the helper does not print environment values, configuration, credentials,
-or secret files.
+Runtime log group under that Runtime's narrow name prefix. Events since the run
+started are saved as numbered `failure-log-*.json` files with a local manifest
+and the contributing stream names. To allow for log delivery lag, unresolved
+groups are retried for about 60 seconds before reverse-order teardown begins.
+Collection is best effort: lookup or read errors are recorded locally. Only the
+services' own redacted log output is read; the helper does not print environment
+values, configuration, credentials, or secret files.
 
 ## Order and teardown
 
 The install order is API → plain kit → discovery backend → full backend →
-Runtime closure. Grant admission and the governed invocation follow. Teardown
-always runs, including after a failed phase, in dependency order: closure → backend → kit → API.
+direct Runtime readiness → Runtime closure → direct-access refusal. Grant
+admission and the governed invocation follow. Teardown always runs, including
+after a failed phase, in dependency order: closure → backend → kit → API.
 Removing the closure first restores the kit-owned Runtime
 definition before the entry role disappears.
+
+The backend's DNS Firewall rule group association keeps mutation protection on
+for the whole run, and Route 53 Resolver refuses to disassociate a protected
+association. Just before the backend destroy, the helper reads the association
+ID from the backend state, turns mutation protection off, and waits up to two
+minutes for the association to report `COMPLETE`. If any part of that fails, it
+still runs the destroys and fails the run.
+
+Before teardown the helper records the managed AWS resources in this run's
+Terraform states, including their addresses, types, ARNs, identifiers, and
+tags, in `11-created-resources.json`. After teardown it asks the Resource
+Groups Tagging API about each recorded regional ARN directly and saves any hits
+to `11-leftover-resources.json`. This keeps the evidence bound to this run even
+when another deployment uses the same tags. Per-resource lookup errors are
+recorded beside the result.
+
+VPC endpoints are checked directly instead of through the tagging API. An
+endpoint already in `deleting` state is rechecked for up to two minutes; a later
+not-found response means deletion completed, while an endpoint still present at
+the deadline is reported as a leftover. Attempts are recorded in
+`11-vpc-endpoint-sweep.jsonl`. Local runs can shorten the bounded wait with
+`LEFTOVER_SETTLE_TIMEOUT_SECONDS` and `LEFTOVER_SETTLE_RETRY_SECONDS`.
+
+KMS keys scheduled for deletion are described separately in
+`11-kms-key-deletions.json`, including the key state and deletion date reported
+by KMS. Global resources such as CloudFront distributions and IAM roles are
+outside the regional tagging query and are listed in
+`11-global-resources.json` for a separate check. The sweep only reads and
+lists. It never deletes anything or changes the run result, because a service
+can continue reporting a recently deleted resource for a short time. Resources
+that the tagging API does not return, including untagged resources, do not
+appear in the leftover result.
 
 ## AWS resource inventory
 
 The API root declares these resources. The subnet, Elastic IP, NAT gateway,
 route, route table, and associations exist only when the API tfvars opt into
-managed egress. RDS also creates its managed database credential secret.
+managed egress. RDS also creates its managed database credential secret. The
+database is either `aws_db_instance.api` (the node-postgres driver) or
+`aws_rds_cluster.api` with `aws_rds_cluster_instance.api` (the Data API driver),
+as the API tfvars select.
 
 - `aws_cloudwatch_log_group.api`, `aws_cloudwatch_log_group.private_enrollment`
-- `aws_db_instance.api`, `aws_db_subnet_group.api`
+- `aws_db_instance.api`, `aws_rds_cluster.api`, `aws_rds_cluster_instance.api`, `aws_db_subnet_group.api`
 - `aws_eip.api`, `aws_nat_gateway.api`, `aws_subnet.api_private`
 - `aws_route.api_nat`, `aws_route_table.api_private`, `aws_route_table_association.api_private`
 - `aws_security_group.database`, `aws_security_group.lambda`
@@ -149,6 +396,10 @@ full backend's governed tool Gateway.
 - `aws_iam_role_policy.runtime`, `aws_iam_role_policy.gateway_interceptor`
 - `aws_bedrockagentcore_resource_policy.runtime` from the separate closure module
 
+The kit module can declare `aws_vpc_endpoint.registry_interface` and
+`aws_vpc_endpoint.registry_s3`, but this proof selects the existing registry
+path, so those resources are absent from the run state.
+
 The backend root declares the following resources. The discovery-only apply
 uses only its discovery subset; the same state expands to the full profile.
 The install-owned Runtime resources remain absent because this proof governs
@@ -163,7 +414,8 @@ optional boundary.
 - `aws_lambda_function.governor`, `aws_lambda_function.governor_renewal`, `aws_lambda_invocation.initial_grant_sync`
 - `aws_cloudwatch_event_rule.governor_renewal`, `aws_cloudwatch_event_target.governor_renewal`, `aws_lambda_permission.governor_renewal`
 - `aws_lambda_function.tool_target`, `aws_bedrockagentcore_gateway.tools`, `aws_bedrockagentcore_gateway_target.tools`
-- `aws_iam_role.execution`, `aws_iam_role_policy.execution`, `aws_iam_role_policy.interceptor_updater`, `aws_iam_role_policy.governor_runtime`
+- `aws_iam_role.execution`, `aws_iam_role_policy.execution`, `aws_iam_role.interceptor_updater`, `aws_iam_role_policy.interceptor_updater`, `aws_iam_role_policy.governor_runtime`
+- `aws_secretsmanager_secret_policy.governor_credential_enrollment`, only when the tfvars name a hosted enrollment role
 - `aws_kms_key.run_token`, `aws_s3_bucket.run_token_issuer`, `aws_s3_bucket_public_access_block.run_token_issuer`, `aws_s3_bucket_policy.run_token_issuer`
 - `aws_cloudfront_origin_access_control.run_token_issuer`, `aws_cloudfront_distribution.run_token_issuer`
 - `aws_s3_object.run_token_discovery`, `aws_s3_object.run_token_jwks`
@@ -173,5 +425,9 @@ optional boundary.
 - `aws_iam_role_policy.entry_gateway_runtime`, `aws_iam_role_policy.cancel_runtime`, `aws_iam_role_policy.governor_renewal_entry_gateway`
 - `aws_route53_resolver_firewall_domain_list.runtime_allowed`, `aws_route53_resolver_firewall_domain_list.runtime_blocked`
 - `aws_route53_resolver_firewall_rule_group.runtime`, `aws_route53_resolver_firewall_rule.runtime_allowed`, `aws_route53_resolver_firewall_rule.runtime_blocked`, `aws_route53_resolver_firewall_rule_group_association.runtime`
-- `aws_iam_role_policy.runtime_network_boundary`, `aws_vpc_endpoint.runtime_interface`, `aws_vpc_endpoint.runtime_s3`
+- `aws_iam_role_policy.runtime_network_boundary`, `aws_lambda_invocation.private_network_check`
 - `aws_wafv2_ip_set.entry`, `aws_wafv2_web_acl.entry`, `aws_wafv2_web_acl_association.entry`
+
+The backend module can declare `aws_vpc_endpoint.runtime_interface` for its
+AgentCore Gateway path, but the proof selects the existing path, so that
+resource is absent from the run state.

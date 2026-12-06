@@ -10,8 +10,11 @@ aws-config.workspace = true
 aws-durable-execution-sdk = { git = "https://github.com/aws/aws-durable-execution-sdk-rust", tag = "v1.0.0" }
 aws-sdk-bedrockagentcore.workspace = true
 aws-sdk-bedrockagentcorecontrol.workspace = true
+aws-sdk-bedrock.workspace = true
 aws-sdk-dynamodb.workspace = true
+aws-sdk-ec2.workspace = true
 aws-sdk-kms.workspace = true
+aws-sdk-iam.workspace = true
 aws-sdk-lambda.workspace = true
 aws-sdk-secretsmanager.workspace = true
 aws-smithy-types.workspace = true
@@ -32,5 +35,8 @@ tokio.workspace = true
 aws-durable-execution-sdk = { git = "https://github.com/aws/aws-durable-execution-sdk-rust", tag = "v1.0.0", features = ["test-util"] }
 aws-lc-rs.workspace = true
 aws-smithy-http-client.workspace = true
+aws-smithy-types = { workspace = true, features = ["http-body-1-x"] }
+bytes = "=1.12.2"
+http-body-util = "=0.1.5"
 jsonschema = { version = "=0.63.2", default-features = false }
 yaml-rust2 = "=0.13.2"

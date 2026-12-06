@@ -1,13 +1,14 @@
-import { createApiApplication, migrateDatabase } from "./api.ts";
+import { createApiApplication, createDatabaseGate, migrateDatabase } from "./api.ts";
 import { readServerConfig } from "./config.ts";
 import { prepareRuntimeSecrets } from "./runtime-secrets.ts";
 
 await prepareRuntimeSecrets();
 
 const {
-  databaseUrl,
+  database,
   leaseDurationSeconds,
   port,
+  publicOrigin,
   authoritySigningPrivateKeyFile,
   authoritySigningKeyId,
   authorityFreshnessValidForSeconds,
@@ -21,12 +22,18 @@ const {
   portalClients,
   portalTokenAudience,
   portalTokenValidForSeconds,
+  trustedIdentityProviders,
+  userTokenValidForSeconds,
+  enrollmentTokenValidForSeconds,
 } = readServerConfig();
-
-await migrateDatabase(databaseUrl);
+// Serve immediately and migrate behind a gate: a paused or unavailable database must not stop startup.
+// Requests that use the database wait for the migration and get a retryable 503 while it fails.
+const databaseReady = createDatabaseGate(() => migrateDatabase(database));
 const application = createApiApplication({
-  databaseUrl,
+  database,
+  databaseReady,
   leaseDurationSeconds,
+  ...(publicOrigin === undefined ? {} : { publicOrigin }),
   authoritySigningPrivateKeyFile,
   authoritySigningKeyId,
   authorityFreshnessValidForSeconds,
@@ -40,11 +47,18 @@ const application = createApiApplication({
   portalClients,
   portalTokenAudience,
   portalTokenValidForSeconds,
+  trustedIdentityProviders,
+  userTokenValidForSeconds,
+  enrollmentTokenValidForSeconds,
 });
 application.server.listen(port, "0.0.0.0", () => {
   const address = application.server.address();
   const listeningPort = typeof address === "object" && address !== null ? address.port : port;
   console.log(`HyperShell API listening on port ${listeningPort}`);
+});
+databaseReady().catch((error: unknown) => {
+  const name = error instanceof Error ? error.name : "Error";
+  console.error(`Database migration did not complete (${name}); it runs again on the next database request.`);
 });
 
 async function stop(): Promise<void> {

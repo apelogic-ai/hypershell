@@ -16,21 +16,44 @@ requires `AUTHORITY_SIGNING_PRIVATE_KEY_FILE`, `AUTHORITY_SIGNING_KEY_ID`,
 `clientId`, and `secretSha256` fields; the secret digest is lowercase
 hexadecimal. `PORT` is optional and defaults to `3000`.
 
+End-user sign-in is optional. `TRUSTED_IDENTITY_PROVIDERS_JSON` lists the
+identity providers each tenant trusts. A portal client then exchanges a
+signed-in user's ID token for a short-lived user token on `/api/v1/auth/token`
+with the RFC 8693 token-exchange grant. Each provider has `tenantId`,
+`providerId`, an HTTPS `issuer`, `audiences`, and asymmetric signature
+`algorithms`. It may also set `jwksUri`, which otherwise comes from the
+issuer's OpenID configuration, plus `claims`, `requiredClaims`,
+`emailVerification` (`required` by default, or `not_required`) and
+`linkByEmail`. Each issuer and audience pair must map to one provider.
+`USER_TOKEN_VALID_FOR_SECONDS` sets the user token lifetime and defaults to
+`300`. See `docs/design/end-user-identity.md` for the linking rule.
+
 Apply the forward-only plain SQL migrations:
 
 ```sh
-pnpm api:migrate
+bun run api:migrate
 ```
 
 Create a one-use enrollment token:
 
 ```sh
-pnpm --silent api:enroll
+bun run --silent api:enroll
 ```
 
 The command stores only the token's SHA-256 digest and prints the token once.
 `ENROLLMENT_TENANT_ID` binds the enrolled backend to its tenant, and
 `ENROLLMENT_TOKEN_TTL_SECONDS` controls the token lifetime.
+
+A signed-in tenant owner can also issue a code through the portal with
+`POST /api/v1/enrollments` and follow its progress with
+`GET /api/v1/enrollments/{enrollment_id}`. The first verified user to sign in
+to a tenant becomes its owner, and only the owner may issue codes. Ownership
+comes only from that sign-in, never from configuration or a header. For a
+tenant that already had users before ownership existed, the migration makes
+its earliest user the owner. The API
+reads `ENROLLMENT_TOKEN_TTL_SECONDS` for these codes too, defaulting to `3600`.
+Both paths store the same kind of code, and the Governor consumes either one
+through `PUT /api/v1/governor/registration`.
 
 For a private database, the deployment module uses the same image's
 `private-enrollment-server.ts` entrypoint. Lambda Web Adapter sends a direct
@@ -52,8 +75,8 @@ verification material.
 Start the API:
 
 ```sh
-pnpm api:start
+bun run api:start
 ```
 
-Regenerate the TypeScript contract types with `pnpm api:generate`. The
-`pnpm api:generate:check` command fails when the committed output is stale.
+Regenerate the TypeScript contract types with `bun run api:generate`. The
+`bun run api:generate:check` command fails when the committed output is stale.

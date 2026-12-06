@@ -1,10 +1,7 @@
 use crate::run_status::{RefusedRunWriter, RunRecord, RunState};
 use crate::{
     admission::{HeldAuthorityWriter, RunAdmitter, RunTokenSigner},
-    entry_identity::{
-        ENTRY_BINDING_HEADER, IDENTITY_REQUEST_HEADER, IamIdentityVerifier, IdentityClock,
-        StsIdentityClient,
-    },
+    entry_identity::{IamIdentityVerifier, IdentityClock, StsIdentityClient},
     grant_source::{FlowGrantStore, FreshGrantSource},
     interceptor::{AuthorityStore, HeldRunAuthority},
 };
@@ -16,7 +13,7 @@ use serde_json::{Map, Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::HashMap, error::Error, fmt, future::Future};
 
-pub const RUNTIME_SESSION_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-session-id";
+const RUN_TOKEN_HEADER: &str = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token";
 
 pub trait CallerIdentity: Send + Sync {
     fn caller_principal(
@@ -105,7 +102,13 @@ where
             self.admit(run_id, flow_grants, runtime_arn, caller_principal)
                 .await
                 .map(|admitted| admitted.token().to_owned())
-                .map_err(|_| EntryError::refused())
+                .map_err(|error| {
+                    if error.is_authority_refusal() {
+                        EntryError::no_grant_match()
+                    } else {
+                        EntryError::refused()
+                    }
+                })
         }
     }
 
@@ -120,7 +123,13 @@ where
             self.continue_run(run_id, held, caller_principal)
                 .await
                 .map(|admitted| admitted.token().to_owned())
-                .map_err(|_| EntryError::refused())
+                .map_err(|error| {
+                    if error.is_authority_refusal() {
+                        EntryError::no_grant_match()
+                    } else {
+                        EntryError::refused()
+                    }
+                })
         }
     }
 }
@@ -189,6 +198,67 @@ pub struct EntryAdmission<I, G, H, R, A> {
     admitter: A,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EntryAdmissionOutcome {
+    Admitted,
+    Refused,
+    NoGrantMatch,
+    PassedThrough,
+}
+
+impl EntryAdmissionOutcome {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Admitted => "admitted",
+            Self::Refused => "refused",
+            Self::NoGrantMatch => "no grant match",
+            Self::PassedThrough => "passed through",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EntryAdmissionResult {
+    output: Value,
+    outcome: EntryAdmissionOutcome,
+    token_header_attached: bool,
+}
+
+impl EntryAdmissionResult {
+    #[must_use]
+    pub fn passed_through(output: Value) -> Self {
+        Self {
+            output,
+            outcome: EntryAdmissionOutcome::PassedThrough,
+            token_header_attached: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn outcome(&self) -> EntryAdmissionOutcome {
+        self.outcome
+    }
+
+    #[must_use]
+    pub const fn token_header_attached(&self) -> bool {
+        self.token_header_attached
+    }
+
+    #[must_use]
+    pub fn safe_diagnostic(&self) -> String {
+        format!(
+            "Admission outcome: {}; token header attached: {}.",
+            self.outcome.as_str(),
+            self.token_header_attached
+        )
+    }
+
+    #[must_use]
+    pub fn into_output(self) -> Value {
+        self.output
+    }
+}
+
 impl<I, G, H, R, A> EntryAdmission<I, G, H, R, A>
 where
     I: CallerIdentity,
@@ -217,9 +287,31 @@ where
     }
 
     pub async fn handle(&self, event: Value, gateway_arn: &str) -> Value {
+        self.handle_with_outcome(event, gateway_arn)
+            .await
+            .into_output()
+    }
+
+    pub async fn handle_with_outcome(
+        &self,
+        event: Value,
+        gateway_arn: &str,
+    ) -> EntryAdmissionResult {
         match self.admit(event, gateway_arn).await {
-            Ok(output) => output,
-            Err(_) => refusal(),
+            Ok(output) => EntryAdmissionResult {
+                output,
+                outcome: EntryAdmissionOutcome::Admitted,
+                token_header_attached: true,
+            },
+            Err(error) => EntryAdmissionResult {
+                output: refusal(),
+                outcome: if error.is_no_grant_match() {
+                    EntryAdmissionOutcome::NoGrantMatch
+                } else {
+                    EntryAdmissionOutcome::Refused
+                },
+                token_header_attached: false,
+            },
         }
     }
 
@@ -253,48 +345,9 @@ where
             .await?;
         let caller_principal =
             normalize_iam_principal(&caller_principal).ok_or_else(EntryError::refused)?;
-        let requested_run = headers
-            .get(RUNTIME_SESSION_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| !value.is_empty());
-        let (run_id, run_token) = if let Some(requested_run) = requested_run {
-            if let Some(held) = self.held.held_run(requested_run).await? {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|_| EntryError::refused())?
-                    .as_secs();
-                if held.expires_at <= i64::try_from(now).map_err(|_| EntryError::refused())?
-                    || held.runtime_arn != *runtime_arn
-                    || held.caller_principal != caller_principal
-                {
-                    return Err(EntryError::refused());
-                }
-                let token = self
-                    .admitter
-                    .continue_run(requested_run, &held, &caller_principal)
-                    .await?;
-                (requested_run.to_owned(), token)
-            } else {
-                self.admit_new_run(runtime_arn, &caller_principal).await?
-            }
-        } else {
-            self.admit_new_run(runtime_arn, &caller_principal).await?
-        };
-        let mut transformed_headers = original_headers.clone();
-        transformed_headers.retain(|name, _| {
-            !name.eq_ignore_ascii_case("authorization")
-                && !name.eq_ignore_ascii_case(RUNTIME_SESSION_HEADER)
-                && !name.eq_ignore_ascii_case(IDENTITY_REQUEST_HEADER)
-                && !name.eq_ignore_ascii_case(ENTRY_BINDING_HEADER)
-        });
-        transformed_headers.insert(
-            "Authorization".to_owned(),
-            Value::String(format!("Bearer {run_token}")),
-        );
-        transformed_headers.insert(
-            "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id".to_owned(),
-            Value::String(run_id),
-        );
+        let (_, run_token) = self.admit_new_run(runtime_arn, &caller_principal).await?;
+        let transformed_headers =
+            Map::from_iter([(RUN_TOKEN_HEADER.to_owned(), Value::String(run_token))]);
         Ok(json!({
             "interceptorOutputVersion": "1.0",
             "http": {
@@ -341,6 +394,13 @@ where
                             created_at: now,
                             updated_at: now,
                             expires_at: None,
+                            caller: std::collections::BTreeMap::from([(
+                                "principal".to_owned(),
+                                caller_principal.to_owned(),
+                            )]),
+                            request_digest: None,
+                            differences: Vec::new(),
+                            approval: None,
                         },
                     )
                     .await?;
@@ -356,13 +416,34 @@ fn runtime_target_name(path: &str) -> Option<&str> {
     (segments.next() == Some("invocations") && segments.next().is_none()).then_some(target)
 }
 
-#[derive(Clone, Debug)]
-pub struct EntryError;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EntryErrorKind {
+    Refused,
+    NoGrantMatch,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EntryError {
+    kind: EntryErrorKind,
+}
 
 impl EntryError {
     #[must_use]
     pub fn refused() -> Self {
-        Self
+        Self {
+            kind: EntryErrorKind::Refused,
+        }
+    }
+
+    #[must_use]
+    pub fn no_grant_match() -> Self {
+        Self {
+            kind: EntryErrorKind::NoGrantMatch,
+        }
+    }
+
+    const fn is_no_grant_match(&self) -> bool {
+        matches!(self.kind, EntryErrorKind::NoGrantMatch)
     }
 }
 

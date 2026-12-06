@@ -11,8 +11,9 @@ mock_provider "aws" {
 }
 
 variables {
-  name_prefix         = "example"
-  container_image_uri = "123456789012.dkr.ecr.us-east-2.amazonaws.com/example-agent:fixture"
+  name_prefix            = "example"
+  container_image_uri    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/example-agent:fixture"
+  inference_resource_arn = "arn:aws:bedrock:us-east-2::foundation-model/example-model"
 }
 
 run "starts_as_a_plain_kit_owned_runtime" {
@@ -38,18 +39,17 @@ run "adds_the_external_closure_without_changing_runtime_ownership" {
     }
     governance = {
       entry_gateway_role_arn = "arn:aws:iam::123456789012:role/example-entry"
-      jwt_authorizer = {
-        discovery_url = "https://issuer.example.invalid/.well-known/openid-configuration"
-        audience      = "example-runtime"
-      }
+      request_header_allowlist = [
+        "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token",
+      ]
     }
   }
 
   assert {
     condition = (
       output.governance_applied == true &&
-      module.runtime_closure[0].authorizer_configuration.discovery_url == var.governance.jwt_authorizer.discovery_url
+      toset(module.runtime_closure[0].request_header_allowlist) == var.governance.request_header_allowlist
     )
-    error_message = "The governed stage must apply the separate closure module to the kit-owned Runtime."
+    error_message = "The governed stage must apply the closure and matching run-token handoff header."
   }
 }

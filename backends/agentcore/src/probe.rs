@@ -1,15 +1,19 @@
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::HeaderMap;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{env, error::Error, fmt, future::Future, time::Duration};
 
-use crate::interceptor::DENIED_MESSAGE;
+use crate::{
+    admission::{UnverifiedRunTokenError, unverified_run_token_claims},
+    interceptor::DENIED_MESSAGE,
+};
 
 const GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
 const ALLOWED_TOOL_ENV: &str = "HYPERSHELL_ALLOWED_TOOL";
 const REFUSED_TOOL_ENV: &str = "HYPERSHELL_REFUSED_TOOL";
 const RUN_TOKEN_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-custom-run-token";
+const RUN_TOKEN_HEADER_NAME: &str = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token";
+const RUNTIME_SESSION_HEADER: &str = "x-amzn-bedrock-agentcore-runtime-session-id";
 const REFUSED_CALL_CODE: i64 = -32001;
 
 #[must_use]
@@ -18,6 +22,28 @@ pub fn run_token_from_headers(headers: &HeaderMap) -> &str {
         .get(RUN_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
+}
+
+#[must_use]
+pub fn runtime_handoff_evidence(headers: &HeaderMap) -> Value {
+    let allowlisted_header_names = headers
+        .contains_key(RUN_TOKEN_HEADER)
+        .then_some(RUN_TOKEN_HEADER_NAME)
+        .into_iter()
+        .collect::<Vec<_>>();
+    let run_claim_matches_runtime_session = RunClaims::from_token(run_token_from_headers(headers))
+        .ok()
+        .zip(
+            headers
+                .get(RUNTIME_SESSION_HEADER)
+                .and_then(|value| value.to_str().ok()),
+        )
+        .is_some_and(|(claims, session)| claims.run_id == session);
+    json!({
+        "event": "runtimeAdmissionHandoff",
+        "allowlistedHeaderNames": allowlisted_header_names,
+        "runClaimMatchesRuntimeSession": run_claim_matches_runtime_session,
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -335,6 +361,9 @@ where
                 "toolName": repeated.tool_name,
                 "decision": decision,
             }));
+            if decision == "refused" {
+                break;
+            }
             if sequence < call_count {
                 self.delay.sleep(repeated.interval_seconds).await;
             }
@@ -500,33 +529,28 @@ struct RunClaims {
 
 impl RunClaims {
     fn from_token(token: &str) -> Result<Self, ProbeError> {
-        // The Runtime receives this token from the Governor. The Gateway still
-        // performs signature verification before any tool request is admitted.
-        if token.is_empty() {
-            return Err(ProbeError::InvalidRunToken);
-        }
-        let mut parts = token.split('.');
-        let _header = parts.next().ok_or(ProbeError::InvalidRunToken)?;
-        let payload = parts.next().ok_or(ProbeError::InvalidRunToken)?;
-        let _signature = parts.next().ok_or(ProbeError::InvalidRunToken)?;
-        if parts.next().is_some() {
-            return Err(ProbeError::InvalidRunToken);
-        }
-        let payload = URL_SAFE_NO_PAD
-            .decode(payload)
-            .map_err(|_| ProbeError::InvalidRunToken)?;
-        let claims: Map<String, Value> =
-            serde_json::from_slice(&payload).map_err(|_| ProbeError::InvalidRunToken)?;
+        // This only recovers routing claims. Tool admission verifies the signature.
+        let claims =
+            unverified_run_token_claims(token).map_err(|error| ProbeError::InvalidRunToken {
+                reason: match error {
+                    UnverifiedRunTokenError::Empty => RunTokenRefusal::Empty,
+                    UnverifiedRunTokenError::Malformed => RunTokenRefusal::Malformed,
+                },
+            })?;
         let run_id = claims
             .get("run")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
-            .ok_or(ProbeError::InvalidRunToken)?;
-        let _envelope = claims
-            .get("envelope")
+            .ok_or(ProbeError::InvalidRunToken {
+                reason: RunTokenRefusal::MissingRunClaim,
+            })?;
+        let _authority = claims
+            .get("authority")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
-            .ok_or(ProbeError::InvalidRunToken)?;
+            .ok_or(ProbeError::InvalidRunToken {
+                reason: RunTokenRefusal::MissingAuthorityClaim,
+            })?;
         Ok(Self {
             run_id: run_id.to_owned(),
         })
@@ -534,11 +558,19 @@ impl RunClaims {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub enum RunTokenRefusal {
+    Empty,
+    Malformed,
+    MissingRunClaim,
+    MissingAuthorityClaim,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum ProbeError {
     Configuration,
     Gateway { status: Option<u16> },
     Input,
-    InvalidRunToken,
+    InvalidRunToken { reason: RunTokenRefusal },
     UnexpectedOutcome,
 }
 
@@ -552,7 +584,15 @@ impl ProbeError {
             Self::Gateway { status: None } => "ProbeError::Gateway".to_owned(),
             Self::Configuration => "ProbeError::Configuration".to_owned(),
             Self::Input => "ProbeError::Input".to_owned(),
-            Self::InvalidRunToken => "ProbeError::InvalidRunToken".to_owned(),
+            Self::InvalidRunToken { reason } => format!(
+                "ProbeError::InvalidRunToken ({})",
+                match reason {
+                    RunTokenRefusal::Empty => "empty",
+                    RunTokenRefusal::Malformed => "malformed",
+                    RunTokenRefusal::MissingRunClaim => "missing run claim",
+                    RunTokenRefusal::MissingAuthorityClaim => "missing authority claim",
+                }
+            ),
             Self::UnexpectedOutcome => "ProbeError::UnexpectedOutcome".to_owned(),
         }
     }
@@ -572,7 +612,9 @@ impl fmt::Display for ProbeError {
                 formatter.write_str("The tool gateway call did not complete.")
             }
             Self::Input => formatter.write_str("The probe invocation is invalid."),
-            Self::InvalidRunToken => formatter.write_str("The handed-over run token is invalid."),
+            Self::InvalidRunToken { .. } => {
+                formatter.write_str("The handed-over run token is invalid.")
+            }
             Self::UnexpectedOutcome => {
                 formatter.write_str("The governed tool outcomes were not the expected outcomes.")
             }
@@ -581,3 +623,29 @@ impl fmt::Display for ProbeError {
 }
 
 impl Error for ProbeError {}
+
+#[cfg(test)]
+mod tests {
+    use super::RunClaims;
+    use crate::admission::RunTokenClaims;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    #[test]
+    fn reads_claims_serialized_from_admissions_run_token_type() {
+        let claims = RunTokenClaims::new(
+            "run-1",
+            "arn:example:runtime",
+            "sha256:authority",
+            "https://issuer.example.invalid",
+            ["runtime-audience"],
+            1_800_000_000,
+            1_800_000_300,
+        );
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims JSON"));
+        let token = format!("test-header.{payload}.test-signature");
+
+        let observed = RunClaims::from_token(&token).expect("admission token shape is accepted");
+
+        assert_eq!(observed.run_id, "run-1");
+    }
+}
