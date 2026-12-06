@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AnchorHTMLAttributes } from "react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -20,7 +20,8 @@ const app: AppState = {
   user: { id: "u1", name: "Alex Example", email: "alex@example.test", providerLabel: "Example sign-in" },
 };
 
-const openButton = () => screen.getByRole("button", { name: "Open menu" });
+// While the dialog is open, Radix hides the rest of the page from assistive technology.
+const openButton = () => screen.getByRole("button", { name: "Open menu", hidden: true });
 
 describe("MobileMenu", () => {
   it("starts closed, with a menu button that names what it controls", () => {
@@ -46,13 +47,13 @@ describe("MobileMenu", () => {
     expect(document.body).toHaveAttribute("data-scroll-locked");
   });
 
-  it("closes on Escape and returns focus to the menu button", () => {
+  it("closes on Escape and returns focus to the menu button", async () => {
     render(<MobileMenu app={app} />);
     fireEvent.click(openButton());
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(openButton()).toHaveAttribute("aria-expanded", "false");
-    expect(openButton()).toHaveFocus();
+    await waitFor(() => expect(openButton()).toHaveFocus());
     expect(document.body).not.toHaveAttribute("data-scroll-locked");
   });
 

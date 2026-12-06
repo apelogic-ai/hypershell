@@ -1,15 +1,20 @@
+"use client";
+
 import Link from "next/link";
+import { useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { shortDateTime } from "@/lib/format.ts";
 import {
+  bootstrapSnippet,
   enrollmentText,
-  registerSnippet,
-  tokenPreview,
+  maskCode,
+  secretCommand,
   type EnrollmentCreated,
   type EnrollmentView,
 } from "@/lib/onboarding.ts";
 
+import { CodeFragment } from "./code-fragment";
 import { Fact, Facts, Spinner } from "./facts";
 
 export type RegistrationStatus =
@@ -40,17 +45,48 @@ export function RegisterStepOne({ pending, message }: { pending: boolean; messag
   );
 }
 
+function StepHeading({ children }: { children: string }) {
+  return <h2 className="m-0 mt-2 text-[15px] font-semibold text-hunter">{children}</h2>;
+}
+
+function StepText({ children }: { children: ReactNode }) {
+  return <p className="m-0 text-[13px] leading-normal text-muted-foreground">{children}</p>;
+}
+
+// Step two: one fragment per step, as on the earlier connect page, in the prototype's styling. The code is
+// masked until the reader shows it; the summary always shows it masked.
 export function RegisterStepTwo({ enrollment, apiUrl }: { enrollment: EnrollmentCreated; apiUrl: string }) {
+  const [shown, setShown] = useState(false);
+  const secret = { shown, onToggle: () => setShown((value) => !value) };
+  const visible = shown ? enrollment.code : maskCode(enrollment.code);
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       <Facts>
-        <Fact label="Enrollment token" mono>{tokenPreview(enrollment.code)}</Fact>
-        <Fact label="Expires">{shortDateTime(enrollment.expiresAt)} · single use</Fact>
+        <Fact label="Enrollment token" mono>{maskCode(enrollment.code)}</Fact>
+        <Fact label="Expires">{shortDateTime(enrollment.expiresAt)} UTC · single use</Fact>
         <Fact label="Connection">Outbound from the backend only</Fact>
       </Facts>
-      <pre className="m-0 overflow-x-auto rounded-card bg-code px-4 py-3.5 font-mono text-[12.5px] leading-[1.6] whitespace-pre-wrap text-code-foreground [overflow-wrap:anywhere]">
-        {registerSnippet(enrollment.code, apiUrl)}
-      </pre>
+
+      <StepHeading>Your code</StepHeading>
+      <StepText>Copy it now. It is shown only once.</StepText>
+      <CodeFragment text={visible} copyText={enrollment.code} secret={secret} />
+
+      <StepHeading>1. Store the code in your AWS account</StepHeading>
+      <StepText>Create a secret with the code, in the region where you will install HyperShell:</StepText>
+      <CodeFragment text={secretCommand(visible)} copyText={secretCommand(enrollment.code)} secret={secret} />
+
+      <StepHeading>2. Register the account</StepHeading>
+      <StepText>
+        Apply the HyperShell registration module (<code>deploy/agentcore-bootstrap</code>) with these values. It reads
+        the code from the secret, registers once, and replaces the code with the account&apos;s own credential.
+      </StepText>
+      <CodeFragment text={bootstrapSnippet(apiUrl)} />
+
+      <StepHeading>3. Install HyperShell</StepHeading>
+      <StepText>
+        Apply the HyperShell AgentCore module (<code>deploy/agentcore</code>) with the same secret and API URL. It sends
+        heartbeats and reports the agents in the account.
+      </StepText>
     </div>
   );
 }

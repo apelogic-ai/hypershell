@@ -98,22 +98,10 @@ export function bootstrapSnippet(apiUrl: string): string {
   ].join("\n");
 }
 
-// The three real setup steps, as one block for the register page.
-export function registerSnippet(code: string, apiUrl: string): string {
-  return [
-    "# 1. Store the code in a secret in your AWS account",
-    secretCommand(code),
-    "",
-    "# 2. Register: apply deploy/agentcore-bootstrap with",
-    bootstrapSnippet(apiUrl),
-    "",
-    "# 3. Install: apply deploy/agentcore with the same secret and API URL",
-  ].join("\n");
-}
-
-// The start and end of a code, for a glance; the full code is in the setup steps.
-export function tokenPreview(code: string): string {
-  return code.length <= 20 ? code : `${code.slice(0, 12)}…${code.slice(-4)}`;
+// The code as shown until the reader asks to see it: the enr_ prefix and a fixed run of bullets, so the
+// length gives nothing away. Copy buttons always copy the real code.
+export function maskCode(code: string): string {
+  return `${code.startsWith("enr_") ? "enr_" : ""}${"•".repeat(16)}`;
 }
 
 export function discoveryText(view: DiscoveryView): string {

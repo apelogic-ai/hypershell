@@ -7,7 +7,7 @@ work="$(mktemp -d)"
 container="web-e2e-$$"
 cleanup() {
   docker stop "$container" >/dev/null 2>&1 || true
-  [ -n "${fixture_pid:-}" ] && kill "$fixture_pid" 2>/dev/null || true
+  if [ -n "${fixture_pid:-}" ]; then kill "$fixture_pid" 2>/dev/null || true; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -33,10 +33,16 @@ docker run -d --rm --name "$container" -p 3000:3000 \
   -e WEB_SESSION_SECRET="$secret" \
   -e 'WEB_IDENTITY_PROVIDERS_JSON=[{"id":"smoke","label":"Okta","issuer":"https://directory.example.test","clientId":"smoke"}]' \
   "$image" >/dev/null
-for attempt in $(seq 1 30); do
-  curl --silent --fail --output /dev/null http://127.0.0.1:3000/health && break
+healthy=""
+for _ in $(seq 1 30); do
+  if curl --silent --fail --output /dev/null http://127.0.0.1:3000/health; then healthy=1; break; fi
   sleep 1
 done
+if [ -z "$healthy" ]; then
+  echo "The web image did not become healthy within 30 seconds." >&2
+  docker logs "$container" >&2 || true
+  exit 1
+fi
 
 WEB_SESSION_SECRET="$secret" FIXTURE_API_URL=https://127.0.0.1:8443 NODE_EXTRA_CA_CERTS="$work/cert.pem" \
   WEB_E2E_BASE_URL=http://localhost:3000 bunx playwright test
