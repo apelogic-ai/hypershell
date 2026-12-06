@@ -9,10 +9,9 @@ import {
   enrollmentText,
   isEnrollmentId,
   isSettledEnrollment,
-  registerSnippet,
+  maskCode,
   secretCommand,
   startFailureMessage,
-  tokenPreview,
 } from "./onboarding.ts";
 
 test("enrollment text is plain language and handles states it does not know", () => {
@@ -104,18 +103,8 @@ test("a refused or failed code request gets a plain-language message", () => {
   }
 });
 
-test("the register snippet holds the three real setup steps, with the code quoted for the shell", () => {
-  const snippet = registerSnippet("enr_abc.d'ef", "https://api.example.test");
-  const lines = snippet.split("\n");
-  assert.match(lines[0]!, /^# 1\. Store the code in a secret in your AWS account/);
-  assert.ok(snippet.includes(`aws secretsmanager create-secret --name <secret-name> --secret-string 'enr_abc.d'"'"'ef'`));
-  assert.match(snippet, /# 2\. Register: apply deploy\/agentcore-bootstrap with/);
-  assert.match(snippet, /api_url\s+= "https:\/\/api\.example\.test"/);
-  assert.match(snippet, /secret_arn\s+= "<secret ARN from step 1>"/);
-  assert.match(snippet, /# 3\. Install: apply deploy\/agentcore with the same secret and API URL/);
-});
-
-test("the token preview shows the start and end of the code only", () => {
-  assert.equal(tokenPreview("enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b.Q2x0dV9leGFtcGxl"), "enr_6d1f0b2e…cGxl");
-  assert.equal(tokenPreview("short"), "short");
+test("a masked code keeps only the enr_ prefix and never reveals the length", () => {
+  assert.equal(maskCode("enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b.Q2x0dV9leGFtcGxl"), "enr_••••••••••••••••");
+  assert.equal(maskCode("enr_x"), "enr_••••••••••••••••");
+  assert.equal(maskCode("other-code"), "••••••••••••••••");
 });

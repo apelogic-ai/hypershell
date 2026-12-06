@@ -1,33 +1,11 @@
 import { expect, test } from "@playwright/test";
 
-import { seal } from "../src/lib/sealed.ts";
+import { setFixture, signIn } from "./session.ts";
 
 // The register journey against the production image and the fixture API (dev/fixture-api.mjs).
-// WEB_SESSION_SECRET must match the image's; FIXTURE_API_URL is the fixture as this runner reaches it.
-const secret = process.env.WEB_SESSION_SECRET;
-const fixture = process.env.FIXTURE_API_URL ?? "https://127.0.0.1:8443";
-
-async function setFixture(query: string) {
-  const response = await fetch(`${fixture}/__state?${query}`, { method: "POST" });
-  expect(response.ok).toBe(true);
-}
-
 test.beforeEach(async ({ context, baseURL }) => {
-  if (!secret) throw new Error("WEB_SESSION_SECRET is required");
-  const now = Math.floor(Date.now() / 1000);
-  const value = seal("session", {
-    userId: "3b2a1c0d-0000-4000-8000-000000000001",
-    tenantId: "example-tenant",
-    providerId: "smoke",
-    name: "Alex Example",
-    email: "alex@example.test",
-    userAccessToken: "fixture-user-token",
-    userAccessTokenExpiresAt: now + 3000,
-    expiresAt: now + 3600,
-  }, Buffer.from(secret, "base64"));
-  await context.addCookies([{
-    name: "__Host-hs_web_session", value, domain: new URL(baseURL!).hostname, path: "/", secure: true, httpOnly: true, sameSite: "Lax",
-  }]);
+  await signIn(context, baseURL);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: baseURL! });
 });
 
 test("a tenant owner registers their first backend and opens it", async ({ page }) => {
@@ -43,7 +21,14 @@ test("a tenant owner registers their first backend and opens it", async ({ page 
 
   await expect(page.getByText("Enrollment token")).toBeVisible();
   await expect(page.getByText("Outbound from the backend only")).toBeVisible();
-  await expect(page.getByText(/aws secretsmanager create-secret/)).toContainText("Zml4dHVyZS1jb2RlLW9ubHk");
+  const command = page.getByTestId("code-fragment").filter({ hasText: "aws secretsmanager create-secret" });
+  await expect(command).toContainText("--secret-string 'enr_••••••••••••••••'");
+  await expect(command).not.toContainText("Zml4dHVyZS1jb2RlLW9ubHk");
+  await command.getByRole("button", { name: "Copy" }).click();
+  await expect(command.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("Zml4dHVyZS1jb2RlLW9ubHk");
+  await command.getByRole("button", { name: "Show code" }).click();
+  await expect(command).toContainText("Zml4dHVyZS1jb2RlLW9ubHk");
   await expect(page.getByRole("status")).toHaveText("Waiting for your account to register with this code.");
 
   await setFixture("enrollment=discovered");

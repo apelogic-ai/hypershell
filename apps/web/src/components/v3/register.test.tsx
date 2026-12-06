@@ -1,5 +1,7 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { bootstrapSnippet, secretCommand } from "@/lib/onboarding.ts";
 
 import { RegisterStepOne, RegisterStepTwo, RegistrationStatusRow } from "./register-steps";
 
@@ -29,16 +31,81 @@ describe("register step one", () => {
 });
 
 describe("register step two", () => {
-  it("shows the token, its expiry and the connection direction, then the real setup steps", () => {
-    render(<RegisterStepTwo enrollment={enrollment} apiUrl="https://api.example.test" />);
+  const MASKED = "enr_••••••••••••••••";
+  const SECRET_PARTS = ["6d1f0b2e", "Q2x0dV9leGFtcGxl"];
+  let writeText: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const renderStep = () => render(<RegisterStepTwo enrollment={enrollment} apiUrl="https://api.example.test" />);
+  const fragments = () => screen.getAllByTestId("code-fragment");
+
+  it("shows the expiry in UTC, the connection direction, and asks to copy the code now", () => {
+    renderStep();
     expect(screen.getByText("Enrollment token")).toBeInTheDocument();
-    expect(screen.getByText("enr_6d1f0b2e…cGxl")).toBeInTheDocument();
-    expect(screen.getByText("Expires")).toBeInTheDocument();
-    expect(screen.getByText(/single use/)).toBeInTheDocument();
+    expect(screen.getByText("Dec 4 13:00 UTC · single use")).toBeInTheDocument();
     expect(screen.getByText("Outbound from the backend only")).toBeInTheDocument();
-    const code = screen.getByText(/aws secretsmanager create-secret/);
-    expect(code.textContent).toContain(enrollment.code);
-    expect(code.textContent).toContain("deploy/agentcore-bootstrap");
+    expect(screen.getByText("Copy it now. It is shown only once.")).toBeInTheDocument();
+  });
+
+  it("gives each step its own fragment with a copy button, and keeps step three as prose", () => {
+    renderStep();
+    for (const name of ["Your code", "1. Store the code in your AWS account", "2. Register the account", "3. Install HyperShell"]) {
+      expect(screen.getByRole("heading", { name })).toBeInTheDocument();
+    }
+    expect(fragments()).toHaveLength(3);
+    for (const fragment of fragments()) {
+      expect(within(fragment).getByRole("button", { name: "Copy" })).toBeInTheDocument();
+    }
+    expect(fragments()[1]).toHaveTextContent("aws secretsmanager create-secret");
+    expect(fragments()[2]).toHaveTextContent("registration = {");
+    expect(screen.getByText(/Apply the HyperShell AgentCore module/)).toBeInTheDocument();
+  });
+
+  it("masks the code by default, in the code fragment, the command and the summary", () => {
+    const { container } = renderStep();
+    expect(within(fragments()[0]).getByText(MASKED)).toBeInTheDocument();
+    expect(fragments()[1]).toHaveTextContent(`--secret-string '${MASKED}'`);
+    for (const part of SECRET_PARTS) expect(container.textContent).not.toContain(part);
+    expect(screen.getAllByRole("button", { name: "Show code" })).toHaveLength(2);
+  });
+
+  it("reveals and hides the code in both places", () => {
+    renderStep();
+    fireEvent.click(within(fragments()[0]).getByRole("button", { name: "Show code" }));
+    expect(fragments()[0]).toHaveTextContent(enrollment.code);
+    expect(fragments()[1]).toHaveTextContent(enrollment.code);
+    expect(screen.getAllByRole("button", { name: "Hide code" })).toHaveLength(2);
+    fireEvent.click(within(fragments()[1]).getByRole("button", { name: "Hide code" }));
+    expect(fragments()[0]).toHaveTextContent(MASKED);
+    expect(fragments()[1]).not.toHaveTextContent(enrollment.code);
+  });
+
+  it("copies the exact real text of each fragment, even while the code is masked", async () => {
+    renderStep();
+    const expected = [enrollment.code, secretCommand(enrollment.code), bootstrapSnippet("https://api.example.test")];
+    for (const [index, text] of expected.entries()) {
+      await act(async () => {
+        fireEvent.click(within(fragments()[index]!).getByRole("button", { name: "Copy" }));
+      });
+      expect(writeText).toHaveBeenLastCalledWith(text);
+    }
+    expect(writeText.mock.calls[1]![0]).toContain(enrollment.code);
+  });
+
+  it("confirms a copy for about two seconds", async () => {
+    vi.useFakeTimers();
+    renderStep();
+    await act(async () => {
+      fireEvent.click(within(fragments()[0]).getByRole("button", { name: "Copy" }));
+    });
+    expect(within(fragments()[0]).getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(2000); });
+    expect(within(fragments()[0]).getByRole("button", { name: "Copy" })).toBeInTheDocument();
   });
 });
 
@@ -61,5 +128,6 @@ describe("registration status row", () => {
   it("asks to sign in again when the session expired", () => {
     render(<RegistrationStatusRow status={{ kind: "sign-in" }} onCheck={() => {}} />);
     expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/sign-in?next=%2Fbackends&reauth=1");
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
   });
 });
