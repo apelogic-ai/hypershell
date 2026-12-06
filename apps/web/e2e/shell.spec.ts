@@ -18,6 +18,10 @@ test.describe("at phone width", () => {
     await expect(page.locator("aside")).toBeHidden();
     const open = page.getByRole("button", { name: "Open menu" });
     await expect(open).toBeVisible();
+    // The page starts right under the bar, not pushed down by spare height.
+    const bar = await page.locator("header").boundingBox();
+    const main = await page.locator("main").boundingBox();
+    expect(main!.y).toBe(bar!.y + bar!.height);
 
     await open.click();
     const menu = page.getByRole("dialog", { name: "Menu" });
@@ -46,6 +50,7 @@ test.describe("at desktop width", () => {
     await page.goto("/backends");
     await expect(page.locator("aside")).toBeVisible();
     await expect(page.locator("aside").getByRole("navigation", { name: "Govern" })).toBeVisible();
+    expect((await page.locator("aside").boundingBox())!.height).toBe(900);
     await expect(page.getByRole("button", { name: "Open menu" })).toBeHidden();
   });
 });
