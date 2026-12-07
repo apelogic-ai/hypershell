@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { bootstrapSnippet, secretCommand } from "@/lib/onboarding.ts";
+import { bootstrapSnippet, installSnippet, secretCommand } from "@/lib/onboarding.ts";
 
 import { RegisterStepOne, RegisterStepTwo, RegistrationStatusRow } from "./register-steps";
 
@@ -75,20 +75,34 @@ describe("register step two", () => {
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(screen.getByTestId("code-expiry")).toHaveTextContent(/^Expired$/);
     expect(screen.getByRole("link", { name: "Get a new code" })).toHaveAttribute("href", "/backends/connect");
+    expect(vi.getTimerCount()).toBe(0); // nothing left to count, so the tick stops
   });
 
-  it("gives each step its own fragment with a copy button, and keeps step three as prose", () => {
+  it("gives each step its own fragment with a copy button", () => {
     renderStep();
     for (const name of ["Your code", "1. Store the code in your AWS account", "2. Register the account", "3. Install HyperShell"]) {
       expect(screen.getByRole("heading", { name })).toBeInTheDocument();
     }
-    expect(fragments()).toHaveLength(3);
+    expect(fragments()).toHaveLength(4);
     for (const fragment of fragments()) {
       expect(within(fragment).getByRole("button", { name: "Copy" })).toBeInTheDocument();
     }
     expect(fragments()[1]).toHaveTextContent("aws secretsmanager create-secret");
     expect(fragments()[2]).toHaveTextContent("registration = {");
-    expect(screen.getByText(/Apply the HyperShell AgentCore module/)).toBeInTheDocument();
+    expect(fragments()[3]).toHaveTextContent("discovery_only = true");
+  });
+
+  it("tells the reader to register once, then install the discovery-only profile without registering again", () => {
+    renderStep();
+    expect(screen.getByText(/Apply the HyperShell registration module/)).toHaveTextContent(
+      "Apply the HyperShell registration module (deploy/agentcore-bootstrap) with these values, in the region of the secret. "
+        + "It reads the code from the secret, registers once, and replaces the code with the account's own credential.",
+    );
+    expect(screen.getByText(/Apply the HyperShell AgentCore module/)).toHaveTextContent(
+      "Apply the HyperShell AgentCore module (deploy/agentcore) with its discovery-only profile and these values, using the same secret. "
+        + "It renews the registration on a schedule and reports the agents in the account; it does not create or change your agents. "
+        + "Don't run its registration function after applying: step 2 already used the code, and a code works only once.",
+    );
   });
 
   it("masks the code by default, in the code fragment, the command and the summary", () => {
@@ -112,7 +126,9 @@ describe("register step two", () => {
 
   it("copies the exact real text of each fragment, even while the code is masked", async () => {
     renderStep();
-    const expected = [enrollment.code, secretCommand(enrollment.code), bootstrapSnippet("https://api.example.test")];
+    const expected = [
+      enrollment.code, secretCommand(enrollment.code), bootstrapSnippet("https://api.example.test"), installSnippet("https://api.example.test"),
+    ];
     for (const [index, text] of expected.entries()) {
       await act(async () => {
         fireEvent.click(within(fragments()[index]!).getByRole("button", { name: "Copy" }));
