@@ -11,6 +11,7 @@ import {
   verify,
   type KeyObject,
 } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
@@ -2344,7 +2345,65 @@ function validateGovernorSession(
   ) {
     throw new ApiError(409, "SESSION_FENCED", "A newer Governor process is already registered.");
   }
+  const logContext = governorRequestContext.getStore();
+  if (logContext !== undefined) logContext.backendId = backend.backend_id;
   return backend;
+}
+
+// Per-request context for the Governor request log: the backend once its credential is verified.
+const governorRequestContext = new AsyncLocalStorage<{ backendId?: string }>();
+
+const GOVERNOR_PREFIX = "/api/v1/governor";
+const GOVERNOR_FIXED_ROUTES = new Set([
+  "/registration",
+  "/heartbeat",
+  "/inventory",
+  "/resources",
+  "/authority:renew",
+  "/authority/flow-grants",
+]);
+const GOVERNOR_RUN_ROUTE = /^\/runs\/[^/]+\/(hold|events)$/;
+const GOVERNOR_RESOURCE_ROUTE = /^\/resources\/([^/]+)\/[^/]+(\/status)?$/;
+const RESOURCE_KIND = /^[A-Z][A-Za-z]{0,63}$/;
+
+// The route as a template: identifiers become placeholders and nothing from an unrecognised path
+// is copied, so the log never carries caller-supplied text.
+export function governorRouteTemplate(pathname: string): string | undefined {
+  if (pathname !== GOVERNOR_PREFIX && !pathname.startsWith(`${GOVERNOR_PREFIX}/`)) return undefined;
+  const rest = pathname.slice(GOVERNOR_PREFIX.length);
+  if (GOVERNOR_FIXED_ROUTES.has(rest)) return pathname;
+  const run = rest.match(GOVERNOR_RUN_ROUTE);
+  if (run !== null) return `${GOVERNOR_PREFIX}/runs/:id/${run[1]}`;
+  const resource = rest.match(GOVERNOR_RESOURCE_ROUTE);
+  if (resource !== null) {
+    const kind = RESOURCE_KIND.test(resource[1]!) ? resource[1] : ":kind";
+    return `${GOVERNOR_PREFIX}/resources/${kind}/:id${resource[2] ?? ""}`;
+  }
+  return `${GOVERNOR_PREFIX}/(unmatched)`;
+}
+
+function logGovernorRequest(request: IncomingMessage, response: ServerResponse): void {
+  // Every request starts a fresh context, so nothing carries over between requests on one connection.
+  const context: { backendId?: string } = {};
+  governorRequestContext.enterWith(context);
+  let route: string | undefined;
+  try {
+    route = governorRouteTemplate(new URL(request.url ?? "/", "http://localhost").pathname);
+  } catch {
+    return;
+  }
+  if (route === undefined) return;
+  const started = performance.now();
+  response.once("finish", () => {
+    console.log(JSON.stringify({
+      event: "governor_request",
+      method: request.method,
+      route,
+      status: response.statusCode,
+      durationMs: Math.round(performance.now() - started),
+      ...(context.backendId === undefined ? {} : { backendId: context.backendId }),
+    }));
+  });
 }
 
 function validateStatusUpdate(value: unknown): {
@@ -3154,6 +3213,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   const portal = new PortalStore(sql, config, runTokenRuntime);
   const heldRuns = new HeldRunStore(sql, config, authorityRuntime);
   const server = createServer(async (request, response) => {
+    logGovernorRequest(request, response);
     const requestId = header(request, "x-request-id");
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
