@@ -266,6 +266,7 @@ async fn invoke_renew(
         &discovery.control,
     )
     .await
+    .map(|outcome| println!("renewal heartbeat=ok {outcome}"))
     .map_err(|error| -> lambda_runtime::Error { error.into() });
     drop(schedule);
 
