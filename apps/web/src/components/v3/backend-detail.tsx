@@ -77,7 +77,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 const muted = (text: string) => <span className="font-mono text-xs text-muted-foreground">{text}</span>;
 
-// Owner, envelope and tool counts are not reported yet (#192), so those columns are left out.
+// Owner, envelope and tool counts are not reported yet, so those columns are left out.
 export function BackendInventoryTables({ view, backendName }: { view: BackendInventoryView; backendName: string }) {
   const { runtimes, gateways } = view.inventory;
   const targets = gateways.flatMap((gateway) => gateway.targets.map((target) => ({ gateway, target })));
@@ -135,7 +135,7 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
   );
 }
 
-// The Governor's version and profile are not reported yet (#192), so those facts are left out.
+// The Governor's version and profile are not reported yet, so those facts are left out.
 export function BackendGovernorFacts({ now, apiVersion, lastHeartbeatAt, registeredAt }: {
   now: number;
   apiVersion: string | undefined;
