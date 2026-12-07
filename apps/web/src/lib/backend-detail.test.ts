@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  backendTab,
+  coverageChip,
+  gatewayConfiguration,
+  gatewayRole,
+  inventoryCount,
+  openFindingCount,
+  scanRows,
+  statusChip,
+  type BackendInventoryView,
+  type DiscoveryRequestItem,
+} from "./backend-detail.ts";
+
+const runtimeArn = "arn:example:runtime/support";
+const inventory: BackendInventoryView["inventory"] = {
+  runtimes: [{
+    agentRuntimeArn: runtimeArn,
+    agentRuntimeId: "support",
+    agentRuntimeName: "Support agent",
+    status: "READY",
+    endpoints: [{ agentRuntimeEndpointArn: `${runtimeArn}/runtime-endpoint/DEFAULT`, id: "e1", name: "DEFAULT", status: "READY" }],
+    governanceState: "ungoverned",
+    governanceGaps: [{ kind: "entry-boundary", summary: "The resource policy admits callers outside the governed entry path." }],
+  }],
+  gateways: [
+    {
+      gatewayArn: "arn:example:gateway/entry",
+      gatewayId: "entry",
+      name: "entry",
+      status: "READY",
+      authorizerType: "CUSTOM_JWT",
+      targets: [{ targetId: "t1", name: "support", status: "READY", targetType: "runtime", detail: { kind: "runtime", runtimeArn } }],
+      interceptors: [{ interceptionPoints: ["REQUEST"], lambdaArn: "arn:example:function/check" }],
+    },
+    {
+      gatewayArn: "arn:example:gateway/tools",
+      gatewayId: "tools",
+      name: "tools",
+      status: "FAILED",
+      authorizerType: "NONE",
+      targets: [
+        { targetId: "t2", name: "tickets", status: "READY", targetType: "openApiSchema" },
+        { targetId: "t3", name: "search", status: "READY", targetType: "lambda" },
+      ],
+      interceptors: [],
+      policyEngine: { arn: "arn:example:policy/engine", mode: "LOG_ONLY" },
+    },
+  ],
+  findings: [
+    { topic: "entry", code: "runtime-public", resourceRef: runtimeArn, evidence: {} },
+    { topic: "tools", code: "target-open", resourceRef: "arn:example:gateway/entry/target/t1", evidence: {} },
+    { topic: "tools", code: "other-agent", resourceRef: "arn:example:runtime/other", evidence: {} },
+  ],
+};
+
+test("the tab is Inventory unless Governor is asked for", () => {
+  assert.equal(backendTab(undefined), "inventory");
+  assert.equal(backendTab("governor"), "governor");
+  assert.equal(backendTab("map"), "inventory");
+  assert.equal(backendTab(["governor"]), "inventory");
+});
+
+test("coverage chips say plainly how much of an agent is governed, and show states they do not know", () => {
+  assert.deepEqual(coverageChip("ungoverned"), { label: "Not governed", tone: "warn" });
+  assert.deepEqual(coverageChip("closed"), { label: "Entry governed", tone: "info" });
+  assert.deepEqual(coverageChip("governed-tools"), { label: "Entry and tools governed", tone: "hu" });
+  assert.deepEqual(coverageChip("governed"), { label: "Governed", tone: "good" });
+  assert.deepEqual(coverageChip("something-new"), { label: "something-new", tone: "mute" });
+  assert.deepEqual(coverageChip(undefined), { label: "Not reported", tone: "mute" });
+});
+
+test("status chips are plain words, with unknown statuses shown as they are", () => {
+  assert.deepEqual(statusChip("READY"), { label: "Ready", tone: "good" });
+  assert.deepEqual(statusChip("FAILED"), { label: "Failed", tone: "bad" });
+  assert.deepEqual(statusChip("UPDATING"), { label: "UPDATING", tone: "mute" });
+});
+
+test("a gateway that routes to an agent runtime is an entry gateway; any other is a tools gateway", () => {
+  assert.equal(gatewayRole(inventory.gateways[0]!), "Entry");
+  assert.equal(gatewayRole(inventory.gateways[1]!), "Tools");
+});
+
+test("a gateway's configuration lists only what the inventory reports", () => {
+  assert.equal(gatewayConfiguration(inventory.gateways[0]!), "Authorizer CUSTOM_JWT · 1 target · 1 interceptor");
+  assert.equal(
+    gatewayConfiguration(inventory.gateways[1]!),
+    "Authorizer NONE · 2 targets · no interceptor · policy engine LOG_ONLY",
+  );
+});
+
+test("an agent's open findings are those about its runtime, endpoints and the gateway targets that reach it", () => {
+  assert.equal(openFindingCount(inventory, inventory.runtimes[0]!), 2);
+});
+
+test("the inventory count is agents, gateways and tool targets together", () => {
+  assert.equal(inventoryCount(inventory), 1 + 2 + 3);
+});
+
+test("scans are the latest report and each requested discovery, newest first, without repeating a request", () => {
+  const latest: BackendInventoryView = {
+    backendId: "b1", reportedAt: "2026-12-07T21:10:00Z", source: "requested", requestId: "r2", inventory,
+  };
+  const requests: DiscoveryRequestItem[] = [
+    { requestId: "r3", status: "pending", createdAt: "2026-12-07T21:20:00Z" },
+    { requestId: "r2", status: "done", createdAt: "2026-12-07T21:09:00Z", inventoryReportedAt: "2026-12-07T21:10:00Z" },
+    { requestId: "r1", status: "failed", createdAt: "2026-12-07T20:00:00Z", failureReason: "The account could not be read." },
+  ];
+  assert.deepEqual(scanRows(latest, requests), [
+    { when: "2026-12-07T21:20:00Z", trigger: "Requested", result: { label: "Queued", tone: "mute" }, detail: "" },
+    { when: "2026-12-07T21:09:00Z", trigger: "Requested", result: { label: "Completed", tone: "good" }, detail: "1 runtime, 2 gateways" },
+    { when: "2026-12-07T20:00:00Z", trigger: "Requested", result: { label: "Failed", tone: "bad" }, detail: "The account could not be read." },
+  ]);
+
+  const scheduled = { ...latest, source: "scheduled", requestId: undefined, reportedAt: "2026-12-07T21:30:00Z" };
+  assert.deepEqual(scanRows(scheduled, [])[0], {
+    when: "2026-12-07T21:30:00Z", trigger: "Schedule", result: { label: "Completed", tone: "good" }, detail: "1 runtime, 2 gateways",
+  });
+  assert.deepEqual(scanRows(undefined, []), []);
+  assert.deepEqual(scanRows(undefined, [{ requestId: "r9", status: "running" }])[0]?.result, { label: "Running", tone: "info" });
+});
