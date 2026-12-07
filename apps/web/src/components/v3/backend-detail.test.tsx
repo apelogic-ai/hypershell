@@ -57,12 +57,12 @@ describe("backend detail", () => {
     expect(within(gateways).getAllByRole("columnheader").map((cell) => cell.textContent))
       .toEqual(["Gateway", "Role", "Configuration", "State"]);
     expect(cells(within(gateways).getAllByRole("row")[1]!))
-      .toEqual(["ENentryentry-1", "Entry", "Authorizer CUSTOM_JWT · 1 target · no interceptor", "Ready"]);
+      .toEqual(["Eentryentry-1", "Entry", "Authorizer CUSTOM_JWT · 1 target · no interceptor", "Ready"]);
 
     const targets = screen.getByRole("table", { name: "Tool targets" });
     expect(within(targets).getAllByRole("columnheader").map((cell) => cell.textContent))
       .toEqual(["Target", "Behind gateway", "State"]);
-    expect(cells(within(targets).getAllByRole("row")[1]!)).toEqual(["SUsupportruntime", "entry", "Ready"]);
+    expect(cells(within(targets).getAllByRole("row")[1]!)).toEqual(["Ssupportruntime", "entry", "Ready"]);
 
     for (const absent of ["Owner", "Envelope", "Tools"]) expect(screen.queryByRole("columnheader", { name: absent })).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();

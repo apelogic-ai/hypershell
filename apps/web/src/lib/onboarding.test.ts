@@ -75,6 +75,23 @@ test("backend rows join each backend with its latest inventory", () => {
   ]);
 });
 
+// A backend is named by the identity it registered with; the ID stays visible as its ID.
+test("backend rows are named by the registered identity, then the display name, then the ID", () => {
+  const rows = backendRows({
+    items: [
+      { metadata: { id: "b1" }, spec: { displayName: "b1" } },
+      { metadata: { id: "b2" }, spec: { displayName: "Production" } },
+      { metadata: { id: "b3" } },
+    ],
+    identities: [{ backendId: "b1", backendIdentity: "example-account" }, { backendId: "other", backendIdentity: "other-account" }],
+  });
+  assert.deepEqual(rows.map(({ id, name }) => ({ id, name })), [
+    { id: "b1", name: "example-account" },
+    { id: "b2", name: "Production" },
+    { id: "b3", name: "b3" },
+  ]);
+});
+
 test("agent rows say whether each agent is governed, in plain language", () => {
   const rows = agentRows([
     { agentRuntimeId: "a1", agentRuntimeName: "Support", status: "READY", governanceState: "governed" },

@@ -1,50 +1,155 @@
 import Link from "next/link";
-import { Suspense } from "react";
-import { Page } from "@/components/page.tsx";
-import { DetailSkeleton } from "@/components/skeletons.tsx";
+import { cache, Suspense } from "react";
 
+import { Page } from "@/components/page.tsx";
+import { SectionBoundary } from "@/components/section-boundary.tsx";
+import { SignInAgain } from "@/components/sections.tsx";
+import { DetailSkeleton, ListSkeleton } from "@/components/skeletons.tsx";
+import { Button } from "@/components/ui/button";
+import {
+  BackendGovernorFacts,
+  BackendInventoryTables,
+  BackendScans,
+  BackendTabs,
+} from "@/components/v3/backend-detail";
+import { PageHeader } from "@/components/v3/page-header";
+import {
+  backendTab,
+  inventoryCount,
+  type BackendInventoryView,
+  type BackendTab,
+  type DiscoveryRequestItem,
+} from "@/lib/backend-detail.ts";
 import { readWebConfig } from "@/lib/config.ts";
 import { backendRows, discoveryText, type BackendList, type DiscoveryView } from "@/lib/onboarding.ts";
 import type { Session } from "@/lib/session.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
-import { SectionBoundary } from "@/components/section-boundary.tsx";
-import { formatTime, SignInAgain } from "@/components/sections.tsx";
 import { runDiscovery } from "../actions.ts";
 
 export const dynamic = "force-dynamic";
 
-async function AccountSummary({ session, backendId, returnPath }: {
-  session: Session;
-  backendId: string;
-  returnPath: string;
-}) {
-  let list: BackendList;
+// Live per-user data, each read once per request and shared by the sections that need it.
+const readBackends = cache((session: Session) =>
+  userApiRequest<BackendList>(readWebConfig(), session, "/api/v1/backends"));
+
+// Not found until the backend reports its first inventory.
+const readInventory = cache(async (session: Session, backendId: string) => {
   try {
-    list = await userApiRequest<BackendList>(readWebConfig(), session, "/api/v1/backends");
+    return await userApiRequest<BackendInventoryView>(
+      readWebConfig(), session, `/api/v1/backends/${encodeURIComponent(backendId)}/inventory`,
+    );
+  } catch (error) {
+    if (error instanceof UserApiError && error.status === 404) return undefined;
+    throw error;
+  }
+});
+
+const readRequests = cache((session: Session, backendId: string) =>
+  userApiRequest<{ items: DiscoveryRequestItem[] }>(
+    readWebConfig(), session, `/api/v1/backends/${encodeURIComponent(backendId)}/discovery-requests`,
+  ));
+
+interface SectionProps { session: Session; backendId: string; returnPath: string }
+
+async function connectedBackend(session: Session, backendId: string) {
+  const list = await readBackends(session);
+  const item = list.items.find((backend) => backend.metadata.id === backendId);
+  const row = backendRows(list).find((candidate) => candidate.id === backendId);
+  return item === undefined || row === undefined ? undefined : { item, row };
+}
+
+function ScanNow({ backendId }: { backendId: string }) {
+  return (
+    <form action={runDiscovery}>
+      <input type="hidden" name="backendId" value={backendId} />
+      <Button type="submit" variant="outline">Scan now</Button>
+    </form>
+  );
+}
+
+async function BackendHeader({ session, backendId, returnPath }: SectionProps) {
+  let backend: Awaited<ReturnType<typeof connectedBackend>>;
+  try {
+    backend = await connectedBackend(session, backendId);
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
     throw error;
   }
-  const row = backendRows(list).find((candidate) => candidate.id === backendId);
-  if (row === undefined) return <p className="notice">This account is not connected to your organization.</p>;
+  if (backend === undefined) {
+    return (
+      <>
+        <PageHeader title="Backend" back={{ href: "/backends", label: "← Backends" }} />
+        <p className="notice">This backend is not connected to your organization.</p>
+      </>
+    );
+  }
   return (
-    <dl>
-      <dt>Name</dt><dd>{row.name}</dd>
-      <dt>Account ID</dt><dd>{row.id}</dd>
-      <dt>Registered</dt><dd>{row.registeredAt ? formatTime(row.registeredAt) : "Unknown"}</dd>
-      <dt>Last heard from</dt><dd>{row.lastHeartbeatAt ? formatTime(row.lastHeartbeatAt) : "Not heard from yet"}</dd>
-      <dt>Last discovery</dt><dd>{row.lastDiscoveryAt ? formatTime(row.lastDiscoveryAt) : "Not discovered yet"}</dd>
-    </dl>
+    <div className="flex flex-col gap-1">
+      <PageHeader title={backend.row.name} back={{ href: "/backends", label: "← Backends" }} actions={<ScanNow backendId={backendId} />} />
+      <p className="m-0 font-mono text-xs text-muted-foreground">Backend ID {backendId}</p>
+    </div>
   );
 }
 
-async function DiscoveryResult({ session, backendId, requestId, returnPath }: {
-  session: Session;
-  backendId: string;
-  requestId: string;
-  returnPath: string;
-}) {
+async function TabsWithCount({ session, backendId, current }: { session: Session; backendId: string; current: BackendTab }) {
+  const view = await readInventory(session, backendId).catch(() => undefined);
+  return <BackendTabs backendId={backendId} current={current} inventoryCount={view && inventoryCount(view.inventory)} />;
+}
+
+async function InventorySection({ session, backendId, returnPath }: SectionProps) {
+  let backend: Awaited<ReturnType<typeof connectedBackend>>;
+  let view: BackendInventoryView | undefined;
+  try {
+    backend = await connectedBackend(session, backendId);
+    if (backend === undefined) return null;
+    view = await readInventory(session, backendId);
+  } catch (error) {
+    if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
+    throw error;
+  }
+  if (view === undefined) {
+    return <p className="notice">This backend hasn&apos;t reported its inventory yet. Use Scan now to ask for it.</p>;
+  }
+  return <BackendInventoryTables view={view} backendName={backend.row.name} />;
+}
+
+async function GovernorSummary({ session, backendId, returnPath }: SectionProps) {
+  let backend: Awaited<ReturnType<typeof connectedBackend>>;
+  try {
+    backend = await connectedBackend(session, backendId);
+  } catch (error) {
+    if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
+    throw error;
+  }
+  if (backend === undefined) return null;
+  return (
+    <BackendGovernorFacts
+      now={Date.now()}
+      apiVersion={backend.item.apiVersion}
+      lastHeartbeatAt={backend.row.lastHeartbeatAt}
+      registeredAt={backend.row.registeredAt}
+    />
+  );
+}
+
+async function ScansSection({ session, backendId, returnPath }: SectionProps) {
+  let latest: BackendInventoryView | undefined;
+  let requests: DiscoveryRequestItem[];
+  try {
+    if (await connectedBackend(session, backendId) === undefined) return null;
+    [latest, { items: requests }] = await Promise.all([
+      readInventory(session, backendId),
+      readRequests(session, backendId),
+    ]);
+  } catch (error) {
+    if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
+    throw error;
+  }
+  return <BackendScans latest={latest} requests={requests} />;
+}
+
+async function DiscoveryResult({ session, backendId, requestId, returnPath }: SectionProps & { requestId: string }) {
   let view: DiscoveryView;
   try {
     view = await userApiRequest<DiscoveryView>(
@@ -55,49 +160,66 @@ async function DiscoveryResult({ session, backendId, requestId, returnPath }: {
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
     if (error instanceof UserApiError && error.status === 404) {
-      return <p className="notice">This discovery was not found.</p>;
+      return <p className="notice">This scan was not found.</p>;
     }
     throw error;
   }
   const settled = view.status === "done" || view.status === "failed";
   return (
-    <>
-      <p className="notice">{discoveryText(view)}</p>
-      {view.status === "done" ? <Link href="/agents">See the agents</Link> : null}
-      {settled ? null : <Link href={`${returnPath}?discovery=${encodeURIComponent(requestId)}`}>Refresh</Link>}
-    </>
+    <p className="notice">
+      {discoveryText(view)}{" "}
+      {settled ? null : <Link href={`${returnPath}?tab=governor&discovery=${encodeURIComponent(requestId)}`}>Refresh</Link>}
+    </p>
   );
 }
 
 export default async function BackendPage({ params, searchParams }: {
   params: Promise<{ backendId: string }>;
-  searchParams: Promise<{ discovery?: string | string[] }>;
+  searchParams: Promise<{ discovery?: string | string[]; tab?: string | string[] }>;
 }) {
   const { backendId } = await params;
-  const { discovery } = await searchParams;
+  const { discovery, tab } = await searchParams;
+  const current = backendTab(tab);
   const returnPath = `/backends/${encodeURIComponent(backendId)}`;
   const session = await userSession(returnPath);
   const requestId = typeof discovery === "string" && discovery.length > 0 ? discovery : undefined;
+  const props = { session, backendId, returnPath };
   return (
     <Page>
-      <h1>Connected account</h1>
-      <SectionBoundary fallback="This account could not be loaded. Try again shortly.">
-        <Suspense fallback={<DetailSkeleton label="Loading the account…" />}>
-          <AccountSummary session={session} backendId={backendId} returnPath={returnPath} />
+      <SectionBoundary fallback="This backend could not be loaded. Try again shortly.">
+        <Suspense fallback={<DetailSkeleton label="Loading the backend…" />}>
+          <BackendHeader {...props} />
         </Suspense>
       </SectionBoundary>
-      <h2>Discovery</h2>
-      <p className="notice">Discovery asks the account to report the agents and gateways it runs.</p>
-      <form action={runDiscovery}>
-        <input type="hidden" name="backendId" value={backendId} />
-        <button type="submit">Run discovery</button>
-      </form>
+      <Suspense fallback={<BackendTabs backendId={backendId} current={current} />}>
+        <TabsWithCount session={session} backendId={backendId} current={current} />
+      </Suspense>
       {requestId === undefined ? null : (
-        <SectionBoundary fallback="The discovery result could not be loaded. Try again shortly.">
-          <Suspense fallback={<DetailSkeleton label="Checking the discovery…" />}>
-            <DiscoveryResult session={session} backendId={backendId} requestId={requestId} returnPath={returnPath} />
+        <SectionBoundary fallback="The scan could not be loaded. Try again shortly.">
+          <Suspense fallback={<DetailSkeleton label="Checking the scan…" />}>
+            <DiscoveryResult {...props} requestId={requestId} />
           </Suspense>
         </SectionBoundary>
+      )}
+      {current === "inventory" ? (
+        <SectionBoundary fallback="The inventory could not be loaded. Try again shortly.">
+          <Suspense fallback={<ListSkeleton label="Loading the inventory…" />}>
+            <InventorySection {...props} />
+          </Suspense>
+        </SectionBoundary>
+      ) : (
+        <>
+          <SectionBoundary fallback="The Governor summary could not be loaded. Try again shortly.">
+            <Suspense fallback={<DetailSkeleton label="Loading the Governor summary…" />}>
+              <GovernorSummary {...props} />
+            </Suspense>
+          </SectionBoundary>
+          <SectionBoundary fallback="The scans could not be loaded. Try again shortly.">
+            <Suspense fallback={<ListSkeleton label="Loading the scans…" />}>
+              <ScansSection {...props} />
+            </Suspense>
+          </SectionBoundary>
+        </>
       )}
     </Page>
   );

@@ -20,12 +20,14 @@ export interface EnrollmentView {
 }
 
 export interface BackendResource {
+  apiVersion?: string;
   metadata: { id: string; createdAt?: string };
   spec?: { displayName?: string };
 }
 
 export interface BackendList {
   items: BackendResource[];
+  identities?: Array<{ backendId: string; backendIdentity: string }>;
   inventories?: Array<{ backendId: string; reportedAt: string; source: string }>;
   heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
 }
@@ -130,7 +132,9 @@ export interface BackendRow {
 export function backendRows(list: BackendList): BackendRow[] {
   return list.items.map((backend) => ({
     id: backend.metadata.id,
-    name: backend.spec?.displayName ?? backend.metadata.id,
+    // The identity the backend registered with, when the API sends it; the API's display name is the backend ID.
+    name: list.identities?.find((identity) => identity.backendId === backend.metadata.id)?.backendIdentity
+      ?? backend.spec?.displayName ?? backend.metadata.id,
     registeredAt: backend.metadata.createdAt,
     lastDiscoveryAt: list.inventories?.find((inventory) => inventory.backendId === backend.metadata.id)?.reportedAt,
     lastHeartbeatAt: list.heartbeats?.find((heartbeat) => heartbeat.backendId === backend.metadata.id)?.lastHeartbeatAt,
