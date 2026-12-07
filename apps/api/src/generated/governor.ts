@@ -495,6 +495,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/backends/{backend_id}/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a backend's latest inventory
+         * @description Returns the latest inventory report stored for a backend visible to the token's tenant. Not found until the backend has reported one. X-Acting-User identifies the user represented by this service call.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    backend_id: components["parameters"]["BackendId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The backend's latest inventory is returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BackendInventoryView"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/backends/{backend_id}/discovery-requests": {
         parameters: {
             query?: never;
@@ -502,7 +547,36 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List a backend's discovery requests
+         * @description Returns the discovery requests for a backend visible to the token's tenant, newest first. X-Acting-User identifies the user represented by the portal service.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    backend_id: components["parameters"]["BackendId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The backend's discovery requests are returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DiscoveryRequestList"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
         put?: never;
         /**
          * Request agent discovery
@@ -1836,6 +1910,11 @@ export interface components {
                 /** Format: date-time */
                 lastHeartbeatAt: string;
             }[];
+            /** @description For each backend, keyed by backend, the backend identity its Governor registered with. Portals show it as the backend's name. */
+            identities?: {
+                backendId: string;
+                backendIdentity: string;
+            }[];
             /** @description Latest inventory report metadata keyed by backend. Omitted until an inventory has been reported. */
             inventories?: ({
                 backendId: string;
@@ -1851,6 +1930,21 @@ export interface components {
             /** @description The known value returned when a request is accepted is pending. Clients accept unknown values. */
             status: string;
         };
+        /** @description A backend's requested discoveries, newest first. */
+        DiscoveryRequestList: {
+            items: components["schemas"]["DiscoveryRequestView"][];
+        };
+        /** @description The latest inventory report stored for one backend, with when and how it was made. */
+        BackendInventoryView: {
+            backendId: string;
+            /** Format: date-time */
+            reportedAt: string;
+            /** @description Known values are scheduled and requested. Clients accept unknown values. */
+            source: string;
+            /** @description The discovery request the report answered, when it was requested. */
+            requestId?: string;
+            inventory: components["schemas"]["agent-inventory.schema"];
+        };
         DiscoveryRequestView: {
             requestId: string;
             status: components["schemas"]["phase"];
@@ -1858,6 +1952,11 @@ export interface components {
             failureReason?: string;
             /** Format: date-time */
             inventoryReportedAt?: string;
+            /**
+             * Format: date-time
+             * @description When the discovery was requested.
+             */
+            createdAt?: string;
         } & (unknown & unknown);
         FlowGrantAdmissionRequest: components["schemas"]["signed"];
         BudgetLeaseAdmissionRequest: components["schemas"]["$defs-signed"];
