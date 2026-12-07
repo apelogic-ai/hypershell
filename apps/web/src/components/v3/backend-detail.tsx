@@ -66,13 +66,10 @@ export function BackendTabs({ backendId, current, inventoryCount }: {
   );
 }
 
-function Section({ title, count, children }: { title: string; count?: number; children: ReactNode }) {
+function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="flex flex-col gap-2.5">
-      <h2 className="m-0 flex items-center gap-2 text-sm font-semibold">
-        {title}
-        {count === undefined ? null : <span className="font-mono text-xs font-normal text-muted-foreground">{count}</span>}
-      </h2>
+      <h2 className="m-0 text-[15px] font-bold text-hunter">{title}</h2>
       {children}
     </section>
   );
@@ -86,7 +83,7 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
   const targets = gateways.flatMap((gateway) => gateway.targets.map((target) => ({ gateway, target })));
   return (
     <div className="flex flex-col gap-6">
-      <Section title="Agents" count={runtimes.length}>
+      <Section title="Agents">
         <DataTable
           label="Agents"
           columns="minmax(0,1.6fr) minmax(0,1.2fr) minmax(0,1.4fr) 100px"
@@ -107,7 +104,7 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
           })}
         />
       </Section>
-      <Section title="Gateways" count={gateways.length}>
+      <Section title="Gateways">
         <DataTable
           label="Gateways"
           columns="minmax(0,1.3fr) minmax(0,0.7fr) minmax(0,2fr) 110px"
@@ -121,7 +118,7 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
           ])}
         />
       </Section>
-      <Section title="Tool targets" count={targets.length}>
+      <Section title="Tool targets">
         <DataTable
           label="Tool targets"
           columns="minmax(0,1.3fr) minmax(0,1.3fr) 110px"
