@@ -2151,7 +2151,7 @@ async fn pending_request_runs_when_not_due_and_resets_the_interval() {
     let mut schedule = DiscoverySchedule::new(60);
     schedule.record_success(Duration::from_secs(100));
 
-    run_discovery(
+    let outcome = run_discovery(
         &mut schedule,
         Duration::from_secs(101),
         "2026-11-30T12:00:00Z",
@@ -2163,6 +2163,11 @@ async fn pending_request_runs_when_not_due_and_resets_the_interval() {
     .await
     .expect("on-demand scan");
 
+    assert_eq!(
+        outcome.to_string(),
+        "discovery pending=1 scanned=yes runtimes=1 gateways=1 completed=1"
+    );
+
     assert_eq!(*scanner.calls.lock().expect("scan calls"), 1);
     assert_eq!(
         *control.reports.lock().expect("reports"),
@@ -2170,6 +2175,72 @@ async fn pending_request_runs_when_not_due_and_resets_the_interval() {
     );
     assert_eq!(*control.completed.lock().expect("completed"), 1);
     assert!(!schedule.should_scan(Duration::from_secs(102), false));
+}
+
+#[tokio::test]
+async fn scheduled_scan_reports_counts_without_a_request() {
+    let scanner = FakeScanner {
+        calls: Arc::new(Mutex::new(0)),
+        fails: false,
+    };
+    let control = FakeControl {
+        pending: Vec::new(),
+        reports: Arc::new(Mutex::new(Vec::new())),
+        report_fails: false,
+        completed: Arc::new(Mutex::new(0)),
+        failed: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut schedule = DiscoverySchedule::new(60);
+
+    let outcome = run_discovery(
+        &mut schedule,
+        Duration::from_secs(10),
+        "2026-11-30T12:00:00Z",
+        &registration(),
+        &expected_interceptors(),
+        &scanner,
+        &control,
+    )
+    .await
+    .expect("scheduled scan");
+
+    assert_eq!(
+        outcome.to_string(),
+        "discovery pending=0 scanned=yes runtimes=1 gateways=1 completed=0"
+    );
+    assert_eq!(*control.reports.lock().expect("reports"), [None]);
+}
+
+#[tokio::test]
+async fn idle_run_reports_that_nothing_was_scanned() {
+    let scanner = FakeScanner {
+        calls: Arc::new(Mutex::new(0)),
+        fails: false,
+    };
+    let control = FakeControl {
+        pending: Vec::new(),
+        reports: Arc::new(Mutex::new(Vec::new())),
+        report_fails: false,
+        completed: Arc::new(Mutex::new(0)),
+        failed: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut schedule = DiscoverySchedule::new(60);
+    schedule.record_success(Duration::from_secs(100));
+
+    let outcome = run_discovery(
+        &mut schedule,
+        Duration::from_secs(101),
+        "2026-11-30T12:00:00Z",
+        &registration(),
+        &expected_interceptors(),
+        &scanner,
+        &control,
+    )
+    .await
+    .expect("idle run");
+
+    assert_eq!(outcome.to_string(), "discovery pending=0 scanned=no");
+    assert_eq!(*scanner.calls.lock().expect("scan calls"), 0);
 }
 
 #[tokio::test]
