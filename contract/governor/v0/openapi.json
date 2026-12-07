@@ -319,7 +319,47 @@
         }
       }
     },
+    "/api/v1/backends/{backend_id}/inventory": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "Read a backend's latest inventory",
+        "description": "Returns the latest inventory report stored for a backend visible to the token's tenant. Not found until the backend has reported one. X-Acting-User identifies the user represented by this service call.",
+        "parameters": [
+          { "$ref": "#/components/parameters/BackendId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [{ "PortalAccessToken": [] }],
+        "responses": {
+          "200": {
+            "description": "The backend's latest inventory is returned.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/BackendInventoryView" } }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/backends/{backend_id}/discovery-requests": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "List a backend's discovery requests",
+        "description": "Returns the discovery requests for a backend visible to the token's tenant, newest first. X-Acting-User identifies the user represented by the portal service.",
+        "parameters": [
+          { "$ref": "#/components/parameters/BackendId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [{ "PortalAccessToken": [] }],
+        "responses": {
+          "200": {
+            "description": "The backend's discovery requests are returned.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/DiscoveryRequestList" } }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
       "post": {
         "x-hypershell-stability": "internal",
         "summary": "Request agent discovery",
@@ -1563,6 +1603,18 @@
               }
             }
           },
+          "identities": {
+            "type": "array",
+            "description": "For each backend, keyed by backend, the backend identity its Governor registered with. Portals show it as the backend's name.",
+            "items": {
+              "type": "object",
+              "required": ["backendId", "backendIdentity"],
+              "properties": {
+                "backendId": { "type": "string", "minLength": 1 },
+                "backendIdentity": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
           "inventories": {
             "type": "array",
             "description": "Latest inventory report metadata keyed by backend. Omitted until an inventory has been reported.",
@@ -1605,6 +1657,37 @@
           }
         }
       },
+      "DiscoveryRequestList": {
+        "type": "object",
+        "description": "A backend's requested discoveries, newest first.",
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/DiscoveryRequestView" }
+          }
+        }
+      },
+      "BackendInventoryView": {
+        "type": "object",
+        "description": "The latest inventory report stored for one backend, with when and how it was made.",
+        "required": ["backendId", "reportedAt", "source", "inventory"],
+        "properties": {
+          "backendId": { "type": "string", "minLength": 1 },
+          "reportedAt": { "type": "string", "format": "date-time" },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Known values are scheduled and requested. Clients accept unknown values."
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The discovery request the report answered, when it was requested."
+          },
+          "inventory": { "$ref": "#/components/schemas/AgentInventory" }
+        }
+      },
       "DiscoveryRequestView": {
         "type": "object",
         "required": ["requestId", "status"],
@@ -1616,7 +1699,8 @@
             "minLength": 1,
             "description": "A plain-language, non-sensitive reason for a failed discovery. Provider error details are not included."
           },
-          "inventoryReportedAt": { "type": "string", "format": "date-time" }
+          "inventoryReportedAt": { "type": "string", "format": "date-time" },
+          "createdAt": { "type": "string", "format": "date-time", "description": "When the discovery was requested." }
         },
         "allOf": [
           {
