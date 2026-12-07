@@ -30,9 +30,10 @@ handler_contract = {
   api_url          = "HTTPS_API_URL"
 }
 
-# Create this secret before applying and store the one-use enrollment token in
-# it. Invoke the Governor registration function once after apply; it replaces
-# the token with the registered credential used by scheduled renewal.
+# Use the secret that deploy/agentcore-bootstrap registered with. That root has
+# already used the one-use enrollment token and replaced it with the registered
+# credential that scheduled renewal uses, so do not invoke the Governor
+# registration function after apply.
 governor_credential_secret = {
   secret_arn  = "GOVERNOR_CREDENTIAL_SECRET_ARN"
   kms_key_arn = "GOVERNOR_CREDENTIAL_KMS_KEY_ARN"

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { shortDateTime } from "@/lib/format.ts";
 import {
   bootstrapSnippet,
+  installSnippet,
   enrollmentText,
   maskCode,
   secretCommand,
@@ -59,12 +60,13 @@ function StepText({ children }: { children: ReactNode }) {
 // link loads a fresh page (a plain <a>, so the flow resets to step one) to create a new code.
 function CodeExpiry({ expiresAt }: { expiresAt: string }) {
   const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(tick);
-  }, []);
   const expires = new Date(expiresAt);
   const expired = now >= expires.getTime();
+  useEffect(() => {
+    if (expired) return;
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [expired]);
   return (
     <p className="m-0 flex flex-wrap items-center gap-2 text-[13px] leading-normal text-muted-foreground">
       <time data-testid="code-expiry" dateTime={expiresAt} title={`${shortDateTime(expiresAt)} UTC`}>
@@ -101,16 +103,20 @@ export function RegisterStepTwo({ enrollment, apiUrl }: { enrollment: Enrollment
 
       <StepHeading>2. Register the account</StepHeading>
       <StepText>
-        Apply the HyperShell registration module (<code>deploy/agentcore-bootstrap</code>) with these values. It reads
-        the code from the secret, registers once, and replaces the code with the account&apos;s own credential.
+        Apply the HyperShell registration module (<code>deploy/agentcore-bootstrap</code>) with these values, in the
+        region of the secret. It reads the code from the secret, registers once, and replaces the code with the
+        account&apos;s own credential.
       </StepText>
       <CodeFragment text={bootstrapSnippet(apiUrl)} />
 
       <StepHeading>3. Install HyperShell</StepHeading>
       <StepText>
-        Apply the HyperShell AgentCore module (<code>deploy/agentcore</code>) with the same secret and API URL. It sends
-        heartbeats and reports the agents in the account.
+        Apply the HyperShell AgentCore module (<code>deploy/agentcore</code>) with its discovery-only profile and these
+        values, using the same secret. It renews the registration on a schedule and reports the agents in the account;
+        it does not create or change your agents. Don&apos;t run its registration function after applying: step 2
+        already used the code, and a code works only once.
       </StepText>
+      <CodeFragment text={installSnippet(apiUrl)} />
     </div>
   );
 }
