@@ -85,31 +85,8 @@ export function secretCommand(code: string): string {
   return `aws secretsmanager create-secret --name <secret-name> --secret-string ${shellQuote(code)}`;
 }
 
-// What the Governor ZIP inputs look like in both modules; the values come with the HyperShell release.
-const GOVERNOR_ARTIFACT = [
-  "governor_artifact = {",
-  `  filename         = "<path to the Governor ZIP>"`,
-  `  source_code_hash = "<base64 SHA-256 of the ZIP>"`,
-  `  handler          = "bootstrap"`,
-  `  runtime          = "provided.al2023"`,
-  "}",
-];
-
-// Values for deploy/agentcore-bootstrap: every input without a default (onboarding.test.ts checks this against
-// the module's variables.tf). It registers once with the code and swaps it for the account's credential.
 export function bootstrapSnippet(apiUrl: string): string {
   return [
-    `aws_region = "<region of the secret>"`,
-    "",
-    "names = {",
-    `  function  = "<registration function name>"`,
-    `  role      = "<registration role name>"`,
-    `  policy    = "<registration policy name>"`,
-    `  log_group = "<registration log group name>"`,
-    "}",
-    "",
-    ...GOVERNOR_ARTIFACT,
-    "",
     "registration = {",
     `  api_url          = ${JSON.stringify(apiUrl)}`,
     `  backend_identity = "<a name for this account>"`,
@@ -117,45 +94,6 @@ export function bootstrapSnippet(apiUrl: string): string {
     "",
     "governor_credential_secret = {",
     `  secret_arn = "<secret ARN from step 1>"`,
-    `  # kms_key_arn = "<key ARN, if the secret uses your own KMS key>"`,
-    "}",
-  ].join("\n");
-}
-
-// Values for deploy/agentcore's discovery-only profile: every input it requires (checked the same way). It
-// renews the registration from step 2 and reports agents read-only; it needs no backend ID.
-export function installSnippet(apiUrl: string): string {
-  const names = [
-    ["governor_function", "Governor function name"],
-    ["governor_role", "Governor role name"],
-    ["governor_policy", "Governor policy name"],
-    ["governor_log_group", "Governor log group name"],
-    ["governor_renewal_function", "renewal function name"],
-    ["governor_renewal_role", "renewal role name"],
-    ["governor_renewal_policy", "renewal policy name"],
-    ["governor_renewal_log_group", "renewal log group name"],
-    ["governor_renewal_schedule", "renewal schedule name"],
-  ];
-  return [
-    "discovery_only = true",
-    `aws_region     = "<same region as step 2>"`,
-    "",
-    "names = {",
-    ...names.map(([key, label]) => `  ${key.padEnd(26)} = "<${label}>"`),
-    "}",
-    "",
-    ...GOVERNOR_ARTIFACT,
-    "",
-    "governor_renewal_interval_minutes = <minutes between renewals>",
-    "",
-    "handler_contract = {",
-    `  api_url          = ${JSON.stringify(apiUrl)}`,
-    `  backend_identity = "<the name from step 2>"`,
-    "}",
-    "",
-    "governor_credential_secret = {",
-    `  secret_arn = "<secret ARN from step 1>"`,
-    `  # kms_key_arn = "<key ARN, if the secret uses your own KMS key>"`,
     "}",
   ].join("\n");
 }

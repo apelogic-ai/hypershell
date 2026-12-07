@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import { shortDateTime } from "@/lib/format.ts";
 import {
   bootstrapSnippet,
-  installSnippet,
   enrollmentText,
   maskCode,
   secretCommand,
@@ -103,20 +102,16 @@ export function RegisterStepTwo({ enrollment, apiUrl }: { enrollment: Enrollment
 
       <StepHeading>2. Register the account</StepHeading>
       <StepText>
-        Apply the HyperShell registration module (<code>deploy/agentcore-bootstrap</code>) with these values, in the
-        region of the secret. It reads the code from the secret, registers once, and replaces the code with the
-        account&apos;s own credential.
+        Apply the HyperShell registration module (<code>deploy/agentcore-bootstrap</code>) with these values. It reads
+        the code from the secret, registers once, and replaces the code with the account&apos;s own credential.
       </StepText>
       <CodeFragment text={bootstrapSnippet(apiUrl)} />
 
       <StepHeading>3. Install HyperShell</StepHeading>
       <StepText>
-        Apply the HyperShell AgentCore module (<code>deploy/agentcore</code>) with its discovery-only profile and these
-        values, using the same secret. It renews the registration on a schedule and reports the agents in the account;
-        it does not create or change your agents. Don&apos;t run its registration function after applying: step 2
-        already used the code, and a code works only once.
+        Apply the HyperShell AgentCore module (<code>deploy/agentcore</code>) with the same secret and API URL. It sends
+        heartbeats and reports the agents in the account.
       </StepText>
-      <CodeFragment text={installSnippet(apiUrl)} />
     </div>
   );
 }

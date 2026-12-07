@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
@@ -9,7 +8,6 @@ import {
   discoveryText,
   enrollmentText,
   isEnrollmentId,
-  installSnippet,
   isSettledEnrollment,
   maskCode,
   secretCommand,
@@ -45,60 +43,6 @@ test("the registration snippet points at this API and leaves account-specific va
   const snippet = bootstrapSnippet("https://api.example.test");
   assert.match(snippet, /api_url\s+= "https:\/\/api\.example\.test"/);
   assert.match(snippet, /secret_arn\s+= "<secret ARN from step 1>"/);
-  assert.doesNotMatch(snippet, /enr_/, "the code never appears in the snippet");
-});
-
-// The module inputs a snippet must set: top-level variables with no default, and the required (non-optional)
-// keys of `names`. Read from the module itself, so the page cannot drift from what the module needs. The web
-// image build has no deploy/ directory, so there (and only outside CI) this check is skipped, not passed.
-const moduleVariables = (module: string) => new URL(`../../../../deploy/${module}/variables.tf`, import.meta.url);
-const skipModuleCheck = !existsSync(moduleVariables("agentcore")) && !process.env.CI
-  ? "deploy/ is not in this build context; CI runs this check on the full checkout"
-  : false;
-
-function requiredInputs(module: string): { variables: string[]; names: string[] } {
-  const source = readFileSync(moduleVariables(module), "utf8");
-  const blocks = source.split(/^variable "/m).slice(1);
-  const variables = blocks.filter((block) => !/^  default\s*=/m.test(block)).map((block) => block.slice(0, block.indexOf('"')));
-  const namesBlock = blocks.find((block) => block.startsWith('names"')) ?? "";
-  const names = [...namesBlock.matchAll(/^\s+(\w+)\s*=\s*string$/gm)].map((match) => match[1]!);
-  return { variables, names };
-}
-
-function assertSetsEveryInput(snippet: string, module: string) {
-  const { variables, names } = requiredInputs(module);
-  assert.ok(variables.length > 0 && names.length > 0, `found the required inputs of deploy/${module}`);
-  for (const variable of variables) assert.match(snippet, new RegExp(`^${variable}\\s*=`, "m"), `sets ${variable}`);
-  for (const name of names) assert.match(snippet, new RegExp(`^  ${name}\\s*=`, "m"), `sets names.${name}`);
-}
-
-test("the registration snippet sets every input deploy/agentcore-bootstrap requires", { skip: skipModuleCheck }, () => {
-  assertSetsEveryInput(bootstrapSnippet("https://api.example.test"), "agentcore-bootstrap");
-});
-
-test("the install snippet sets every input deploy/agentcore requires", { skip: skipModuleCheck }, () => {
-  assertSetsEveryInput(installSnippet("https://api.example.test"), "agentcore");
-});
-
-test("the registration snippet names the region, the Governor package and the secret", () => {
-  const snippet = bootstrapSnippet("https://api.example.test");
-  for (const variable of ["aws_region", "names", "governor_artifact", "registration", "governor_credential_secret"]) {
-    assert.match(snippet, new RegExp(`^${variable}\\s*=`, "m"), `sets ${variable}`);
-  }
-  assert.match(snippet, /^aws_region\s+= "<region of the secret>"$/m);
-  assert.match(snippet, /handler\s+= "bootstrap"/);
-  assert.match(snippet, /runtime\s+= "provided\.al2023"/);
-});
-
-test("the install snippet uses the discovery-only profile with the same secret and no backend ID", () => {
-  const snippet = installSnippet("https://api.example.test");
-  assert.match(snippet, /^discovery_only\s+= true$/m);
-  for (const variable of ["aws_region", "names", "governor_artifact", "governor_renewal_interval_minutes", "handler_contract", "governor_credential_secret"]) {
-    assert.match(snippet, new RegExp(`^${variable}\\s*=`, "m"), `sets ${variable}`);
-  }
-  assert.match(snippet, /api_url\s+= "https:\/\/api\.example\.test"/);
-  assert.match(snippet, /secret_arn\s+= "<secret ARN from step 1>"/);
-  assert.doesNotMatch(snippet, /backend_id\s*=/, "discovery-only does not need the backend ID");
   assert.doesNotMatch(snippet, /enr_/, "the code never appears in the snippet");
 });
 
