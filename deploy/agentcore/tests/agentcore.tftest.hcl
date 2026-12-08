@@ -685,6 +685,20 @@ run "refuses_hosted_enrollment_without_a_customer_key" {
   expect_failures = [var.governor_credential_secret]
 }
 
+# The secret may be found by name, but hosted enrollment writes to it from another account, so it needs the ARN.
+run "refuses_hosted_enrollment_without_a_secret_arn" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
 run "refuses_a_wildcard_hosted_enrollment_principal" {
   command = plan
 

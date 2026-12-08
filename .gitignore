@@ -2,3 +2,7 @@ node_modules/
 /backends/target/
 .terraform/
 /.evidence/
+
+# Python bytecode from the deployment helper and live-proof tests
+__pycache__/
+*.pyc
