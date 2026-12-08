@@ -66,10 +66,11 @@ const POLICY_NO_ENTRY_GATEWAY: &str = "No governed entry gateway targets this ru
 const TOOL_GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// There is no "could not be read" status: every read in a scan either succeeds or stops the scan, so a signal
+// is always evaluated from data that was read. A shape that proves no boundary is a Fail with a plain reason.
 enum GovernanceSignalStatus {
     Pass,
     Fail,
-    Unreadable,
 }
 
 #[derive(Clone, Debug)]
@@ -357,13 +358,11 @@ fn assess_governance(signals: GovernanceSignals) -> GovernanceAssessment {
             signals.entry_boundary,
             "entry-boundary",
             "The resource policy admits callers outside the governed entry path.",
-            "The resource policy boundary could not be read.",
         ),
         governance_gap(
             signals.runtime_authorizer,
             "runtime-authorizer",
             "The runtime authorizer does not accept only run tokens.",
-            "The runtime authorizer configuration could not be read.",
         ),
     ]
     .into_iter()
@@ -381,13 +380,11 @@ fn assess_governance(signals: GovernanceSignals) -> GovernanceAssessment {
             signals.tool_gateway,
             "tool-gateway",
             "The agent does not use a governed tool gateway.",
-            "The agent's tool gateway configuration could not be read.",
         ),
         governance_gap(
             signals.tool_authorizer,
             "tool-authorizer",
             "The tool gateway authorizer does not accept only run tokens.",
-            "The tool gateway authorizer configuration could not be read.",
         ),
     ]
     .into_iter()
@@ -405,13 +402,11 @@ fn assess_governance(signals: GovernanceSignals) -> GovernanceAssessment {
             signals.network,
             "network",
             "The agent uses public network mode.",
-            "The agent network configuration could not be read.",
         ),
         governance_gap(
             signals.credentials,
             "direct-credential",
             "A tool target has a direct credential attached.",
-            "A tool target credential type could not be read.",
         ),
     ]
     .into_iter()
@@ -434,12 +429,10 @@ fn governance_gap(
     signal: GovernanceSignal,
     kind: &'static str,
     failure_summary: &'static str,
-    unreadable_summary: &'static str,
 ) -> Option<AgentInventoryGovernanceGap> {
     let default_summary = match signal.status {
         GovernanceSignalStatus::Pass => return None,
         GovernanceSignalStatus::Fail => failure_summary,
-        GovernanceSignalStatus::Unreadable => unreadable_summary,
     };
     Some(AgentInventoryGovernanceGap {
         kind: kind.to_owned(),
@@ -455,7 +448,6 @@ impl GovernanceSignals {
             let status = match value {
                 "pass" => GovernanceSignalStatus::Pass,
                 "fail" => GovernanceSignalStatus::Fail,
-                "unreadable" => GovernanceSignalStatus::Unreadable,
                 other => panic!("unknown fixture signal {other}"),
             };
             GovernanceSignal::new(status, json!({ "fixtureSignal": index, "status": value }))
@@ -480,10 +472,7 @@ fn authorizer_signal(
         return GovernanceSignal::new(GovernanceSignalStatus::Fail, json!({ "configured": false }));
     };
     let Ok(jwt) = authorizer.as_custom_jwt_authorizer() else {
-        return GovernanceSignal::new(
-            GovernanceSignalStatus::Unreadable,
-            json!({ "configured": true, "recognized": false }),
-        );
+        return non_jwt_authorizer_signal();
     };
     let discovery_url_present = !jwt.discovery_url().trim().is_empty();
     let audience_count = jwt
@@ -519,9 +508,7 @@ fn authorizer_signal(
         && expected_discovery_url.as_deref() == Some(jwt.discovery_url())
         && audience_matches;
     let mut signal = GovernanceSignal::new(
-        if !expected_readable {
-            GovernanceSignalStatus::Unreadable
-        } else if discovery_url_present && matches_run_tokens {
+        if discovery_url_present && matches_run_tokens {
             GovernanceSignalStatus::Pass
         } else {
             GovernanceSignalStatus::Fail
@@ -544,7 +531,33 @@ fn authorizer_signal(
             "The run-token audience configuration has conflicting singular and plural values."
                 .to_owned(),
         );
+    } else if !expected_readable {
+        let approved = interceptor.is_some_and(|verification| verification.approved);
+        signal.summary = Some(
+            if approved {
+                "The admission interceptor's run-token settings are missing or invalid, so run-token checks can't be confirmed."
+            } else {
+                "The admission interceptor isn't approved, so run-token checks can't be confirmed."
+            }
+            .to_owned(),
+        );
     }
+    signal
+}
+
+/// A configured authorizer of a kind other than custom JWT: it can't check run tokens, so it is a definite gap.
+fn non_jwt_authorizer_signal() -> GovernanceSignal {
+    definite_failure(
+        json!({ "configured": true, "recognized": false }),
+        "The authorizer is not a custom JWT authorizer, so it doesn't accept only run tokens.",
+    )
+}
+
+/// A Fail with its own plain reason. Every read in a scan succeeds or stops the scan, so a shape of data that
+/// proves no boundary is a definite gap, never "could not be read".
+fn definite_failure(evidence: Value, summary: &str) -> GovernanceSignal {
+    let mut signal = GovernanceSignal::new(GovernanceSignalStatus::Fail, evidence);
+    signal.summary = Some(summary.to_owned());
     signal
 }
 
@@ -642,40 +655,46 @@ fn network_signal(
             let subnet_count = network
                 .and_then(|network| network.network_mode_config())
                 .map(|config| config.subnets().len());
-            GovernanceSignal::new(
-                if subnet_count.is_some_and(|count| count > 0) {
-                    GovernanceSignalStatus::Pass
-                } else {
-                    GovernanceSignalStatus::Unreadable
-                },
-                json!({ "networkMode": "VPC", "subnetCount": subnet_count }),
-            )
+            let evidence = json!({ "networkMode": "VPC", "subnetCount": subnet_count });
+            if subnet_count.is_some_and(|count| count > 0) {
+                GovernanceSignal::new(GovernanceSignalStatus::Pass, evidence)
+            } else {
+                definite_failure(evidence, "The agent uses VPC network mode with no subnets.")
+            }
         }
         Some("PUBLIC") => GovernanceSignal::new(
             GovernanceSignalStatus::Fail,
             json!({ "networkMode": "PUBLIC" }),
         ),
-        observed => GovernanceSignal::new(
-            GovernanceSignalStatus::Unreadable,
+        observed => definite_failure(
             json!({ "observedNetworkMode": observed }),
+            "The agent network mode is not VPC.",
         ),
     }
 }
 
 fn credential_signal(types: &[String]) -> GovernanceSignal {
-    let unreadable = types.iter().any(|kind| {
+    let unrecognized = types.iter().any(|kind| {
         !aws_sdk_bedrockagentcorecontrol::types::CredentialProviderType::values()
             .contains(&kind.as_str())
     });
+    let evidence = json!({ "credentialProviderTypes": types });
+    if unrecognized {
+        // Not the gateway's own IAM role, so it can't be shown to keep credentials out of the agent's reach.
+        return definite_failure(
+            evidence,
+            "A tool target uses a credential type the Governor doesn't recognize.",
+        );
+    }
     let direct = types.iter().any(|kind| kind != "GATEWAY_IAM_ROLE");
-    let status = if unreadable {
-        GovernanceSignalStatus::Unreadable
-    } else if direct {
-        GovernanceSignalStatus::Fail
-    } else {
-        GovernanceSignalStatus::Pass
-    };
-    GovernanceSignal::new(status, json!({ "credentialProviderTypes": types }))
+    GovernanceSignal::new(
+        if direct {
+            GovernanceSignalStatus::Fail
+        } else {
+            GovernanceSignalStatus::Pass
+        },
+        evidence,
+    )
 }
 
 fn entry_boundary_signal(
@@ -723,21 +742,18 @@ fn tool_gateway_signals(
             gateway.credentials.clone(),
         );
     }
-    let status =
-        if matches.is_empty() && gateways.iter().all(|gateway| gateway.gateway_url.is_some()) {
-            GovernanceSignalStatus::Fail
-        } else {
-            GovernanceSignalStatus::Unreadable
-        };
+    let evidence = json!({
+        "configured": true,
+        "matchingGatewayCount": matches.len(),
+        "allGatewayUrlsReadable": gateways.iter().all(|gateway| gateway.gateway_url.is_some()),
+    });
+    let summary = if matches.is_empty() {
+        "The agent's tool gateway URL doesn't match a gateway in this account."
+    } else {
+        "The agent's tool gateway URL matches more than one gateway."
+    };
     (
-        GovernanceSignal::new(
-            status,
-            json!({
-                "configured": true,
-                "matchingGatewayCount": matches.len(),
-                "allGatewayUrlsReadable": gateways.iter().all(|gateway| gateway.gateway_url.is_some()),
-            }),
-        ),
+        definite_failure(evidence, summary),
         not_evaluated(),
         not_evaluated(),
     )
@@ -3787,10 +3803,133 @@ mod tests {
             GovernanceSignalStatus::Fail
         );
         verification.approved = false;
+        let unconfirmed = authorizer_signal(Some(&authorizer), Some(&verification));
+        assert_eq!(unconfirmed.status, GovernanceSignalStatus::Fail);
         assert_eq!(
-            authorizer_signal(Some(&authorizer), Some(&verification)).status,
-            GovernanceSignalStatus::Unreadable
+            unconfirmed.summary.as_deref(),
+            Some(
+                "The admission interceptor isn't approved, so run-token checks can't be confirmed."
+            )
         );
+    }
+
+    fn assert_definite(signal: &GovernanceSignal, summary: &str) {
+        assert_eq!(signal.status, GovernanceSignalStatus::Fail);
+        assert_eq!(signal.summary.as_deref(), Some(summary));
+        assert!(!summary.contains("could not be read"));
+    }
+
+    #[test]
+    fn a_vpc_runtime_without_subnets_or_a_known_mode_is_a_definite_network_gap() {
+        use aws_sdk_bedrockagentcorecontrol::types::{
+            NetworkConfiguration, NetworkMode, VpcConfig,
+        };
+        let no_subnets = NetworkConfiguration::builder()
+            .network_mode(NetworkMode::Vpc)
+            .network_mode_config(
+                VpcConfig::builder()
+                    .security_groups("sg-example")
+                    .set_subnets(Some(Vec::new()))
+                    .build()
+                    .expect("vpc configuration"),
+            )
+            .build()
+            .expect("network configuration");
+        let signal = network_signal(Some(&no_subnets));
+        assert_definite(&signal, "The agent uses VPC network mode with no subnets.");
+        assert_eq!(signal.evidence.get("subnetCount"), Some(&json!(0)));
+
+        let no_vpc_config = NetworkConfiguration::builder()
+            .network_mode(NetworkMode::Vpc)
+            .build()
+            .expect("network configuration");
+        assert_definite(
+            &network_signal(Some(&no_vpc_config)),
+            "The agent uses VPC network mode with no subnets.",
+        );
+
+        let unknown_mode = NetworkConfiguration::builder()
+            .network_mode(NetworkMode::from("FUTURE_MODE"))
+            .build()
+            .expect("network configuration");
+        assert_definite(
+            &network_signal(Some(&unknown_mode)),
+            "The agent network mode is not VPC.",
+        );
+        assert_definite(&network_signal(None), "The agent network mode is not VPC.");
+    }
+
+    #[test]
+    fn an_unrecognized_credential_type_is_a_definite_credential_gap() {
+        let signal = credential_signal(&[
+            "GATEWAY_IAM_ROLE".to_owned(),
+            "FUTURE_CREDENTIAL".to_owned(),
+        ]);
+        assert_definite(
+            &signal,
+            "A tool target uses a credential type the Governor doesn't recognize.",
+        );
+        assert_eq!(
+            credential_signal(&["GATEWAY_IAM_ROLE".to_owned()]).status,
+            GovernanceSignalStatus::Pass
+        );
+        let direct = credential_signal(&["API_KEY".to_owned()]);
+        assert_eq!(direct.status, GovernanceSignalStatus::Fail);
+        assert_eq!(direct.summary, None);
+    }
+
+    #[test]
+    fn an_authorizer_that_is_not_a_custom_jwt_authorizer_is_a_definite_gap() {
+        // The SDK can't build its unknown authorizer variant in a test; authorizer_signal returns this for it.
+        let signal = non_jwt_authorizer_signal();
+        assert_definite(
+            &signal,
+            "The authorizer is not a custom JWT authorizer, so it doesn't accept only run tokens.",
+        );
+        assert_eq!(signal.evidence.get("recognized"), Some(&json!(false)));
+    }
+
+    #[test]
+    fn an_ambiguous_or_unmatched_tool_gateway_url_is_a_definite_gap() {
+        let gateway = |url: Option<&str>| GatewayGovernanceEvidence {
+            gateway_url: url.map(str::to_owned),
+            tool_gateway: GovernanceSignal::new(GovernanceSignalStatus::Pass, json!({})),
+            authorizer: GovernanceSignal::new(GovernanceSignalStatus::Pass, json!({})),
+            credentials: GovernanceSignal::new(GovernanceSignalStatus::Pass, json!({})),
+        };
+        let url = "https://gateway.example.invalid/mcp";
+
+        let (ambiguous, _, _) =
+            tool_gateway_signals(Some(url), &[gateway(Some(url)), gateway(Some(url))]);
+        assert_definite(
+            &ambiguous,
+            "The agent's tool gateway URL matches more than one gateway.",
+        );
+        assert_eq!(
+            ambiguous.evidence.get("matchingGatewayCount"),
+            Some(&json!(2))
+        );
+
+        let unmatched = "The agent's tool gateway URL doesn't match a gateway in this account.";
+        let (without_urls, _, _) = tool_gateway_signals(
+            Some(url),
+            &[
+                gateway(None),
+                gateway(Some("https://other.example.invalid/mcp")),
+            ],
+        );
+        assert_definite(&without_urls, unmatched);
+        let (all_readable, _, _) = tool_gateway_signals(
+            Some(url),
+            &[gateway(Some("https://other.example.invalid/mcp"))],
+        );
+        assert_definite(&all_readable, unmatched);
+
+        let (single, authorizer, credentials) =
+            tool_gateway_signals(Some(url), &[gateway(Some(url)), gateway(None)]);
+        assert_eq!(single.status, GovernanceSignalStatus::Pass);
+        assert_eq!(authorizer.status, GovernanceSignalStatus::Pass);
+        assert_eq!(credentials.status, GovernanceSignalStatus::Pass);
     }
 
     #[test]
@@ -3875,35 +4014,35 @@ mod tests {
                     r#"["runtime-audience","tool-audience"]"#,
                 )]),
                 Some(RunTokenSettingsError::Invalid),
-                GovernanceSignalStatus::Unreadable,
+                GovernanceSignalStatus::Fail,
             ),
             (
                 "empty member",
                 RunTokenAudienceCardinality::OneOrMore,
                 settings(&[(RUN_TOKEN_AUDIENCES_ENV, r#"["runtime-audience",""]"#)]),
                 Some(RunTokenSettingsError::Invalid),
-                GovernanceSignalStatus::Unreadable,
+                GovernanceSignalStatus::Fail,
             ),
             (
                 "conflict",
                 RunTokenAudienceCardinality::OneOrMore,
                 conflict_variables,
                 Some(RunTokenSettingsError::Conflict),
-                GovernanceSignalStatus::Unreadable,
+                GovernanceSignalStatus::Fail,
             ),
             (
                 "missing",
                 RunTokenAudienceCardinality::OneOrMore,
                 settings(&[]),
                 Some(RunTokenSettingsError::Missing),
-                GovernanceSignalStatus::Unreadable,
+                GovernanceSignalStatus::Fail,
             ),
             (
                 "malformed",
                 RunTokenAudienceCardinality::OneOrMore,
                 settings(&[(RUN_TOKEN_AUDIENCES_ENV, "not-json")]),
                 Some(RunTokenSettingsError::Invalid),
-                GovernanceSignalStatus::Unreadable,
+                GovernanceSignalStatus::Fail,
             ),
         ];
 
@@ -3942,6 +4081,14 @@ mod tests {
                 },
                 "{name} state"
             );
+            // Settings that can't be confirmed are a definite gap with a plain reason, never "could not be read".
+            if expected_error.is_some() && name != "conflict" {
+                assert_eq!(
+                    assessment.gaps[0].summary,
+                    "The admission interceptor's run-token settings are missing or invalid, so run-token checks can't be confirmed.",
+                    "{name} summary"
+                );
+            }
             if name == "conflict" {
                 assert_eq!(
                     assessment.gaps[0].summary,
