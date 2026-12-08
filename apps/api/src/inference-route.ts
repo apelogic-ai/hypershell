@@ -24,7 +24,7 @@ export function readModelGateways(source: string | undefined): ModelGateway[] {
     throw new Error("MODEL_GATEWAYS_JSON must be a JSON array.");
   }
   if (!Array.isArray(value)) throw new Error("MODEL_GATEWAYS_JSON must be a JSON array.");
-  return value.map((item): ModelGateway => {
+  const gateways = value.map((item): ModelGateway => {
     if (item === null || typeof item !== "object" || Array.isArray(item)) {
       throw new Error("Each MODEL_GATEWAYS_JSON entry must be an object with host and label.");
     }
@@ -33,11 +33,16 @@ export function readModelGateways(source: string | undefined): ModelGateway[] {
       throw new Error("Each MODEL_GATEWAYS_JSON host must be a bare host name, without scheme, port or path.");
     }
     if (typeof label !== "string" || label.trim() !== label || label.length === 0 || label.length > 80 ||
-      [...label].some((character) => character < " ") || RESERVED_ROUTES.has(label.toLowerCase())) {
+      [...label].some((character) => character < " " || character === "\u007f") ||
+      RESERVED_ROUTES.has(label.toLowerCase())) {
       throw new Error("Each MODEL_GATEWAYS_JSON label must be plain text of 1 to 80 characters, and not bedrock, gateway or unknown.");
     }
     return { host: host.toLowerCase(), label };
   });
+  if (new Set(gateways.map((gateway) => gateway.host)).size !== gateways.length) {
+    throw new Error("Each MODEL_GATEWAYS_JSON host must be listed once.");
+  }
+  return gateways;
 }
 
 // Sets each runtime's inference route from what its Governor reported. The route is the control plane's:
