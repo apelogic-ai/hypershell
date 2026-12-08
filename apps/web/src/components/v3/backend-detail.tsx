@@ -9,6 +9,7 @@ import {
   openFindingCount,
   scanRows,
   statusChip,
+  targetTypeText,
   type BackendInventoryView,
   type BackendTab,
   type Chip,
@@ -113,7 +114,13 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
           rows={gateways.map((gateway) => [
             <MainCell key="gateway" initials={initials(gateway.name)} title={gateway.name} sub={gateway.gatewayId} />,
             <span key="role" className="text-sm">{gatewayRole(gateway)}</span>,
-            <span key="configuration" className="text-sm text-muted-foreground">{gatewayConfiguration(gateway)}</span>,
+            <span
+              key="configuration"
+              className="text-sm text-muted-foreground"
+              title={gateway.authorizerType === undefined ? undefined : `Authorizer type: ${gateway.authorizerType}`}
+            >
+              {gatewayConfiguration(gateway)}
+            </span>,
             <ToneChip key="state" chip={statusChip(gateway.status)} />,
           ])}
         />
@@ -125,7 +132,7 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
           head={["Target", "Behind gateway", "State"]}
           empty="No tool targets were found in this backend."
           rows={targets.map(({ gateway, target }) => [
-            <MainCell key="target" initials={initials(target.name)} title={target.name} sub={target.targetType} />,
+            <MainCell key="target" initials={initials(target.name)} title={target.name} sub={targetTypeText(target.targetType)} />,
             <span key="gateway">{muted(gateway.name)}</span>,
             <ToneChip key="state" chip={statusChip(target.status)} />,
           ])}

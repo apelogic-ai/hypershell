@@ -93,7 +93,8 @@ async function BackendHeader({ session, backendId, returnPath }: SectionProps) {
 }
 
 async function TabsWithCount({ session, backendId, current }: { session: Session; backendId: string; current: BackendTab }) {
-  const view = await readInventory(session, backendId).catch(() => undefined);
+  const connected = await connectedBackend(session, backendId).catch(() => undefined);
+  const view = connected === undefined ? undefined : await readInventory(session, backendId).catch(() => undefined);
   return <BackendTabs backendId={backendId} current={current} inventoryCount={view && inventoryCount(view.inventory)} />;
 }
 

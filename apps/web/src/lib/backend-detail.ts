@@ -86,10 +86,41 @@ export function gatewayRole(gateway: InventoryGateway): "Entry" | "Tools" {
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+// AgentCore's gateway authorizer types, in plain words; others are shown as they are.
+const AUTHORIZERS: Record<string, string> = {
+  NONE: "No sign-in check",
+  CUSTOM_JWT: "Token sign-in",
+  AWS_IAM: "AWS IAM sign-in",
+  AUTHENTICATE_ONLY: "Sign-in only",
+};
+
+export function authorizerText(type: string): string {
+  return AUTHORIZERS[type] ?? type;
+}
+
+// AgentCore's gateway target types, in plain words; others are shown as they are.
+const TARGET_TYPES: Record<string, string> = {
+  AGENTCORE_RUNTIME: "Agent runtime",
+  API_GATEWAY: "API Gateway",
+  CONNECTOR: "Connector",
+  HTTP_CONNECTOR: "HTTP connector",
+  LAMBDA: "Lambda function",
+  MCP_SERVER: "MCP server",
+  OPEN_API_SCHEMA: "OpenAPI",
+  PASSTHROUGH: "HTTP endpoint",
+  PROVIDER: "Model provider",
+  SMITHY_MODEL: "Smithy model",
+  UNSPECIFIED: "Type not reported",
+};
+
+export function targetTypeText(type: string | undefined): string {
+  return type === undefined ? "Type not reported" : TARGET_TYPES[type] ?? type;
+}
+
 export function gatewayConfiguration(gateway: InventoryGateway): string {
   const interceptors = gateway.interceptors?.length ?? 0;
   return [
-    ...(gateway.authorizerType === undefined ? [] : [`Authorizer ${gateway.authorizerType}`]),
+    ...(gateway.authorizerType === undefined ? [] : [authorizerText(gateway.authorizerType)]),
     plural(gateway.targets.length, "target"),
     interceptors === 0 ? "no interceptor" : plural(interceptors, "interceptor"),
     ...(gateway.policyEngine === undefined ? [] : [`policy engine ${gateway.policyEngine.mode ?? "attached"}`]),
