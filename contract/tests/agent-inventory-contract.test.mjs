@@ -442,3 +442,41 @@ test("a backend's discovery requests list each requested scan with its creation 
   assert.equal(view.properties.createdAt.format, "date-time");
   assert.equal(view.required.includes("createdAt"), false);
 });
+
+test("AgentInventory reports a runtime's model endpoints by variable name and host only", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  assert.equal(schema.$defs.runtime.properties.inference.$ref, "#/$defs/runtimeInference");
+  assert.deepEqual(Object.keys(schema.$defs.runtimeInference.properties), ["endpoints", "route"]);
+  assert.deepEqual(schema.$defs.runtimeInferenceEndpoint.required, ["variableName", "host"]);
+
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+  assert.deepEqual(inventory.runtimes[0].inference.endpoints[0], {
+    variableName: "MODEL_BASE_URL",
+    host: "models.example.test",
+  });
+
+  // The route is an open value set the control plane fills in; readers show unknown values as they are.
+  inventory.runtimes[0].inference.route = "future-route";
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+
+  delete inventory.runtimes[0].inference;
+  assert.equal(validate(inventory), true, "reports from older Governors have no inference field");
+});
+
+test("AgentInventory refuses an inference endpoint that carries more than a host", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  for (const host of [
+    "https://models.example.test",
+    "models.example.test/v1",
+    "user:secret@models.example.test",
+    "models.example.test?key=abc",
+    "models.example.test:4000",
+    "",
+  ]) {
+    const inventory = await readJson("examples/agent-inventory.valid.json");
+    inventory.runtimes[0].inference.endpoints[0].host = host;
+    assert.equal(validate(inventory), false, `host ${JSON.stringify(host)} must be refused`);
+  }
+});
