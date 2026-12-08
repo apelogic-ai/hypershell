@@ -74,7 +74,11 @@ function productionInventory() {
         },
       ],
       policyEngines: [], workloadIdentities: [],
-      findings: [{ topic: "entry", code: "entry-boundary-open", resourceRef: support.agentRuntimeArn, evidence: {} }],
+      findings: [
+        { topic: "runtime", code: "runtime.resource-policy.unrestricted", resourceRef: support.agentRuntimeArn, evidence: {} },
+        { topic: "upgrades", code: "gateway.interceptor.unapproved", resourceRef: arn("gateway", "support-entry-k2"), evidence: {} },
+        { topic: "entry", code: "gateway.authorizer.none", resourceRef: arn("gateway", "ticket-tools-m7"), evidence: {} },
+      ],
     },
   };
 }

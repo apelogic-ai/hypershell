@@ -12,6 +12,8 @@ import {
   BackendScans,
   BackendTabs,
 } from "@/components/v3/backend-detail";
+import { BackendFindings } from "@/components/v3/backend-findings";
+import { BackendMap } from "@/components/v3/backend-map";
 import { PageHeader } from "@/components/v3/page-header";
 import {
   backendTab,
@@ -95,10 +97,18 @@ async function BackendHeader({ session, backendId, returnPath }: SectionProps) {
 async function TabsWithCount({ session, backendId, current }: { session: Session; backendId: string; current: BackendTab }) {
   const connected = await connectedBackend(session, backendId).catch(() => undefined);
   const view = connected === undefined ? undefined : await readInventory(session, backendId).catch(() => undefined);
-  return <BackendTabs backendId={backendId} current={current} inventoryCount={view && inventoryCount(view.inventory)} />;
+  return (
+    <BackendTabs
+      backendId={backendId}
+      current={current}
+      inventoryCount={view && inventoryCount(view.inventory)}
+      findingCount={view?.inventory.findings.length}
+    />
+  );
 }
 
-async function InventorySection({ session, backendId, returnPath }: SectionProps) {
+// Map, Inventory and Findings all show the latest inventory report, each in its own way.
+async function InventorySection({ session, backendId, returnPath, show }: SectionProps & { show: "map" | "inventory" | "findings" }) {
   let backend: Awaited<ReturnType<typeof connectedBackend>>;
   let view: BackendInventoryView | undefined;
   try {
@@ -112,6 +122,8 @@ async function InventorySection({ session, backendId, returnPath }: SectionProps
   if (view === undefined) {
     return <p className="notice">This backend hasn&apos;t reported its inventory yet. Use Scan now to ask for it.</p>;
   }
+  if (show === "map") return <BackendMap view={view} />;
+  if (show === "findings") return <BackendFindings view={view} />;
   return <BackendInventoryTables view={view} backendName={backend.row.name} />;
 }
 
@@ -202,10 +214,10 @@ export default async function BackendPage({ params, searchParams }: {
           </Suspense>
         </SectionBoundary>
       )}
-      {current === "inventory" ? (
+      {current !== "governor" ? (
         <SectionBoundary fallback="The inventory could not be loaded. Try again shortly.">
           <Suspense fallback={<ListSkeleton label="Loading the inventory…" />}>
-            <InventorySection {...props} />
+            <InventorySection {...props} show={current} />
           </Suspense>
         </SectionBoundary>
       ) : (

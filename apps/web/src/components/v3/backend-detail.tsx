@@ -20,13 +20,16 @@ import { ToneChip } from "./tone-chip";
 export { ToneChip };
 
 // The prototype's tab bar, as links so each tab is its own server-rendered address. Map and Findings come later.
-export function BackendTabs({ backendId, current, inventoryCount }: {
+export function BackendTabs({ backendId, current, inventoryCount, findingCount }: {
   backendId: string;
   current: BackendTab;
   inventoryCount?: number | undefined;
+  findingCount?: number | undefined;
 }) {
   const tabs: Array<[BackendTab, string, number | undefined]> = [
+    ["map", "Map", undefined],
     ["inventory", "Inventory", inventoryCount],
+    ["findings", "Findings", findingCount],
     ["governor", "Governor", undefined],
   ];
   return (
