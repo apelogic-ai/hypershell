@@ -48,7 +48,7 @@ test("the Inventory tab names the backend by its registered identity and lists w
     "Token sign-in · 1 target · 1 interceptor",
     "No sign-in check · 2 targets · no interceptor",
   ]);
-  targets are listed inside their gateway, collapsed until asked for.
+  // Targets are listed inside their gateway, collapsed until asked for.
   await expect(page.getByRole("table", { name: "Tool targets" })).toHaveCount(0);
   const toggle = gateways.getByRole("button", { name: "Show the targets of ticket-tools" });
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -105,7 +105,7 @@ test("a backend that has not reported yet says so, and one outside the organizat
 test.describe("at phone width", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  an expanded gateway's targets scroll inside the card, like every table on the page; the page doesn't.
+  // An expanded gateway's targets scroll inside the card, like every table on the page; the page doesn't.
   test("a gateway's targets open without making the page scroll sideways", async ({ page }) => {
     await page.goto(PRODUCTION);
     const gateways = page.getByRole("table", { name: "Gateways" });
