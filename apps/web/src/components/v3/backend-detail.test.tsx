@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import type { BackendInventoryView } from "@/lib/backend-detail.ts";
@@ -44,7 +45,7 @@ describe("backend detail", () => {
     expect(within(tabs).queryByRole("link", { name: /Map|Findings/u })).toBeNull();
   });
 
-  it("lists agents, gateways and tool targets with only the columns the inventory reports", () => {
+  it("lists agents and gateways with only the columns the inventory reports", () => {
     render(<BackendInventoryTables view={view} backendName="example-account" />);
     const agents = screen.getByRole("table", { name: "Agents" });
     expect(within(agents).getAllByRole("columnheader").map((cell) => cell.textContent))
@@ -61,21 +62,51 @@ describe("backend detail", () => {
     expect(within(gateways).getByText("Token sign-in · 1 target · no interceptor"))
       .toHaveAttribute("title", "Authorizer type: CUSTOM_JWT");
 
-    const targets = screen.getByRole("table", { name: "Tool targets" });
-    expect(within(targets).getAllByRole("columnheader").map((cell) => cell.textContent))
-      .toEqual(["Target", "Behind gateway", "State"]);
-    expect(cells(within(targets).getAllByRole("row")[1]!)).toEqual(["SsupportAgent runtime", "entry", "Ready"]);
-
+    // Tool targets are listed inside their gateway, not in a table of their own.
+    expect(screen.queryByRole("table", { name: "Tool targets" })).toBeNull();
     for (const absent of ["Owner", "Envelope", "Tools"]) expect(screen.queryByRole("columnheader", { name: absent })).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label")))
+      .toEqual(["Show the targets of entry"]);
+  });
+
+  // A gateway row expands to list its targets: name, type in plain words and state. Collapsed by default.
+  it("expands a gateway row to list its targets, by mouse or keyboard", async () => {
+    const user = userEvent.setup();
+    render(<BackendInventoryTables view={view} backendName="example-account" />);
+    const toggle = screen.getByRole("button", { name: "Show the targets of entry" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("table", { name: "Targets of entry" })).toBeNull();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAccessibleName("Hide the targets of entry");
+    const targets = screen.getByRole("table", { name: "Targets of entry" });
+    expect(toggle).toHaveAttribute("aria-controls", targets.id);
+    expect(within(targets).getAllByRole("columnheader").map((cell) => cell.textContent))
+      .toEqual(["Target", "Type", "State"]);
+    expect(cells(within(targets).getAllByRole("row")[1]!)).toEqual(["Ssupport", "Agent runtime", "Ready"]);
+
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("table", { name: "Targets of entry" })).toBeNull();
+    await user.keyboard(" ");
+    expect(screen.getByRole("table", { name: "Targets of entry" })).toBeInTheDocument();
+  });
+
+  it("offers no toggle for a gateway without targets", () => {
+    const empty = structuredClone(view);
+    empty.inventory.gateways[0]!.targets = [];
+    render(<BackendInventoryTables view={empty} backendName="example-account" />);
     expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText("Token sign-in · 0 targets · no interceptor")).toBeInTheDocument();
   });
 
   it("says plainly when a section has nothing to list", () => {
     render(<BackendInventoryTables view={{ ...view, inventory: { runtimes: [], gateways: [], findings: [] } }} backendName="example-account" />);
     expect(screen.getByText("No agents were found in this backend.")).toBeInTheDocument();
     expect(screen.getByText("No gateways were found in this backend.")).toBeInTheDocument();
-    expect(screen.getByText("No tool targets were found in this backend.")).toBeInTheDocument();
   });
 
   it("summarizes the Governor with only the facts the control plane has", () => {
