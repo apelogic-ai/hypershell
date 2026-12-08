@@ -136,7 +136,7 @@ describe("register step two", () => {
 });
 
 describe("register step two with a published Governor package", () => {
-  const governorPackage = { version: "v0.1.3", sha256: "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365" };
+  const governorPackage = { version: "v0.1.3", sha256: "9f24a87fced98e1430862a5ae2174575a26f4c4b9415b6d1e798f462d81b47c9" };
   let writeText: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
