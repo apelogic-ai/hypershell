@@ -120,6 +120,12 @@ pub struct AgentInventoryGatewayTarget {
     pub target_id: std::string::String,
     #[serde(rename = "targetType")]
     pub target_type: std::string::String,
+    #[doc = "How many tools the target defines, counted from tool definitions held inline in its configuration. Omitted when they aren't inline (for example in S3) or can't be counted."]
+    #[serde(
+        rename = "toolCount",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub tool_count: ::std::option::Option<u64>,
 }
 #[doc = "`AgentInventoryGatewayTargetDetail`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

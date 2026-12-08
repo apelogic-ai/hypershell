@@ -9,7 +9,7 @@ use aws_sdk_bedrockagentcorecontrol::{
     types::{
         ApiSchemaConfiguration, AuthorizerConfiguration, HttpTargetConfiguration,
         InferenceTargetConfiguration, InterceptorConfiguration, McpTargetConfiguration,
-        NetworkConfiguration, PassthroughTargetConfiguration, TargetConfiguration,
+        NetworkConfiguration, PassthroughTargetConfiguration, TargetConfiguration, ToolSchema,
     },
 };
 use aws_sdk_ec2::Client as Ec2Client;
@@ -241,6 +241,52 @@ fn schema_source(configuration: &ApiSchemaConfiguration) -> String {
         _ => "UNKNOWN",
     }
     .to_owned()
+}
+
+/// How many tools a target defines, counted only from definitions held inline in its configuration: a Lambda
+/// target's tool list, or the operations of an inline JSON OpenAPI or Smithy schema. Definitions elsewhere (S3) or
+/// in a form not parsed here (YAML) give `None`: unknown, never zero. The payload is only counted, never kept.
+fn inline_tool_count(configuration: &TargetConfiguration) -> Option<u64> {
+    const HTTP_METHODS: [&str; 8] = [
+        "get", "put", "post", "delete", "options", "head", "patch", "trace",
+    ];
+    let inline_json = |schema: &ApiSchemaConfiguration| match schema {
+        ApiSchemaConfiguration::InlinePayload(payload) => {
+            serde_json::from_str::<Value>(payload).ok()
+        }
+        _ => None,
+    };
+    let count = match configuration {
+        TargetConfiguration::Mcp(McpTargetConfiguration::Lambda(lambda)) => {
+            match lambda.tool_schema()? {
+                ToolSchema::InlinePayload(tools) => tools.len(),
+                _ => return None,
+            }
+        }
+        TargetConfiguration::Mcp(McpTargetConfiguration::OpenApiSchema(schema)) => {
+            inline_json(schema)?
+                .get("paths")?
+                .as_object()?
+                .values()
+                .filter_map(Value::as_object)
+                .map(|path| {
+                    path.keys()
+                        .filter(|key| HTTP_METHODS.contains(&key.as_str()))
+                        .count()
+                })
+                .sum()
+        }
+        TargetConfiguration::Mcp(McpTargetConfiguration::SmithyModel(schema)) => {
+            inline_json(schema)?
+                .get("shapes")?
+                .as_object()?
+                .values()
+                .filter(|shape| shape.get("type").and_then(Value::as_str) == Some("operation"))
+                .count()
+        }
+        _ => return None,
+    };
+    u64::try_from(count).ok()
 }
 
 fn target_detail(
@@ -1893,6 +1939,7 @@ impl AwsDiscoveryScanner {
                         .map_or("UNSPECIFIED", |kind| kind.as_str())
                         .to_owned(),
                     detail: None,
+                    tool_count: None,
                 }
             }));
             next_token = output.next_token().map(str::to_owned);
@@ -1931,6 +1978,7 @@ impl AwsDiscoveryScanner {
                     }),
             );
             target.detail = target_detail(details.target_configuration(), runtimes);
+            target.tool_count = details.target_configuration().and_then(inline_tool_count);
             if let Some(runtime_arn) = target
                 .detail
                 .as_ref()
@@ -3690,6 +3738,129 @@ mod tests {
         );
     }
 
+    fn lambda_target(schema: control_types::ToolSchema) -> TargetConfiguration {
+        TargetConfiguration::Mcp(McpTargetConfiguration::Lambda(
+            control_types::McpLambdaTargetConfiguration::builder()
+                .lambda_arn("arn:aws:lambda:example-region:example-account:function:tools")
+                .tool_schema(schema)
+                .build()
+                .expect("Lambda target"),
+        ))
+    }
+
+    fn tool(name: &str) -> control_types::ToolDefinition {
+        control_types::ToolDefinition::builder()
+            .name(name)
+            .description("Example tool.")
+            .build()
+            .expect("tool definition")
+    }
+
+    #[test]
+    fn counts_the_tools_a_lambda_target_defines_inline() {
+        let inline = lambda_target(control_types::ToolSchema::InlinePayload(vec![
+            tool("search"),
+            tool("create"),
+        ]));
+        assert_eq!(inline_tool_count(&inline), Some(2));
+        let empty = lambda_target(control_types::ToolSchema::InlinePayload(Vec::new()));
+        assert_eq!(inline_tool_count(&empty), Some(0));
+    }
+
+    #[test]
+    fn counts_the_operations_of_an_inline_json_openapi_or_smithy_schema() {
+        let openapi = TargetConfiguration::Mcp(McpTargetConfiguration::OpenApiSchema(
+            ApiSchemaConfiguration::InlinePayload(
+                json!({
+                    "openapi": "3.0.0",
+                    "paths": {
+                        "/tickets": { "get": {}, "post": {}, "parameters": [], "summary": "Tickets" },
+                        "/tickets/{id}": { "get": {}, "x-internal": {} }
+                    }
+                })
+                .to_string(),
+            ),
+        ));
+        assert_eq!(
+            inline_tool_count(&openapi),
+            Some(3),
+            "only HTTP methods are operations"
+        );
+
+        let smithy = TargetConfiguration::Mcp(McpTargetConfiguration::SmithyModel(
+            ApiSchemaConfiguration::InlinePayload(
+                json!({
+                    "smithy": "2.0",
+                    "shapes": {
+                        "example#Search": { "type": "operation" },
+                        "example#Create": { "type": "operation" },
+                        "example#Tickets": { "type": "service" },
+                        "example#Ticket": { "type": "structure" }
+                    }
+                })
+                .to_string(),
+            ),
+        ));
+        assert_eq!(inline_tool_count(&smithy), Some(2));
+    }
+
+    #[test]
+    fn leaves_the_tool_count_out_when_the_definitions_are_not_inline_or_not_readable() {
+        let s3 = control_types::S3Configuration::builder()
+            .uri("s3://example-bucket/tools.json")
+            .build();
+        for configuration in [
+            lambda_target(control_types::ToolSchema::S3(s3.clone())),
+            TargetConfiguration::Mcp(McpTargetConfiguration::OpenApiSchema(
+                ApiSchemaConfiguration::S3(s3.clone()),
+            )),
+            // YAML and malformed documents aren't parsed; the count is unknown, not zero.
+            TargetConfiguration::Mcp(McpTargetConfiguration::OpenApiSchema(
+                ApiSchemaConfiguration::InlinePayload("openapi: 3.0.0\npaths: {}\n".to_owned()),
+            )),
+            TargetConfiguration::Mcp(McpTargetConfiguration::OpenApiSchema(
+                ApiSchemaConfiguration::InlinePayload(json!({ "openapi": "3.0.0" }).to_string()),
+            )),
+            TargetConfiguration::Mcp(McpTargetConfiguration::SmithyModel(
+                ApiSchemaConfiguration::InlinePayload("{".to_owned()),
+            )),
+            TargetConfiguration::Mcp(McpTargetConfiguration::McpServer(
+                control_types::McpServerTargetConfiguration::builder()
+                    .endpoint("https://tools.example.invalid/mcp")
+                    .build()
+                    .expect("MCP server target"),
+            )),
+        ] {
+            assert_eq!(inline_tool_count(&configuration), None, "{configuration:?}");
+        }
+    }
+
+    #[test]
+    fn a_target_without_a_count_serializes_without_one() {
+        let target = AgentInventoryGatewayTarget {
+            target_id: "example-target".to_owned(),
+            name: "example-target".to_owned(),
+            status: "READY".to_owned(),
+            target_type: "MCP".to_owned(),
+            detail: None,
+            tool_count: None,
+        };
+        assert!(
+            serde_json::to_value(&target)
+                .expect("serialize")
+                .get("toolCount")
+                .is_none()
+        );
+        let counted = AgentInventoryGatewayTarget {
+            tool_count: Some(2),
+            ..target
+        };
+        assert_eq!(
+            serde_json::to_value(&counted).expect("serialize")["toolCount"],
+            2
+        );
+    }
+
     #[test]
     fn api_gateway_target_detail_serializes_both_coordinates() {
         let configuration = TargetConfiguration::Mcp(McpTargetConfiguration::ApiGateway(
@@ -3705,6 +3876,7 @@ mod tests {
             status: "READY".to_owned(),
             target_type: "MCP".to_owned(),
             detail: target_detail(Some(&configuration), &[]),
+            tool_count: None,
         };
 
         assert_eq!(
