@@ -605,16 +605,21 @@ fn runtime_inference(
 
 // The host of an http(s) URL, lowercased, or nothing. The URL is parsed by the URL standard, which splits user
 // information at the last @ before the authority ends. Anything that doesn't parse cleanly reports nothing (fail
-// closed): in particular an @ that the parse did not take as the end of user information means a credential held
-// a / ? or # and the "host" would be part of it. IPv6 literals are left out (the contract carries DNS names and
-// IPv4 addresses only).
+// closed), and so does any URL with an @ after its authority. IPv6 literals are left out (the contract carries DNS
+// names and IPv4 addresses only).
 fn url_host(value: &str) -> Option<String> {
     let url = url::Url::parse(value.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    let userinfo_parsed = !url.username().is_empty() || url.password().is_some();
-    if value.contains('@') && !userinfo_parsed {
+    // An @ after the authority means a credential may have held / ? or #, which cut the authority early and left
+    // part of the credential where the host goes. It can't be told apart from a harmless @, so report nothing.
+    if url.path().contains('@')
+        || url.query().is_some_and(|query| query.contains('@'))
+        || url
+            .fragment()
+            .is_some_and(|fragment| fragment.contains('@'))
+    {
         return None;
     }
     let host = match url.host()? {
@@ -4481,10 +4486,12 @@ mod tests {
                 "https://us%40er:pw@llm.example.test",
                 Some("llm.example.test"),
             ),
-            (
-                "https://user:pw@llm.example.test/x@y?z=@",
-                Some("llm.example.test"),
-            ),
+            // An @ after the authority can't be told apart from a credential that held / ? or #.
+            ("https://user:pw@llm.example.test/x@y?z=@", None),
+            ("https://AKIAKEY:abc@def/ghi@host", None),
+            ("https://user:secret@part/rest@llm.example.test", None),
+            ("https://tok@en/rest@llm.example.test/", None),
+            ("https://user:p@ss/x@llm.example.test/v1", None),
             ("https://[::1]:8080/", None),
             ("https://user:pw@[2001:db8::1]/", None),
             ("https://10.0.0.5:4000/v1", Some("10.0.0.5")),
@@ -4497,7 +4504,10 @@ mod tests {
                 "{value}"
             );
             let reported = format!("{endpoints:?}");
-            for secret in ["user", "pa", "ss", "token", "rest", "tok", "en", "pw", "us"] {
+            for secret in [
+                "user", "pa", "ss", "token", "rest", "tok", "en", "pw", "us", "def", "part",
+                "secret", "AKIAKEY", "abc", "ghi",
+            ] {
                 if expected.is_none_or(|host| !host.contains(secret)) {
                     assert!(
                         !reported.contains(secret),
