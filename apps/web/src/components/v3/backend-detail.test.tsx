@@ -62,7 +62,7 @@ describe("backend detail", () => {
     expect(within(gateways).getByText("Token sign-in · 1 target · no interceptor"))
       .toHaveAttribute("title", "Authorizer type: CUSTOM_JWT");
 
-    // HSV3-15: tool targets are listed inside their gateway, not in a table of their own.
+    tool targets are listed inside their gateway, not in a table of their own.
     expect(screen.queryByRole("table", { name: "Tool targets" })).toBeNull();
     for (const absent of ["Owner", "Envelope", "Tools"]) expect(screen.queryByRole("columnheader", { name: absent })).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -70,7 +70,7 @@ describe("backend detail", () => {
       .toEqual(["Show the targets of entry"]);
   });
 
-  // HSV3-15: a gateway row expands to list its targets: name, type in plain words and state. Collapsed by default.
+  a gateway row expands to list its targets: name, type in plain words and state. Collapsed by default.
   it("expands a gateway row to list its targets, by mouse or keyboard", async () => {
     const user = userEvent.setup();
     render(<BackendInventoryTables view={view} backendName="example-account" />);
