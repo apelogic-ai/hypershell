@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 
 import type { BackendInventoryView } from "@/lib/backend-detail.ts";
 
+import { BackendFindings } from "./backend-findings";
 import { BackendGovernorFacts, BackendInventoryTables, BackendScans, BackendTabs } from "./backend-detail";
+import { BackendMap } from "./backend-map";
 
 const runtimeArn = "arn:example:runtime/support";
 const view: BackendInventoryView = {
@@ -37,12 +39,66 @@ const view: BackendInventoryView = {
 const cells = (row: HTMLElement) => within(row).getAllByRole("cell").map((cell) => cell.textContent);
 
 describe("backend detail", () => {
-  it("links the Inventory and Governor tabs, marking the current one, with the inventory count", () => {
-    render(<BackendTabs backendId="b 1" current="governor" inventoryCount={3} />);
+  it("links the Map, Inventory, Findings and Governor tabs in order, marking the current one, with their counts", () => {
+    render(<BackendTabs backendId="b 1" current="governor" inventoryCount={3} findingCount={2} />);
     const tabs = screen.getByRole("navigation", { name: "Backend sections" });
+    expect(within(tabs).getAllByRole("link").map((link) => link.textContent)).toEqual(["Map", "Inventory 3", "Findings 2", "Governor"]);
+    expect(within(tabs).getByRole("link", { name: "Map" })).toHaveAttribute("href", "/backends/b%201?tab=map");
     expect(within(tabs).getByRole("link", { name: "Inventory 3" })).toHaveAttribute("href", "/backends/b%201?tab=inventory");
+    expect(within(tabs).getByRole("link", { name: "Findings 2" })).toHaveAttribute("href", "/backends/b%201?tab=findings");
     expect(within(tabs).getByRole("link", { name: "Governor" })).toHaveAttribute("aria-current", "page");
-    expect(within(tabs).queryByRole("link", { name: /Map|Findings/u })).toBeNull();
+  });
+
+  it("maps gateways, agents and tool targets as cards with their status, and leaves out callers it has no data for", () => {
+    render(<BackendMap view={view} />);
+    const columns = screen.getAllByRole("region");
+    expect(columns.map((column) => within(column).getByRole("heading").textContent)).toEqual(["Gateways1", "Agents1", "Tool targets1"]);
+    expect(screen.queryByText(/Callers/u)).toBeNull();
+
+    const [gateways, agents, targets] = columns;
+    const gateway = within(gateways!).getByRole("listitem");
+    expect(gateway).toHaveTextContent("entry");
+    expect(gateway).toHaveTextContent("Entry · Token sign-in · 1 target · no interceptor");
+    expect(within(gateway).getByText("Ready")).toBeInTheDocument();
+
+    const agent = within(agents!).getByRole("listitem");
+    expect(within(agent).getByRole("link", { name: "Support agent" })).toHaveAttribute("href", "/agents/support-a1");
+    expect(agent).toHaveTextContent("support-a1");
+    expect(within(agent).getByText("Not governed")).toBeInTheDocument();
+    expect(within(agent).getByText("2 gaps")).toBeInTheDocument();
+    expect(agent).toHaveAttribute("data-tone", "bad");
+
+    const target = within(targets!).getByRole("listitem");
+    expect(target).toHaveTextContent("support");
+    expect(target).toHaveTextContent("Agent runtime · behind entry");
+    // The entry gateway reports no interceptor, so nothing checks the calls behind it.
+    expect(within(target).getByText("Unchecked")).toBeInTheDocument();
+    expect(target).toHaveAttribute("data-tone", "warn");
+  });
+
+  it("lists each finding with a plain title, the resource it is about and its topic", () => {
+    render(<BackendFindings view={{
+      ...view,
+      inventory: {
+        ...view.inventory,
+        findings: [
+          { topic: "runtime", code: "runtime.resource-policy.unrestricted", resourceRef: runtimeArn },
+          { topic: "future-topic", code: "future.finding.code", resourceRef: "inventory" },
+        ],
+      },
+    }} />);
+    const table = screen.getByRole("table", { name: "Findings" });
+    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Finding", "Resource", "Topic"]);
+    const rows = within(table).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
+    expect(rows).toEqual([
+      ["Agent can be started outside the governed entry point", "Support agent", "Agent runtime"],
+      ["future.finding.code", "Whole backend", "future-topic"],
+    ]);
+  });
+
+  it("says plainly when there are no findings", () => {
+    render(<BackendFindings view={{ ...view, inventory: { ...view.inventory, findings: [] } }} />);
+    expect(screen.getByText("No findings for this backend.")).toBeInTheDocument();
   });
 
   it("shows where each agent's model calls go: the route, the endpoint and the Bedrock models its role may call", () => {

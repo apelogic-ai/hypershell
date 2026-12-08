@@ -64,10 +64,13 @@ export interface DiscoveryRequestItem {
   inventoryReportedAt?: string;
 }
 
-export type BackendTab = "inventory" | "governor";
+export type BackendTab = "map" | "inventory" | "findings" | "governor";
 
+const BACKEND_TABS: readonly BackendTab[] = ["map", "inventory", "findings", "governor"];
+
+// The prototype opens a backend on its Map.
 export function backendTab(value: string | string[] | undefined): BackendTab {
-  return value === "governor" ? "governor" : "inventory";
+  return BACKEND_TABS.find((tab) => tab === value) ?? "map";
 }
 
 // The Governor's own coverage states (its discovery assessment): entry first, then tools, then the rest.
@@ -200,6 +203,67 @@ export function scanRows(latest: BackendInventoryView | undefined, requests: Dis
     });
   }
   return rows.sort((left, right) => right.when.localeCompare(left.when));
+}
+
+// Plain titles for the finding codes the inventory contract defines. A code added later shows as it is.
+const FINDING_TITLES: Readonly<Record<string, string>> = {
+  "gateway.interceptor.unapproved": "Gateway has no approved HyperShell interceptor",
+  "gateway.authorizer.none": "Gateway accepts calls with no sign-in check",
+  "runtime.resource-policy.unrestricted": "Agent can be started outside the governed entry point",
+  "runtime.network.public": "Agent runtime uses public networking",
+  "runtime.network.evidence-missing": "Agent runtime network settings weren't reported",
+  "gateway.policy-enforcement.log-only": "Gateway policy engine only logs, it doesn't block",
+  "gateway.policy-enforcement.evidence-missing": "Gateway policy enforcement wasn't reported",
+  "policy.enforcement.log-only": "Policy engine only logs, it doesn't block",
+  "policy.enforcement.evidence-missing": "Policy engine enforcement wasn't reported",
+  "inventory.evidence-missing": "Part of the inventory couldn't be read",
+};
+
+export function findingTitle(code: string | undefined): string {
+  if (code === undefined) return "Unnamed finding";
+  return FINDING_TITLES[code] ?? code;
+}
+
+const FINDING_TOPICS: Readonly<Record<string, string>> = {
+  entry: "Entry point",
+  runtime: "Agent runtime",
+  network: "Network",
+  tools: "Tool calls",
+  upgrades: "Updates",
+};
+
+export function findingTopicText(topic: string | undefined): string {
+  if (topic === undefined) return "Other";
+  return FINDING_TOPICS[topic] ?? topic;
+}
+
+// What a finding is about: the agent or gateway with that ARN, the whole backend, or the ARN's last part.
+export function findingResourceText(inventory: BackendInventoryView["inventory"], resourceRef: string): string {
+  if (resourceRef === "inventory") return "Whole backend";
+  const runtime = inventory.runtimes.find((item) => item.agentRuntimeArn === resourceRef);
+  if (runtime) return runtime.agentRuntimeName ?? runtime.agentRuntimeId;
+  const gateway = inventory.gateways.find((item) => item.gatewayArn === resourceRef);
+  if (gateway) return gateway.name;
+  return resourceRef.split(/[/:]/u).filter((part) => part !== "").at(-1) ?? resourceRef;
+}
+
+// Whether a tool target's calls are checked, from what discovery reported about its gateway: checked only when the
+// gateway has an interceptor and no gateway.interceptor.unapproved finding; unchecked when it has none or an
+// unapproved one; nothing when the report doesn't say which interceptors the gateway has.
+export function targetCheckChip(inventory: BackendInventoryView["inventory"], gateway: InventoryGateway): Chip | undefined {
+  if (gateway.interceptors === undefined) return undefined;
+  const unapproved = inventory.findings.some((finding) =>
+    finding.code === "gateway.interceptor.unapproved" && finding.resourceRef === gateway.gatewayArn);
+  return gateway.interceptors.length > 0 && !unapproved
+    ? { label: "Checked", tone: "good" }
+    : { label: "Unchecked", tone: "warn" };
+}
+
+// A map card's border follows its strongest chip, as in the prototype.
+export function cardTone(chips: readonly Chip[]): "bad" | "warn" | "plain" {
+  if (chips.some((chip) => chip.tone === "bad")) return "bad";
+  if (chips.some((chip) => chip.tone === "warn")) return "warn";
+  return "plain";
 }
 
 // The route the control plane set. A configured model gateway's label is shown as it is, and so is any route

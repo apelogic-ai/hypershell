@@ -3,6 +3,11 @@ import { test } from "node:test";
 
 import {
   backendTab,
+  cardTone,
+  findingResourceText,
+  findingTitle,
+  findingTopicText,
+  targetCheckChip,
   bedrockAccessText,
   inferenceEndpointText,
   inferenceRouteText,
@@ -60,13 +65,6 @@ const inventory: BackendInventoryView["inventory"] = {
     { topic: "tools", code: "other-agent", resourceRef: "arn:example:runtime/other", evidence: {} },
   ],
 };
-
-test("the tab is Inventory unless Governor is asked for", () => {
-  assert.equal(backendTab(undefined), "inventory");
-  assert.equal(backendTab("governor"), "governor");
-  assert.equal(backendTab("map"), "inventory");
-  assert.equal(backendTab(["governor"]), "inventory");
-});
 
 test("coverage chips say plainly how much of an agent is governed, and show states they do not know", () => {
   assert.deepEqual(coverageChip("ungoverned"), { label: "Not governed", tone: "warn" });
@@ -141,6 +139,80 @@ test("scans are the latest report and each requested discovery, newest first, wi
   });
   assert.deepEqual(scanRows(undefined, []), []);
   assert.deepEqual(scanRows(undefined, [{ requestId: "r9", status: "running" }])[0]?.result, { label: "Running", tone: "info" });
+});
+
+test("the backend page opens on the Map tab and knows its four tabs", () => {
+  assert.equal(backendTab(undefined), "map");
+  assert.equal(backendTab("inventory"), "inventory");
+  assert.equal(backendTab("findings"), "findings");
+  assert.equal(backendTab("governor"), "governor");
+  assert.equal(backendTab("something-else"), "map");
+  assert.equal(backendTab(["inventory", "governor"]), "map");
+});
+
+test("each known finding code reads as a plain sentence, and a new code shows as it is", () => {
+  for (const code of [
+    "gateway.interceptor.unapproved",
+    "gateway.authorizer.none",
+    "runtime.resource-policy.unrestricted",
+    "runtime.network.public",
+    "runtime.network.evidence-missing",
+    "gateway.policy-enforcement.log-only",
+    "gateway.policy-enforcement.evidence-missing",
+    "policy.enforcement.log-only",
+    "policy.enforcement.evidence-missing",
+    "inventory.evidence-missing",
+  ]) {
+    const title = findingTitle(code);
+    assert.notEqual(title, code, code);
+    assert.match(title, /^[A-Z].*[^.]$/u, `${code}: a sentence-case title without a full stop`);
+    assert.doesNotMatch(title, /authorit|admission/iu, `${code}: plain language`);
+  }
+  assert.equal(findingTitle("future.finding.code"), "future.finding.code");
+  assert.equal(findingTitle(undefined), "Unnamed finding");
+});
+
+test("finding topics read in plain words, and a new topic shows as it is", () => {
+  assert.equal(findingTopicText("entry"), "Entry point");
+  assert.equal(findingTopicText("runtime"), "Agent runtime");
+  assert.equal(findingTopicText("network"), "Network");
+  assert.equal(findingTopicText("tools"), "Tool calls");
+  assert.equal(findingTopicText("upgrades"), "Updates");
+  assert.equal(findingTopicText("future-topic"), "future-topic");
+  assert.equal(findingTopicText(undefined), "Other");
+});
+
+test("a finding's resource is named by the agent or gateway it is about", () => {
+  assert.equal(findingResourceText(inventory, runtimeArn), "Support agent");
+  assert.equal(findingResourceText(inventory, inventory.gateways[0]!.gatewayArn), inventory.gateways[0]!.name);
+  assert.equal(findingResourceText(inventory, "inventory"), "Whole backend");
+  assert.equal(findingResourceText(inventory, "arn:aws:iam::123456789012:role/example-runtime"), "example-runtime");
+  assert.equal(findingResourceText(inventory, "plain-ref"), "plain-ref");
+});
+
+test("a tool target is checked only when its gateway runs an approved interceptor, from what discovery reported", () => {
+  const gateway = { ...inventory.gateways[0]!, interceptors: [{ lambdaArn: "arn:example:function:check" }] };
+  const subject = { ...inventory, gateways: [gateway] };
+  assert.deepEqual(targetCheckChip(subject, gateway), { label: "Checked", tone: "good" });
+
+  const unapproved = {
+    ...subject,
+    findings: [...subject.findings, { topic: "upgrades", code: "gateway.interceptor.unapproved", resourceRef: gateway.gatewayArn }],
+  };
+  assert.deepEqual(targetCheckChip(unapproved, gateway), { label: "Unchecked", tone: "warn" }, "an unapproved interceptor checks nothing");
+
+  const none = { ...gateway, interceptors: [] };
+  assert.deepEqual(targetCheckChip({ ...inventory, gateways: [none] }, none), { label: "Unchecked", tone: "warn" }, "no interceptor checks nothing");
+
+  const unreported: typeof gateway = { ...gateway };
+  delete (unreported as { interceptors?: unknown[] }).interceptors;
+  assert.equal(targetCheckChip({ ...inventory, gateways: [unreported] }, unreported), undefined, "nothing shown when the data doesn't say");
+});
+
+test("a map card takes the strongest tone of its chips", () => {
+  assert.equal(cardTone([{ label: "Ready", tone: "good" }]), "plain");
+  assert.equal(cardTone([{ label: "Ready", tone: "good" }, { label: "Unchecked", tone: "warn" }]), "warn");
+  assert.equal(cardTone([{ label: "Unchecked", tone: "warn" }, { label: "Not governed", tone: "bad" }]), "bad");
 });
 
 const roleArn = "arn:example:role/support";
