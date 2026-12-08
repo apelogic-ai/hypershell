@@ -78,21 +78,32 @@ describe("backend detail", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("table", { name: "Targets of entry" })).toBeNull();
 
+    // A plain chevron, outside the page's boxed button style, pointing right while closed.
+    expect(toggle).toHaveAttribute("data-slot", "disclosure");
+    expect(toggle.querySelector("svg")).not.toHaveClass("rotate-90");
+
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(toggle).toHaveAccessibleName("Hide the targets of entry");
-    const targets = screen.getByRole("table", { name: "Targets of entry" });
+    expect(toggle.querySelector("svg")).toHaveClass("rotate-90");
+    // Owner hand test: the targets are plain rows of the same table, right under their gateway: no second table, no
+    // header row, no initials badges, and on the gateway rows' own grid so the columns line up.
+    expect(screen.queryAllByRole("table")).toHaveLength(2);
+    const targets = screen.getByRole("rowgroup", { name: "Targets of entry" });
     expect(toggle).toHaveAttribute("aria-controls", targets.id);
-    expect(within(targets).getAllByRole("columnheader").map((cell) => cell.textContent))
-      .toEqual(["Target", "Type", "State"]);
-    expect(cells(within(targets).getAllByRole("row")[1]!)).toEqual(["Ssupport", "Agent runtime", "Ready"]);
+    expect(within(targets).queryAllByRole("columnheader")).toHaveLength(0);
+    const [targetRow] = within(targets).getAllByRole("row");
+    expect(cells(targetRow!)).toEqual(["support", "", "Agent runtime", "Ready"]);
+    expect(within(targetRow!).queryByText("S")).toBeNull();
+    const gatewayRow = within(screen.getByRole("table", { name: "Gateways" })).getAllByRole("row")[1]!;
+    expect(targetRow!.style.gridTemplateColumns).toBe(gatewayRow.style.gridTemplateColumns);
 
     toggle.focus();
     await user.keyboard("{Enter}");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("table", { name: "Targets of entry" })).toBeNull();
+    expect(screen.queryByRole("rowgroup", { name: "Targets of entry" })).toBeNull();
     await user.keyboard(" ");
-    expect(screen.getByRole("table", { name: "Targets of entry" })).toBeInTheDocument();
+    expect(screen.getByRole("rowgroup", { name: "Targets of entry" })).toBeInTheDocument();
   });
 
   it("offers no toggle for a gateway without targets", () => {

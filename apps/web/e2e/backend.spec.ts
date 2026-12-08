@@ -55,9 +55,14 @@ test("the Inventory tab names the backend by its registered identity and lists w
   await toggle.click();
   await expect(gateways.getByRole("button", { name: "Hide the targets of ticket-tools" }))
     .toHaveAttribute("aria-expanded", "true");
-  const targets = page.getByRole("table", { name: "Targets of ticket-tools" });
-  const targetRows = await Promise.all(await rowTexts(targets));
-  expect(targetRows.map((cells) => cells.slice(1))).toEqual([["OpenAPI", "Ready"], ["Lambda function", "Ready"]]);
+  const targets = page.getByRole("rowgroup", { name: "Targets of ticket-tools" });
+  const targetRows = await Promise.all((await targets.getByRole("row").all()).map((row) => row.getByRole("cell").allInnerTexts()));
+  expect(targetRows).toEqual([["tickets", "", "OpenAPI", "Ready"], ["knowledge-search", "", "Lambda function", "Ready"]]);
+  // The state badges stand in one lane: each target's lines up with its gateway's.
+  const left = async (row: import("@playwright/test").Locator) =>
+    (await row.getByRole("cell").nth(3).getByText("Ready").boundingBox())!.x;
+  const gatewayLeft = await left(gateways.getByRole("row").filter({ hasText: "ticket-tools-m7" }));
+  for (const row of await targets.getByRole("row").all()) expect(await left(row)).toBe(gatewayLeft);
   await expectReadOnly(page);
 });
 
@@ -110,7 +115,7 @@ test.describe("at phone width", () => {
     await page.goto(PRODUCTION);
     const gateways = page.getByRole("table", { name: "Gateways" });
     await gateways.getByRole("button", { name: "Show the targets of ticket-tools" }).click();
-    await expect(page.getByRole("table", { name: "Targets of ticket-tools" })).toBeVisible();
+    await expect(page.getByRole("rowgroup", { name: "Targets of ticket-tools" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 });
