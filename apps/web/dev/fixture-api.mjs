@@ -45,8 +45,22 @@ const agents = [
 // The production backend's latest inventory, as its Governor reports it. Staging has not reported one yet.
 const arn = (kind, id) => `arn:aws:bedrock-agentcore:us-east-1:000000000000:${kind}/${id}`;
 function productionInventory() {
-  const runtimes = agents.map((agent) => ({ ...agent, agentRuntimeArn: arn("runtime", agent.agentRuntimeId), agentRuntimeVersion: "1", endpoints: [] }));
+  // As the API returns it: the Governor reports model endpoints, and the control plane sets each route.
+  const role = (name) => `arn:aws:iam::000000000000:role/${name}`;
+  const inference = {
+    "support-agent-x1y2": {
+      executionRoleArn: role("support-agent"),
+      inference: { endpoints: [{ variableName: "MODEL_BASE_URL", host: "litellm.example.test" }], route: "HyperShell LiteLLM" },
+    },
+    "triage-agent-a9b8": { executionRoleArn: role("triage-agent"), inference: { endpoints: [], route: "bedrock" } },
+  };
+  const runtimes = agents.map((agent) => ({
+    ...agent, ...inference[agent.agentRuntimeId], agentRuntimeArn: arn("runtime", agent.agentRuntimeId), agentRuntimeVersion: "1", endpoints: [],
+  }));
   const [support, triage] = runtimes;
+  const model = (resourceType, resourceId) => ({
+    effect: "ALLOW", resourceType, resourceId, resourceArn: `arn:aws:bedrock:us-east-1::${resourceId}`, actions: ["bedrock:InvokeModel"],
+  });
   return {
     backendId: production.id,
     reportedAt: ago(5),
@@ -74,6 +88,14 @@ function productionInventory() {
         },
       ],
       policyEngines: [], workloadIdentities: [],
+      inferenceAccess: [{
+        executionRoleArn: role("triage-agent"),
+        resources: [
+          model("FOUNDATION_MODEL", "example.model-large"),
+          model("FOUNDATION_MODEL", "example.model-small"),
+          model("INFERENCE_PROFILE", "us.example.model-large"),
+        ],
+      }],
       findings: [{ topic: "entry", code: "entry-boundary-open", resourceRef: support.agentRuntimeArn, evidence: {} }],
     },
   };
