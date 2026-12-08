@@ -55,6 +55,20 @@
                   "description": "Known values are enforced, observed, and none; consumers must handle unknown values."
                 }
               }
+            },
+            "driver": {
+              "type": "object",
+              "description": "The driver the Governor runs, as its registration reported it.",
+              "required": ["kind"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Known kinds include agentcore; consumers must handle unknown kinds."
+                },
+                "version": { "type": "string", "minLength": 1 },
+                "interfaceVersion": { "type": "string", "minLength": 1 }
+              }
             }
           }
         }
