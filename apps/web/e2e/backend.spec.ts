@@ -15,7 +15,12 @@ const rowTexts = async (table: Locator) =>
 
 async function expectReadOnly(page: Page) {
   await expect(page.locator("main").getByRole("textbox")).toHaveCount(0);
-  await expect(page.locator("main").getByRole("button")).toHaveText(["Scan now"]);
+  // The only action is Scan now; the gateway toggles only show what's listed.
+  const buttons = page.locator("main").getByRole("button");
+  await expect(buttons.filter({ hasText: "Scan now" })).toHaveCount(1);
+  for (const label of await buttons.evaluateAll((items) => items.map((item) => item.textContent?.trim() || item.getAttribute("aria-label")))) {
+    expect(label).toMatch(/^(Scan now|(Show|Hide) the targets of .+)$/u);
+  }
 }
 
 test("the Inventory tab names the backend by its registered identity and lists what it reported", async ({ page }) => {
@@ -43,7 +48,16 @@ test("the Inventory tab names the backend by its registered identity and lists w
     "Token sign-in · 1 target · 1 interceptor",
     "No sign-in check · 2 targets · no interceptor",
   ]);
-  await expect(page.getByRole("table", { name: "Tool targets" }).getByRole("row")).toHaveCount(5);
+  // HSV3-15: targets are listed inside their gateway, collapsed until asked for.
+  await expect(page.getByRole("table", { name: "Tool targets" })).toHaveCount(0);
+  const toggle = gateways.getByRole("button", { name: "Show the targets of ticket-tools" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(gateways.getByRole("button", { name: "Hide the targets of ticket-tools" }))
+    .toHaveAttribute("aria-expanded", "true");
+  const targets = page.getByRole("table", { name: "Targets of ticket-tools" });
+  const targetRows = await Promise.all(await rowTexts(targets));
+  expect(targetRows.map((cells) => cells.slice(1))).toEqual([["OpenAPI", "Ready"], ["Lambda function", "Ready"]]);
   await expectReadOnly(page);
 });
 
@@ -86,4 +100,17 @@ test("a backend that has not reported yet says so, and one outside the organizat
   await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link", { name: "Inventory", exact: true }))
     .toBeVisible();
   await expect(page.getByRole("button", { name: "Scan now" })).toHaveCount(0);
+});
+
+test.describe("at phone width", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  // HSV3-15: an expanded gateway's targets scroll inside the card, like every table on the page; the page doesn't.
+  test("a gateway's targets open without making the page scroll sideways", async ({ page }) => {
+    await page.goto(PRODUCTION);
+    const gateways = page.getByRole("table", { name: "Gateways" });
+    await gateways.getByRole("button", { name: "Show the targets of ticket-tools" }).click();
+    await expect(page.getByRole("table", { name: "Targets of ticket-tools" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
 });
