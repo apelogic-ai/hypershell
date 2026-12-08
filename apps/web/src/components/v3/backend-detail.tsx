@@ -3,11 +3,14 @@ import type { ReactNode } from "react";
 
 import { initials } from "@/components/shell/initials";
 import {
+  backendKindText,
   bedrockAccessText,
   coverageChip,
   inferenceEndpointText,
   inferenceRouteText,
   openFindingCount,
+  profileChip,
+  profileText,
   scanRows,
   type BackendInventoryView,
   type BackendTab,
@@ -117,15 +120,36 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
 }
 
 // The Governor's version and profile are not reported yet, so those facts are left out.
-export function BackendGovernorFacts({ now, apiVersion, lastHeartbeatAt, registeredAt }: {
+// The backend's kind and the install profile its Governor reports, beside its name.
+export function BackendBadges({ kind, profile, heard }: {
+  kind: string | undefined;
+  profile: string | undefined;
+  heard: boolean;
+}) {
+  const kindText = backendKindText(kind);
+  const profileBadge = profileChip(profile, heard);
+  return (
+    <>
+      {kindText === undefined ? null : <ToneChip chip={{ label: kindText, tone: "mute" }} />}
+      {profileBadge === undefined ? null : <ToneChip chip={profileBadge} />}
+    </>
+  );
+}
+
+export function BackendGovernorFacts({ now, apiVersion, lastHeartbeatAt, registeredAt, governorVersion, profile }: {
   now: number;
   apiVersion: string | undefined;
   lastHeartbeatAt: string | undefined;
   registeredAt: string | undefined;
+  governorVersion?: string | undefined;
+  profile?: string | undefined;
 }) {
+  const profileLabel = profileText(profile);
   return (
     <Facts>
+      {governorVersion === undefined ? null : <Fact label="Governor" mono>{governorVersion}</Fact>}
       {apiVersion === undefined ? null : <Fact label="Contract" mono>{`governor/${apiVersion}`}</Fact>}
+      {profileLabel === undefined ? null : <Fact label="Profile">{profileLabel}</Fact>}
       <Fact label="Connection">Outbound only</Fact>
       <Fact label="Heartbeat" mono>{lastHeartbeatAt ? relativeAge(lastHeartbeatAt, now) : "Never"}</Fact>
       <Fact label="Enrolled">{registeredAt ? shortDate(registeredAt) : "Unknown"}</Fact>

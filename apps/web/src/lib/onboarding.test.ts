@@ -72,9 +72,26 @@ test("backend rows join each backend with its latest inventory", () => {
       registeredAt: "2026-12-01T00:00:00Z",
       lastDiscoveryAt: "2026-12-02T00:00:00Z",
       lastHeartbeatAt: "2026-12-02T01:00:00Z",
+      governorVersion: undefined,
+      profile: undefined,
+      kind: undefined,
     },
-    { id: "b2", name: "b2", registeredAt: undefined, lastDiscoveryAt: undefined, lastHeartbeatAt: undefined },
+    {
+      id: "b2", name: "b2", registeredAt: undefined, lastDiscoveryAt: undefined, lastHeartbeatAt: undefined,
+      governorVersion: undefined, profile: undefined, kind: undefined,
+    },
   ]);
+});
+
+// What the Governor last reported about itself, and the driver it registered with.
+test("backend rows carry the Governor's reported version, profile and kind when the API has them", () => {
+  const [row] = backendRows({
+    items: [{ metadata: { id: "b1" }, spec: { displayName: "b1", capabilities: { driver: { kind: "agentcore" } } } }],
+    heartbeats: [{ backendId: "b1", lastHeartbeatAt: "2026-12-02T01:00:00Z", governorVersion: "v0.1.4", profile: "discovery" }],
+  });
+  assert.equal(row?.governorVersion, "v0.1.4");
+  assert.equal(row?.profile, "discovery");
+  assert.equal(row?.kind, "agentcore");
 });
 
 // A backend is named by the identity it registered with; the ID stays visible as its ID.

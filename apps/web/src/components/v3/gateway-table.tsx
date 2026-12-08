@@ -8,6 +8,7 @@ import {
   gatewayConfiguration,
   gatewayRole,
   statusChip,
+  targetToolsText,
   targetTypeText,
   type InventoryGateway,
 } from "@/lib/backend-detail.ts";
@@ -80,7 +81,9 @@ export function GatewayTable({ gateways }: { gateways: readonly InventoryGateway
                     <div key={target.targetId} role="row" className="grid items-center gap-4 border-t border-row-line px-4 py-[9px]" style={{ gridTemplateColumns: COLUMNS }}>
                       <span role="cell" className="min-w-0 truncate pl-[70px] text-sm">{target.name}</span>
                       <span role="cell" className="min-w-0" />
-                      <span role="cell" className="min-w-0 text-sm text-muted-foreground">{targetTypeText(target.targetType)}</span>
+                      <span role="cell" className="min-w-0 text-sm text-muted-foreground">
+                        {[targetTypeText(target.targetType), targetToolsText(target)].filter((part) => part !== undefined).join(" · ")}
+                      </span>
                       <span role="cell" className="min-w-0"><ToneChip chip={statusChip(target.status)} /></span>
                     </div>
                   ))}

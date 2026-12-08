@@ -29,6 +29,8 @@ export interface InventoryGatewayTarget {
   status?: string;
   targetType?: string;
   detail?: { kind?: string; runtimeArn?: string };
+  // Counted only from inline tool definitions; absent when discovery couldn't count them.
+  toolCount?: number;
 }
 
 export interface InventoryGateway {
@@ -48,12 +50,23 @@ export interface BackendInventoryView {
   reportedAt: string;
   source: string;
   requestId?: string | undefined;
+  // The recent reports, newest first, with what each found. Absent from APIs that predate it.
+  reports?: InventoryReport[];
   inventory: {
     runtimes: InventoryRuntime[];
     gateways: InventoryGateway[];
     findings: Array<{ topic?: string; code?: string; resourceRef: string; evidence?: unknown }>;
     inferenceAccess?: RoleInferenceAccess[];
   };
+}
+
+export interface InventoryReport {
+  reportedAt: string;
+  source: string;
+  requestId?: string;
+  runtimeCount: number;
+  gatewayCount: number;
+  findingCount: number;
 }
 
 export interface DiscoveryRequestItem {
@@ -178,31 +191,76 @@ function requestResult(status: string): Chip {
   }
 }
 
-function found(inventory: BackendInventoryView["inventory"]): string {
-  return `${plural(inventory.runtimes.length, "runtime")}, ${plural(inventory.gateways.length, "gateway")}`;
+function found(runtimes: number, gateways: number): string {
+  return `${plural(runtimes, "runtime")}, ${plural(gateways, "gateway")}`;
 }
 
-// Only the latest report is kept per backend, plus each requested discovery. The latest report's counts go on
-// the request it answered, or on a row of its own when it ran on the schedule.
+function triggerText(source: string): string {
+  return source === "scheduled" ? "Schedule" : source === "requested" ? "Requested" : source;
+}
+
+// Each requested discovery is one row, with what its report found. Reports that answer no listed request (scheduled
+// scans) get rows of their own. The recent reports come from the inventory read; an API that predates them sends only
+// the latest report.
 export function scanRows(latest: BackendInventoryView | undefined, requests: DiscoveryRequestItem[]): ScanRow[] {
-  const answered = latest?.source === "requested" ? latest.requestId : undefined;
-  const rows: ScanRow[] = requests.map((request) => ({
-    when: request.createdAt ?? request.inventoryReportedAt ?? "",
-    trigger: "Requested",
-    result: requestResult(request.status),
-    detail: request.status === "failed"
-      ? request.failureReason ?? ""
-      : request.requestId === answered && latest !== undefined ? found(latest.inventory) : "",
-  }));
-  if (latest !== undefined && (answered === undefined || !requests.some((request) => request.requestId === answered))) {
+  const reports: InventoryReport[] = latest === undefined ? [] : latest.reports ?? [{
+    reportedAt: latest.reportedAt,
+    source: latest.source,
+    ...(latest.requestId === undefined ? {} : { requestId: latest.requestId }),
+    runtimeCount: latest.inventory.runtimes.length,
+    gatewayCount: latest.inventory.gateways.length,
+    findingCount: latest.inventory.findings.length,
+  }];
+  const answering = (requestId: string) =>
+    reports.find((report) => report.source === "requested" && report.requestId === requestId);
+  const rows: ScanRow[] = requests.map((request) => {
+    const report = answering(request.requestId);
+    return {
+      when: request.createdAt ?? request.inventoryReportedAt ?? "",
+      trigger: "Requested",
+      result: requestResult(request.status),
+      detail: request.status === "failed"
+        ? request.failureReason ?? ""
+        : report === undefined ? "" : found(report.runtimeCount, report.gatewayCount),
+    };
+  });
+  for (const report of reports) {
+    if (report.requestId !== undefined && requests.some((request) => request.requestId === report.requestId)) continue;
     rows.push({
-      when: latest.reportedAt,
-      trigger: latest.source === "scheduled" ? "Schedule" : latest.source === "requested" ? "Requested" : latest.source,
+      when: report.reportedAt,
+      trigger: triggerText(report.source),
       result: { label: "Completed", tone: "good" },
-      detail: found(latest.inventory),
+      detail: found(report.runtimeCount, report.gatewayCount),
     });
   }
   return rows.sort((left, right) => right.when.localeCompare(left.when));
+}
+
+const BACKEND_KINDS: Readonly<Record<string, string>> = { agentcore: "Amazon Bedrock AgentCore" };
+
+// The product a backend runs on, from the driver its Governor registered with. A kind added later shows as it is.
+export function backendKindText(kind: string | undefined): string | undefined {
+  return kind === undefined ? undefined : BACKEND_KINDS[kind] ?? kind;
+}
+
+const PROFILES: Readonly<Record<string, Chip>> = {
+  discovery: { label: "Discovery only", tone: "info" },
+  governance: { label: "Discovery and governance", tone: "good" },
+};
+
+export function profileText(profile: string | undefined): string | undefined {
+  return profile === undefined ? undefined : PROFILES[profile]?.label ?? profile;
+}
+
+// The install profile the Governor last reported. Before the Governor is first heard from, it says so; a Governor
+// that doesn't report its profile shows none.
+export function profileChip(profile: string | undefined, heard: boolean): Chip | undefined {
+  if (profile !== undefined) return PROFILES[profile] ?? { label: profile, tone: "mute" };
+  return heard ? undefined : { label: "Waiting for Governor", tone: "mute" };
+}
+
+export function targetToolsText(target: InventoryGatewayTarget): string | undefined {
+  return target.toolCount === undefined ? undefined : plural(target.toolCount, "tool");
 }
 
 // Plain titles for the finding codes the inventory contract defines. A code added later shows as it is.

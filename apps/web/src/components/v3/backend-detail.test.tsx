@@ -5,8 +5,9 @@ import { describe, expect, it } from "vitest";
 import type { BackendInventoryView } from "@/lib/backend-detail.ts";
 
 import { BackendFindings } from "./backend-findings";
-import { BackendGovernorFacts, BackendInventoryTables, BackendScans, BackendTabs } from "./backend-detail";
+import { BackendBadges, BackendGovernorFacts, BackendInventoryTables, BackendScans, BackendTabs } from "./backend-detail";
 import { BackendMap } from "./backend-map";
+import { PageHeader } from "./page-header";
 
 const runtimeArn = "arn:example:runtime/support";
 const view: BackendInventoryView = {
@@ -237,5 +238,50 @@ describe("backend detail", () => {
   it("says plainly when there are no scans yet", () => {
     render(<BackendScans latest={undefined} requests={[]} />);
     expect(screen.getByText("No scans yet. Use Scan now to ask the Governor for one.")).toBeInTheDocument();
+  });
+
+  it("shows the backend's kind and install profile as badges beside its name", () => {
+    render(<PageHeader title="Production" badges={<BackendBadges kind="agentcore" profile="discovery" heard />} />);
+    const heading = screen.getByRole("heading", { name: "Production" });
+    const row = heading.parentElement!;
+    expect(within(row).getByText("Amazon Bedrock AgentCore")).toBeInTheDocument();
+    expect(within(row).getByText("Discovery only")).toBeInTheDocument();
+  });
+
+  it("says it's waiting for the Governor before it is heard from, and shows nothing it doesn't know", () => {
+    const { rerender } = render(<BackendBadges kind={undefined} profile={undefined} heard={false} />);
+    expect(screen.getByText("Waiting for Governor")).toBeInTheDocument();
+    rerender(<BackendBadges kind={undefined} profile={undefined} heard />);
+    expect(screen.queryByText("Waiting for Governor")).toBeNull();
+    expect(screen.queryByText(/AgentCore|Discovery/u)).toBeNull();
+  });
+
+  it("names the Governor version and profile in the Governor facts when the Governor reports them", () => {
+    render(<BackendGovernorFacts
+      now={Date.parse("2026-12-07T21:10:12Z")}
+      apiVersion="v0"
+      lastHeartbeatAt="2026-12-07T21:10:00Z"
+      registeredAt="2026-12-04T09:00:00Z"
+      governorVersion="v0.1.4"
+      profile="governance"
+    />);
+    expect(screen.getByText("Governor").nextSibling).toHaveTextContent("v0.1.4");
+    expect(screen.getByText("Profile").nextSibling).toHaveTextContent("Discovery and governance");
+    const labels = screen.getAllByText(/^(Governor|Contract|Profile|Connection|Heartbeat|Enrolled)$/u).map((label) => label.textContent);
+    expect(labels).toEqual(["Governor", "Contract", "Profile", "Connection", "Heartbeat", "Enrolled"]);
+  });
+
+  it("shows how many tools a target defines, on the map and in its gateway's row, only when it was counted", async () => {
+    const counted = structuredClone(view);
+    counted.inventory.gateways[0]!.targets[0]!.toolCount = 6;
+    const { unmount } = render(<BackendMap view={counted} />);
+    const target = within(screen.getAllByRole("region")[2]!).getByRole("listitem");
+    expect(target).toHaveTextContent("Agent runtime · behind entry · 6 tools");
+    unmount();
+
+    render(<BackendInventoryTables view={counted} backendName="example-account" />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Show the targets of entry" }));
+    const [row] = within(screen.getByRole("rowgroup", { name: "Targets of entry" })).getAllByRole("row");
+    expect(within(row!).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["support", "", "Agent runtime · 6 tools", "Ready"]);
   });
 });

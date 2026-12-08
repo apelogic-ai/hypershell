@@ -7,6 +7,7 @@ import {
   gatewayRole,
   statusChip,
   targetCheckChip,
+  targetToolsText,
   targetTypeText,
   type BackendInventoryView,
   type Chip,
@@ -82,7 +83,8 @@ export function BackendMap({ view }: { view: BackendInventoryView }) {
   const targets: MapNode[] = inventory.gateways.flatMap((gateway) => gateway.targets.map((target) => ({
     key: `${gateway.gatewayArn}/${target.targetId}`,
     title: target.name,
-    sub: `${targetTypeText(target.targetType)} · behind ${gateway.name}`,
+    sub: [targetTypeText(target.targetType), `behind ${gateway.name}`, targetToolsText(target)]
+      .filter((part) => part !== undefined).join(" · "),
     chips: [targetCheckChip(inventory, gateway)].filter((chip) => chip !== undefined),
   })));
   return (

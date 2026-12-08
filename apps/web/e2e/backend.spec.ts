@@ -25,6 +25,10 @@ async function expectReadOnly(page: Page) {
 
 test("the backend opens on its Map: gateways, agents and tool targets as cards with their status", async ({ page }) => {
   await page.goto(PRODUCTION);
+  // The kind and the profile its Governor reports, beside the name.
+  const heading = page.getByRole("heading", { name: "Production", level: 1 });
+  await expect(heading.locator("..")).toContainText("Amazon Bedrock AgentCore");
+  await expect(heading.locator("..")).toContainText("Discovery and governance");
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
   await expect(tabs.getByRole("link")).toHaveText(["Map", "Inventory 9", "Findings 4", "Governor"]);
   await expect(tabs.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
@@ -42,6 +46,9 @@ test("the backend opens on its Map: gateways, agents and tool targets as cards w
     await expect(targets.getByRole("listitem").filter({ hasText: name })).toContainText("Unchecked");
   }
   await expect(targets.getByRole("listitem").filter({ hasText: "triage-runtime" })).toContainText(/(?<!Un)checked/iu);
+  // A count shows only for the target whose tool definitions are inline.
+  await expect(targets.getByRole("listitem").filter({ hasText: "tickets" })).toContainText("behind ticket-tools · 5 tools");
+  await expect(targets.getByRole("listitem").filter({ hasText: "knowledge-search" })).not.toContainText(/\d+ tools?/u);
   await expectReadOnly(page);
 });
 
@@ -102,7 +109,7 @@ test("the Inventory tab names the backend by its registered identity and lists w
     .toHaveAttribute("aria-expanded", "true");
   const targets = page.getByRole("rowgroup", { name: "Targets of ticket-tools" });
   const targetRows = await Promise.all((await targets.getByRole("row").all()).map((row) => row.getByRole("cell").allInnerTexts()));
-  expect(targetRows).toEqual([["tickets", "", "OpenAPI", "Ready"], ["knowledge-search", "", "Lambda function", "Ready"]]);
+  expect(targetRows).toEqual([["tickets", "", "OpenAPI · 5 tools", "Ready"], ["knowledge-search", "", "Lambda function", "Ready"]]);
   // The state badges stand in one lane: each target's lines up with its gateway's.
   const left = async (row: import("@playwright/test").Locator) =>
     (await row.getByRole("cell").nth(3).getByText("Ready").boundingBox())!.x;
@@ -116,14 +123,19 @@ test("the Governor tab summarizes the Governor and lists its scans, and Scan now
   await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link", { name: "Governor" }))
     .toHaveAttribute("aria-current", "page");
   const fact = (label: string) => page.getByText(label, { exact: true }).locator("+ *");
+  await expect(fact("Governor")).toHaveText("v0.1.4");
   await expect(fact("Contract")).toHaveText("governor/v0");
+  await expect(fact("Profile")).toHaveText("Discovery and governance");
   await expect(fact("Connection")).toHaveText("Outbound only");
   await expect(fact("Heartbeat")).toHaveText(/s ago$/u);
   const scans = page.getByRole("table", { name: "Scans" });
-  await expect(scans.getByRole("row")).toHaveCount(3);
+  // Each recent report, scheduled ones too, and the requested discovery.
+  await expect(scans.getByRole("row")).toHaveCount(5);
   const before = await Promise.all(await rowTexts(scans));
   expect(before.map((cells) => cells.slice(1))).toEqual([
     ["Schedule", "Completed", "2 runtimes, 3 gateways"],
+    ["Schedule", "Completed", "2 runtimes, 3 gateways"],
+    ["Schedule", "Completed", "2 runtimes, 2 gateways"],
     ["Requested", "Failed", "The account's agents could not be read."],
   ]);
   await expectReadOnly(page);
