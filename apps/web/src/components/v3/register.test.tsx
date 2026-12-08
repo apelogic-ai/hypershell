@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { bootstrapSnippet, secretCommand } from "@/lib/onboarding.ts";
+import { bootstrapSnippet, governorSecretCommand, regionOnlySnippet, secretCommand } from "@/lib/onboarding.ts";
 
 import { RegisterStepOne, RegisterStepTwo, RegistrationStatusRow } from "./register-steps";
 
@@ -132,6 +132,50 @@ describe("register step two", () => {
     expect(within(fragments()[0]).getByRole("button", { name: "Copied" })).toBeInTheDocument();
     await act(async () => { vi.advanceTimersByTime(2000); });
     expect(within(fragments()[0]).getByRole("button", { name: "Copy" })).toBeInTheDocument();
+  });
+});
+
+describe("register step two with a published Governor package", () => {
+  const governorPackage = { version: "v0.1.2", sha256: "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365" };
+  let writeText: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  });
+
+  const renderStep = () => render(
+    <RegisterStepTwo enrollment={enrollment} apiUrl="https://api.example.test" governorPackage={governorPackage} />,
+  );
+  const fragments = () => screen.getAllByTestId("code-fragment");
+
+  it("asks only to store the code and apply one ready install, whose only blank is the AWS region", () => {
+    renderStep();
+    expect(screen.getAllByRole("heading").map((heading) => heading.textContent))
+      .toEqual(["Your code", "1. Store the code in your AWS account", "2. Install HyperShell"]);
+    expect(fragments()).toHaveLength(4);
+    expect(fragments()[1]).toHaveTextContent("--name hypershell/governor-credential");
+    expect(fragments()[2]).toHaveTextContent('aws_region = "<your AWS region>"');
+    expect(fragments()[2]).toHaveTextContent("ref=v0.1.2");
+    expect(fragments()[3]).toHaveTextContent("terraform init terraform apply");
+    expect(screen.queryByText(/agentcore-bootstrap/u)).toBeNull();
+    expect(screen.getByText(/registers this account with the code/u)).toBeInTheDocument();
+  });
+
+  it("copies the real code into the secret command and the install exactly as shown", async () => {
+    renderStep();
+    expect(fragments()[1]).not.toHaveTextContent(enrollment.code);
+    const expected = [
+      governorSecretCommand(enrollment.code),
+      regionOnlySnippet("https://api.example.test", governorPackage),
+      "terraform init\nterraform apply",
+    ];
+    for (const [offset, text] of expected.entries()) {
+      await act(async () => {
+        fireEvent.click(within(fragments()[offset + 1]!).getByRole("button", { name: "Copy" }));
+      });
+      expect(writeText).toHaveBeenLastCalledWith(text);
+    }
   });
 });
 
