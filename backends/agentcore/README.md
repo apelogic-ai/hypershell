@@ -245,7 +245,17 @@ policy outside this module instead.
 
 ## Packaging
 
-With `cargo-lambda` and `zip` installed, run:
+Each HyperShell release publishes the Governor package as a release asset,
+`hypershell-agentcore-governor-<tag>-arm64.zip`, with its SHA-256 in the
+release's `SHA256SUMS`. `deploy/agentcore-bootstrap` and `deploy/agentcore`
+take it as `governor_package = { version = "<tag>", sha256 = "<hex>" }`. During
+plan, Terraform downloads the package into `.terraform/hypershell/` in the
+working directory and uses it only if it matches that hash. This needs `bash`,
+`curl`, and `sha256sum` or `shasum` on the machine that runs Terraform, and
+Terraform 1.9 or later.
+
+To build the packages yourself instead, with `cargo-lambda` and `zip` installed,
+run:
 
 ```sh
 backends/agentcore/package.sh

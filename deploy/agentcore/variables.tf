@@ -107,13 +107,36 @@ variable "interceptor_artifact" {
 }
 
 variable "governor_artifact" {
-  description = "ZIP deployment package for the Rust durable Governor."
+  description = "ZIP deployment package for the Rust durable Governor, built locally. Set this or governor_package."
   type = object({
     filename         = string
     source_code_hash = string
     handler          = string
     runtime          = string
   })
+  default = null
+}
+
+variable "governor_package" {
+  description = "Published Governor package to download by release version and check against its SHA-256 (hex). Set this or governor_artifact."
+  type = object({
+    version = string
+    sha256  = string
+  })
+  default = null
+
+  validation {
+    condition     = (var.governor_package == null) != (var.governor_artifact == null)
+    error_message = "Set exactly one of governor_package or governor_artifact."
+  }
+
+  validation {
+    condition = var.governor_package == null || (
+      can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+$", var.governor_package.version)) &&
+      can(regex("^[0-9a-f]{64}$", var.governor_package.sha256))
+    )
+    error_message = "governor_package needs a release version such as v1.2.3 and a 64-character lowercase hexadecimal sha256."
+  }
 }
 
 variable "tool_artifact" {
