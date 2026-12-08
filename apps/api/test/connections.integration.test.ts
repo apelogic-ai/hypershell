@@ -209,7 +209,7 @@ test("the tenant owner creates named connections, several per system, each unver
   assert.deepEqual(names, ["github/mine", "jira/release", "jira/triage", "slack/triage"]);
 });
 
-test("creating a connection refuses a credential value, a wrong authorization, a bad name and a foreign backend, storing nothing", async () => {
+test("creating a connection refuses a credential value, wrong authorization, bad slugs and a foreign backend, storing nothing", async () => {
   const { owner, member } = await tenantPeople(tenants.two);
   const { owner: otherOwner } = await tenantPeople(tenants.one);
   const backendId = await insertBackend(tenants.two, []);
@@ -229,6 +229,9 @@ test("creating a connection refuses a credential value, a wrong authorization, a
     [{ ...body, authorization: { mode: "service", token: "x" } }, 400],
     [{ ...body, name: "Not A Slug" }, 400],
     [{ ...body, name: "" }, 400],
+    [{ ...body, connectionKind: "Jira" }, 400],
+    [{ ...body, connectionKind: "jira cloud" }, 400],
+    [{ ...body, connectionKind: "jira-" }, 400],
     [{ ...body, connectionKind: "" }, 400],
     [{ ...body, backendId: foreignBackend }, 404],
     [{ ...body, backendId: "missing-backend" }, 404],
@@ -240,6 +243,8 @@ test("creating a connection refuses a credential value, a wrong authorization, a
   }
   const notOwner = await call(member.token, "POST", "/api/v1/connections", body);
   assert.equal(notOwner.status, 403, "only the tenant owner creates connections");
+  const malformedNotOwner = await call(member.token, "POST", "/api/v1/connections", "not an object");
+  assert.equal(malformedNotOwner.status, 403, "ownership is checked before the request body");
   assert.equal(await storedConnections(tenants.two), before, "a refused request stores nothing");
 });
 

@@ -1576,7 +1576,11 @@
         "required": ["backendId", "connectionKind", "name", "authorization"],
         "properties": {
           "backendId": { "type": "string", "minLength": 1, "description": "The tenant's backend that holds and uses the credential." },
-          "connectionKind": { "type": "string", "minLength": 1, "description": "The system, such as jira, slack or github." },
+          "connectionKind": {
+            "type": "string",
+            "pattern": "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$",
+            "description": "The system as a lower-case slug, such as jira, slack or github."
+          },
           "name": {
             "type": "string",
             "pattern": "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$",

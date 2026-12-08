@@ -1331,7 +1331,7 @@ function decodeResourceCursor(cursor: string): ResourceCursor {
   return ["DiscoveryRequest", cursor];
 }
 
-const CONNECTION_NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
+const CONNECTION_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 export interface ConnectionCreate {
@@ -1350,8 +1350,12 @@ export function connectionCreateRequest(value: unknown): ConnectionCreate {
   if (input === undefined) throw new ApiError(400, "INVALID_REQUEST", "The connection request must be a JSON object.");
   exactProperties(input, ["backendId", "connectionKind", "name", "displayName", "authorization"], "connection request");
   const name = requiredString(input.name, "name");
-  if (!CONNECTION_NAME.test(name)) {
+  if (!CONNECTION_SLUG.test(name)) {
     throw new ApiError(400, "INVALID_REQUEST", "The name must be 1 to 32 lower-case letters, digits and dashes.");
+  }
+  const connectionKind = requiredString(input.connectionKind, "connectionKind");
+  if (!CONNECTION_SLUG.test(connectionKind)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The system must be 1 to 32 lower-case letters, digits and dashes.");
   }
   const authorization = record(input.authorization);
   if (authorization === undefined) throw new ApiError(400, "INVALID_REQUEST", "The authorization field must be an object.");
@@ -1377,7 +1381,7 @@ export function connectionCreateRequest(value: unknown): ConnectionCreate {
   }
   return {
     backendId: requiredString(input.backendId, "backendId"),
-    connectionKind: requiredString(input.connectionKind, "connectionKind"),
+    connectionKind,
     name,
     ...(displayName === undefined ? {} : { displayName }),
     authorization: {
@@ -1701,9 +1705,9 @@ class PortalStore {
   }
 
   async createConnection(identity: PortalIdentity & { userId: string }, value: unknown): Promise<ConnectionResource> {
-    const input = connectionCreateRequest(value);
     return this.sql.begin(async (transaction) => {
       await this.requireTenantOwner(transaction, identity);
+      const input = connectionCreateRequest(value);
       const backends = await transaction<Array<{ backend_id: string }>>`
         SELECT backend_id FROM backend_registrations
         WHERE backend_id = ${input.backendId} AND tenant_id = ${identity.tenantId}

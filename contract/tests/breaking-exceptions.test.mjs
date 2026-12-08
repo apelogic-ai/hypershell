@@ -5,6 +5,7 @@ import test from "node:test";
 const expected = `# Pre-release compatibility exceptions for authority binding, strict event ingestion, and contract evolvability.
 # Contract v0 has no release tag. These entries establish isolation and ordering, strictly validate event batches at the Governor boundary, bind inventory provenance, and let response and shared read models accept future fields and values before stable promises begin.
 
+POST /api/v1/connections added the pattern \`^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$\` to the request property \`connectionKind\`
 POST /api/v1/authority/flow-grants added the new required request property \`backendRef\`
 POST /api/v1/runs/{run_id}/approval-records added the new required request property \`backendRef\`
 POST /api/v1/governor/runs/{run_id}/events the request property \`events/items/sequence\` became required
@@ -36,7 +37,7 @@ POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the
 POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`201\`
 `;
 
-test("the breaking-change exception is limited to 29 pre-release changes", async () => {
+test("the breaking-change exception is limited to 30 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",
