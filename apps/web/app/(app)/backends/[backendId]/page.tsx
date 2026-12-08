@@ -149,7 +149,6 @@ async function GovernorSummary({ session, backendId, returnPath }: SectionProps)
       lastHeartbeatAt={backend.row.lastHeartbeatAt}
       registeredAt={backend.row.registeredAt}
       governorVersion={backend.row.governorVersion}
-      profile={backend.row.profile}
     />
   );
 }
