@@ -44,6 +44,37 @@ describe("backend detail", () => {
     expect(within(tabs).queryByRole("link", { name: /Map|Findings/u })).toBeNull();
   });
 
+  it("shows where each agent's model calls go: the route, the endpoint and the Bedrock models its role may call", () => {
+    const roleArn = "arn:example:role/support";
+    const runtime = view.inventory.runtimes[0]!;
+    const withInference: BackendInventoryView = {
+      ...view,
+      inventory: {
+        ...view.inventory,
+        runtimes: [
+          {
+            ...runtime,
+            executionRoleArn: roleArn,
+            inference: { endpoints: [{ variableName: "MODEL_URL", host: "litellm.example.test" }], route: "HyperShell LiteLLM" },
+          },
+          { ...runtime, agentRuntimeId: "older-a1", agentRuntimeName: "Older agent" },
+        ],
+        inferenceAccess: [{
+          executionRoleArn: roleArn,
+          resources: [{ effect: "ALLOW", resourceType: "FOUNDATION_MODEL", resourceId: "model-a", resourceArn: "arn:example:model-a" }],
+        }],
+      },
+    };
+    render(<BackendInventoryTables view={withInference} backendName="example-account" />);
+    const table = screen.getByRole("table", { name: "Inference" });
+    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent))
+      .toEqual(["Agent", "Route", "Model endpoint", "Bedrock access"]);
+    const [current, older] = within(table).getAllByRole("row").slice(1);
+    expect(cells(current!)).toEqual(["SASupport agentsupport-a1", "HyperShell LiteLLM", "litellm.example.test", "1 model"]);
+    expect(within(current!).getByText("1 model")).toHaveAttribute("title", "model-a");
+    expect(cells(older!)).toEqual(["OAOlder agentolder-a1", "Not reported", "Not reported", "None"]);
+  });
+
   it("lists agents, gateways and tool targets with only the columns the inventory reports", () => {
     render(<BackendInventoryTables view={view} backendName="example-account" />);
     const agents = screen.getByRole("table", { name: "Agents" });
@@ -74,6 +105,7 @@ describe("backend detail", () => {
   it("says plainly when a section has nothing to list", () => {
     render(<BackendInventoryTables view={{ ...view, inventory: { runtimes: [], gateways: [], findings: [] } }} backendName="example-account" />);
     expect(screen.getByText("No agents were found in this backend.")).toBeInTheDocument();
+    expect(screen.getByText("No agents, so no model calls to show.")).toBeInTheDocument();
     expect(screen.getByText("No gateways were found in this backend.")).toBeInTheDocument();
     expect(screen.getByText("No tool targets were found in this backend.")).toBeInTheDocument();
   });
