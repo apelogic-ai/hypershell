@@ -23,8 +23,40 @@ async function expectReadOnly(page: Page) {
   }
 }
 
-test("the Inventory tab names the backend by its registered identity and lists what it reported", async ({ page }) => {
+test("the backend opens on its Map: gateways, agents and tool targets as cards with their status", async ({ page }) => {
   await page.goto(PRODUCTION);
+  const tabs = page.getByRole("navigation", { name: "Backend sections" });
+  await expect(tabs.getByRole("link")).toHaveText(["Map", "Inventory 9", "Findings 3", "Governor"]);
+  await expect(tabs.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("region", { name: "Callers" })).toHaveCount(0);
+
+  const gateways = page.getByRole("region", { name: "Gateways" });
+  await expect(gateways.getByRole("listitem")).toHaveCount(3);
+  const agents = page.getByRole("region", { name: "Agents" });
+  await expect(agents.getByRole("listitem")).toHaveCount(2);
+  await expect(agents.getByRole("link", { name: "Customer support agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
+  const targets = page.getByRole("region", { name: "Tool targets" });
+  await expect(targets.getByRole("listitem")).toHaveCount(4);
+  await expect(targets.getByRole("listitem").filter({ hasText: "support-runtime" })).toContainText("Unchecked");
+  await expect(targets.getByRole("listitem").filter({ hasText: "triage-runtime" })).toContainText("Checked");
+  await expectReadOnly(page);
+});
+
+test("the Findings tab lists each finding with a plain title, its resource and its topic", async ({ page }) => {
+  await page.goto(`${PRODUCTION}?tab=findings`);
+  const findings = page.getByRole("table", { name: "Findings" });
+  await expect(findings.getByRole("row")).toHaveCount(4);
+  const rows = await Promise.all(await rowTexts(findings));
+  expect(rows).toEqual([
+    ["Agent can be started outside the governed entry point", "Customer support agent", "Agent runtime"],
+    ["Gateway has no approved HyperShell interceptor", "support-entry", "Updates"],
+    ["Gateway accepts calls with no sign-in check", "ticket-tools", "Entry point"],
+  ]);
+  await expectReadOnly(page);
+});
+
+test("the Inventory tab names the backend by its registered identity and lists what it reported", async ({ page }) => {
+  await page.goto(`${PRODUCTION}?tab=inventory`);
   await expect(page.getByRole("heading", { level: 1, name: "Production" })).toBeVisible();
   await expect(page.getByText("Backend ID 7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01")).toBeVisible();
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
@@ -34,7 +66,8 @@ test("the Inventory tab names the backend by its registered identity and lists w
   await expect(agents.getByRole("row")).toHaveCount(3);
   const agentRows = await Promise.all(await rowTexts(agents));
   expect(agentRows.map((cells) => cells.slice(1))).toEqual([
-    ["Production", "Not governed\n1 gap", "1"],
+    // The runtime's own finding, and the missing interceptor on the entry gateway that reaches it.
+    ["Production", "Not governed\n1 gap", "2"],
     ["Production", "Governed", "0"],
   ]);
   await expect(agents.getByRole("link", { name: "Customer support agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
@@ -110,9 +143,15 @@ test("a backend that has not reported yet says so, and one outside the organizat
 test.describe("at phone width", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
+  test("the Map's columns stack without making the page scroll sideways", async ({ page }) => {
+    await page.goto(PRODUCTION);
+    await expect(page.getByRole("region", { name: "Tool targets" }).getByRole("listitem")).toHaveCount(4);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
   // An expanded gateway's targets scroll inside the card, like every table on the page; the page doesn't.
   test("a gateway's targets open without making the page scroll sideways", async ({ page }) => {
-    await page.goto(PRODUCTION);
+    await page.goto(`${PRODUCTION}?tab=inventory`);
     const gateways = page.getByRole("table", { name: "Gateways" });
     await gateways.getByRole("button", { name: "Show the targets of ticket-tools" }).click();
     await expect(page.getByRole("rowgroup", { name: "Targets of ticket-tools" })).toBeVisible();
