@@ -32,12 +32,12 @@ export function DataTable({ columns, head, rows, empty, label }: {
   );
 }
 
-// A row's main cell: a square initials badge, the name as a link, and a muted line below.
+// A row's main cell: a square initials badge, the name (a link when it has a page), and a muted line below.
 export function MainCell({ initials, title, href, sub }: {
   initials: string;
   title: string;
-  href: string;
-  sub?: string;
+  href?: string;
+  sub?: string | undefined;
 }) {
   return (
     <span className="flex min-w-0 items-center gap-2.5">
@@ -45,12 +45,14 @@ export function MainCell({ initials, title, href, sub }: {
         {initials}
       </span>
       <span className="flex min-w-0 flex-col gap-px">
-        <Link
-          href={href}
-          className="self-start text-sm font-semibold text-foreground underline decoration-link-underline underline-offset-[3px] hover:bg-link-hover hover:text-foreground hover:decoration-tangerine"
-        >
-          {title}
-        </Link>
+        {href === undefined ? <span className="text-sm font-semibold text-foreground [overflow-wrap:anywhere]">{title}</span> : (
+          <Link
+            href={href}
+            className="self-start text-sm font-semibold text-foreground underline decoration-link-underline underline-offset-[3px] hover:bg-link-hover hover:text-foreground hover:decoration-tangerine"
+          >
+            {title}
+          </Link>
+        )}
         {sub ? <span className="truncate text-xs text-muted-foreground">{sub}</span> : null}
       </span>
     </span>

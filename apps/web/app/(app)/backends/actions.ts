@@ -47,5 +47,5 @@ export async function runDiscovery(formData: FormData): Promise<void> {
   } catch (error) {
     redirectForExpiredUserToken(error, returnPath);
   }
-  redirect(`${returnPath}?discovery=${encodeURIComponent(requestId)}`);
+  redirect(`${returnPath}?tab=governor&discovery=${encodeURIComponent(requestId)}`);
 }
