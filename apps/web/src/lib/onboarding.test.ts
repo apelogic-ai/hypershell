@@ -138,6 +138,7 @@ test("the region-only install has the AWS region as its only placeholder", () =>
   assert.match(snippet, /sha256\s+= "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365"/u);
   assert.match(snippet, /^output "backend_id"/mu);
   assert.doesNotMatch(snippet, /enr_|secret_arn|names|governor_artifact/u, "nothing else to fill in or keep secret");
+  assert.doesNotMatch(snippet, /provider "aws"/u, "the module configures its own provider from aws_region");
 });
 
 test("the module source and the Governor package always come from the same release", () => {

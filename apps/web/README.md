@@ -29,7 +29,7 @@ Each page checks the session first. Each data section loads in its own Suspense 
 | `WEB_SESSION_SECRET` | At least 32 random bytes, base64-encoded, used to seal cookies. |
 | `WEB_SESSION_TTL_SECONDS` | Session lifetime, from 60 through 86400. Defaults to 3600. |
 | `WEB_IDENTITY_PROVIDERS_JSON` | The sign-in providers, in button order. |
-| `WEB_GOVERNOR_PACKAGE_VERSION`, `WEB_GOVERNOR_PACKAGE_SHA256` | Optional, set together: the published Governor release the Register page's install snippet uses (`v0.1.1` or later), and its package's SHA-256 from the release's `SHA256SUMS`. The version is also the snippet's module source ref, so the module and the package always match. |
+| `WEB_GOVERNOR_PACKAGE_VERSION`, `WEB_GOVERNOR_PACKAGE_SHA256` | Optional, set together: the published Governor release the Register page's install snippet uses (`v0.1.3` or later: the first release whose deploy module installs from the region alone), and its package's SHA-256 from the release's `SHA256SUMS`. The version is also the snippet's module source ref, so the module and the package always match. |
 
 Each provider has:
 - `id`: lowercase letters, digits and hyphens. It forms the callback path `/auth/<id>/callback`.
