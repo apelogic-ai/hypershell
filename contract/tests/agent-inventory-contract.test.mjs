@@ -485,6 +485,28 @@ test("AgentInventory refuses an inference endpoint that carries more than a host
   }
 });
 
+test("a backend's inventory read may list its recent reports, newest first, with what each found", () => {
+  const view = openApi.components.schemas.BackendInventoryView;
+  assert.equal(view.required.includes("reports"), false, "reports is optional, for clients that predate it");
+  const reports = view.properties.reports;
+  assert.equal(reports.type, "array");
+  assert.equal(reports.maxItems, 20);
+  assert.match(reports.description, /newest first/u);
+  const item = reports.items;
+  assert.deepEqual(
+    [...item.required].sort(),
+    ["findingCount", "gatewayCount", "reportedAt", "runtimeCount", "source"],
+  );
+  assert.equal(item.properties.reportedAt.format, "date-time");
+  assert.equal(item.properties.source.enum, undefined, "source is an open value set");
+  assert.equal(item.properties.requestId.type, "string");
+  for (const count of ["runtimeCount", "gatewayCount", "findingCount"]) {
+    assert.equal(item.properties[count].type, "integer", count);
+    assert.equal(item.properties[count].minimum, 0, count);
+  }
+  assert.notEqual(item.additionalProperties, false);
+});
+
 test("a gateway target may say how many tools it defines, only when its definitions are inline", async () => {
   const schema = await readJson("agent-inventory.schema.json");
   const target = schema.$defs.gatewayTarget;

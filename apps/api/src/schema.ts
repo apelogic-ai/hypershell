@@ -165,6 +165,19 @@ export const backendInventories = pgTable("backend_inventories", {
   index("backend_inventories_tenant_id_idx").on(table.tenantId, table.backendId),
 ]);
 
+export const inventoryReports = pgTable("inventory_reports", {
+  reportId: uuid("report_id").primaryKey(),
+  backendId: text("backend_id").notNull().references(() => backendRegistrations.backendId),
+  tenantId: text("tenant_id").notNull(),
+  requestId: text("request_id"),
+  reportedAt: timestampWithTimezone("reported_at").notNull(),
+  runtimeCount: integer("runtime_count").notNull(),
+  gatewayCount: integer("gateway_count").notNull(),
+  findingCount: integer("finding_count").notNull(),
+}, (table) => [
+  index("inventory_reports_backend_idx").on(table.backendId, table.reportedAt),
+]);
+
 export const portalReadAudit = pgTable("portal_read_audit", {
   auditId: uuid("audit_id").primaryKey(),
   tenantId: text("tenant_id").notNull(),
@@ -245,6 +258,7 @@ export const apiSchema = {
   discoveryRequests,
   discoveryStatusUpdates,
   backendInventories,
+  inventoryReports,
   portalReadAudit,
   endUsers,
   endUserIdentities,

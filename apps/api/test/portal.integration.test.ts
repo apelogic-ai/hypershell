@@ -207,7 +207,7 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE held_run_decisions, held_runs, portal_read_audit, backend_inventories, discovery_status_updates,
+    TRUNCATE held_run_decisions, held_runs, portal_read_audit, inventory_reports, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts,
              runs, authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts, governor_credentials,
@@ -425,6 +425,13 @@ test("reads one backend's latest inventory, and refuses another tenant's backend
     backendId: first.backendId,
     reportedAt: "string",
     source: "scheduled",
+    reports: [{
+      reportedAt: view.reportedAt,
+      source: "scheduled",
+      runtimeCount: canonicalInventory.runtimes.length,
+      gatewayCount: canonicalInventory.gateways.length,
+      findingCount: canonicalInventory.findings.length,
+    }],
     // The control plane adds the inference route; the example's endpoint is on no configured gateway.
     inventory: {
       ...canonicalInventory,
@@ -778,4 +785,56 @@ test("returns each runtime's inference route, naming a configured gateway by its
     assert.equal(routed.inference.route, "HyperShell LiteLLM");
     assert.deepEqual(routed.inference.endpoints, runtime.inference.endpoints);
   }
+});
+
+// The Governor tab's scans list every recent report, scheduled ones too, not only the latest.
+test("lists a backend's recent reports newest first, keeping only the newest 20", async () => {
+  const backend = await insertBackend("tenant-one");
+  const token = await tokenFor(0);
+  const report = async (body: Record<string, unknown>) => {
+    const stored = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.equal(stored.status, 204);
+  };
+  const reports = async () => {
+    const read = await fetch(`${baseUrl}/api/v1/backends/${backend.backendId}/inventory`, {
+      headers: portalHeaders(token),
+    });
+    assert.equal(read.status, 200);
+    return (await read.json() as { reports: Array<Record<string, unknown>> }).reports;
+  };
+
+  await report({ inventory: { ...inventory, findings: [] } });
+  const accepted = await fetch(
+    `${baseUrl}/api/v1/backends/${backend.backendId}/discovery-requests`,
+    { method: "POST", headers: portalHeaders(token) },
+  );
+  const { requestId } = await accepted.json() as { requestId: string };
+  await report({ requestId, inventory });
+
+  const listed = await reports();
+  assert.deepEqual(listed.map(({ reportedAt: _, ...rest }) => rest), [
+    {
+      source: "requested",
+      requestId,
+      runtimeCount: inventory.runtimes.length,
+      gatewayCount: inventory.gateways.length,
+      findingCount: inventory.findings.length,
+    },
+    { source: "scheduled", runtimeCount: inventory.runtimes.length, gatewayCount: inventory.gateways.length, findingCount: 0 },
+  ]);
+  assert.ok(Date.parse(String(listed[0]!.reportedAt)) >= Date.parse(String(listed[1]!.reportedAt)));
+  assert.equal(JSON.stringify(listed).includes("agentRuntimeArn"), false, "a report entry carries counts, not the inventory");
+
+  for (let index = 0; index < 20; index += 1) await report({ inventory });
+  const kept = await reports();
+  assert.equal(kept.length, 20);
+  assert.equal(kept.some((entry) => entry.source === "requested"), false, "the oldest reports are dropped");
+  const rows = await sql<{ count: string }[]>`
+    SELECT count(*)::text AS count FROM inventory_reports WHERE backend_id = ${backend.backendId}
+  `;
+  assert.equal(rows[0]?.count, "20", "older reports are deleted, not only hidden");
 });
