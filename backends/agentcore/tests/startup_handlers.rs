@@ -187,6 +187,47 @@ async fn register_handler_stores_exact_secret_and_returns_only_backend_id() {
     );
 }
 
+// Registration runs during every first apply, including the next apply of an install that already
+// registered. A secret that already holds the account credential must never be sent as a code again.
+#[tokio::test]
+async fn register_handler_returns_the_stored_backend_id_without_registering_again() {
+    let store = FakeSecretStore::with_value(stored_registration());
+    let control_plane = FakeControlPlane::default();
+
+    let result = register_handler(
+        &startup_config(),
+        store.clone(),
+        "https://api.example.test".to_owned(),
+        "instance-1".to_owned(),
+        FakeDriver,
+        control_plane.clone(),
+    )
+    .await
+    .expect("an already registered secret succeeds");
+
+    assert_eq!(
+        serde_json::to_value(result).expect("result JSON"),
+        json!({ "backendId": "backend-1" })
+    );
+    assert_eq!(
+        *store.reads.lock().expect("reads"),
+        ["secret-arn".to_owned()]
+    );
+    assert!(
+        control_plane
+            .registrations
+            .lock()
+            .expect("registrations")
+            .is_empty(),
+        "the stored credential must never be sent as a registration"
+    );
+    assert_eq!(*control_plane.backend_reads.lock().expect("reads"), 0);
+    assert!(
+        store.writes.lock().expect("writes").is_empty(),
+        "the stored credential must not be rewritten"
+    );
+}
+
 #[tokio::test]
 async fn renew_handler_calls_control_plane_with_stored_session() {
     let store = FakeSecretStore::with_value(stored_registration());
