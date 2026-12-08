@@ -685,12 +685,35 @@ run "refuses_hosted_enrollment_without_a_customer_key" {
   expect_failures = [var.governor_credential_secret]
 }
 
-# The secret may be found by name, but hosted enrollment writes to it from another account, so it needs the ARN.
-run "refuses_hosted_enrollment_without_a_secret_arn" {
+# The region-only hosted path: no ARN, the secret is found by its fixed name, and the cross-account write
+# permission names that exact looked-up ARN.
+run "allows_hosted_enrollment_with_the_secret_found_by_name" {
   command = plan
 
   variables {
     governor_credential_secret = {
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  assert {
+    condition = (
+      data.aws_secretsmanager_secret.governor_credential[0].name == "hypershell/governor-credential" &&
+      aws_secretsmanager_secret_policy.governor_credential_enrollment[0].secret_arn == data.aws_secretsmanager_secret.governor_credential[0].arn &&
+      jsondecode(aws_secretsmanager_secret_policy.governor_credential_enrollment[0].policy).Statement[0].Resource == [data.aws_secretsmanager_secret.governor_credential[0].arn] &&
+      jsondecode(aws_secretsmanager_secret_policy.governor_credential_enrollment[0].policy).Statement[0].Principal.AWS == var.governor_credential_secret.hosted_enrollment_role_arn
+    )
+    error_message = "Hosted enrollment without an ARN must grant the hosted role write access to exactly the secret found by name."
+  }
+}
+
+run "refuses_a_wildcard_credential_secret_arn_for_hosted_enrollment" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:*"
       kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
       hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
     }

@@ -299,11 +299,18 @@ variable "governor_credential_secret" {
         var.governor_credential_secret.hosted_enrollment_role_arn == trimspace(var.governor_credential_secret.hosted_enrollment_role_arn) &&
         !strcontains(var.governor_credential_secret.hosted_enrollment_role_arn, "*") &&
         !strcontains(var.governor_credential_secret.hosted_enrollment_role_arn, "?") &&
-        var.governor_credential_secret.secret_arn == trimspace(var.governor_credential_secret.secret_arn) &&
-        can(regex(
-          "^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[^*?]+$",
-          var.governor_credential_secret.secret_arn
-        )) &&
+        # Without an ARN, the secret is found by its fixed name and the looked-up ARN is exact by construction.
+        (
+          var.governor_credential_secret.secret_arn == null ||
+          try(
+            var.governor_credential_secret.secret_arn == trimspace(var.governor_credential_secret.secret_arn) &&
+            can(regex(
+              "^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[^*?]+$",
+              var.governor_credential_secret.secret_arn
+            )),
+            false
+          )
+        ) &&
         var.governor_credential_secret.kms_key_arn != null &&
         var.governor_credential_secret.kms_key_arn == trimspace(var.governor_credential_secret.kms_key_arn) &&
         can(regex(
@@ -312,7 +319,7 @@ variable "governor_credential_secret" {
         ))
       )
     )
-    error_message = "Hosted enrollment requires exact role, credential secret, and customer-managed key ARNs without wildcards."
+    error_message = "Hosted enrollment requires exact role and customer-managed key ARNs, and an exact credential secret ARN when one is given, all without wildcards."
   }
 }
 
