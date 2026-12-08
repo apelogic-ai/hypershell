@@ -6,6 +6,17 @@ data "aws_secretsmanager_secret" "governor_credential" {
   name  = "${var.name_prefix}/governor-credential"
 }
 
+# A secret found by name brings its own key: DescribeSecret returns the key ID or alias, and IAM needs the ARN.
+# An empty kms_key_id means the AWS-managed key, which needs no grant.
+data "aws_kms_key" "governor_credential" {
+  count = (
+    var.governor_credential_secret.kms_key_arn == null &&
+    one(data.aws_secretsmanager_secret.governor_credential[*].kms_key_id) != null &&
+    one(data.aws_secretsmanager_secret.governor_credential[*].kms_key_id) != ""
+  ) ? 1 : 0
+  key_id = one(data.aws_secretsmanager_secret.governor_credential[*].kms_key_id)
+}
+
 locals {
   default_name = "${var.name_prefix}-governor-registration"
   names = {
@@ -14,8 +25,9 @@ locals {
     policy    = coalesce(var.names.policy, local.default_name)
     log_group = coalesce(var.names.log_group, "/aws/lambda/${local.default_name}")
   }
-  backend_identity               = coalesce(var.registration.backend_identity, "aws-${data.aws_caller_identity.current.account_id}-${var.aws_region}")
-  governor_credential_secret_arn = coalesce(var.governor_credential_secret.secret_arn, one(data.aws_secretsmanager_secret.governor_credential[*].arn))
+  backend_identity                = coalesce(var.registration.backend_identity, "aws-${data.aws_caller_identity.current.account_id}-${var.aws_region}")
+  governor_credential_secret_arn  = coalesce(var.governor_credential_secret.secret_arn, one(data.aws_secretsmanager_secret.governor_credential[*].arn))
+  governor_credential_kms_key_arn = try(coalesce(var.governor_credential_secret.kms_key_arn, one(data.aws_kms_key.governor_credential[*].arn)), null)
 }
 
 resource "aws_cloudwatch_log_group" "governor_bootstrap" {

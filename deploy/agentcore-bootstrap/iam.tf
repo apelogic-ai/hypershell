@@ -36,13 +36,13 @@ locals {
             Resource = [local.governor_credential_secret_arn]
           },
         ],
-        var.governor_credential_secret.kms_key_arn == null ? [] : [{
+        local.governor_credential_kms_key_arn == null ? [] : [{
           Effect = "Allow"
           Action = [
             "kms:Decrypt",
             "kms:GenerateDataKey",
           ]
-          Resource = [var.governor_credential_secret.kms_key_arn]
+          Resource = [local.governor_credential_kms_key_arn]
         }],
       )
     }

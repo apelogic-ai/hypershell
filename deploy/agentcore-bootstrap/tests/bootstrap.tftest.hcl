@@ -18,7 +18,8 @@ mock_provider "aws" {
   override_data {
     target = data.aws_secretsmanager_secret.governor_credential
     values = {
-      arn = "arn:aws:secretsmanager:us-east-2:aws:secret:hypershell/governor-credential-AbCdEf"
+      arn        = "arn:aws:secretsmanager:us-east-2:aws:secret:hypershell/governor-credential-AbCdEf"
+      kms_key_id = ""
     }
   }
 
@@ -306,4 +307,38 @@ run "refuses_an_invalid_name_prefix" {
   }
 
   expect_failures = [var.name_prefix]
+}
+
+# A secret found by name that uses a customer-managed key: registration must be able to read and rewrite it.
+run "grants_the_key_of_the_secret_found_by_name" {
+  command = plan
+
+  override_data {
+    target = data.aws_secretsmanager_secret.governor_credential
+    values = {
+      arn        = "arn:aws:secretsmanager:us-east-2:aws:secret:hypershell/governor-credential-AbCdEf"
+      kms_key_id = "alias/hypershell-governor-credential"
+    }
+  }
+
+  override_data {
+    target = data.aws_kms_key.governor_credential
+    values = {
+      arn = "arn:aws:kms:us-east-2:aws:key/example"
+    }
+  }
+
+  variables {
+    names                      = {}
+    registration               = { api_url = "https://api.example.invalid" }
+    governor_credential_secret = {}
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in jsondecode(aws_iam_role_policy.execution["governor_bootstrap"].policy).Statement :
+      contains(statement.Action, "kms:Decrypt") && contains(statement.Action, "kms:GenerateDataKey") && statement.Resource == ["arn:aws:kms:us-east-2:aws:key/example"]
+    ])
+    error_message = "Registration must get the KMS key of the secret found by name, resolved to its ARN."
+  }
 }

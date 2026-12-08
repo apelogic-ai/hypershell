@@ -276,14 +276,14 @@ locals {
             Resource = [local.governor_credential_secret_arn]
           },
         ],
-        var.governor_credential_secret.kms_key_arn == null ? [] : [{
+        local.governor_credential_kms_key_arn == null ? [] : [{
           Effect = "Allow"
           Action = var.discovery_only ? [
             "kms:Decrypt",
             "kms:GenerateDataKey",
             "kms:Encrypt",
           ] : ["kms:Decrypt"]
-          Resource = [var.governor_credential_secret.kms_key_arn]
+          Resource = [local.governor_credential_kms_key_arn]
           Condition = {
             StringEquals = {
               "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
@@ -329,10 +329,10 @@ locals {
             Resource = [one(aws_dynamodb_table.authority[*].arn)]
           },
         ],
-        var.governor_credential_secret.kms_key_arn == null ? [] : [{
+        local.governor_credential_kms_key_arn == null ? [] : [{
           Effect   = "Allow"
           Action   = ["kms:Decrypt"]
-          Resource = [var.governor_credential_secret.kms_key_arn]
+          Resource = [local.governor_credential_kms_key_arn]
           Condition = {
             StringEquals = {
               "kms:ViaService" = "secretsmanager.${var.aws_region}.${data.aws_partition.current.dns_suffix}"
@@ -480,6 +480,13 @@ resource "aws_iam_role_policy" "execution" {
 
 resource "aws_secretsmanager_secret_policy" "governor_credential_enrollment" {
   count = var.governor_credential_secret.hosted_enrollment_role_arn == null ? 0 : 1
+
+  lifecycle {
+    precondition {
+      condition     = local.governor_credential_kms_key_arn != null
+      error_message = "Hosted enrollment needs the credential secret to be encrypted with a customer-managed KMS key, because another account can't use the AWS-managed Secrets Manager key. Encrypt the secret with your own key, or pass kms_key_arn."
+    }
+  }
 
   secret_arn = local.governor_credential_secret_arn
   policy = jsonencode({

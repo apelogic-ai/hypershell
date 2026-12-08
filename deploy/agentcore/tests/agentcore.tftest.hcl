@@ -21,7 +21,8 @@ mock_provider "aws" {
   override_data {
     target = data.aws_secretsmanager_secret.governor_credential
     values = {
-      arn = "arn:aws:secretsmanager:us-east-2:aws:secret:hypershell/governor-credential-AbCdEf"
+      arn        = "arn:aws:secretsmanager:us-east-2:aws:secret:hypershell/governor-credential-AbCdEf"
+      kms_key_id = ""
     }
   }
 
@@ -690,9 +691,23 @@ run "refuses_hosted_enrollment_without_a_customer_key" {
 run "allows_hosted_enrollment_with_the_secret_found_by_name" {
   command = plan
 
+  override_data {
+    target = data.aws_secretsmanager_secret.governor_credential
+    values = {
+      arn        = "arn:aws:secretsmanager:us-east-2:aws:secret:hypershell/governor-credential-AbCdEf"
+      kms_key_id = "alias/hypershell-governor-credential"
+    }
+  }
+
+  override_data {
+    target = data.aws_kms_key.governor_credential
+    values = {
+      arn = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+    }
+  }
+
   variables {
     governor_credential_secret = {
-      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
       hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
     }
   }
@@ -706,6 +721,30 @@ run "allows_hosted_enrollment_with_the_secret_found_by_name" {
     )
     error_message = "Hosted enrollment without an ARN must grant the hosted role write access to exactly the secret found by name."
   }
+
+  assert {
+    condition = (
+      data.aws_kms_key.governor_credential[0].key_id == "alias/hypershell-governor-credential" &&
+      alltrue([for role in ["governor", "governor_renewal"] : anytrue([
+        for statement in jsondecode(aws_iam_role_policy.execution[role].policy).Statement :
+        contains(statement.Action, "kms:Decrypt") && statement.Resource == ["arn:aws:kms:us-east-2:111122223333:key/example-governor"]
+      ])])
+    )
+    error_message = "Both Governor roles must get the KMS key of the secret found by name, resolved to its ARN."
+  }
+}
+
+# The AWS-managed Secrets Manager key can't be used from another account, so hosted enrollment refuses it.
+run "refuses_hosted_enrollment_when_the_secret_found_by_name_has_no_customer_key" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [aws_secretsmanager_secret_policy.governor_credential_enrollment]
 }
 
 run "refuses_a_wildcard_credential_secret_arn_for_hosted_enrollment" {

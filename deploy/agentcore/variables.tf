@@ -311,15 +311,21 @@ variable "governor_credential_secret" {
             false
           )
         ) &&
-        var.governor_credential_secret.kms_key_arn != null &&
-        var.governor_credential_secret.kms_key_arn == trimspace(var.governor_credential_secret.kms_key_arn) &&
-        can(regex(
-          "^arn:[a-z0-9-]+:kms:[a-z0-9-]+:[0-9]{12}:key/[^*?]+$",
-          var.governor_credential_secret.kms_key_arn
-        ))
+        # With the secret found by name, the key comes from that secret (checked when the plan reads it).
+        (
+          var.governor_credential_secret.secret_arn == null && var.governor_credential_secret.kms_key_arn == null ||
+          try(
+            var.governor_credential_secret.kms_key_arn == trimspace(var.governor_credential_secret.kms_key_arn) &&
+            can(regex(
+              "^arn:[a-z0-9-]+:kms:[a-z0-9-]+:[0-9]{12}:key/[^*?]+$",
+              var.governor_credential_secret.kms_key_arn
+            )),
+            false
+          )
+        )
       )
     )
-    error_message = "Hosted enrollment requires exact role and customer-managed key ARNs, and an exact credential secret ARN when one is given, all without wildcards."
+    error_message = "Hosted enrollment requires an exact role ARN, and exact credential secret and customer-managed key ARNs when they are given, all without wildcards. With no secret ARN, the secret found by name supplies its own key."
   }
 }
 
