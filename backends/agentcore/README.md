@@ -252,7 +252,9 @@ take it as `governor_package = { version = "<tag>", sha256 = "<hex>" }`. During
 plan, Terraform downloads the package into `.terraform/hypershell/` in the
 working directory and uses it only if it matches that hash. This needs `bash`,
 `curl`, and `sha256sum` or `shasum` on the machine that runs Terraform, and
-Terraform 1.9 or later.
+Terraform 1.9 or later (earlier versions refuse these modules at `init`). If
+you save a plan and apply it elsewhere, run the apply from the same working
+directory contents, including `.terraform/hypershell/`.
 
 To build the packages yourself instead, with `cargo-lambda` and `zip` installed,
 run:

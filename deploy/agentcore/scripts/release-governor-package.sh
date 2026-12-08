@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Prepares the Governor package release assets and, with --publish, attaches them to the tag's
-# GitHub release.
+# Prepares and publishes the Governor package release assets.
 #
-# Usage: release-governor-package.sh <tag> <built-package.zip> <output-directory> [--publish]
+#   release-governor-package.sh prepare <tag> <built-package.zip> <output-directory>
+#     Writes hypershell-agentcore-governor-<tag>-arm64.zip and SHA256SUMS (build job).
 #
-# Without --publish this is a dry run: it writes the asset and SHA256SUMS and prints what it
-# would publish. --publish runs only in the release workflow's build of that same tag.
+#   release-governor-package.sh publish <tag> <assets-directory> [--dry-run]
+#     Checks that SHA256SUMS lists exactly that asset and that the asset matches it, then attaches
+#     both to the tag's GitHub release. --dry-run runs the same checks without publishing; without
+#     it, this runs only in the release workflow's build of that same tag.
 set -euo pipefail
 
 fail() {
@@ -13,26 +15,40 @@ fail() {
   exit 1
 }
 
-[[ $# -eq 3 || ( $# -eq 4 && "${4:-}" == "--publish" ) ]] ||
-  fail "usage: release-governor-package.sh <tag> <built-package.zip> <output-directory> [--publish]"
-tag="$1"
-package="$2"
-output="$3"
-publish="${4:-}"
-
+usage="usage: release-governor-package.sh prepare <tag> <built-package.zip> <output-directory> | publish <tag> <assets-directory> [--dry-run]"
+command="${1:-}"
+tag="${2:-}"
+case "$command" in
+  prepare) [[ $# -eq 4 ]] || fail "$usage" ;;
+  publish) [[ $# -eq 3 || ( $# -eq 4 && "$4" == "--dry-run" ) ]] || fail "$usage" ;;
+  *) fail "$usage" ;;
+esac
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the release tag must look like v1.2.3."
-[[ -f "$package" ]] || fail "there is no package at ${package}."
-if [[ -n "$publish" ]] && [[ "${GITHUB_REF_TYPE:-}" != "tag" || "${GITHUB_REF_NAME:-}" != "$tag" ]]; then
-  fail "publish runs only from the build of tag ${tag}."
+asset="hypershell-agentcore-governor-${tag}-arm64.zip"
+
+if [[ "$command" == "prepare" ]]; then
+  package="$3"
+  output="$4"
+  [[ -f "$package" ]] || fail "there is no package at ${package}."
+  mkdir -p "$output"
+  cp "$package" "${output}/${asset}"
+  cd "$output"
+  printf '%s  %s\n' "$(sha256sum "$asset" | cut -d ' ' -f 1)" "$asset" > SHA256SUMS
+  printf 'prepared %s and SHA256SUMS in %s\n' "$asset" "$output"
+  exit 0
 fi
 
-asset="hypershell-agentcore-governor-${tag}-arm64.zip"
-mkdir -p "$output"
-cp "$package" "${output}/${asset}"
-cd "$output"
-digest="$(sha256sum "$asset" | cut -d ' ' -f 1)"
-printf '%s  %s\n' "$digest" "$asset" > SHA256SUMS
-sha256sum --check --strict SHA256SUMS >/dev/null || fail "${asset} does not match SHA256SUMS."
+assets="$3"
+dry_run="${4:-}"
+if [[ -z "$dry_run" ]] && [[ "${GITHUB_REF_TYPE:-}" != "tag" || "${GITHUB_REF_NAME:-}" != "$tag" ]]; then
+  fail "publish runs only from the build of tag ${tag}."
+fi
+cd "$assets" 2>/dev/null || fail "there is no assets directory at ${assets}."
+[[ -f "$asset" && -f SHA256SUMS ]] || fail "${assets} must contain ${asset} and SHA256SUMS."
+sums="$(cat SHA256SUMS)"
+[[ "$sums" =~ ^[0-9a-f]{64}\ \ ${asset//./\\.}$ ]] || fail "SHA256SUMS must list exactly ${asset}."
+sha256sum --check --strict SHA256SUMS >/dev/null 2>&1 || fail "${asset} does not match SHA256SUMS."
+digest="${sums%% *}"
 
 notes="Governor package for AgentCore backends (linux arm64, provided.al2023).
 
@@ -43,7 +59,7 @@ Use it with deploy/agentcore-bootstrap or deploy/agentcore:
       sha256  = \"${digest}\"
     }"
 
-if [[ -z "$publish" ]]; then
+if [[ -n "$dry_run" ]]; then
   printf 'dry run: would publish %s (sha256 %s) and SHA256SUMS to release %s\n' "$asset" "$digest" "$tag"
   exit 0
 fi

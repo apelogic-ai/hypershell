@@ -1,7 +1,7 @@
 name: release
 
-# A v* tag publishes the Governor package to that tag's GitHub release. A pull request that changes
-# this release path runs the same build as a dry run and keeps the files as a workflow artifact.
+# A v* tag publishes the Governor package to that tag's GitHub release. A pull request that could
+# change the package or this release path runs the same build and checks as a dry run.
 on:
   push:
     tags:
@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - backends/**
       - deploy/agentcore/scripts/release-governor-package.sh
 
 permissions:
@@ -48,7 +49,7 @@ jobs:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0' }}
         run: |
           zip -X -j "${RUNNER_TEMP}/agentcore-governor.zip" backends/target/lambda/agentcore-governor/bootstrap
-          deploy/agentcore/scripts/release-governor-package.sh \
+          deploy/agentcore/scripts/release-governor-package.sh prepare \
             "${TAG}" "${RUNNER_TEMP}/agentcore-governor.zip" "${RUNNER_TEMP}/dist"
 
       - name: Keep the release assets
@@ -76,10 +77,8 @@ jobs:
 
       - name: Check the release assets without publishing
         run: |
-          (cd "${RUNNER_TEMP}/built" && sha256sum --check --strict SHA256SUMS)
-          deploy/agentcore/scripts/release-governor-package.sh \
-            v0.0.0 "${RUNNER_TEMP}/built/hypershell-agentcore-governor-v0.0.0-arm64.zip" \
-            "${RUNNER_TEMP}/dist"
+          deploy/agentcore/scripts/release-governor-package.sh publish \
+            v0.0.0 "${RUNNER_TEMP}/built" --dry-run
 
   publish:
     name: publish
@@ -103,6 +102,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          deploy/agentcore/scripts/release-governor-package.sh \
-            "${TAG}" "${RUNNER_TEMP}/built/hypershell-agentcore-governor-${TAG}-arm64.zip" \
-            "${RUNNER_TEMP}/dist" --publish
+          deploy/agentcore/scripts/release-governor-package.sh publish \
+            "${TAG}" "${RUNNER_TEMP}/built"
