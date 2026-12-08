@@ -15,6 +15,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
+import { withInferenceRoutes, type ModelGateway } from "./inference-route.ts";
 
 import canonicalize from "canonicalize";
 import Ajv2020Module from "ajv/dist/2020.js";
@@ -104,6 +105,8 @@ export interface ApiConfig {
   userTokenValidForSeconds?: number;
   // Lifetime of a one-time enrollment code issued through the portal. Defaults to one hour.
   enrollmentTokenValidForSeconds?: number;
+  // Model gateways known by name (MODEL_GATEWAYS_JSON); a runtime's inference route to one shows its label.
+  modelGateways?: readonly ModelGateway[];
   identityProviderKeys?: ProviderKeys;
   dataApiClient?: RDSDataClient;
   databaseResumeRetryDelaysMs?: readonly number[];
@@ -1551,7 +1554,9 @@ class PortalStore {
         ORDER BY backend_id
       `;
       await this.audit(transaction, identity, "agents.list");
-      return { items: rows.flatMap((row) => row.inventory.runtimes) };
+      return {
+        items: rows.flatMap((row) => withInferenceRoutes(row.inventory, this.config.modelGateways ?? []).runtimes),
+      };
     });
   }
 
@@ -1564,14 +1569,15 @@ class PortalStore {
         ORDER BY reported_at DESC
       `;
       for (const row of rows) {
-        const runtime = row.inventory.runtimes.find((item) => item.agentRuntimeId === agentId);
+        const inventory = withInferenceRoutes(row.inventory, this.config.modelGateways ?? []);
+        const runtime = inventory.runtimes.find((item) => item.agentRuntimeId === agentId);
         if (runtime === undefined) continue;
         const references = new Set([
           runtime.agentRuntimeArn,
           ...(runtime.workloadIdentityArn === undefined ? [] : [runtime.workloadIdentityArn]),
           ...runtime.endpoints.map((endpoint) => endpoint.agentRuntimeEndpointArn),
         ]);
-        const gateways = row.inventory.gateways.filter((gateway) =>
+        const gateways = inventory.gateways.filter((gateway) =>
           gateway.targets.some((target) => target.detail?.runtimeArn === runtime.agentRuntimeArn)
         );
         const gatewayTargetRefs = new Set<string>();
@@ -1595,29 +1601,29 @@ class PortalStore {
         return {
           runtimes: [runtime],
           gateways,
-          policyEngines: row.inventory.policyEngines.filter((engine) =>
+          policyEngines: inventory.policyEngines.filter((engine) =>
             references.has(engine.policyEngineArn)
           ),
-          workloadIdentities: row.inventory.workloadIdentities.filter((workload) =>
+          workloadIdentities: inventory.workloadIdentities.filter((workload) =>
             references.has(workload.workloadIdentityArn)
           ),
-          credentialProviders: (row.inventory.credentialProviders ?? []).filter((provider) =>
+          credentialProviders: (inventory.credentialProviders ?? []).filter((provider) =>
             provider.targetRefs.some((targetRef) => gatewayTargetRefs.has(targetRef))
           ),
-          inferenceAccess: (row.inventory.inferenceAccess ?? []).filter((access) =>
+          inferenceAccess: (inventory.inferenceAccess ?? []).filter((access) =>
             runtime.executionRoleArn !== undefined &&
             access.executionRoleArn === runtime.executionRoleArn
           ),
-          memories: (row.inventory.memories ?? []).filter((resource) =>
+          memories: (inventory.memories ?? []).filter((resource) =>
             resource.managedByResourceArn === runtime.agentRuntimeArn
           ),
-          codeInterpreters: (row.inventory.codeInterpreters ?? []).filter((resource) =>
+          codeInterpreters: (inventory.codeInterpreters ?? []).filter((resource) =>
             resource.managedByResourceArn === runtime.agentRuntimeArn
           ),
-          browsers: (row.inventory.browsers ?? []).filter((resource) =>
+          browsers: (inventory.browsers ?? []).filter((resource) =>
             resource.managedByResourceArn === runtime.agentRuntimeArn
           ),
-          findings: row.inventory.findings.filter((finding) => references.has(finding.resourceRef)),
+          findings: inventory.findings.filter((finding) => references.has(finding.resourceRef)),
         };
       }
       throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
@@ -1647,7 +1653,7 @@ class PortalStore {
         reportedAt: row.reported_at.toISOString(),
         source: row.request_id === null ? "scheduled" : "requested",
         ...(row.request_id === null ? {} : { requestId: row.request_id }),
-        inventory: row.inventory,
+        inventory: withInferenceRoutes(row.inventory, this.config.modelGateways ?? []),
       };
     });
   }

@@ -73,6 +73,13 @@ Each issuer and audience pair must map to one provider.
 defaults to 300. Leaving `trusted_identity_providers` empty keeps end-user
 sign-in unconfigured.
 
+`model_gateways` optionally names model gateways the control plane knows, such
+as a hosted LiteLLM: each has a bare `host`, listed once, and a plain `label`
+without control characters (plan refuses anything else, as the API would at
+startup). An agent whose
+model endpoint is on one of those hosts shows that label as its inference route.
+Empty, the default, names none.
+
 Build the container from the repository root:
 
 ```console

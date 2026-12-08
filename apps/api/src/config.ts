@@ -1,5 +1,6 @@
 import type { DatabaseConfiguration } from "./database.ts";
 import { ALLOWED_PROVIDER_ALGORITHMS, type IdentityProvider } from "./identity.ts";
+import { readModelGateways, type ModelGateway } from "./inference-route.ts";
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -26,6 +27,7 @@ export interface ServerConfig {
   trustedIdentityProviders: readonly IdentityProvider[];
   userTokenValidForSeconds: number;
   enrollmentTokenValidForSeconds: number;
+  modelGateways: readonly ModelGateway[];
 }
 
 function httpsUrl(value: unknown): value is string {
@@ -330,6 +332,7 @@ export function readServerConfig(environment: Environment = process.env): Server
       defaultValue: 3600,
       minimum: 1,
     }),
+    modelGateways: readModelGateways(environment.MODEL_GATEWAYS_JSON),
   };
 }
 

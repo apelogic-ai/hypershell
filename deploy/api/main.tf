@@ -260,6 +260,9 @@ resource "aws_lambda_function" "api" {
       ])
       PORTAL_TOKEN_AUDIENCE          = var.runtime.portal_token_audience
       PORTAL_TOKEN_VALID_FOR_SECONDS = tostring(var.runtime.portal_token_valid_seconds)
+      MODEL_GATEWAYS_JSON = jsonencode([
+        for gateway in var.model_gateways : { host = gateway.host, label = gateway.label }
+      ])
       TRUSTED_IDENTITY_PROVIDERS_JSON = jsonencode([
         for provider in var.trusted_identity_providers : merge({
           tenantId   = provider.tenant_id

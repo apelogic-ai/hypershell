@@ -364,3 +364,30 @@ variable "user_token_valid_seconds" {
     error_message = "user_token_valid_seconds must be a whole number from 1 through 3600."
   }
 }
+
+variable "model_gateways" {
+  description = "Model gateways known by name, such as a hosted LiteLLM: a runtime whose model endpoint is on one of these hosts shows its label as its inference route. Empty names none."
+  type = list(object({
+    host  = string
+    label = string
+  }))
+  default  = []
+  nullable = false
+
+  validation {
+    condition = alltrue([
+      for gateway in var.model_gateways :
+      can(regex("^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$", gateway.host)) &&
+      length(trimspace(gateway.label)) > 0 && length(gateway.label) <= 80 &&
+      gateway.label == trimspace(gateway.label) &&
+      !can(regex("[[:cntrl:]]", gateway.label)) &&
+      !contains(["bedrock", "gateway", "unknown"], lower(gateway.label))
+    ])
+    error_message = "Each model gateway needs a bare host name (no scheme, port or path) and a plain label of 1 to 80 characters other than bedrock, gateway or unknown."
+  }
+
+  validation {
+    condition     = length(distinct([for gateway in var.model_gateways : lower(gateway.host)])) == length(var.model_gateways)
+    error_message = "Each model gateway host must be listed once."
+  }
+}
