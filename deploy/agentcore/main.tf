@@ -278,12 +278,24 @@ resource "aws_lambda_permission" "governor_renewal" {
   source_arn    = aws_cloudwatch_event_rule.governor_renewal.arn
 }
 
+# One apply: a discovery-only install registers here, once, when first applied. Registration is safe to repeat
+# (an already registered secret is returned as is and never sent again), which governor_package's version
+# check guarantees for published packages.
+resource "aws_lambda_invocation" "governor_registration" {
+  count = var.discovery_only ? 1 : 0
+
+  function_name   = aws_lambda_function.governor.function_name
+  input           = jsonencode({})
+  lifecycle_scope = "CREATE_ONLY"
+}
+
 resource "aws_cloudwatch_event_target" "governor_renewal" {
   rule  = aws_cloudwatch_event_rule.governor_renewal.name
   arn   = aws_lambda_function.governor_renewal.arn
   input = jsonencode({})
 
-  depends_on = [aws_lambda_permission.governor_renewal]
+  # Renewal reads the registration, so its schedule starts only after registration has run.
+  depends_on = [aws_lambda_permission.governor_renewal, aws_lambda_invocation.governor_registration]
 }
 
 resource "aws_lambda_function" "tool_target" {
