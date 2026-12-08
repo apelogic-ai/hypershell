@@ -62,8 +62,7 @@ const POLICY_DENY_NOT_ACTION: &str =
     "The caller deny uses NotAction, which does not prove an invocation boundary.";
 const POLICY_WRONG_ENTRY_ROLE: &str =
     "The caller deny does not name the entry gateway role as its only exception.";
-const POLICY_ENTRY_ROLE_UNKNOWN: &str =
-    "An entry gateway role targeting this runtime could not be identified.";
+const POLICY_NO_ENTRY_GATEWAY: &str = "No governed entry gateway targets this runtime.";
 const TOOL_GATEWAY_URL_ENV: &str = "HYPERSHELL_GATEWAY_URL";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -564,7 +563,8 @@ fn runtime_authorizer_signal(
         GovernanceSignalStatus::Pass if admission_interceptor_approved => {
             GovernanceSignalStatus::Pass
         }
-        GovernanceSignalStatus::Pass => GovernanceSignalStatus::Unreadable,
+        // Without a JWT authorizer, only the approved admission interceptor checks run tokens.
+        GovernanceSignalStatus::Pass => GovernanceSignalStatus::Fail,
         status => status,
     };
     GovernanceSignal::new(
@@ -680,13 +680,9 @@ fn entry_boundary_signal(
     summary: &AgentInventoryResourcePolicySummary,
     failure_reason: Option<&str>,
 ) -> GovernanceSignal {
+    // A policy that can't be evaluated unambiguously proves no boundary: that is a definite gap too.
     let status = if summary.caller_restricted {
         GovernanceSignalStatus::Pass
-    } else if matches!(
-        failure_reason,
-        Some(POLICY_UNPARSEABLE | POLICY_ENTRY_ROLE_UNKNOWN)
-    ) {
-        GovernanceSignalStatus::Unreadable
     } else {
         GovernanceSignalStatus::Fail
     };
@@ -2885,19 +2881,32 @@ fn assess_resource_policy(policy: Option<&str>, runtime_arn: &str) -> ResourcePo
     assess_resource_policy_for_entry(policy, runtime_arn, None)
 }
 
+// Every input here was read successfully (a failed read stops the scan), so the result is always definite.
 fn assess_runtime_policy(
     policy: Option<&str>,
     runtime_arn: &str,
     entry_roles: &[String],
 ) -> ResourcePolicyAssessment {
-    if let [entry_role] = entry_roles {
-        assess_resource_policy_for_entry(policy, runtime_arn, Some(entry_role))
-    } else {
+    let Some((first_role, other_roles)) = entry_roles.split_first() else {
+        // No governed entry gateway targets this runtime, so no policy can route callers through one.
         let mut assessment = assess_resource_policy(policy, runtime_arn);
-        assessment.summary.caller_restricted = false;
-        assessment.failure_reason = Some(POLICY_ENTRY_ROLE_UNKNOWN);
-        assessment
+        if assessment.failure_reason != Some(POLICY_MISSING) {
+            assessment.summary.caller_restricted = false;
+            assessment.failure_reason = Some(POLICY_NO_ENTRY_GATEWAY);
+        }
+        return assessment;
+    };
+    // With several governed entry gateways, a policy whose only exception is one of their roles admits only
+    // governed callers.
+    let first = assess_resource_policy_for_entry(policy, runtime_arn, Some(first_role));
+    if first.failure_reason.is_none() {
+        return first;
     }
+    other_roles
+        .iter()
+        .map(|role| assess_resource_policy_for_entry(policy, runtime_arn, Some(role)))
+        .find(|assessment| assessment.failure_reason.is_none())
+        .unwrap_or(first)
 }
 
 fn assess_resource_policy_for_entry(
@@ -4316,13 +4325,13 @@ mod tests {
             run_token_settings_error: None,
         };
 
-        assert_ne!(
+        assert_eq!(
             runtime_authorizer_signal(None, None, &entry_boundary, &[]).status,
-            GovernanceSignalStatus::Pass
+            GovernanceSignalStatus::Fail
         );
-        assert_ne!(
+        assert_eq!(
             runtime_authorizer_signal(None, Some(&unapproved), &entry_boundary, &[]).status,
-            GovernanceSignalStatus::Pass
+            GovernanceSignalStatus::Fail
         );
     }
 
@@ -4499,6 +4508,178 @@ mod tests {
         }
     }
 
+    fn approved_admission_interceptor() -> InterceptorVerification {
+        InterceptorVerification {
+            approved: true,
+            evidence: json!({}),
+            run_token_issuer: None,
+            run_token_audiences: Vec::new(),
+            run_token_settings_error: None,
+        }
+    }
+
+    fn entry_gaps_for(
+        policy: Option<&str>,
+        entry_roles: &[String],
+    ) -> (ResourcePolicyAssessment, GovernanceAssessment) {
+        let assessment = assess_runtime_policy(policy, RUNTIME_ARN, entry_roles);
+        let entry_boundary = entry_boundary_signal(&assessment.summary, assessment.failure_reason);
+        let interceptor = approved_admission_interceptor();
+        let runtime_authorizer =
+            runtime_authorizer_signal(None, Some(&interceptor), &entry_boundary, entry_roles);
+        let pass = || GovernanceSignal::new(GovernanceSignalStatus::Pass, json!({}));
+        let governance = assess_governance(GovernanceSignals {
+            entry_boundary,
+            runtime_authorizer,
+            tool_gateway: pass(),
+            tool_authorizer: pass(),
+            network: pass(),
+            credentials: pass(),
+        });
+        (assessment, governance)
+    }
+
+    fn gap_summaries(governance: &GovernanceAssessment) -> Vec<(&str, &str)> {
+        governance
+            .gaps
+            .iter()
+            .map(|gap| (gap.kind.as_str(), gap.summary.as_str()))
+            .collect()
+    }
+
+    // Every read succeeded (a failed read stops the scan), so what the scan saw is a definite result.
+    #[test]
+    fn a_runtime_no_entry_gateway_targets_has_definite_entry_gaps() {
+        let policy = json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime",
+                "Resource": RUNTIME_ARN,
+                "Condition": { "ArnNotEquals": { "aws:PrincipalArn": "arn:aws:iam::123456789012:role/other" } }
+            }]
+        })
+        .to_string();
+        for policy in [None, Some(""), Some(policy.as_str())] {
+            let (assessment, governance) = entry_gaps_for(policy, &[]);
+
+            assert_eq!(
+                assessment.failure_reason,
+                Some(if policy.is_some_and(|policy| !policy.is_empty()) {
+                    POLICY_NO_ENTRY_GATEWAY
+                } else {
+                    POLICY_MISSING
+                })
+            );
+            assert_eq!(governance.state, "ungoverned");
+            assert_eq!(
+                gap_summaries(&governance),
+                [
+                    (
+                        "entry-boundary",
+                        "The resource policy admits callers outside the governed entry path."
+                    ),
+                    (
+                        "runtime-authorizer",
+                        "The runtime authorizer does not accept only run tokens."
+                    ),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn an_unparseable_policy_is_a_definite_entry_gap() {
+        let (assessment, governance) = entry_gaps_for(
+            Some("{\"Statement\": [{\"Effect\": \"Deny\", \"Principal\": \"*\"}]}"),
+            &["arn:aws:iam::123456789012:role/entry".to_owned()],
+        );
+
+        assert_eq!(assessment.failure_reason, Some(POLICY_UNPARSEABLE));
+        assert!(
+            gap_summaries(&governance)
+                .iter()
+                .all(|(_, summary)| !summary.contains("could not be read")),
+            "{:?}",
+            gap_summaries(&governance)
+        );
+        assert_eq!(governance.state, "ungoverned");
+    }
+
+    #[test]
+    fn a_runtime_two_entry_gateways_target_passes_when_the_policy_names_one_of_them() {
+        let roles = [
+            "arn:aws:iam::123456789012:role/entry-a".to_owned(),
+            "arn:aws:iam::123456789012:role/entry-b".to_owned(),
+        ];
+        let closure = |role: &str| {
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                    "Principal": "*",
+                    "Resource": RUNTIME_ARN,
+                    "Condition": { "ArnNotEquals": { "aws:PrincipalArn": role } }
+                }]
+            })
+            .to_string()
+        };
+
+        let (named, governance) = entry_gaps_for(Some(&closure(&roles[1])), &roles);
+        assert!(named.summary.caller_restricted);
+        assert_eq!(named.failure_reason, None);
+        assert!(governance.gaps.is_empty());
+
+        let (other, governance) = entry_gaps_for(
+            Some(&closure("arn:aws:iam::123456789012:role/other")),
+            &roles,
+        );
+        assert!(!other.summary.caller_restricted);
+        assert_eq!(other.failure_reason, Some(POLICY_WRONG_ENTRY_ROLE));
+        assert_eq!(governance.state, "ungoverned");
+    }
+
+    #[test]
+    fn the_open_policy_finding_carries_the_definite_reason() {
+        let mut inventory: AgentInventory = serde_json::from_value(json!({
+            "runtimes": [{
+                "agentRuntimeArn": RUNTIME_ARN,
+                "agentRuntimeId": "runtime",
+                "agentRuntimeName": "runtime",
+                "agentRuntimeVersion": "1",
+                "status": "READY",
+                "endpoints": [],
+                "governanceState": "ungoverned",
+                "governanceGaps": [],
+                "resourcePolicy": { "present": true, "callerRestricted": false }
+            }],
+            "gateways": [],
+            "policyEngines": [],
+            "workloadIdentities": [],
+            "findings": []
+        }))
+        .expect("inventory");
+        let reasons = HashMap::from([(RUNTIME_ARN.to_owned(), POLICY_NO_ENTRY_GATEWAY)]);
+
+        evaluate_findings_with_policy_reasons(
+            &mut inventory,
+            &ExpectedInterceptors::default(),
+            &reasons,
+        );
+
+        let finding = inventory
+            .findings
+            .iter()
+            .find(|finding| finding.code == RUNTIME_RESOURCE_POLICY_UNRESTRICTED)
+            .expect("policy finding");
+        assert_eq!(
+            finding.evidence.get("reason"),
+            Some(&json!("No governed entry gateway targets this runtime."))
+        );
+    }
+
     #[test]
     fn public_runtime_network_produces_network_topic_evidence() {
         let network = aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration::builder()
@@ -4605,7 +4786,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_boundary_is_unproven_without_an_entry_gateway_role() {
+    fn runtime_boundary_fails_without_an_entry_gateway_role() {
         let policy = json!({
             "Version": "2012-10-17",
             "Statement": [{
@@ -4624,7 +4805,7 @@ mod tests {
         let assessment = assess_runtime_policy(Some(&policy.to_string()), RUNTIME_ARN, &[]);
 
         assert!(!assessment.summary.caller_restricted);
-        assert_eq!(assessment.failure_reason, Some(POLICY_ENTRY_ROLE_UNKNOWN));
+        assert_eq!(assessment.failure_reason, Some(POLICY_NO_ENTRY_GATEWAY));
     }
 
     #[test]

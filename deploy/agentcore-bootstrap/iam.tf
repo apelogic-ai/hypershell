@@ -12,8 +12,8 @@ locals {
 
   execution_role_inventory = {
     governor_bootstrap = {
-      role_name          = var.names.role
-      policy_name        = var.names.policy
+      role_name          = local.names.role
+      policy_name        = local.names.policy
       assume_role_policy = local.lambda_assume_role_policy
     }
   }
@@ -33,16 +33,16 @@ locals {
               "secretsmanager:GetSecretValue",
               "secretsmanager:PutSecretValue",
             ]
-            Resource = [var.governor_credential_secret.secret_arn]
+            Resource = [local.governor_credential_secret_arn]
           },
         ],
-        var.governor_credential_secret.kms_key_arn == null ? [] : [{
+        local.governor_credential_kms_key_arn == null ? [] : [{
           Effect = "Allow"
           Action = [
             "kms:Decrypt",
             "kms:GenerateDataKey",
           ]
-          Resource = [var.governor_credential_secret.kms_key_arn]
+          Resource = [local.governor_credential_kms_key_arn]
         }],
       )
     }

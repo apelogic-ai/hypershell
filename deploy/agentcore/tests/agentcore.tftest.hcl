@@ -19,6 +19,14 @@ mock_provider "aws" {
   }
 
   override_data {
+    target = data.aws_secretsmanager_secret.governor_credential
+    values = {
+      arn        = "arn:aws:secretsmanager:us-east-2:aws:secret:hypershell/governor-credential-AbCdEf"
+      kms_key_id = ""
+    }
+  }
+
+  override_data {
     target = data.aws_kms_public_key.run_token
     values = {
       customer_master_key_spec = "ECC_NIST_P256"
@@ -681,6 +689,81 @@ run "refuses_hosted_enrollment_without_a_customer_key" {
   variables {
     governor_credential_secret = {
       secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:example-governor"
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [var.governor_credential_secret]
+}
+
+# The region-only hosted path: no ARN, the secret is found by its fixed name, and the cross-account write
+# permission names that exact looked-up ARN.
+run "allows_hosted_enrollment_with_the_secret_found_by_name" {
+  command = plan
+
+  override_data {
+    target = data.aws_secretsmanager_secret.governor_credential
+    values = {
+      arn        = "arn:aws:secretsmanager:us-east-2:aws:secret:hypershell/governor-credential-AbCdEf"
+      kms_key_id = "alias/hypershell-governor-credential"
+    }
+  }
+
+  override_data {
+    target = data.aws_kms_key.governor_credential
+    values = {
+      arn = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
+    }
+  }
+
+  variables {
+    governor_credential_secret = {
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  assert {
+    condition = (
+      data.aws_secretsmanager_secret.governor_credential[0].name == "hypershell/governor-credential" &&
+      aws_secretsmanager_secret_policy.governor_credential_enrollment[0].secret_arn == data.aws_secretsmanager_secret.governor_credential[0].arn &&
+      jsondecode(aws_secretsmanager_secret_policy.governor_credential_enrollment[0].policy).Statement[0].Resource == [data.aws_secretsmanager_secret.governor_credential[0].arn] &&
+      jsondecode(aws_secretsmanager_secret_policy.governor_credential_enrollment[0].policy).Statement[0].Principal.AWS == var.governor_credential_secret.hosted_enrollment_role_arn
+    )
+    error_message = "Hosted enrollment without an ARN must grant the hosted role write access to exactly the secret found by name."
+  }
+
+  assert {
+    condition = (
+      data.aws_kms_key.governor_credential[0].key_id == "alias/hypershell-governor-credential" &&
+      alltrue([for role in ["governor", "governor_renewal"] : anytrue([
+        for statement in jsondecode(aws_iam_role_policy.execution[role].policy).Statement :
+        contains(statement.Action, "kms:Decrypt") && statement.Resource == ["arn:aws:kms:us-east-2:111122223333:key/example-governor"]
+      ])])
+    )
+    error_message = "Both Governor roles must get the KMS key of the secret found by name, resolved to its ARN."
+  }
+}
+
+# The AWS-managed Secrets Manager key can't be used from another account, so hosted enrollment refuses it.
+run "refuses_hosted_enrollment_when_the_secret_found_by_name_has_no_customer_key" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
+    }
+  }
+
+  expect_failures = [aws_secretsmanager_secret_policy.governor_credential_enrollment]
+}
+
+run "refuses_a_wildcard_credential_secret_arn_for_hosted_enrollment" {
+  command = plan
+
+  variables {
+    governor_credential_secret = {
+      secret_arn                 = "arn:aws:secretsmanager:us-east-2:111122223333:secret:*"
+      kms_key_arn                = "arn:aws:kms:us-east-2:111122223333:key/example-governor"
       hosted_enrollment_role_arn = "arn:aws:iam::210987654321:role/example-hosted-enrollment"
     }
   }
@@ -2605,4 +2688,123 @@ run "refuses_a_malformed_governor_package" {
   }
 
   expect_failures = [var.governor_package]
+}
+
+# A region-only discovery install: names, renewal interval, backend identity and the credential secret all have
+# defaults. The full-profile inputs below are nulled only because this file sets them for the other runs.
+run "plans_discovery_only_from_defaults" {
+  command = plan
+
+  variables {
+    discovery_only                    = true
+    names                             = {}
+    governor_renewal_interval_minutes = null
+    handler_contract                  = { api_url = "https://api.example.invalid" }
+    governor_credential_secret        = {}
+
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+    run_token_authorizer = null
+    tools                = []
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.governor.function_name == "hypershell-governor" &&
+      aws_iam_role.execution["governor"].name == "hypershell-governor" &&
+      aws_cloudwatch_log_group.governor.name == "/aws/lambda/hypershell-governor" &&
+      aws_lambda_function.governor_renewal.function_name == "hypershell-governor-renewal" &&
+      aws_iam_role.execution["governor_renewal"].name == "hypershell-governor-renewal" &&
+      aws_iam_role_policy.execution["governor_renewal"].name == "hypershell-governor-renewal" &&
+      aws_cloudwatch_log_group.governor_renewal.name == "/aws/lambda/hypershell-governor-renewal" &&
+      aws_cloudwatch_event_rule.governor_renewal.name == "hypershell-governor-renewal"
+    )
+    error_message = "Every Governor resource name must default from the hypershell prefix."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_event_rule.governor_renewal.schedule_expression == "rate(5 minutes)"
+    error_message = "Renewal must default to every 5 minutes."
+  }
+
+  assert {
+    condition = (
+      data.aws_secretsmanager_secret.governor_credential[0].name == "hypershell/governor-credential" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == data.aws_secretsmanager_secret.governor_credential[0].arn &&
+      aws_lambda_function.governor.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == data.aws_secretsmanager_secret.governor_credential[0].arn
+    )
+    error_message = "Without an ARN, the Governor must use the secret found by its fixed documented name."
+  }
+
+  assert {
+    condition     = aws_lambda_function.governor.environment[0].variables["HYPERSHELL_BACKEND_IDENTITY"] == "aws-aws-us-east-2"
+    error_message = "The backend identity must default to the account and region."
+  }
+}
+
+run "derives_default_governor_names_from_the_prefix" {
+  command = plan
+
+  variables {
+    discovery_only             = true
+    name_prefix                = "acme"
+    names                      = {}
+    handler_contract           = { api_url = "https://api.example.invalid" }
+    governor_credential_secret = {}
+
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+    run_token_authorizer = null
+    tools                = []
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.governor.function_name == "acme-governor" &&
+      aws_lambda_function.governor_renewal.function_name == "acme-governor-renewal" &&
+      aws_cloudwatch_event_rule.governor_renewal.name == "acme-governor-renewal" &&
+      data.aws_secretsmanager_secret.governor_credential[0].name == "acme/governor-credential"
+    )
+    error_message = "A prefix must apply to every default Governor name and to the secret name."
+  }
+}
+
+# An existing install passes its old explicit values: they must come through unchanged, with no lookup.
+run "keeps_explicit_governor_values_exactly" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_lambda_function.governor.function_name == var.names.governor_function &&
+      aws_iam_role.execution["governor"].name == var.names.governor_role &&
+      aws_cloudwatch_log_group.governor.name == var.names.governor_log_group &&
+      aws_lambda_function.governor_renewal.function_name == var.names.governor_renewal_function &&
+      aws_iam_role.execution["governor_renewal"].name == var.names.governor_renewal_role &&
+      aws_iam_role_policy.execution["governor_renewal"].name == var.names.governor_renewal_policy &&
+      aws_cloudwatch_log_group.governor_renewal.name == var.names.governor_renewal_log_group &&
+      aws_cloudwatch_event_rule.governor_renewal.name == var.names.governor_renewal_schedule &&
+      aws_cloudwatch_event_rule.governor_renewal.schedule_expression == "rate(${var.governor_renewal_interval_minutes} minutes)" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn
+    )
+    error_message = "Explicit names, interval and secret ARN must be used exactly as given."
+  }
+
+  assert {
+    condition     = length(data.aws_secretsmanager_secret.governor_credential) == 0
+    error_message = "An explicit secret ARN must not trigger a lookup by name."
+  }
+}
+
+run "refuses_an_invalid_name_prefix" {
+  command = plan
+
+  variables {
+    name_prefix = "Not_A-Prefix!"
+  }
+
+  expect_failures = [var.name_prefix]
 }

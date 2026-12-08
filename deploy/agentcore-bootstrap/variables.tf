@@ -3,14 +3,28 @@ variable "aws_region" {
   type        = string
 }
 
+variable "name_prefix" {
+  description = "Prefix for every default resource name and for the credential secret's name (<prefix>/governor-credential)."
+  type        = string
+  default     = "hypershell"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{0,31}$", var.name_prefix))
+    error_message = "name_prefix must be 1 to 32 characters: lowercase letters, digits and hyphens, starting with a letter."
+  }
+}
+
 variable "names" {
-  description = "Names for the temporary registration resources."
+  description = "Names for the temporary registration resources. Each one defaults to <name_prefix>-governor-registration."
   type = object({
-    function  = string
-    role      = string
-    policy    = string
-    log_group = string
+    function  = optional(string)
+    role      = optional(string)
+    policy    = optional(string)
+    log_group = optional(string)
   })
+  default  = {}
+  nullable = false
 }
 
 variable "governor_artifact" {
@@ -75,16 +89,18 @@ variable "registration" {
   description = "Non-secret registration coordinates."
   type = object({
     api_url          = string
-    backend_identity = string
+    backend_identity = optional(string)
   })
 }
 
 variable "governor_credential_secret" {
-  description = "Existing secret containing the one-use enrollment token and optional customer key."
+  description = "Existing secret containing the one-use enrollment token, and an optional customer key. Without secret_arn, the secret named <name_prefix>/governor-credential is used; create it first, because if it does not exist the plan stops with the AWS provider's secret lookup error, which names the missing secret."
   type = object({
-    secret_arn  = string
+    secret_arn  = optional(string)
     kms_key_arn = optional(string)
   })
+  default  = {}
+  nullable = false
 }
 
 variable "tags" {

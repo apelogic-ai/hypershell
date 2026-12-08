@@ -35,7 +35,7 @@ data "external" "run_token_jwk" {
 resource "aws_s3_bucket" "run_token_issuer" {
   count = var.discovery_only ? 0 : 1
 
-  bucket = var.names.run_token_issuer_bucket
+  bucket = local.names.run_token_issuer_bucket
   tags   = var.tags
 }
 
@@ -52,7 +52,7 @@ resource "aws_s3_bucket_public_access_block" "run_token_issuer" {
 resource "aws_cloudfront_origin_access_control" "run_token_issuer" {
   count = var.discovery_only ? 0 : 1
 
-  name                              = var.names.run_token_issuer_oac
+  name                              = local.names.run_token_issuer_oac
   origin_access_control_origin_type = "s3"
   signing_behavior                  = "always"
   signing_protocol                  = "sigv4"
@@ -216,7 +216,7 @@ resource "aws_s3_object" "run_token_jwks" {
 resource "aws_dynamodb_table" "grants" {
   count = var.discovery_only ? 0 : 1
 
-  name         = var.names.grant_table
+  name         = local.names.grant_table
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "runtime_arn"
   range_key    = "record_key"
@@ -241,14 +241,14 @@ resource "aws_dynamodb_table" "grants" {
 resource "aws_cloudwatch_log_group" "admission" {
   count = var.discovery_only ? 0 : 1
 
-  name = var.names.admission_log_group
+  name = local.names.admission_log_group
   tags = var.tags
 }
 
 resource "aws_cloudwatch_log_group" "cancel" {
   count = var.discovery_only ? 0 : 1
 
-  name = var.names.cancel_log_group
+  name = local.names.cancel_log_group
   tags = var.tags
 }
 
@@ -258,7 +258,7 @@ resource "aws_lambda_function" "admission" {
   architectures           = ["arm64"]
   code_signing_config_arn = var.interceptor_artifact.code_signing_config_arn
   filename                = var.interceptor_artifact.filename
-  function_name           = var.names.admission_function
+  function_name           = local.names.admission_function
   handler                 = var.interceptor_artifact.handler
   memory_size             = var.functions.interceptor.memory_mb
   publish                 = true
@@ -299,7 +299,7 @@ resource "aws_lambda_alias" "admission" {
 
   function_name    = aws_lambda_function.admission[0].function_name
   function_version = coalesce(var.admission_alias_version, aws_lambda_function.admission[0].version)
-  name             = var.names.admission_alias
+  name             = local.names.admission_alias
 
   lifecycle {
     precondition {
@@ -315,7 +315,7 @@ resource "aws_lambda_function" "cancel" {
   architectures           = ["arm64"]
   code_signing_config_arn = var.interceptor_artifact.code_signing_config_arn
   filename                = var.interceptor_artifact.filename
-  function_name           = var.names.cancel_function
+  function_name           = local.names.cancel_function
   handler                 = var.interceptor_artifact.handler
   memory_size             = var.functions.interceptor.memory_mb
   role                    = aws_iam_role.execution["cancel"].arn
@@ -349,7 +349,7 @@ resource "aws_bedrockagentcore_gateway" "entry" {
   count = var.discovery_only ? 0 : 1
 
   authorizer_type = "NONE"
-  name            = var.names.entry_gateway
+  name            = local.names.entry_gateway
   role_arn        = aws_iam_role.execution["entry_gateway"].arn
   tags            = var.tags
 
@@ -374,7 +374,7 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
   count = local.create_install_runtime ? 1 : 0
 
   gateway_identifier = aws_bedrockagentcore_gateway.entry[0].gateway_id
-  name               = var.names.entry_gateway_target
+  name               = local.names.entry_gateway_target
 
   credential_provider_configuration {
     gateway_iam_role {}
