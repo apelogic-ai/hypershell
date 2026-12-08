@@ -8,6 +8,20 @@ mock_provider "aws" {
     }
   }
 
+  override_data {
+    target = data.aws_caller_identity.current
+    values = {
+      account_id = "aws"
+    }
+  }
+
+  override_data {
+    target = data.aws_secretsmanager_secret.governor_credential
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-2:aws:secret:hypershell/governor-credential-AbCdEf"
+    }
+  }
+
   override_resource {
     target = aws_lambda_invocation.governor_bootstrap
     values = {
@@ -201,4 +215,95 @@ run "refuses_invalid_function_memory" {
   }
 
   expect_failures = [var.functions]
+}
+
+# A region-only install: everything HyperShell or the account already knows has a default.
+run "defaults_everything_but_the_region_api_url_and_package" {
+  command = plan
+
+  variables {
+    names                      = {}
+    registration               = { api_url = "https://api.example.invalid" }
+    governor_credential_secret = {}
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.governor_bootstrap.function_name == "hypershell-governor-registration" &&
+      aws_iam_role.execution["governor_bootstrap"].name == "hypershell-governor-registration" &&
+      aws_iam_role_policy.execution["governor_bootstrap"].name == "hypershell-governor-registration" &&
+      aws_cloudwatch_log_group.governor_bootstrap.name == "/aws/lambda/hypershell-governor-registration"
+    )
+    error_message = "Every registration resource name must default from the hypershell prefix."
+  }
+
+  assert {
+    condition     = data.aws_secretsmanager_secret.governor_credential[0].name == "hypershell/governor-credential"
+    error_message = "Without an ARN, the credential secret must be found by its fixed documented name."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == data.aws_secretsmanager_secret.governor_credential[0].arn &&
+      contains(jsondecode(aws_iam_role_policy.execution["governor_bootstrap"].policy).Statement[1].Resource, data.aws_secretsmanager_secret.governor_credential[0].arn)
+    )
+    error_message = "Registration and its role must use the secret found by name."
+  }
+
+  assert {
+    condition     = aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_BACKEND_IDENTITY"] == "aws-aws-us-east-2"
+    error_message = "The backend identity must default to the account and region."
+  }
+}
+
+run "derives_every_default_name_from_the_prefix" {
+  command = plan
+
+  variables {
+    name_prefix                = "acme"
+    names                      = {}
+    registration               = { api_url = "https://api.example.invalid" }
+    governor_credential_secret = {}
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.governor_bootstrap.function_name == "acme-governor-registration" &&
+      aws_cloudwatch_log_group.governor_bootstrap.name == "/aws/lambda/acme-governor-registration" &&
+      data.aws_secretsmanager_secret.governor_credential[0].name == "acme/governor-credential"
+    )
+    error_message = "A prefix must apply to every default name and to the secret name."
+  }
+}
+
+# An existing install passes its old explicit values: they must come through unchanged.
+run "keeps_explicit_values_exactly" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_lambda_function.governor_bootstrap.function_name == var.names.function &&
+      aws_iam_role.execution["governor_bootstrap"].name == var.names.role &&
+      aws_iam_role_policy.execution["governor_bootstrap"].name == var.names.policy &&
+      aws_cloudwatch_log_group.governor_bootstrap.name == var.names.log_group &&
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_BACKEND_IDENTITY"] == var.registration.backend_identity &&
+      aws_lambda_function.governor_bootstrap.environment[0].variables["HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN"] == var.governor_credential_secret.secret_arn
+    )
+    error_message = "Explicit names, identity and secret ARN must be used exactly as given."
+  }
+
+  assert {
+    condition     = length(data.aws_secretsmanager_secret.governor_credential) == 0
+    error_message = "An explicit secret ARN must not trigger a lookup by name."
+  }
+}
+
+run "refuses_an_invalid_name_prefix" {
+  command = plan
+
+  variables {
+    name_prefix = "Not_A-Prefix!"
+  }
+
+  expect_failures = [var.name_prefix]
 }
