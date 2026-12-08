@@ -67,6 +67,7 @@ export type RegistrationResponse = Omit<
   backend: BackendResource;
 };
 export type BackendResource = components["schemas"]["Backend"];
+export type ConnectionResource = components["schemas"]["Connection"];
 type HeartbeatResponse = components["schemas"]["HeartbeatResponse"];
 type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
 type DiscoveryRequest = Omit<components["schemas"]["DiscoveryRequest"], "$defs">;
@@ -1330,6 +1331,63 @@ function decodeResourceCursor(cursor: string): ResourceCursor {
   return ["DiscoveryRequest", cursor];
 }
 
+const CONNECTION_NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+export interface ConnectionCreate {
+  backendId: string;
+  connectionKind: string;
+  name: string;
+  displayName?: string;
+  authorization: { mode: string; subjectRef?: string; requestedScopes?: string[] };
+}
+
+// A connection request names a system, a name, a backend and how it's authorized, and nothing else: a credential
+// value or reference is refused, and refusals never echo what was sent. A service connection is the agent's own
+// credential and never names a user; a delegated one names its contributing user.
+export function connectionCreateRequest(value: unknown): ConnectionCreate {
+  const input = record(value);
+  if (input === undefined) throw new ApiError(400, "INVALID_REQUEST", "The connection request must be a JSON object.");
+  exactProperties(input, ["backendId", "connectionKind", "name", "displayName", "authorization"], "connection request");
+  const name = requiredString(input.name, "name");
+  if (!CONNECTION_NAME.test(name)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The name must be 1 to 32 lower-case letters, digits and dashes.");
+  }
+  const authorization = record(input.authorization);
+  if (authorization === undefined) throw new ApiError(400, "INVALID_REQUEST", "The authorization field must be an object.");
+  exactProperties(authorization, ["mode", "subjectRef", "requestedScopes"], "connection authorization");
+  const mode = requiredString(authorization.mode, "authorization mode");
+  const subjectRef = authorization.subjectRef === undefined ? undefined : requiredString(authorization.subjectRef, "subjectRef");
+  if (mode === "service" && subjectRef !== undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "A service connection never names a user.");
+  }
+  if (mode === "delegated" && subjectRef === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "A delegated connection names its contributing user in subjectRef.");
+  }
+  const requestedScopes = authorization.requestedScopes === undefined
+    ? undefined
+    : stringArray(authorization.requestedScopes, "requestedScopes");
+  if (requestedScopes !== undefined && (requestedScopes.some((scope) => scope === "") ||
+    new Set(requestedScopes).size !== requestedScopes.length)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The requestedScopes field must hold unique non-empty strings.");
+  }
+  const displayName = input.displayName === undefined ? undefined : requiredString(input.displayName, "displayName");
+  if (displayName !== undefined && displayName.length > 128) {
+    throw new ApiError(400, "INVALID_REQUEST", "The displayName field is longer than 128 characters.");
+  }
+  return {
+    backendId: requiredString(input.backendId, "backendId"),
+    connectionKind: requiredString(input.connectionKind, "connectionKind"),
+    name,
+    ...(displayName === undefined ? {} : { displayName }),
+    authorization: {
+      mode,
+      ...(subjectRef === undefined ? {} : { subjectRef }),
+      ...(requestedScopes === undefined ? {} : { requestedScopes }),
+    },
+  };
+}
+
 class PortalStore {
   private readonly sql: Sql;
   private readonly config: ApiConfig;
@@ -1606,6 +1664,169 @@ class PortalStore {
         ...(heartbeats.length === 0 ? {} : { heartbeats }),
         ...(inventories.length === 0 ? {} : { inventories }),
       };
+    });
+  }
+
+  private async requireTenantOwner(transaction: TransactionSql, identity: PortalIdentity & { userId: string }) {
+    const owner = await transaction<Array<{ user_id: string }>>`
+      SELECT user_id FROM tenant_owners
+      WHERE tenant_id = ${identity.tenantId} AND user_id = ${transaction.uuid(identity.userId)}
+    `;
+    if (owner.length === 0) {
+      throw new ApiError(403, "PERMISSION_DENIED", "Only the tenant owner can manage connections.");
+    }
+  }
+
+  // The tenant's backends whose latest inventory lists this agent; none means the agent is unknown to the tenant.
+  private async agentBackends(transaction: TransactionSql, tenantId: string, agentId: string): Promise<string[]> {
+    const rows = await transaction<Array<{ backend_id: string }>>`
+      SELECT backend_id FROM backend_inventories
+      WHERE tenant_id = ${tenantId}
+        AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(inventory -> 'runtimes') AS runtime
+          WHERE runtime ->> 'agentRuntimeId' = ${agentId}
+        )
+    `;
+    return rows.map((row) => row.backend_id);
+  }
+
+  private async tenantConnection(transaction: TransactionSql, tenantId: string, connectionId: string) {
+    const rows = await transaction<Array<{ backend_id: string; document: ConnectionResource }>>`
+      SELECT backend_id, document FROM connections
+      WHERE connection_id = ${connectionId} AND tenant_id = ${tenantId}
+    `;
+    const row = rows[0];
+    if (row === undefined) throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+    return row;
+  }
+
+  async createConnection(identity: PortalIdentity & { userId: string }, value: unknown): Promise<ConnectionResource> {
+    const input = connectionCreateRequest(value);
+    return this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(transaction, identity);
+      const backends = await transaction<Array<{ backend_id: string }>>`
+        SELECT backend_id FROM backend_registrations
+        WHERE backend_id = ${input.backendId} AND tenant_id = ${identity.tenantId}
+      `;
+      if (backends.length === 0) throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      const subjectRef = input.authorization.subjectRef;
+      if (subjectRef !== undefined) {
+        const users = UUID.test(subjectRef)
+          ? await transaction<Array<{ user_id: string }>>`
+              SELECT user_id FROM end_users
+              WHERE tenant_id = ${identity.tenantId} AND user_id = ${transaction.uuid(subjectRef)}
+            `
+          : [];
+        if (users.length === 0) {
+          throw new ApiError(400, "INVALID_REQUEST", "The subjectRef field must name a user of the tenant.");
+        }
+      }
+      const connectionId = randomUUID();
+      const now = new Date();
+      const timestamp = now.toISOString();
+      const document: ConnectionResource = {
+        apiVersion: "v0",
+        kind: "Connection",
+        metadata: { id: connectionId, generation: 1, resourceVersion: "1", createdAt: timestamp, updatedAt: timestamp },
+        spec: {
+          displayName: input.displayName ?? input.name,
+          connectionKind: input.connectionKind,
+          name: input.name,
+          backendRef: { id: input.backendId },
+          authorization: input.authorization,
+        },
+        status: { observedGeneration: 0, conditions: [], phase: "Unverified" },
+      };
+      const inserted = await transaction<Array<{ connection_id: string }>>`
+        INSERT INTO connections (
+          connection_id, tenant_id, backend_id, connection_kind, name, document, created_at, updated_at
+        ) VALUES (
+          ${connectionId}, ${identity.tenantId}, ${input.backendId}, ${input.connectionKind}, ${input.name},
+          ${transaction.json(document)}, ${now}, ${now}
+        )
+        ON CONFLICT (tenant_id, connection_kind, name) DO NOTHING
+        RETURNING connection_id
+      `;
+      if (inserted.length === 0) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The tenant already has a connection with this name for this system.");
+      }
+      await this.audit(transaction, identity, "connections.create", connectionId);
+      return document;
+    });
+  }
+
+  async listConnections(identity: PortalIdentity): Promise<{ items: ConnectionResource[] }> {
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<Array<{ document: ConnectionResource }>>`
+        SELECT document FROM connections
+        WHERE tenant_id = ${identity.tenantId}
+        ORDER BY connection_kind, name
+      `;
+      await this.audit(transaction, identity, "connections.list");
+      return { items: rows.map((row) => row.document) };
+    });
+  }
+
+  async readConnection(identity: PortalIdentity, connectionId: string): Promise<ConnectionResource> {
+    return this.sql.begin(async (transaction) => {
+      const { document } = await this.tenantConnection(transaction, identity.tenantId, connectionId);
+      await this.audit(transaction, identity, "connections.read", connectionId);
+      return document;
+    });
+  }
+
+  // Exactly the connections bound to the agent, never a shared or default one, and never a revoked one.
+  async listAgentConnections(identity: PortalIdentity, agentId: string): Promise<{ items: ConnectionResource[] }> {
+    return this.sql.begin(async (transaction) => {
+      if ((await this.agentBackends(transaction, identity.tenantId, agentId)).length === 0) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      const rows = await transaction<Array<{ document: ConnectionResource }>>`
+        SELECT connection.document
+        FROM agent_connections AS binding
+        JOIN connections AS connection USING (connection_id)
+        WHERE binding.tenant_id = ${identity.tenantId}
+          AND connection.tenant_id = ${identity.tenantId}
+          AND binding.agent_id = ${agentId}
+          AND COALESCE(connection.document -> 'status' ->> 'phase', '') <> 'Revoked'
+        ORDER BY connection.connection_kind, connection.name
+      `;
+      await this.audit(transaction, identity, "agents.connections.list", agentId);
+      return { items: rows.map((row) => row.document) };
+    });
+  }
+
+  async bindConnection(identity: PortalIdentity & { userId: string }, agentId: string, connectionId: string): Promise<void> {
+    await this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(transaction, identity);
+      const connection = await this.tenantConnection(transaction, identity.tenantId, connectionId);
+      const backends = await this.agentBackends(transaction, identity.tenantId, agentId);
+      if (backends.length === 0) throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      if (connection.document.status.phase === "Revoked") {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "A revoked connection can't be bound.");
+      }
+      // The credential lives in the connection's backend, so only an agent of that backend can use it.
+      if (!backends.includes(connection.backend_id)) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The agent runs on a different backend from the connection.");
+      }
+      await transaction`
+        INSERT INTO agent_connections (tenant_id, agent_id, connection_id, created_at)
+        VALUES (${identity.tenantId}, ${agentId}, ${connectionId}, ${new Date()})
+        ON CONFLICT (tenant_id, agent_id, connection_id) DO NOTHING
+      `;
+      await this.audit(transaction, identity, "agents.connections.bind", connectionId);
+    });
+  }
+
+  async unbindConnection(identity: PortalIdentity & { userId: string }, agentId: string, connectionId: string): Promise<void> {
+    await this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(transaction, identity);
+      await this.tenantConnection(transaction, identity.tenantId, connectionId);
+      await transaction`
+        DELETE FROM agent_connections
+        WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId} AND connection_id = ${connectionId}
+      `;
+      await this.audit(transaction, identity, "agents.connections.unbind", connectionId);
     });
   }
 
@@ -3408,6 +3629,41 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         return;
       }
 
+      if (url.pathname === "/api/v1/connections" && request.method === "POST") {
+        sendJson(response, 201, await portal.createConnection(await portal.authenticateUser(request), await readJson(request)));
+        return;
+      }
+      if (url.pathname === "/api/v1/connections" && request.method === "GET") {
+        sendJson(response, 200, await portal.listConnections(await portal.authenticate(request)));
+        return;
+      }
+      const connectionMatch = url.pathname.match(/^\/api\/v1\/connections\/([^/]+)$/);
+      if (connectionMatch !== null && request.method === "GET") {
+        sendJson(response, 200, await portal.readConnection(
+          await portal.authenticate(request),
+          decodeURIComponent(connectionMatch[1]!),
+        ));
+        return;
+      }
+      const agentConnectionsMatch = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)\/connections$/);
+      if (agentConnectionsMatch !== null && request.method === "GET") {
+        sendJson(response, 200, await portal.listAgentConnections(
+          await portal.authenticate(request),
+          decodeURIComponent(agentConnectionsMatch[1]!),
+        ));
+        return;
+      }
+      const agentConnectionMatch = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)\/connections\/([^/]+)$/);
+      if (agentConnectionMatch !== null && (request.method === "PUT" || request.method === "DELETE")) {
+        request.resume();
+        const identity = await portal.authenticateUser(request);
+        const agentId = decodeURIComponent(agentConnectionMatch[1]!);
+        const connectionId = decodeURIComponent(agentConnectionMatch[2]!);
+        if (request.method === "PUT") await portal.bindConnection(identity, agentId, connectionId);
+        else await portal.unbindConnection(identity, agentId, connectionId);
+        response.writeHead(204).end();
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/v1/agents") {
         sendJson(response, 200, await portal.listAgents(await portal.authenticate(request)));
         return;
@@ -3812,6 +4068,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/007_tenant_owners.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/008_governor_reports.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/009_inventory_reports.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/010_connections.sql", import.meta.url)));
   } finally {
     await sql.end();
   }
