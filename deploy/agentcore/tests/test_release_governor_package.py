@@ -14,11 +14,20 @@ ASSET = f"hypershell-agentcore-governor-{TAG}-arm64.zip"
 PAYLOAD = b"PK\x03\x04 example governor package"
 BASIC_TOOLS = ("cat", "cp", "cut", "mkdir")
 
+# Like the real gh: without --repo it resolves the repository from the git checkout it runs in,
+# and fails outside one.
 FAKE_GH = """#!{python}
 import json, os, sys
+from pathlib import Path
+argv = sys.argv[1:]
 with open(os.environ["FAKE_GH_LOG"], "a") as log:
-    log.write(json.dumps({{"cwd": os.getcwd(), "argv": sys.argv[1:]}}) + "\\n")
+    log.write(json.dumps({{"cwd": os.getcwd(), "argv": argv}}) + "\\n")
+cwd = Path.cwd()
+in_checkout = any((parent / ".git").exists() for parent in [cwd, *cwd.parents])
+if "--repo" not in argv and not in_checkout:
+    sys.exit("failed to run git: fatal: not a git repository (or any of the parent directories): .git")
 """
+REPO = "example-org/example-repo"
 
 # Behaves like coreutils sha256sum for the two forms the script uses.
 FAKE_SHA256SUM = """#!{python}
@@ -64,7 +73,12 @@ class ReleaseGovernorPackageTests(unittest.TestCase):
             capture_output=True,
             text=True,
             cwd=self.root,
-            env={"PATH": str(self.bin), "FAKE_GH_LOG": str(self.gh_log), **env},
+            env={
+                "PATH": str(self.bin),
+                "FAKE_GH_LOG": str(self.gh_log),
+                "GITHUB_REPOSITORY": REPO,
+                **env,
+            },
         )
 
     def prepare(self) -> None:
@@ -95,7 +109,10 @@ class ReleaseGovernorPackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("dry run", result.stdout)
         self.assertIn(hashlib.sha256(PAYLOAD).hexdigest(), result.stdout)
-        self.assertEqual(self.gh_calls(), [])
+        self.assertIn(f"--repo {REPO}", result.stdout)
+        calls = self.gh_calls()
+        self.assertEqual([call["argv"] for call in calls], [["release", "list", "--repo", REPO, "--limit", "1"]])
+        self.assertEqual(Path(calls[0]["cwd"]).resolve(), self.built.resolve())
 
     def test_publishes_the_built_assets_to_the_tag_release(self) -> None:
         self.prepare()
@@ -104,10 +121,14 @@ class ReleaseGovernorPackageTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.gh_calls()
-        self.assertEqual(len(calls), 1)
-        argv = calls[0]["argv"]
-        self.assertEqual(Path(calls[0]["cwd"]).resolve(), self.built.resolve())
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["argv"], ["release", "list", "--repo", REPO, "--limit", "1"])
+        argv = calls[1]["argv"]
+        # The assets directory is not a git checkout, as in the release job.
+        self.assertEqual(Path(calls[1]["cwd"]).resolve(), self.built.resolve())
+        self.assertFalse((self.built / ".git").exists())
         self.assertEqual(argv[:3], ["release", "create", TAG])
+        self.assertEqual(argv[argv.index("--repo") + 1], REPO)
         self.assertIn("--verify-tag", argv)
         self.assertEqual(argv[argv.index("--title") + 1], TAG)
         self.assertIn(hashlib.sha256(PAYLOAD).hexdigest(), argv[argv.index("--notes") + 1])
@@ -148,6 +169,23 @@ class ReleaseGovernorPackageTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, env)
             self.assertIn("only from the build of tag", result.stderr)
         self.assertEqual(self.gh_calls(), [])
+
+    def test_refuses_a_missing_or_malformed_repository(self) -> None:
+        self.prepare()
+        for repository in ("", "not-a-repo", "owner/name/extra", "owner/na me"):
+            result = self.publish("--dry-run", GITHUB_REPOSITORY=repository)
+            self.assertNotEqual(result.returncode, 0, repository)
+            self.assertIn("GITHUB_REPOSITORY", result.stderr)
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_fails_clearly_when_the_repository_releases_cannot_be_read(self) -> None:
+        self.prepare()
+        (self.bin / "gh").write_text("#!/bin/sh\nexit 1\n")
+
+        result = self.publish("--dry-run")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"could not read the releases of {REPO}", result.stderr)
 
     def test_refuses_malformed_arguments(self) -> None:
         for args, message in (

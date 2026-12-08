@@ -59,7 +59,8 @@ jobs:
           path: ${{ runner.temp }}/dist/
           if-no-files-found: error
 
-  # The publish job's download and script steps, run read-only on pull requests as a dry run.
+  # The publish job's steps, run read-only on pull requests: the same download and the same publish
+  # code, including its gh calls, except the final release creation.
   check-release-assets:
     name: publish (dry run)
     needs: governor-package
@@ -76,6 +77,9 @@ jobs:
           path: ${{ runner.temp }}/built
 
       - name: Check the release assets without publishing
+        env:
+          # Read-only here: the dry run reads the repository's releases with gh, as publish does.
+          GH_TOKEN: ${{ github.token }}
         run: |
           deploy/agentcore/scripts/release-governor-package.sh publish \
             v0.0.0 "${RUNNER_TEMP}/built" --dry-run
