@@ -1,12 +1,32 @@
+data "aws_caller_identity" "current" {}
+
+# Only when no ARN is given: the secret has a fixed, documented name.
+data "aws_secretsmanager_secret" "governor_credential" {
+  count = var.governor_credential_secret.secret_arn == null ? 1 : 0
+  name  = "${var.name_prefix}/governor-credential"
+}
+
+locals {
+  default_name = "${var.name_prefix}-governor-registration"
+  names = {
+    function  = coalesce(var.names.function, local.default_name)
+    role      = coalesce(var.names.role, local.default_name)
+    policy    = coalesce(var.names.policy, local.default_name)
+    log_group = coalesce(var.names.log_group, "/aws/lambda/${local.default_name}")
+  }
+  backend_identity               = coalesce(var.registration.backend_identity, "aws-${data.aws_caller_identity.current.account_id}-${var.aws_region}")
+  governor_credential_secret_arn = coalesce(var.governor_credential_secret.secret_arn, one(data.aws_secretsmanager_secret.governor_credential[*].arn))
+}
+
 resource "aws_cloudwatch_log_group" "governor_bootstrap" {
-  name = var.names.log_group
+  name = local.names.log_group
   tags = var.tags
 }
 
 resource "aws_lambda_function" "governor_bootstrap" {
   architectures    = ["arm64"]
   filename         = var.governor_artifact.filename
-  function_name    = var.names.function
+  function_name    = local.names.function
   handler          = var.governor_artifact.handler
   memory_size      = var.functions.governor_bootstrap.memory_mb
   role             = aws_iam_role.execution["governor_bootstrap"].arn
@@ -18,8 +38,8 @@ resource "aws_lambda_function" "governor_bootstrap" {
   environment {
     variables = {
       HYPERSHELL_API_URL                        = var.registration.api_url
-      HYPERSHELL_BACKEND_IDENTITY               = var.registration.backend_identity
-      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
+      HYPERSHELL_BACKEND_IDENTITY               = local.backend_identity
+      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = local.governor_credential_secret_arn
       HYPERSHELL_GOVERNOR_MODE                  = "register"
     }
   }

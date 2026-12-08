@@ -8,7 +8,7 @@ locals {
     for runtime in var.governed_runtimes : runtime.arn => {
       arn           = runtime.arn
       endpoint_name = runtime.endpoint_name
-      target_name   = "${var.names.entry_gateway_target}-${substr(sha256(runtime.arn), 0, 12)}"
+      target_name   = "${local.names.entry_gateway_target}-${substr(sha256(runtime.arn), 0, 12)}"
     }
   }
 
@@ -72,48 +72,48 @@ locals {
 
   all_execution_role_inventory = {
     gateway = {
-      role_name          = var.names.gateway_role
-      policy_name        = var.names.gateway_policy
+      role_name          = local.names.gateway_role
+      policy_name        = local.names.gateway_policy
       assume_role_policy = local.gateway_assume_role_policy
     }
     entry_gateway = {
-      role_name          = var.names.entry_gateway_role
-      policy_name        = var.names.entry_gateway_policy
+      role_name          = local.names.entry_gateway_role
+      policy_name        = local.names.entry_gateway_policy
       assume_role_policy = local.gateway_assume_role_policy
     }
     admission = {
-      role_name          = var.names.admission_role
-      policy_name        = var.names.admission_policy
+      role_name          = local.names.admission_role
+      policy_name        = local.names.admission_policy
       assume_role_policy = local.lambda_assume_role_policy
     }
     cancel = {
-      role_name          = var.names.cancel_role
-      policy_name        = var.names.cancel_policy
+      role_name          = local.names.cancel_role
+      policy_name        = local.names.cancel_policy
       assume_role_policy = local.lambda_assume_role_policy
     }
     governor = {
-      role_name          = var.names.governor_role
-      policy_name        = var.names.governor_policy
+      role_name          = local.names.governor_role
+      policy_name        = local.names.governor_policy
       assume_role_policy = local.lambda_assume_role_policy
     }
     governor_renewal = {
-      role_name          = var.names.governor_renewal_role
-      policy_name        = var.names.governor_renewal_policy
+      role_name          = local.names.governor_renewal_role
+      policy_name        = local.names.governor_renewal_policy
       assume_role_policy = local.lambda_assume_role_policy
     }
     interceptor = {
-      role_name          = var.names.interceptor_role
-      policy_name        = var.names.interceptor_policy
+      role_name          = local.names.interceptor_role
+      policy_name        = local.names.interceptor_policy
       assume_role_policy = local.lambda_assume_role_policy
     }
     runtime = {
-      role_name          = var.names.runtime_role
-      policy_name        = var.names.runtime_policy
+      role_name          = local.names.runtime_role
+      policy_name        = local.names.runtime_policy
       assume_role_policy = local.runtime_assume_role_policy
     }
     tool_target = {
-      role_name          = var.names.tool_role
-      policy_name        = var.names.tool_policy
+      role_name          = local.names.tool_role
+      policy_name        = local.names.tool_policy
       assume_role_policy = local.lambda_assume_role_policy
     }
   }
@@ -124,15 +124,15 @@ locals {
     (role != "runtime" || local.create_install_runtime)
   }
 
-  governor_qualified_arn   = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.governor_function}:*"
-  governor_role_arn        = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${var.names.governor_role}"
+  governor_qualified_arn   = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.governor_function}:*"
+  governor_role_arn        = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${local.names.governor_role}"
   entry_gateway_role_arn   = var.discovery_only ? "" : aws_iam_role.execution["entry_gateway"].arn
-  admission_function_arn   = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.admission_function}"
-  admission_alias_arn      = var.discovery_only ? "" : "${local.admission_function_arn}:${var.names.admission_alias}"
-  interceptor_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.interceptor_function}"
-  interceptor_alias_arn    = var.discovery_only ? "" : "${local.interceptor_function_arn}:${var.names.interceptor_alias}"
-  tool_function_arn        = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${var.names.tool_function}"
-  runtime_log_group_arn    = local.create_install_runtime ? "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${var.names.runtime}-*" : ""
+  admission_function_arn   = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.admission_function}"
+  admission_alias_arn      = var.discovery_only ? "" : "${local.admission_function_arn}:${local.names.admission_alias}"
+  interceptor_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.interceptor_function}"
+  interceptor_alias_arn    = var.discovery_only ? "" : "${local.interceptor_function_arn}:${local.names.interceptor_alias}"
+  tool_function_arn        = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.tool_function}"
+  runtime_log_group_arn    = local.create_install_runtime ? "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${local.names.runtime}-*" : ""
 
   governed_runtime_arns = concat(
     [for runtime in local.existing_governed_runtimes : runtime.arn],
@@ -141,7 +141,7 @@ locals {
   admission_runtime_targets = merge(
     { for runtime in local.existing_governed_runtimes : runtime.target_name => runtime.arn },
     local.create_install_runtime ? {
-      (var.names.entry_gateway_target) = one(aws_bedrockagentcore_agent_runtime.agent[*].agent_runtime_arn)
+      (local.names.entry_gateway_target) = one(aws_bedrockagentcore_agent_runtime.agent[*].agent_runtime_arn)
     } : {},
   )
   runtime_endpoints = merge(
@@ -260,7 +260,7 @@ locals {
             "secretsmanager:GetSecretValue",
             "secretsmanager:PutSecretValue",
           ]
-          Resource = [var.governor_credential_secret.secret_arn]
+          Resource = [local.governor_credential_secret_arn]
           }] : [
           {
             Effect = "Allow"
@@ -273,7 +273,7 @@ locals {
           {
             Effect   = "Allow"
             Action   = ["secretsmanager:GetSecretValue"]
-            Resource = [var.governor_credential_secret.secret_arn]
+            Resource = [local.governor_credential_secret_arn]
           },
         ],
         var.governor_credential_secret.kms_key_arn == null ? [] : [{
@@ -304,7 +304,7 @@ locals {
           {
             Effect   = "Allow"
             Action   = ["secretsmanager:GetSecretValue"]
-            Resource = [var.governor_credential_secret.secret_arn]
+            Resource = [local.governor_credential_secret_arn]
           },
           {
             Effect   = "Allow"
@@ -431,7 +431,7 @@ locals {
 resource "aws_iam_role" "interceptor_updater" {
   count = var.discovery_only ? 0 : 1
 
-  name               = var.names.interceptor_updater_role
+  name               = local.names.interceptor_updater_role
   assume_role_policy = local.interceptor_updater_assume_role_policy
   tags               = var.tags
 }
@@ -442,7 +442,7 @@ resource "aws_iam_role_policy" "interceptor_updater" {
   # UpdateAlias authorizes against the parent function, not the alias ARN.
   # Keep the updater bound to these two functions and deny alias creation so
   # it can move only the fixed set of existing aliases.
-  name = var.names.interceptor_updater_policy
+  name = local.names.interceptor_updater_policy
   role = aws_iam_role.interceptor_updater[0].id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -481,7 +481,7 @@ resource "aws_iam_role_policy" "execution" {
 resource "aws_secretsmanager_secret_policy" "governor_credential_enrollment" {
   count = var.governor_credential_secret.hosted_enrollment_role_arn == null ? 0 : 1
 
-  secret_arn = var.governor_credential_secret.secret_arn
+  secret_arn = local.governor_credential_secret_arn
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -490,7 +490,7 @@ resource "aws_secretsmanager_secret_policy" "governor_credential_enrollment" {
         AWS = var.governor_credential_secret.hosted_enrollment_role_arn
       }
       Action   = ["secretsmanager:PutSecretValue"]
-      Resource = [var.governor_credential_secret.secret_arn]
+      Resource = [local.governor_credential_secret_arn]
     }]
   })
 }
@@ -498,7 +498,7 @@ resource "aws_secretsmanager_secret_policy" "governor_credential_enrollment" {
 resource "aws_iam_role_policy" "governor_runtime" {
   count = local.create_install_runtime && var.governor_invoke_runtime ? 1 : 0
 
-  name = "${var.names.governor_policy}-runtime"
+  name = "${local.names.governor_policy}-runtime"
   role = aws_iam_role.execution["governor"].id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -516,7 +516,7 @@ resource "aws_iam_role_policy" "governor_runtime" {
 resource "aws_iam_role_policy" "entry_gateway_runtime" {
   count = !var.discovery_only && length(local.governed_runtime_arns) > 0 ? 1 : 0
 
-  name = "${var.names.entry_gateway_policy}-runtime"
+  name = "${local.names.entry_gateway_policy}-runtime"
   role = aws_iam_role.execution["entry_gateway"].id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -531,7 +531,7 @@ resource "aws_iam_role_policy" "entry_gateway_runtime" {
 resource "aws_iam_role_policy" "cancel_runtime" {
   count = !var.discovery_only && length(local.governed_runtime_arns) > 0 ? 1 : 0
 
-  name = "${var.names.cancel_policy}-runtime"
+  name = "${local.names.cancel_policy}-runtime"
   role = aws_iam_role.execution["cancel"].id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -546,7 +546,7 @@ resource "aws_iam_role_policy" "cancel_runtime" {
 resource "aws_iam_role_policy" "governor_renewal_entry_gateway" {
   count = var.discovery_only ? 0 : 1
 
-  name = "${var.names.governor_renewal_policy}-entry-gateway"
+  name = "${local.names.governor_renewal_policy}-entry-gateway"
   role = aws_iam_role.execution["governor_renewal"].id
   policy = jsonencode({
     Version = "2012-10-17"
