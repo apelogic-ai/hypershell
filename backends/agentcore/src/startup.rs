@@ -136,6 +136,10 @@ where
     if enrollment.trim_start().starts_with('{') {
         return Err(StartupError::IncompleteRegistration.into());
     }
+    // Only an enrollment code is ever sent to register; every enrollment path issues enr_ tokens.
+    if !enrollment.starts_with("enr_") {
+        return Err(StartupError::NotAnEnrollmentCode.into());
+    }
     let registered = Governor::new(
         GovernorConfig::new(api_url, SecretString::new(enrollment), backend_identity),
         driver,
@@ -310,6 +314,7 @@ impl From<LeaseRenewalError> for StartupHandlerError {
 pub enum StartupError {
     CredentialUnavailable,
     IncompleteRegistration,
+    NotAnEnrollmentCode,
     InvalidConfiguration,
     SecretWriteNotAllowed,
     SecretWriteUnavailable,
@@ -323,6 +328,9 @@ impl fmt::Display for StartupError {
             }
             Self::IncompleteRegistration => formatter.write_str(
                 "The credential secret holds an incomplete registration; replace it with a new enrollment code.",
+            ),
+            Self::NotAnEnrollmentCode => formatter.write_str(
+                "The credential secret holds no enrollment code; put the code from the Register page in it.",
             ),
             Self::InvalidConfiguration => {
                 formatter.write_str("The Governor startup configuration is invalid.")

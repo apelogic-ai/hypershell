@@ -151,7 +151,7 @@ fn stored_registration() -> &'static str {
 
 #[tokio::test]
 async fn register_handler_stores_exact_secret_and_returns_only_backend_id() {
-    let store = FakeSecretStore::with_value("enrollment-credential");
+    let store = FakeSecretStore::with_value("enr_example.Y29kZQ");
     let control_plane = FakeControlPlane::default();
 
     let result = register_handler(
@@ -175,7 +175,7 @@ async fn register_handler_stores_exact_secret_and_returns_only_backend_id() {
     );
     assert_eq!(
         *control_plane.registrations.lock().expect("registrations"),
-        [("enrollment-credential".to_owned(), "instance-1".to_owned())]
+        [("enr_example.Y29kZQ".to_owned(), "instance-1".to_owned())]
     );
     assert_eq!(*control_plane.backend_reads.lock().expect("reads"), 1);
     assert_eq!(
@@ -266,6 +266,42 @@ async fn register_handler_refuses_an_incomplete_registration_without_sending_it(
                 .expect("registrations")
                 .is_empty(),
             "an incomplete registration must never be sent"
+        );
+        assert_eq!(*control_plane.backend_reads.lock().expect("reads"), 0);
+        assert!(store.writes.lock().expect("writes").is_empty());
+    }
+}
+
+// Only an enrollment code (enr_...) is ever sent to register; anything else stays in the account.
+#[tokio::test]
+async fn register_handler_sends_only_an_enrollment_code() {
+    // An empty secret is already refused earlier as an unavailable credential.
+    for stored in ["not-a-code", "stored-credential", " enr_leading-space"] {
+        let store = FakeSecretStore::with_value(stored);
+        let control_plane = FakeControlPlane::default();
+
+        let error = register_handler(
+            &startup_config(),
+            store.clone(),
+            "https://api.example.test".to_owned(),
+            "instance-1".to_owned(),
+            FakeDriver,
+            control_plane.clone(),
+        )
+        .await
+        .expect_err("a value that is not an enrollment code is refused");
+
+        assert_eq!(
+            error.to_string(),
+            "The credential secret holds no enrollment code; put the code from the Register page in it."
+        );
+        assert!(
+            control_plane
+                .registrations
+                .lock()
+                .expect("registrations")
+                .is_empty(),
+            "only an enrollment code may be sent"
         );
         assert_eq!(*control_plane.backend_reads.lock().expect("reads"), 0);
         assert!(store.writes.lock().expect("writes").is_empty());
