@@ -279,7 +279,7 @@ variable "handler_contract" {
 }
 
 variable "governor_credential_secret" {
-  description = "Existing Secrets Manager secret, optional customer key, and optional hosted enrollment role used by the Governor. Without secret_arn, the secret named <name_prefix>/governor-credential is used."
+  description = "Existing Secrets Manager secret, optional customer key, and optional hosted enrollment role used by the Governor. Without secret_arn, the secret named <name_prefix>/governor-credential is used; create it first, because if it does not exist the plan stops with the AWS provider's secret lookup error, which names the missing secret."
   type = object({
     secret_arn                 = optional(string)
     kms_key_arn                = optional(string)

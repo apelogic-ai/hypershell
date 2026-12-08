@@ -71,7 +71,7 @@ variable "registration" {
 }
 
 variable "governor_credential_secret" {
-  description = "Existing secret containing the one-use enrollment token, and an optional customer key. Without secret_arn, the secret named <name_prefix>/governor-credential is used."
+  description = "Existing secret containing the one-use enrollment token, and an optional customer key. Without secret_arn, the secret named <name_prefix>/governor-credential is used; create it first, because if it does not exist the plan stops with the AWS provider's secret lookup error, which names the missing secret."
   type = object({
     secret_arn  = optional(string)
     kms_key_arn = optional(string)
