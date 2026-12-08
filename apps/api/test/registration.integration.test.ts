@@ -338,6 +338,42 @@ test("refuses heartbeat with an unknown Governor credential", async () => {
   assert.equal((await result.json()).code, "AUTHENTICATION_FAILED");
 });
 
+test("logs one line per Governor request with its outcome and backend, never its credentials", async (t) => {
+  const { credential, response } = await registerBackend();
+  const lines: string[] = [];
+  t.mock.method(console, "log", (...values: unknown[]) => {
+    lines.push(values.map(String).join(" "));
+  });
+
+  const accepted = await heartbeat(credential, response);
+  await accepted.arrayBuffer();
+  const refused = await heartbeat("gov_unknown.unknown-secret", response);
+  await refused.arrayBuffer();
+
+  const events = lines
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter((event) => event.event === "governor_request");
+  assert.equal(events.length, 2);
+  const [ok, denied] = events;
+  assert.equal(ok?.method, "PUT");
+  assert.equal(ok?.route, "/api/v1/governor/heartbeat");
+  assert.equal(ok?.status, 200);
+  assert.equal(ok?.backendId, response.backendId);
+  assert.equal(typeof ok?.durationMs, "number");
+  assert.equal(denied?.route, "/api/v1/governor/heartbeat");
+  assert.equal(denied?.status, 401);
+  assert.equal("backendId" in (denied ?? {}), false);
+  assert.deepEqual(
+    Object.keys(ok ?? {}).sort(),
+    ["backendId", "durationMs", "event", "method", "route", "status"],
+  );
+  const logged = lines.join("\n");
+  for (const secret of [credential, "unknown-secret", response.sessionId ?? "", "Bearer"]) {
+    assert.ok(secret.length > 0);
+    assert.equal(logged.includes(secret), false, "a credential or header reached the log");
+  }
+});
+
 test("replays an identical enrollment registration", async () => {
   const token = await issueToken();
   const request = registrationRequest();

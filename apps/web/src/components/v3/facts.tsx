@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-// The prototype's facts strip: equal cells divided by hairlines, wrapping on narrow screens.
+// The prototype's facts strip: equal cells divided by hairlines, wrapping on narrow screens. Used by the backend page's
+// Governor tab.
 export function Facts({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap overflow-hidden rounded-card border border-border bg-background">{children}</div>;
 }

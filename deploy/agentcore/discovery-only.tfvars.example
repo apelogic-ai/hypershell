@@ -16,12 +16,21 @@ names = {
   governor_renewal_schedule  = "GOVERNOR_RENEWAL_SCHEDULE_NAME"
 }
 
-governor_artifact = {
-  filename         = "hypershell-agentcore-governor.zip"
-  source_code_hash = "GOVERNOR_ZIP_BASE64_SHA256"
-  handler          = "bootstrap"
-  runtime          = "provided.al2023"
+# The published Governor package for a HyperShell release: it is downloaded
+# from the release and used only if it matches this SHA-256 (hex).
+governor_package = {
+  version = "HYPERSHELL_RELEASE_TAG"
+  sha256  = "GOVERNOR_PACKAGE_SHA256"
 }
+
+# Or, instead of governor_package, a package you built with
+# backends/agentcore/package.sh:
+# governor_artifact = {
+#   filename         = "hypershell-agentcore-governor.zip"
+#   source_code_hash = "GOVERNOR_ZIP_BASE64_SHA256"
+#   handler          = "bootstrap"
+#   runtime          = "provided.al2023"
+# }
 
 governor_renewal_interval_minutes = GOVERNOR_RENEWAL_INTERVAL_MINUTES
 

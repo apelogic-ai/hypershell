@@ -64,7 +64,7 @@ function backendResource(backendId: string): BackendResource {
   };
 }
 
-async function insertBackend(tenantId: string | null): Promise<{
+async function insertBackend(tenantId: string | null, instanceId: string = randomUUID()): Promise<{
   backendId: string;
   credential: string;
   sessionId: string;
@@ -79,7 +79,7 @@ async function insertBackend(tenantId: string | null): Promise<{
       backend_id, tenant_id, instance_id, lease_generation, active_session_id,
       resource_version, backend_resource, created_at, updated_at
     ) VALUES (
-      ${backendId}, ${tenantId}, ${randomUUID()}, 1, ${sessionId},
+      ${backendId}, ${tenantId}, ${instanceId}, 1, ${sessionId},
       ${resource.metadata.resourceVersion}, ${sql.json(resource)}, now(), now()
     )
   `;
@@ -372,6 +372,113 @@ test("keeps backend inventory and agent reads inside the credential tenant", asy
     SELECT acting_user, operation FROM portal_read_audit ORDER BY created_at
   `;
   assert.ok(audits.some((row) => row.acting_user === "user-one" && row.operation === "agents.list"));
+});
+
+// The backend page names a backend by the identity it registered with, only inside the caller's tenant.
+test("lists each backend's registered identity inside the caller's tenant", async () => {
+  const first = await insertBackend("tenant-one", "first-account");
+  const second = await insertBackend("tenant-one", "second-account");
+  const foreign = await insertBackend("tenant-two", "foreign-account");
+
+  const listed = await fetch(`${baseUrl}/api/v1/backends`, { headers: portalHeaders(await tokenFor(0)) });
+  assert.equal(listed.status, 200);
+  const list = await listed.json() as { identities: Array<{ backendId: string; backendIdentity: string }> };
+  assert.deepEqual(
+    list.identities,
+    [
+      { backendId: first.backendId, backendIdentity: "first-account" },
+      { backendId: second.backendId, backendIdentity: "second-account" },
+    ].sort((left, right) => left.backendId.localeCompare(right.backendId)),
+  );
+  assert.equal(JSON.stringify(list).includes(foreign.backendId), false);
+  assert.equal(JSON.stringify(list).includes("foreign-account"), false);
+
+  const other = await fetch(`${baseUrl}/api/v1/backends`, { headers: portalHeaders(await tokenFor(1)) });
+  assert.deepEqual(
+    (await other.json() as { identities: unknown[] }).identities,
+    [{ backendId: foreign.backendId, backendIdentity: "foreign-account" }],
+  );
+});
+
+// The backend page's Inventory tab reads the latest stored report for one backend of the caller's tenant.
+test("reads one backend's latest inventory, and refuses another tenant's backend", async () => {
+  const first = await insertBackend("tenant-one");
+  const unreported = await insertBackend("tenant-one");
+  const foreign = await insertBackend("tenant-two");
+  for (const backend of [first, foreign]) {
+    const stored = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json" },
+      body: JSON.stringify({ inventory: canonicalInventory }),
+    });
+    assert.equal(stored.status, 204);
+  }
+  const token = await tokenFor(0);
+
+  const read = await fetch(`${baseUrl}/api/v1/backends/${first.backendId}/inventory`, {
+    headers: portalHeaders(token),
+  });
+  assert.equal(read.status, 200);
+  const view = await read.json() as Record<string, unknown>;
+  assert.deepEqual({ ...view, reportedAt: typeof view.reportedAt }, {
+    backendId: first.backendId,
+    reportedAt: "string",
+    source: "scheduled",
+    inventory: canonicalInventory,
+  });
+
+  for (const backendId of [foreign.backendId, unreported.backendId, "missing-backend"]) {
+    const refused = await fetch(`${baseUrl}/api/v1/backends/${backendId}/inventory`, {
+      headers: portalHeaders(token),
+    });
+    assert.equal(refused.status, 404, backendId);
+    assert.equal(JSON.stringify(await refused.json()).includes("agentRuntimeArn"), false);
+  }
+
+  const audits = await sql<{ operation: string; resource_id: string | null }[]>`
+    SELECT operation, resource_id FROM portal_read_audit WHERE operation = 'backends.inventory.read'
+  `;
+  assert.deepEqual(audits, [{ operation: "backends.inventory.read", resource_id: first.backendId }]);
+});
+
+// The Governor tab's scans list a backend's requested discoveries, newest first, inside the caller's tenant.
+test("lists one backend's discovery requests, and refuses another tenant's backend", async () => {
+  const first = await insertBackend("tenant-one");
+  const foreign = await insertBackend("tenant-two");
+  const token = await tokenFor(0);
+  const requested: string[] = [];
+  for (let index = 0; index < 2; index += 1) {
+    const created = await fetch(`${baseUrl}/api/v1/backends/${first.backendId}/discovery-requests`, {
+      method: "POST",
+      headers: portalHeaders(token),
+    });
+    assert.equal(created.status, 202);
+    requested.push((await created.json() as { requestId: string }).requestId);
+  }
+  const foreignRequest = await fetch(`${baseUrl}/api/v1/backends/${foreign.backendId}/discovery-requests`, {
+    method: "POST",
+    headers: portalHeaders(await tokenFor(1)),
+  });
+  assert.equal(foreignRequest.status, 202);
+  const foreignId = (await foreignRequest.json() as { requestId: string }).requestId;
+
+  const listed = await fetch(`${baseUrl}/api/v1/backends/${first.backendId}/discovery-requests`, {
+    headers: portalHeaders(token),
+  });
+  assert.equal(listed.status, 200);
+  const list = await listed.json() as { items: Array<{ requestId: string; status: string; createdAt: string }> };
+  assert.deepEqual(list.items.map(({ requestId, status }) => ({ requestId, status })), [
+    { requestId: requested[1], status: "pending" },
+    { requestId: requested[0], status: "pending" },
+  ]);
+  for (const item of list.items) assert.ok(Number.isFinite(Date.parse(item.createdAt)));
+  assert.equal(JSON.stringify(list).includes(foreignId), false);
+
+  const refused = await fetch(`${baseUrl}/api/v1/backends/${foreign.backendId}/discovery-requests`, {
+    headers: portalHeaders(token),
+  });
+  assert.equal(refused.status, 404);
+  assert.equal(JSON.stringify(await refused.json()).includes(foreignId), false);
 });
 
 test("stores the canonical inventory and returns its agent-linked sections", async () => {

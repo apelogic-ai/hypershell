@@ -1,3 +1,22 @@
+data "external" "governor_package" {
+  count = var.governor_package == null ? 0 : 1
+
+  program = ["bash", "${path.module}/scripts/fetch-governor-package.sh"]
+  query = {
+    version = var.governor_package.version
+    sha256  = var.governor_package.sha256
+  }
+}
+
+locals {
+  governor_artifact = var.governor_package == null ? var.governor_artifact : {
+    filename         = data.external.governor_package[0].result.filename
+    source_code_hash = data.external.governor_package[0].result.base64sha256
+    handler          = "bootstrap"
+    runtime          = "provided.al2023"
+  }
+}
+
 data "aws_partition" "current" {}
 
 data "aws_caller_identity" "current" {}
@@ -134,13 +153,13 @@ resource "aws_lambda_alias" "interceptor" {
 
 resource "aws_lambda_function" "governor" {
   architectures    = ["arm64"]
-  filename         = var.governor_artifact.filename
+  filename         = local.governor_artifact.filename
   function_name    = local.names.governor_function
-  handler          = var.governor_artifact.handler
+  handler          = local.governor_artifact.handler
   memory_size      = var.functions.governor.memory_mb
   role             = aws_iam_role.execution["governor"].arn
-  runtime          = var.governor_artifact.runtime
-  source_code_hash = var.governor_artifact.source_code_hash
+  runtime          = local.governor_artifact.runtime
+  source_code_hash = local.governor_artifact.source_code_hash
   tags             = var.tags
   timeout          = var.functions.governor.timeout
 
@@ -176,13 +195,13 @@ resource "aws_lambda_function" "governor" {
 
 resource "aws_lambda_function" "governor_renewal" {
   architectures    = ["arm64"]
-  filename         = var.governor_artifact.filename
+  filename         = local.governor_artifact.filename
   function_name    = local.names.governor_renewal_function
-  handler          = var.governor_artifact.handler
+  handler          = local.governor_artifact.handler
   memory_size      = var.functions.governor_renewal.memory_mb
   role             = aws_iam_role.execution["governor_renewal"].arn
-  runtime          = var.governor_artifact.runtime
-  source_code_hash = var.governor_artifact.source_code_hash
+  runtime          = local.governor_artifact.runtime
+  source_code_hash = local.governor_artifact.source_code_hash
   tags             = var.tags
   timeout          = var.functions.governor_renewal.timeout
 

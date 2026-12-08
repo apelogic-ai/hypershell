@@ -11,6 +11,7 @@ import {
   verify,
   type KeyObject,
 } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
@@ -265,6 +266,7 @@ interface EnrollmentStatusRow {
 }
 
 interface DiscoveryRow {
+  created_at?: Date;
   request_id: string;
   tenant_id: string;
   backend_id: string;
@@ -1224,10 +1226,12 @@ function discoveryView(row: DiscoveryRow): {
   status: string;
   failureReason?: string;
   inventoryReportedAt?: string;
+  createdAt?: string;
 } {
   return {
     requestId: row.request_id,
     status: row.phase,
+    ...(row.created_at === undefined ? {} : { createdAt: row.created_at.toISOString() }),
     ...(row.failure_reason === null ? {} : { failureReason: row.failure_reason }),
     ...(row.inventory_reported_at === null
       ? {}
@@ -1491,6 +1495,7 @@ class PortalStore {
   async listBackends(identity: PortalIdentity): Promise<{
     items: BackendResource[];
     heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
+    identities: Array<{ backendId: string; backendIdentity: string }>;
     inventories?: Array<{
       backendId: string;
       reportedAt: string;
@@ -1529,6 +1534,8 @@ class PortalStore {
       }]);
       return {
         items: rows.map((row) => row.backend_resource),
+        // The name each backend's Governor registered with (its backend identity); portals show it as the name.
+        identities: rows.map((row) => ({ backendId: row.backend_id, backendIdentity: row.instance_id })),
         ...(heartbeats.length === 0 ? {} : { heartbeats }),
         ...(inventories.length === 0 ? {} : { inventories }),
       };
@@ -1617,6 +1624,58 @@ class PortalStore {
     });
   }
 
+  async readBackendInventory(identity: PortalIdentity, backendId: string): Promise<{
+    backendId: string;
+    reportedAt: string;
+    source: string;
+    requestId?: string;
+    inventory: AgentInventory;
+  }> {
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<InventoryRow[]>`
+        SELECT backend_id, request_id, inventory, reported_at
+        FROM backend_inventories
+        WHERE backend_id = ${backendId} AND tenant_id = ${identity.tenantId}
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      await this.audit(transaction, identity, "backends.inventory.read", backendId);
+      return {
+        backendId: row.backend_id,
+        reportedAt: row.reported_at.toISOString(),
+        source: row.request_id === null ? "scheduled" : "requested",
+        ...(row.request_id === null ? {} : { requestId: row.request_id }),
+        inventory: row.inventory,
+      };
+    });
+  }
+
+  async listDiscoveries(
+    identity: PortalIdentity,
+    backendId: string,
+  ): Promise<{ items: Array<ReturnType<typeof discoveryView>> }> {
+    return this.sql.begin(async (transaction) => {
+      const backends = await transaction<{ backend_id: string }[]>`
+        SELECT backend_id FROM backend_registrations
+        WHERE backend_id = ${backendId} AND tenant_id = ${identity.tenantId}
+      `;
+      if (backends[0] === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      const rows = await transaction<DiscoveryRow[]>`
+        SELECT request_id, tenant_id, backend_id, resource_version, resource, phase,
+               failure_reason, inventory_reported_at, created_at
+        FROM discovery_requests
+        WHERE backend_id = ${backendId} AND tenant_id = ${identity.tenantId}
+        ORDER BY created_at DESC, request_id
+      `;
+      await this.audit(transaction, identity, "discovery.list", backendId);
+      return { items: rows.map(discoveryView) };
+    });
+  }
+
   async createDiscovery(identity: PortalIdentity, backendId: string): Promise<{
     requestId: string;
     status: string;
@@ -1667,7 +1726,7 @@ class PortalStore {
     return this.sql.begin(async (transaction) => {
       const rows = await transaction<DiscoveryRow[]>`
         SELECT request_id, tenant_id, backend_id, resource_version, resource, phase,
-               failure_reason, inventory_reported_at
+               failure_reason, inventory_reported_at, created_at
         FROM discovery_requests
         WHERE request_id = ${requestId} AND backend_id = ${backendId}
           AND tenant_id = ${identity.tenantId}
@@ -2286,7 +2345,65 @@ function validateGovernorSession(
   ) {
     throw new ApiError(409, "SESSION_FENCED", "A newer Governor process is already registered.");
   }
+  const logContext = governorRequestContext.getStore();
+  if (logContext !== undefined) logContext.backendId = backend.backend_id;
   return backend;
+}
+
+// Per-request context for the Governor request log: the backend once its credential is verified.
+const governorRequestContext = new AsyncLocalStorage<{ backendId?: string }>();
+
+const GOVERNOR_PREFIX = "/api/v1/governor";
+const GOVERNOR_FIXED_ROUTES = new Set([
+  "/registration",
+  "/heartbeat",
+  "/inventory",
+  "/resources",
+  "/authority:renew",
+  "/authority/flow-grants",
+]);
+const GOVERNOR_RUN_ROUTE = /^\/runs\/[^/]+\/(hold|events)$/;
+const GOVERNOR_RESOURCE_ROUTE = /^\/resources\/([^/]+)\/[^/]+(\/status)?$/;
+const RESOURCE_KIND = /^[A-Z][A-Za-z]{0,63}$/;
+
+// The route as a template: identifiers become placeholders and nothing from an unrecognised path
+// is copied, so the log never carries caller-supplied text.
+export function governorRouteTemplate(pathname: string): string | undefined {
+  if (pathname !== GOVERNOR_PREFIX && !pathname.startsWith(`${GOVERNOR_PREFIX}/`)) return undefined;
+  const rest = pathname.slice(GOVERNOR_PREFIX.length);
+  if (GOVERNOR_FIXED_ROUTES.has(rest)) return pathname;
+  const run = rest.match(GOVERNOR_RUN_ROUTE);
+  if (run !== null) return `${GOVERNOR_PREFIX}/runs/:id/${run[1]}`;
+  const resource = rest.match(GOVERNOR_RESOURCE_ROUTE);
+  if (resource !== null) {
+    const kind = RESOURCE_KIND.test(resource[1]!) ? resource[1] : ":kind";
+    return `${GOVERNOR_PREFIX}/resources/${kind}/:id${resource[2] ?? ""}`;
+  }
+  return `${GOVERNOR_PREFIX}/(unmatched)`;
+}
+
+function logGovernorRequest(request: IncomingMessage, response: ServerResponse): void {
+  // Every request starts a fresh context, so nothing carries over between requests on one connection.
+  const context: { backendId?: string } = {};
+  governorRequestContext.enterWith(context);
+  let route: string | undefined;
+  try {
+    route = governorRouteTemplate(new URL(request.url ?? "/", "http://localhost").pathname);
+  } catch {
+    return;
+  }
+  if (route === undefined) return;
+  const started = performance.now();
+  response.once("finish", () => {
+    console.log(JSON.stringify({
+      event: "governor_request",
+      method: request.method,
+      route,
+      status: response.statusCode,
+      durationMs: Math.round(performance.now() - started),
+      ...(context.backendId === undefined ? {} : { backendId: context.backendId }),
+    }));
+  });
 }
 
 function validateStatusUpdate(value: unknown): {
@@ -3096,6 +3213,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   const portal = new PortalStore(sql, config, runTokenRuntime);
   const heldRuns = new HeldRunStore(sql, config, authorityRuntime);
   const server = createServer(async (request, response) => {
+    logGovernorRequest(request, response);
     const requestId = header(request, "x-request-id");
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
@@ -3246,9 +3364,32 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         );
         return;
       }
+      const backendInventoryMatch = url.pathname.match(/^\/api\/v1\/backends\/([^/]+)\/inventory$/);
+      if (request.method === "GET" && backendInventoryMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await portal.readBackendInventory(
+            await portal.authenticate(request),
+            decodeURIComponent(backendInventoryMatch[1]!),
+          ),
+        );
+        return;
+      }
       const discoveryCreateMatch = url.pathname.match(
         /^\/api\/v1\/backends\/([^/]+)\/discovery-requests$/,
       );
+      if (request.method === "GET" && discoveryCreateMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await portal.listDiscoveries(
+            await portal.authenticate(request),
+            decodeURIComponent(discoveryCreateMatch[1]!),
+          ),
+        );
+        return;
+      }
       if (request.method === "POST" && discoveryCreateMatch !== null) {
         sendJson(
           response,

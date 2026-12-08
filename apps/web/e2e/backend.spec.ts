@@ -1,0 +1,89 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { setFixture, signIn } from "./session.ts";
+
+// A backend's page, read-only, against the production image and the fixture API (dev/fixture-api.mjs).
+const PRODUCTION = "/backends/7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01";
+
+test.beforeEach(async ({ context, baseURL }) => {
+  await signIn(context, baseURL);
+  await setFixture("backends=one&inventory=reported&scans=reset");
+});
+
+const rowTexts = async (table: Locator) =>
+  (await table.getByRole("row").all()).slice(1).map((row) => row.getByRole("cell").allInnerTexts());
+
+async function expectReadOnly(page: Page) {
+  await expect(page.locator("main").getByRole("textbox")).toHaveCount(0);
+  await expect(page.locator("main").getByRole("button")).toHaveText(["Scan now"]);
+}
+
+test("the Inventory tab names the backend by its registered identity and lists what it reported", async ({ page }) => {
+  await page.goto(PRODUCTION);
+  await expect(page.getByRole("heading", { level: 1, name: "Production" })).toBeVisible();
+  await expect(page.getByText("Backend ID 7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01")).toBeVisible();
+  const tabs = page.getByRole("navigation", { name: "Backend sections" });
+  await expect(tabs.getByRole("link", { name: "Inventory 9" })).toHaveAttribute("aria-current", "page");
+
+  const agents = page.getByRole("table", { name: "Agents" });
+  await expect(agents.getByRole("row")).toHaveCount(3);
+  const agentRows = await Promise.all(await rowTexts(agents));
+  expect(agentRows.map((cells) => cells.slice(1))).toEqual([
+    ["Production", "Not governed\n1 gap", "1"],
+    ["Production", "Governed", "0"],
+  ]);
+  await expect(agents.getByRole("link", { name: "Customer support agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
+
+  const gateways = page.getByRole("table", { name: "Gateways" });
+  await expect(gateways.getByRole("row")).toHaveCount(4);
+  const gatewayRows = await Promise.all(await rowTexts(gateways));
+  expect(gatewayRows.map((cells) => cells[1])).toEqual(["Entry", "Entry", "Tools"]);
+  expect(gatewayRows.map((cells) => cells[2])).toEqual([
+    "Token sign-in · 1 target · no interceptor",
+    "Token sign-in · 1 target · 1 interceptor",
+    "No sign-in check · 2 targets · no interceptor",
+  ]);
+  await expect(page.getByRole("table", { name: "Tool targets" }).getByRole("row")).toHaveCount(5);
+  await expectReadOnly(page);
+});
+
+test("the Governor tab summarizes the Governor and lists its scans, and Scan now adds one", async ({ page }) => {
+  await page.goto(`${PRODUCTION}?tab=governor`);
+  await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link", { name: "Governor" }))
+    .toHaveAttribute("aria-current", "page");
+  const fact = (label: string) => page.getByText(label, { exact: true }).locator("+ *");
+  await expect(fact("Contract")).toHaveText("governor/v0");
+  await expect(fact("Connection")).toHaveText("Outbound only");
+  await expect(fact("Heartbeat")).toHaveText(/s ago$/u);
+  const scans = page.getByRole("table", { name: "Scans" });
+  await expect(scans.getByRole("row")).toHaveCount(3);
+  const before = await Promise.all(await rowTexts(scans));
+  expect(before.map((cells) => cells.slice(1))).toEqual([
+    ["Schedule", "Completed", "2 runtimes, 3 gateways"],
+    ["Requested", "Failed", "The account's agents could not be read."],
+  ]);
+  await expectReadOnly(page);
+
+  await page.getByRole("button", { name: "Scan now" }).click();
+  await expect(page).toHaveURL(/\?tab=governor&discovery=disc-/u);
+  await expect(page.getByText("Discovery is queued.")).toBeVisible();
+  await expect(scans.getByRole("row").nth(1).getByRole("cell").nth(2)).toHaveText("Queued");
+});
+
+test("a backend that has not reported yet says so, and one outside the organization shows nothing", async ({ page }) => {
+  await setFixture("inventory=none");
+  await page.goto(PRODUCTION);
+  await expect(page.getByText("This backend hasn't reported its inventory yet. Use Scan now to ask for it.")).toBeVisible();
+  await page.goto(`${PRODUCTION}?tab=governor`);
+  const scans = page.getByRole("table", { name: "Scans" });
+  await expect(scans.getByRole("row")).toHaveCount(2);
+  await expect(scans).not.toContainText("Schedule");
+
+  await setFixture("backends=empty");
+  await page.goto(PRODUCTION);
+  await expect(page.getByText("This backend is not connected to your organization.")).toBeVisible();
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link", { name: "Inventory", exact: true }))
+    .toBeVisible();
+  await expect(page.getByRole("button", { name: "Scan now" })).toHaveCount(0);
+});

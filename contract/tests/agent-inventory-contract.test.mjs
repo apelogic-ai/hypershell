@@ -72,6 +72,7 @@ test("portal token and inventory read operations are internal", () => {
     ["/api/v1/agents", "AgentList"],
     ["/api/v1/agents/{agent_id}", "AgentInventory"],
     ["/api/v1/backends", "BackendList"],
+    ["/api/v1/backends/{backend_id}/inventory", "BackendInventoryView"],
   ]) {
     const operation = openApi.paths[path].get;
     assert.equal(operation["x-hypershell-stability"], "internal");
@@ -314,6 +315,7 @@ test("portal discovery request operations are internal acting-user boundaries", 
       "200",
       "DiscoveryRequestView",
     ],
+    ["get", "/api/v1/backends/{backend_id}/discovery-requests", "200", "DiscoveryRequestList"],
   ]) {
     const operation = openApi.paths[path][method];
     assert.equal(operation["x-hypershell-stability"], "internal");
@@ -408,4 +410,35 @@ test("BackendList reports the latest inventory source by backend", () => {
   assert.equal(validate({ ...base, source: "future-source", futureField: true }), true);
   assert.equal(validate({ ...base, source: "requested" }), false);
   assert.equal(validate({ ...base, source: "scheduled", requestId: "request-1" }), false);
+});
+
+test("BackendList names each backend by the identity it registered with", () => {
+  const identities = openApi.components.schemas.BackendList.properties.identities;
+  assert.equal(identities.type, "array");
+  assert.deepEqual(identities.items.required, ["backendId", "backendIdentity"]);
+  assert.notEqual(identities.items.additionalProperties, false);
+  const validate = new Ajv2020({ strict: true, validateFormats: false }).compile(identities.items);
+  assert.equal(validate({ backendId: "backend-1", backendIdentity: "example-account", futureField: true }), true);
+  assert.equal(validate({ backendId: "backend-1" }), false);
+  assert.equal(validate({ backendId: "backend-1", backendIdentity: "" }), false);
+});
+
+test("a backend's inventory read returns the latest stored report with when and how it was made", () => {
+  const view = openApi.components.schemas.BackendInventoryView;
+  assert.deepEqual(view.required, ["backendId", "reportedAt", "source", "inventory"]);
+  assert.notEqual(view.additionalProperties, false);
+  assert.equal(view.properties.reportedAt.format, "date-time");
+  assert.equal(view.properties.source.type, "string");
+  assert.match(view.properties.source.description, /scheduled and requested/);
+  assert.equal(view.properties.inventory.$ref, "#/components/schemas/AgentInventory");
+});
+
+test("a backend's discovery requests list each requested scan with its creation time", () => {
+  const list = openApi.components.schemas.DiscoveryRequestList;
+  assert.deepEqual(list.required, ["items"]);
+  assert.notEqual(list.additionalProperties, false);
+  assert.equal(list.properties.items.items.$ref, "#/components/schemas/DiscoveryRequestView");
+  const view = openApi.components.schemas.DiscoveryRequestView;
+  assert.equal(view.properties.createdAt.format, "date-time");
+  assert.equal(view.required.includes("createdAt"), false);
 });

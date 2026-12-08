@@ -1,3 +1,15 @@
+mock_provider "external" {
+  override_data {
+    target = data.external.governor_package
+    values = {
+      result = {
+        filename     = ".terraform/hypershell/hypershell-agentcore-governor-v0.1.0-arm64.zip"
+        base64sha256 = "wVxG5k4q/HNi06qZE3cFgg6Yt+nAyjoW+JY0+8kDx5Y="
+      }
+    }
+  }
+}
+
 mock_provider "aws" {
   override_during = plan
 
@@ -216,6 +228,82 @@ run "refuses_invalid_function_memory" {
   }
 
   expect_failures = [var.functions]
+}
+
+run "uses_a_published_governor_package_by_version_and_hash" {
+  command = plan
+
+  variables {
+    governor_artifact = null
+    governor_package = {
+      version = "v0.1.0"
+      sha256  = "c15c46e64e2afc7362d3aa99137705820e98b7e9c0ca3a16f89634fbc903c796"
+    }
+  }
+
+  assert {
+    condition = (
+      data.external.governor_package[0].query.version == "v0.1.0" &&
+      data.external.governor_package[0].query.sha256 == "c15c46e64e2afc7362d3aa99137705820e98b7e9c0ca3a16f89634fbc903c796"
+    )
+    error_message = "The package download must be asked for the requested version and hash."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.governor_bootstrap.filename == ".terraform/hypershell/hypershell-agentcore-governor-v0.1.0-arm64.zip" &&
+      aws_lambda_function.governor_bootstrap.source_code_hash == "wVxG5k4q/HNi06qZE3cFgg6Yt+nAyjoW+JY0+8kDx5Y=" &&
+      aws_lambda_function.governor_bootstrap.handler == "bootstrap" &&
+      aws_lambda_function.governor_bootstrap.runtime == "provided.al2023"
+    )
+    error_message = "Registration must run the verified published package."
+  }
+}
+
+run "does_not_download_when_a_local_artifact_is_given" {
+  command = plan
+
+  assert {
+    condition     = length(data.external.governor_package) == 0
+    error_message = "A locally built artifact must not trigger a package download."
+  }
+}
+
+run "refuses_both_a_package_and_a_local_artifact" {
+  command = plan
+
+  variables {
+    governor_package = {
+      version = "v0.1.0"
+      sha256  = "c15c46e64e2afc7362d3aa99137705820e98b7e9c0ca3a16f89634fbc903c796"
+    }
+  }
+
+  expect_failures = [var.governor_package]
+}
+
+run "refuses_neither_a_package_nor_a_local_artifact" {
+  command = plan
+
+  variables {
+    governor_artifact = null
+  }
+
+  expect_failures = [var.governor_package]
+}
+
+run "refuses_a_malformed_governor_package" {
+  command = plan
+
+  variables {
+    governor_artifact = null
+    governor_package = {
+      version = "main"
+      sha256  = "C15C46E6"
+    }
+  }
+
+  expect_failures = [var.governor_package]
 }
 
 # A region-only install: everything HyperShell or the account already knows has a default.

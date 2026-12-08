@@ -126,6 +126,20 @@ where
     C: ControlPlane,
 {
     let enrollment = load_registration_credential(config, secret_store.clone()).await?;
+    // Registration runs on every first apply, including the next apply of an install that already
+    // registered. A secret that already holds the account credential is never sent as a code again.
+    if let Ok(registration) = RegistrationSecret::from_json(&enrollment) {
+        return Ok(registration.invocation_result());
+    }
+    // An enrollment code is never JSON. Anything that looks like a registration but isn't a complete one
+    // (partly written or corrupted, possibly holding the live credential) is refused here, never sent.
+    if enrollment.trim_start().starts_with('{') {
+        return Err(StartupError::IncompleteRegistration.into());
+    }
+    // Only an enrollment code is ever sent to register; every enrollment path issues enr_ tokens.
+    if !enrollment.starts_with("enr_") {
+        return Err(StartupError::NotAnEnrollmentCode.into());
+    }
     let registered = Governor::new(
         GovernorConfig::new(api_url, SecretString::new(enrollment), backend_identity),
         driver,
@@ -299,6 +313,8 @@ impl From<LeaseRenewalError> for StartupHandlerError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartupError {
     CredentialUnavailable,
+    IncompleteRegistration,
+    NotAnEnrollmentCode,
     InvalidConfiguration,
     SecretWriteNotAllowed,
     SecretWriteUnavailable,
@@ -310,6 +326,12 @@ impl fmt::Display for StartupError {
             Self::CredentialUnavailable => {
                 formatter.write_str("The Governor startup credential is unavailable.")
             }
+            Self::IncompleteRegistration => formatter.write_str(
+                "The credential secret holds an incomplete registration; replace it with a new enrollment code.",
+            ),
+            Self::NotAnEnrollmentCode => formatter.write_str(
+                "The credential secret holds no enrollment code; put the code from the Register page in it.",
+            ),
             Self::InvalidConfiguration => {
                 formatter.write_str("The Governor startup configuration is invalid.")
             }

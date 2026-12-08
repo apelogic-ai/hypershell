@@ -76,9 +76,15 @@ The one-shot bootstrap uses the same binary with
 `HYPERSHELL_GOVERNOR_MODE=register` and also requires
 `HYPERSHELL_BACKEND_IDENTITY`. The referenced secret initially contains the
 enrollment token. Bootstrap registers once, then replaces it with the backend
-credential, session ID, lease generation, and backend ID. Normal invocations
-read and reuse that registration; no credential or session value is stored in
-Lambda configuration.
+credential, session ID, lease generation, and backend ID. Running register mode
+again on a secret that already holds that registration returns the stored
+backend ID and sends nothing, so the enrollment token is never replayed. A secret
+that looks like a registration but is incomplete is refused without being sent,
+and only an enrollment code (`enr_…`) is ever sent to register.
+To register again (for example after the backend was revoked, which the next
+renewal reports), put a new enrollment code in the secret. Normal
+invocations read and reuse that registration; no credential or session value is
+stored in Lambda configuration.
 
 A second non-durable function uses the same ZIP with
 `HYPERSHELL_GOVERNOR_MODE=renew`. Its scheduled invocation reads the stored
@@ -245,7 +251,19 @@ policy outside this module instead.
 
 ## Packaging
 
-With `cargo-lambda` and `zip` installed, run:
+Each HyperShell release publishes the Governor package as a release asset,
+`hypershell-agentcore-governor-<tag>-arm64.zip`, with its SHA-256 in the
+release's `SHA256SUMS`. `deploy/agentcore-bootstrap` and `deploy/agentcore`
+take it as `governor_package = { version = "<tag>", sha256 = "<hex>" }`. During
+plan, Terraform downloads the package into `.terraform/hypershell/` in the
+working directory and uses it only if it matches that hash. This needs `bash`,
+`curl`, and `sha256sum` or `shasum` on the machine that runs Terraform, and
+Terraform 1.9 or later (earlier versions refuse these modules at `init`). If
+you save a plan and apply it elsewhere, run the apply from the same working
+directory contents, including `.terraform/hypershell/`.
+
+To build the packages yourself instead, with `cargo-lambda` and `zip` installed,
+run:
 
 ```sh
 backends/agentcore/package.sh

@@ -343,6 +343,16 @@ mock_provider "external" {
   override_during = plan
 
   override_data {
+    target = data.external.governor_package
+    values = {
+      result = {
+        filename     = ".terraform/hypershell/hypershell-agentcore-governor-v0.1.0-arm64.zip"
+        base64sha256 = "wVxG5k4q/HNi06qZE3cFgg6Yt+nAyjoW+JY0+8kDx5Y="
+      }
+    }
+  }
+
+  override_data {
     target = data.external.run_token_jwk
     values = {
       result = {
@@ -2609,6 +2619,75 @@ run "preserves_legacy_full_profile_resources" {
     )
     error_message = "The one-time alias switch must carry the complete existing Gateway configuration and preserve the Gateway resource."
   }
+}
+
+run "discovery_only_uses_a_published_governor_package" {
+  command = plan
+
+  variables {
+    discovery_only    = true
+    governor_artifact = null
+    governor_package = {
+      version = "v0.1.0"
+      sha256  = "c15c46e64e2afc7362d3aa99137705820e98b7e9c0ca3a16f89634fbc903c796"
+    }
+  }
+
+  assert {
+    condition = (
+      data.external.governor_package[0].query.version == "v0.1.0" &&
+      data.external.governor_package[0].query.sha256 == "c15c46e64e2afc7362d3aa99137705820e98b7e9c0ca3a16f89634fbc903c796"
+    )
+    error_message = "The package download must be asked for the requested version and hash."
+  }
+
+  assert {
+    condition = alltrue([
+      for function in [aws_lambda_function.governor, aws_lambda_function.governor_renewal] :
+      function.filename == ".terraform/hypershell/hypershell-agentcore-governor-v0.1.0-arm64.zip" &&
+      function.source_code_hash == "wVxG5k4q/HNi06qZE3cFgg6Yt+nAyjoW+JY0+8kDx5Y=" &&
+      function.handler == "bootstrap" &&
+      function.runtime == "provided.al2023"
+    ])
+    error_message = "Both Governor functions must run the verified published package."
+  }
+}
+
+run "refuses_both_a_governor_package_and_a_local_artifact" {
+  command = plan
+
+  variables {
+    governor_package = {
+      version = "v0.1.0"
+      sha256  = "c15c46e64e2afc7362d3aa99137705820e98b7e9c0ca3a16f89634fbc903c796"
+    }
+  }
+
+  expect_failures = [var.governor_package]
+}
+
+run "refuses_neither_a_governor_package_nor_a_local_artifact" {
+  command = plan
+
+  variables {
+    governor_artifact = null
+  }
+
+  expect_failures = [var.governor_package]
+}
+
+run "refuses_a_malformed_governor_package" {
+  command = plan
+
+  variables {
+    governor_artifact = null
+    governor_package = {
+      version = "v0.1"
+      sha256  = "not-a-hash"
+    }
+  }
+
+  expect_failures = [var.governor_package]
 }
 
 # A region-only discovery install: names, renewal interval, backend identity and the credential secret all have

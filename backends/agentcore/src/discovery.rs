@@ -2560,7 +2560,7 @@ pub async fn run_discovery<S, C>(
     expected_interceptors: &ExpectedInterceptors,
     scanner: &S,
     control: &C,
-) -> Result<(), DiscoveryRunError>
+) -> Result<DiscoveryOutcome, DiscoveryRunError>
 where
     S: DiscoveryScanner,
     C: DiscoveryControl,
@@ -2570,7 +2570,10 @@ where
         .await
         .map_err(|_| DiscoveryRunError::PendingRequests)?;
     if !schedule.should_scan(now, !pending.is_empty()) {
-        return Ok(());
+        return Ok(DiscoveryOutcome {
+            pending: pending.len(),
+            scan: None,
+        });
     }
     let inventory = match scanner.scan(expected_interceptors).await {
         Ok(inventory) => inventory,
@@ -2584,13 +2587,21 @@ where
             return Err(DiscoveryRunError::Scan(S::safe_failure_operation(&error)));
         }
     };
+    let mut outcome = DiscoveryOutcome {
+        pending: pending.len(),
+        scan: Some(ScanCounts {
+            runtimes: inventory.runtimes.len(),
+            gateways: inventory.gateways.len(),
+            completed: 0,
+        }),
+    };
     if pending.is_empty() {
         control
             .report_inventory(registration, None, inventory)
             .await
             .map_err(|_| DiscoveryRunError::Report)?;
         schedule.record_success(now);
-        return Ok(());
+        return Ok(outcome);
     }
 
     let mut failure = None;
@@ -2613,13 +2624,43 @@ where
             .is_err()
         {
             failure.get_or_insert(DiscoveryRunError::Complete);
+        } else if let Some(scan) = &mut outcome.scan {
+            scan.completed += 1;
         }
     }
     if let Some(error) = failure {
         Err(error)
     } else {
         schedule.record_success(now);
-        Ok(())
+        Ok(outcome)
+    }
+}
+
+/// What one discovery pass did, as counts only, for the renewal log line.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscoveryOutcome {
+    pending: usize,
+    scan: Option<ScanCounts>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ScanCounts {
+    runtimes: usize,
+    gateways: usize,
+    completed: usize,
+}
+
+impl fmt::Display for DiscoveryOutcome {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "discovery pending={}", self.pending)?;
+        match &self.scan {
+            None => formatter.write_str(" scanned=no"),
+            Some(scan) => write!(
+                formatter,
+                " scanned=yes runtimes={} gateways={} completed={}",
+                scan.runtimes, scan.gateways, scan.completed
+            ),
+        }
     }
 }
 

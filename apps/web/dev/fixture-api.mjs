@@ -10,7 +10,8 @@
 //                         --experimental-https` creates; the fixture waits for them
 //   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
 //   FIXTURE_STEP_MS       time per enrollment step (registered, online, discovered); default 10000
-// POST /__state?backends=empty|one&enrollment=pending|registered|online|discovered sets what it returns.
+// POST /__state?backends=empty|one&enrollment=pending|registered|online|discovered&inventory=reported|none&scans=reset
+// sets what it returns.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { randomUUID } from "node:crypto";
@@ -41,6 +42,44 @@ const agents = [
   },
   { agentRuntimeId: "triage-agent-a9b8", agentRuntimeName: "Ticket triage agent", status: "READY", governanceState: "governed", governanceGaps: [] },
 ];
+// The production backend's latest inventory, as its Governor reports it. Staging has not reported one yet.
+const arn = (kind, id) => `arn:aws:bedrock-agentcore:us-east-1:000000000000:${kind}/${id}`;
+function productionInventory() {
+  const runtimes = agents.map((agent) => ({ ...agent, agentRuntimeArn: arn("runtime", agent.agentRuntimeId), agentRuntimeVersion: "1", endpoints: [] }));
+  const [support, triage] = runtimes;
+  return {
+    backendId: production.id,
+    reportedAt: ago(5),
+    source: "scheduled",
+    inventory: {
+      runtimes,
+      gateways: [
+        {
+          gatewayArn: arn("gateway", "support-entry-k2"), gatewayId: "support-entry-k2", name: "support-entry", status: "READY",
+          authorizerType: "CUSTOM_JWT", interceptors: [],
+          targets: [{ targetId: "rt1", name: "support-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: support.agentRuntimeArn } }],
+        },
+        {
+          gatewayArn: arn("gateway", "triage-entry-p4"), gatewayId: "triage-entry-p4", name: "triage-entry", status: "READY",
+          authorizerType: "CUSTOM_JWT", interceptors: [{ interceptionPoints: ["REQUEST"], lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:check" }],
+          targets: [{ targetId: "rt2", name: "triage-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: triage.agentRuntimeArn } }],
+        },
+        {
+          gatewayArn: arn("gateway", "ticket-tools-m7"), gatewayId: "ticket-tools-m7", name: "ticket-tools", status: "READY",
+          authorizerType: "NONE", interceptors: [],
+          targets: [
+            { targetId: "tk1", name: "tickets", status: "READY", targetType: "OPEN_API_SCHEMA" },
+            { targetId: "tk2", name: "knowledge-search", status: "READY", targetType: "LAMBDA" },
+          ],
+        },
+      ],
+      policyEngines: [], workloadIdentities: [],
+      findings: [{ topic: "entry", code: "entry-boundary-open", resourceRef: support.agentRuntimeArn, evidence: {} }],
+    },
+  };
+}
+const scans = [{ backendId: production.id, requestId: "disc-1f2e3d4c", status: "failed", createdAt: ago(60 * 26), failureReason: "The account's agents could not be read." }];
+
 const quantity = (value, unit) => ({ kind: "quantity", value, unit });
 const heldRuns = new Map([["run-5c2e9a", {
   runId: "run-5c2e9a",
@@ -55,7 +94,7 @@ const heldRuns = new Map([["run-5c2e9a", {
   state: "held",
 }]]);
 
-const state = { backends: "one", enrollment: undefined, enrollmentOverride: undefined };
+const state = { backends: "one", enrollment: undefined, enrollmentOverride: undefined, inventory: "reported" };
 const codes = new Map();
 
 function enrollmentState() {
@@ -69,7 +108,9 @@ function backendList() {
   const enrolled = enrollmentState();
   if (enrolled && enrolled !== "pending") items.push(staging);
   return {
-    items: items.map((backend) => ({ metadata: { id: backend.id, createdAt: ago(60 * 24 * 3) }, spec: { displayName: backend.name } })),
+    // As the API does: the display name is the backend ID, and the name is the identity it registered with.
+    items: items.map((backend) => ({ apiVersion: "v0", metadata: { id: backend.id, createdAt: ago(60 * 24 * 3) }, spec: { displayName: backend.id } })),
+    identities: items.map((backend) => ({ backendId: backend.id, backendIdentity: backend.name })),
     inventories: items.map((backend) => ({ backendId: backend.id, reportedAt: ago(5), source: "requested" })),
     heartbeats: items.map((backend) => ({ backendId: backend.id, lastHeartbeatAt: ago(0.2) })),
   };
@@ -132,6 +173,8 @@ async function handle(request, response) {
     for (const [key, value] of url.searchParams) {
       if (key === "backends") state.backends = value;
       if (key === "enrollment") state.enrollmentOverride = value;
+      if (key === "inventory") state.inventory = value;
+      if (key === "scans" && value === "reset") scans.splice(0, scans.length - 1);
     }
     return send(200, { backends: state.backends, enrollment: enrollmentState() ?? null });
   }
@@ -141,9 +184,26 @@ async function handle(request, response) {
   }
   if (request.method === "GET") await new Promise((resolve) => setTimeout(resolve, delayMs));
   if (route === "GET /api/v1/backends") return send(200, backendList());
+  const inventory = url.pathname.match(/^\/api\/v1\/backends\/([^/]+)\/inventory$/u);
+  if (inventory && request.method === "GET") {
+    return decodeURIComponent(inventory[1]) === production.id && state.backends !== "empty" && state.inventory !== "none"
+      ? send(200, productionInventory())
+      : send(404, { error: "not_found" });
+  }
   const discovery = url.pathname.match(/^\/api\/v1\/backends\/([^/]+)\/discovery-requests(?:\/([^/]+))?$/u);
-  if (discovery && request.method === "POST") return send(202, { requestId: `disc-${randomUUID().slice(0, 8)}`, status: "pending" });
-  if (discovery && discovery[2]) return send(200, { requestId: discovery[2], status: "done", inventoryReportedAt: ago(0) });
+  if (discovery && request.method === "POST") {
+    const scan = { backendId: decodeURIComponent(discovery[1]), requestId: `disc-${randomUUID().slice(0, 8)}`, status: "pending", createdAt: ago(0) };
+    scans.unshift(scan);
+    return send(202, { requestId: scan.requestId, status: scan.status });
+  }
+  if (discovery && discovery[2]) {
+    const scan = scans.find((item) => item.requestId === discovery[2]);
+    return send(200, scan ? { ...scan, backendId: undefined } : { requestId: discovery[2], status: "done", inventoryReportedAt: ago(0) });
+  }
+  if (discovery && request.method === "GET") {
+    const backendId = decodeURIComponent(discovery[1]);
+    return send(200, { items: scans.filter((scan) => scan.backendId === backendId).map(({ backendId: _, ...scan }) => scan) });
+  }
   if (route === "GET /api/v1/agents") return send(200, { items: agents });
   const agent = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)$/u);
   if (agent && request.method === "GET") {
