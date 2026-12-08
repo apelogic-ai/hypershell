@@ -7,9 +7,11 @@ import {
   bootstrapSnippet,
   discoveryText,
   enrollmentText,
+  governorSecretCommand,
   isEnrollmentId,
   isSettledEnrollment,
   maskCode,
+  regionOnlySnippet,
   secretCommand,
   startFailureMessage,
 } from "./onboarding.ts";
@@ -124,4 +126,34 @@ test("a masked code keeps only the enr_ prefix and never reveals the length", ()
   assert.equal(maskCode("enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b.Q2x0dV9leGFtcGxl"), "enr_••••••••••••••••");
   assert.equal(maskCode("enr_x"), "enr_••••••••••••••••");
   assert.equal(maskCode("other-code"), "••••••••••••••••");
+});
+
+const governorPackage = { version: "v0.1.2", sha256: "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365" };
+
+test("the region-only install has the AWS region as its only placeholder", () => {
+  const snippet = regionOnlySnippet("https://api.example.test", governorPackage);
+  assert.deepEqual(snippet.match(/<[^>]+>/gu), ["<your AWS region>"]);
+  assert.match(snippet, /^ {2}discovery_only\s+= true$/mu);
+  assert.match(snippet, /api_url = "https:\/\/api\.example\.test"/u);
+  assert.match(snippet, /sha256\s+= "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365"/u);
+  assert.match(snippet, /^output "backend_id"/mu);
+  assert.doesNotMatch(snippet, /enr_|secret_arn|names|governor_artifact/u, "nothing else to fill in or keep secret");
+  assert.doesNotMatch(snippet, /provider "aws"/u, "the module configures its own provider from aws_region");
+});
+
+test("the module source and the Governor package always come from the same release", () => {
+  for (const version of ["v0.1.2", "v0.10.3"]) {
+    const snippet = regionOnlySnippet("https://api.example.test", { ...governorPackage, version });
+    const ref = /\?ref=(v[0-9.]+)"/u.exec(snippet)?.[1];
+    const packageVersion = /version = "(v[0-9.]+)"/u.exec(snippet)?.[1];
+    assert.equal(ref, version);
+    assert.equal(packageVersion, version);
+  }
+});
+
+test("the code goes into the secret with the fixed name the install reads", () => {
+  assert.equal(
+    governorSecretCommand("enr_abc.d'ef"),
+    `aws secretsmanager create-secret --name hypershell/governor-credential --secret-string 'enr_abc.d'"'"'ef'`,
+  );
 });

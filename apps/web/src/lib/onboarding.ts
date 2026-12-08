@@ -100,6 +100,39 @@ export function bootstrapSnippet(apiUrl: string): string {
   ].join("\n");
 }
 
+// The secret the region-only install reads, by its fixed documented name (deploy/agentcore's default prefix).
+export const GOVERNOR_CREDENTIAL_SECRET_NAME = "hypershell/governor-credential";
+
+export function governorSecretCommand(code: string): string {
+  return `aws secretsmanager create-secret --name ${GOVERNOR_CREDENTIAL_SECRET_NAME} --secret-string ${shellQuote(code)}`;
+}
+
+// The whole region-only install: one root module whose only placeholder is the AWS region. The module source and
+// the Governor package come from the same release version, so they can't diverge.
+export function regionOnlySnippet(apiUrl: string, governorPackage: { version: string; sha256: string }): string {
+  return [
+    "locals {",
+    `  aws_region = "<your AWS region>"`,
+    "}",
+    "",
+    "module \"hypershell\" {",
+    `  source         = "github.com/apelogic-ai/hypershell//deploy/agentcore?ref=${governorPackage.version}"`,
+    "  aws_region     = local.aws_region",
+    "  discovery_only = true",
+    "",
+    `  handler_contract = { api_url = ${JSON.stringify(apiUrl)} }`,
+    "  governor_package = {",
+    `    version = ${JSON.stringify(governorPackage.version)}`,
+    `    sha256  = ${JSON.stringify(governorPackage.sha256)}`,
+    "  }",
+    "}",
+    "",
+    "output \"backend_id\" {",
+    "  value = module.hypershell.backend_id",
+    "}",
+  ].join("\n");
+}
+
 // The code as shown until the reader asks to see it: the enr_ prefix and a fixed run of bullets, so the
 // length gives nothing away. Copy buttons always copy the real code.
 export function maskCode(code: string): string {
