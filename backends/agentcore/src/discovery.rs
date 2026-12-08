@@ -22,9 +22,10 @@ use hypershell_governor_core::generated::{
     AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap,
     AgentInventoryInferenceResourceAccess, AgentInventoryPolicyEngine,
     AgentInventoryResourcePolicySummary, AgentInventoryRoleInferenceAccess, AgentInventoryRuntime,
-    AgentInventoryRuntimeEndpoint, AgentInventoryRuntimeNetwork, AgentInventoryWorkloadIdentity,
-    DiscoveryRequest, DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate,
-    StatusUpdateStatus,
+    AgentInventoryRuntimeEndpoint, AgentInventoryRuntimeInference,
+    AgentInventoryRuntimeInferenceEndpoint, AgentInventoryRuntimeNetwork,
+    AgentInventoryWorkloadIdentity, DiscoveryRequest, DiscoveryRequestPhase, InventoryReport,
+    ResourceList, StatusUpdate, StatusUpdateStatus,
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
@@ -576,6 +577,60 @@ fn runtime_authorizer_signal(
             "entryGatewayRoleArns": entry_roles,
         }),
     )
+}
+
+// Where the runtime's model calls go, from its configuration: for each environment variable whose value is an
+// http(s) URL, its name and the URL's host. No value, user information, port, path or query is ever kept.
+// HyperShell's own variables are left out.
+fn runtime_inference(
+    variables: Option<&std::collections::HashMap<String, String>>,
+) -> AgentInventoryRuntimeInference {
+    let mut endpoints = variables
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| !name.starts_with("HYPERSHELL_"))
+        .filter_map(|(name, value)| {
+            Some(AgentInventoryRuntimeInferenceEndpoint {
+                variable_name: name.clone(),
+                host: url_host(value)?,
+            })
+        })
+        .collect::<Vec<_>>();
+    endpoints.sort_by(|left, right| left.variable_name.cmp(&right.variable_name));
+    AgentInventoryRuntimeInference {
+        endpoints,
+        route: None,
+    }
+}
+
+// The host of an http(s) URL, lowercased, or nothing. User information, port, path, query and fragment are
+// dropped, and anything that isn't a plain DNS name is refused, so no credential can be carried.
+fn url_host(value: &str) -> Option<String> {
+    let value = value.trim();
+    let scheme_end = value.find("://")?;
+    if !matches!(
+        value[..scheme_end].to_ascii_lowercase().as_str(),
+        "http" | "https"
+    ) {
+        return None;
+    }
+    let rest = &value[scheme_end + 3..];
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host_and_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host_and_port
+        .split_once(':')
+        .map_or(host_and_port, |(host, _)| host)
+        .to_ascii_lowercase();
+    let valid = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+        && host.as_bytes()[0].is_ascii_alphanumeric()
+        && host.as_bytes()[host.len() - 1].is_ascii_alphanumeric();
+    valid.then_some(host)
 }
 
 fn network_signal(
@@ -1321,6 +1376,7 @@ impl AwsDiscoveryScanner {
                 workload_identity_arn: details
                     .workload_identity_details()
                     .map(|identity| identity.workload_identity_arn().to_owned()),
+                inference: Some(runtime_inference(details.environment_variables())),
             });
         }
 
@@ -4316,6 +4372,76 @@ mod tests {
             assert_eq!(
                 runtime_authorizer_signal(None, None, &entry_boundary, &[]).status,
                 GovernanceSignalStatus::Fail
+            );
+        }
+    }
+
+    fn endpoints_from(variables: &[(&str, &str)]) -> Vec<(String, String)> {
+        let variables = variables
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect::<std::collections::HashMap<_, _>>();
+        runtime_inference(Some(&variables))
+            .endpoints
+            .into_iter()
+            .map(|endpoint| (endpoint.variable_name, endpoint.host))
+            .collect()
+    }
+
+    #[test]
+    fn inference_endpoints_keep_only_variable_names_and_url_hosts() {
+        assert_eq!(
+            endpoints_from(&[
+                ("OPENAI_BASE_URL", "https://llm.example.test/v1"),
+                ("MODEL_GATEWAY", "http://gateway.example.test"),
+                ("MODEL_NAME", "example-model"),
+                ("API_KEY", "sk-secret-value"),
+                ("HYPERSHELL_GATEWAY_URL", "https://tools.example.test/mcp"),
+            ]),
+            [
+                (
+                    "MODEL_GATEWAY".to_owned(),
+                    "gateway.example.test".to_owned()
+                ),
+                ("OPENAI_BASE_URL".to_owned(), "llm.example.test".to_owned()),
+            ]
+        );
+        assert!(endpoints_from(&[]).is_empty());
+        assert!(runtime_inference(None).endpoints.is_empty());
+        assert_eq!(
+            runtime_inference(None).route,
+            None,
+            "the control plane sets the route"
+        );
+    }
+
+    // A URL can carry a credential in its user information, path or query: only the bare host may leave.
+    #[test]
+    fn inference_endpoints_never_carry_more_than_the_host() {
+        let endpoints = endpoints_from(&[
+            (
+                "A_URL",
+                "https://user:s3cret@llm.example.test:4000/v1/key-abc?token=xyz#frag",
+            ),
+            ("B_URL", "HTTPS://LLM.Example.TEST?api_key=xyz"),
+            ("C_URL", "https://@/path"),
+            ("D_URL", "https://[::1]:8080/"),
+            ("E_URL", "ftp://files.example.test/"),
+            ("F_URL", "https://bad host.example.test/"),
+        ]);
+
+        assert_eq!(
+            endpoints,
+            [
+                ("A_URL".to_owned(), "llm.example.test".to_owned()),
+                ("B_URL".to_owned(), "llm.example.test".to_owned()),
+            ]
+        );
+        let reported = format!("{endpoints:?}");
+        for secret in ["user", "s3cret", "4000", "key-abc", "token", "xyz", "frag"] {
+            assert!(
+                !reported.contains(secret),
+                "{secret} leaked into {reported}"
             );
         }
     }

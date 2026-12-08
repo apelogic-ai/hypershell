@@ -87,6 +87,34 @@
         }
       }
     },
+    "runtimeInference": {
+      "type": "object",
+      "description": "Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host; it never reports a value.",
+      "required": ["endpoints"],
+      "properties": {
+        "endpoints": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/runtimeInferenceEndpoint" }
+        },
+        "route": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Set by the control plane, not the Governor. Known routes are bedrock, gateway and unknown, or the label of a configured model gateway; consumers must handle unknown routes."
+        }
+      }
+    },
+    "runtimeInferenceEndpoint": {
+      "type": "object",
+      "required": ["variableName", "host"],
+      "properties": {
+        "variableName": { "type": "string", "minLength": 1 },
+        "host": {
+          "type": "string",
+          "description": "The URL's host only: no scheme, user information, port, path or query, so no credential can be carried.",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$"
+        }
+      }
+    },
     "runtimeNetwork": {
       "type": "object",
       "required": ["mode"],
@@ -147,7 +175,8 @@
           "type": "array",
           "items": { "$ref": "#/$defs/governanceGap" }
         },
-        "workloadIdentityArn": { "type": "string", "minLength": 1 }
+        "workloadIdentityArn": { "type": "string", "minLength": 1 },
+        "inference": { "$ref": "#/$defs/runtimeInference" }
       }
     },
     "gatewayTargetDetail": {

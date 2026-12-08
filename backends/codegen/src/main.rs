@@ -187,6 +187,11 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ),
         ("runtime", "AgentInventoryRuntime"),
         ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
+        ("runtimeInference", "AgentInventoryRuntimeInference"),
+        (
+            "runtimeInferenceEndpoint",
+            "AgentInventoryRuntimeInferenceEndpoint",
+        ),
         ("runtimeNetwork", "AgentInventoryRuntimeNetwork"),
         ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
     ] {
@@ -205,6 +210,15 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
                     required.push(Value::String(field.to_owned()));
                 }
             }
+        }
+        // The Rust producer checks the endpoint host itself; the control plane enforces the contract's pattern
+        // on ingest. A pattern here would make the generated type depend on a regex crate.
+        if source == "runtimeInferenceEndpoint" {
+            schema
+                .pointer_mut("/properties/host")
+                .and_then(Value::as_object_mut)
+                .ok_or("Agent inventory inference endpoint host is missing")?
+                .remove("pattern");
         }
         rewrite_inventory_references(&mut schema);
         definitions.insert(target.to_owned(), schema);
@@ -394,6 +408,11 @@ fn rewrite_inventory_references(value: &mut Value) {
         ),
         ("runtime", "AgentInventoryRuntime"),
         ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
+        ("runtimeInference", "AgentInventoryRuntimeInference"),
+        (
+            "runtimeInferenceEndpoint",
+            "AgentInventoryRuntimeInferenceEndpoint",
+        ),
         ("runtimeNetwork", "AgentInventoryRuntimeNetwork"),
         ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
     ] {

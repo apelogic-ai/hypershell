@@ -243,6 +243,8 @@ pub struct AgentInventoryRuntime {
     #[serde(rename = "governanceState")]
     pub governance_state: std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub inference: ::std::option::Option<AgentInventoryRuntimeInference>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub network: ::std::option::Option<AgentInventoryRuntimeNetwork>,
     #[serde(rename = "resourcePolicy")]
     pub resource_policy: AgentInventoryResourcePolicySummary,
@@ -271,6 +273,22 @@ pub struct AgentInventoryRuntimeEndpoint {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub target_version: ::std::option::Option<std::string::String>,
+}
+#[doc = "Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host; it never reports a value."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryRuntimeInference {
+    pub endpoints: ::std::vec::Vec<AgentInventoryRuntimeInferenceEndpoint>,
+    #[doc = "Set by the control plane, not the Governor. Known routes are bedrock, gateway and unknown, or the label of a configured model gateway; consumers must handle unknown routes."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub route: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryRuntimeInferenceEndpoint`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryRuntimeInferenceEndpoint {
+    #[doc = "The URL's host only: no scheme, user information, port, path or query, so no credential can be carried."]
+    pub host: ::std::string::String,
+    #[serde(rename = "variableName")]
+    pub variable_name: std::string::String,
 }
 #[doc = "`AgentInventoryRuntimeNetwork`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

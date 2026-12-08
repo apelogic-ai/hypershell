@@ -35,7 +35,15 @@
           }
         }
       ],
-      "workloadIdentityArn": "arn:aws:bedrock-agentcore:example-region:example-account:workload-identity/example-runtime"
+      "workloadIdentityArn": "arn:aws:bedrock-agentcore:example-region:example-account:workload-identity/example-runtime",
+      "inference": {
+        "endpoints": [
+          {
+            "variableName": "MODEL_BASE_URL",
+            "host": "models.example.test"
+          }
+        ]
+      }
     }
   ],
   "gateways": [
