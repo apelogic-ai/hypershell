@@ -26,7 +26,7 @@ async function expectReadOnly(page: Page) {
 test("the backend opens on its Map: gateways, agents and tool targets as cards with their status", async ({ page }) => {
   await page.goto(PRODUCTION);
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
-  await expect(tabs.getByRole("link")).toHaveText(["Map", "Inventory 9", "Findings 3", "Governor"]);
+  await expect(tabs.getByRole("link")).toHaveText(["Map", "Inventory 9", "Findings 4", "Governor"]);
   await expect(tabs.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "Callers" })).toHaveCount(0);
 
@@ -48,12 +48,13 @@ test("the backend opens on its Map: gateways, agents and tool targets as cards w
 test("the Findings tab lists each finding with a plain title, its resource and its topic", async ({ page }) => {
   await page.goto(`${PRODUCTION}?tab=findings`);
   const findings = page.getByRole("table", { name: "Findings" });
-  await expect(findings.getByRole("row")).toHaveCount(4);
+  await expect(findings.getByRole("row")).toHaveCount(5);
   const rows = await Promise.all(await rowTexts(findings));
   expect(rows).toEqual([
     ["Agent can be started outside the governed entry point", "Customer support agent", "Agent runtime"],
     ["Gateway has no approved HyperShell interceptor", "support-entry", "Updates"],
     ["Gateway accepts calls with no sign-in check", "ticket-tools", "Entry point"],
+    ["Gateway has no approved HyperShell interceptor", "ticket-tools", "Updates"],
   ]);
   await expectReadOnly(page);
 });
