@@ -136,7 +136,7 @@ describe("register step two", () => {
 });
 
 describe("register step two with a published Governor package", () => {
-  const governorPackage = { version: "v0.1.2", sha256: "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365" };
+  const governorPackage = { version: "v0.1.3", sha256: "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365" };
   let writeText: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -156,7 +156,7 @@ describe("register step two with a published Governor package", () => {
     expect(fragments()).toHaveLength(4);
     expect(fragments()[1]).toHaveTextContent("--name hypershell/governor-credential");
     expect(fragments()[2]).toHaveTextContent('aws_region = "<your AWS region>"');
-    expect(fragments()[2]).toHaveTextContent("ref=v0.1.2");
+    expect(fragments()[2]).toHaveTextContent("ref=v0.1.3");
     expect(fragments()[3]).toHaveTextContent("terraform init terraform apply");
     expect(screen.queryByText(/agentcore-bootstrap/u)).toBeNull();
     expect(screen.getByText(/registers this account with the code/u)).toBeInTheDocument();

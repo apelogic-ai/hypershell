@@ -32,7 +32,7 @@ docker run -d --rm --name "$container" -p 3000:3000 \
   -e WEB_PORTAL_CLIENT_SECRET=e2e-secret \
   -e WEB_SESSION_SECRET="$secret" \
   -e 'WEB_IDENTITY_PROVIDERS_JSON=[{"id":"smoke","label":"Okta","issuer":"https://directory.example.test","clientId":"smoke"}]' \
-  -e WEB_GOVERNOR_PACKAGE_VERSION=v0.1.2 \
+  -e WEB_GOVERNOR_PACKAGE_VERSION=v0.1.3 \
   -e WEB_GOVERNOR_PACKAGE_SHA256=be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365 \
   "$image" >/dev/null
 healthy=""

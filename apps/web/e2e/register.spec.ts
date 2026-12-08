@@ -25,7 +25,7 @@ test("a tenant owner registers their first backend and opens it", async ({ page 
   await expect(page.getByRole("heading", { name: "2. Install HyperShell" })).toBeVisible();
   const install = page.getByTestId("code-fragment").filter({ hasText: "module \"hypershell\"" });
   await expect(install).toContainText('aws_region = "<your AWS region>"');
-  await expect(install).toContainText("ref=v0.1.2");
+  await expect(install).toContainText("ref=v0.1.3");
   await expect(page.getByText(/agentcore-bootstrap/u)).toHaveCount(0);
   const command = page.getByTestId("code-fragment").filter({ hasText: "aws secretsmanager create-secret" });
   await expect(command).toContainText("--name hypershell/governor-credential");
