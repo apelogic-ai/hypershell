@@ -2041,25 +2041,30 @@
               "runtimeAdapters": { "type": "array", "items": {} },
               "connectionKinds": {
                 "type": "array",
-                "description": "The systems this backend's driver can verify and use connections for.",
+                "description": "The systems this backend's driver can verify and use connections for: each item is a system's name alone, or an object describing it.",
                 "items": {
-                  "type": "object",
-                  "required": ["kind"],
-                  "properties": {
-                    "kind": { "type": "string", "minLength": 1, "description": "The system, matching a Connection's connectionKind." },
-                    "modes": {
-                      "type": "array",
-                      "items": { "type": "string" },
-                      "uniqueItems": true,
-                      "description": "The authorization modes the driver supports for this system, such as service and delegated."
-                    },
-                    "secretFields": {
-                      "type": "array",
-                      "items": { "type": "string" },
-                      "uniqueItems": true,
-                      "description": "The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values."
+                  "oneOf": [
+                    { "type": "string", "minLength": 1, "description": "A system the driver supports, by name." },
+                    {
+                      "type": "object",
+                      "required": ["kind"],
+                      "properties": {
+                        "kind": { "type": "string", "minLength": 1, "description": "The system, matching a Connection's connectionKind." },
+                        "modes": {
+                          "type": "array",
+                          "items": { "type": "string" },
+                          "uniqueItems": true,
+                          "description": "The authorization modes the driver supports for this system, such as service and delegated."
+                        },
+                        "secretFields": {
+                          "type": "array",
+                          "items": { "type": "string" },
+                          "uniqueItems": true,
+                          "description": "The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values."
+                        }
+                      }
                     }
-                  }
+                  ]
                 }
               },
               "webhookSources": { "type": "array", "items": {} },

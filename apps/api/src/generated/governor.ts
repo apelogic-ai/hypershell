@@ -2293,15 +2293,15 @@ export interface components {
                     version?: string;
                 };
                 runtimeAdapters?: unknown[];
-                /** @description The systems this backend's driver can verify and use connections for. */
-                connectionKinds?: {
+                /** @description The systems this backend's driver can verify and use connections for: each item is a system's name alone, or an object describing it. */
+                connectionKinds?: (string | {
                     /** @description The system, matching a Connection's connectionKind. */
                     kind: string;
                     /** @description The authorization modes the driver supports for this system, such as service and delegated. */
                     modes?: string[];
                     /** @description The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values. */
                     secretFields?: string[];
-                }[];
+                })[];
                 webhookSources?: unknown[];
                 toolEnforcement?: {
                     kind?: string;

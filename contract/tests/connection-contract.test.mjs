@@ -145,13 +145,14 @@ test("tenant owners create, list and read connections, and bind them to agents b
     "binding takes no body");
 });
 
-test("a Governor's driver declares which systems it can verify and which fields an admin supplies, by name only", () => {
+test("a Governor's driver declares which systems it can verify, by name alone or with the fields an admin supplies", () => {
   const kinds = schemas.RegistrationRequest.properties.capabilities.properties.connectionKinds;
-  const item = kinds.items;
-  assert.equal(item.type, "object");
-  assert.deepEqual(item.required, ["kind"]);
-  assert.notEqual(item.additionalProperties, false, "drivers may add fields later");
-  assert.equal(item.properties.modes.items.type, "string");
-  assert.equal(item.properties.secretFields.items.type, "string");
-  assert.match(item.properties.secretFields.description, /names only/u);
+  const [byName, described] = kinds.items.oneOf;
+  assert.equal(byName.type, "string", "a bare name stays valid, so today's Governors and their requests are unchanged");
+  assert.equal(described.type, "object");
+  assert.deepEqual(described.required, ["kind"]);
+  assert.notEqual(described.additionalProperties, false, "drivers may add fields later");
+  assert.equal(described.properties.modes.items.type, "string");
+  assert.equal(described.properties.secretFields.items.type, "string");
+  assert.match(described.properties.secretFields.description, /names only/u);
 });
