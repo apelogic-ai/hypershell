@@ -26,7 +26,7 @@ const view: BackendInventoryView = {
       name: "entry",
       status: "READY",
       authorizerType: "CUSTOM_JWT",
-      targets: [{ targetId: "t1", name: "support", status: "READY", targetType: "runtime", detail: { kind: "runtime", runtimeArn } }],
+      targets: [{ targetId: "t1", name: "support", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn } }],
       interceptors: [],
     }],
     findings: [{ topic: "entry", code: "runtime-public", resourceRef: runtimeArn, evidence: {} }],
@@ -57,12 +57,14 @@ describe("backend detail", () => {
     expect(within(gateways).getAllByRole("columnheader").map((cell) => cell.textContent))
       .toEqual(["Gateway", "Role", "Configuration", "State"]);
     expect(cells(within(gateways).getAllByRole("row")[1]!))
-      .toEqual(["Eentryentry-1", "Entry", "Authorizer CUSTOM_JWT · 1 target · no interceptor", "Ready"]);
+      .toEqual(["Eentryentry-1", "Entry", "Token sign-in · 1 target · no interceptor", "Ready"]);
+    expect(within(gateways).getByText("Token sign-in · 1 target · no interceptor"))
+      .toHaveAttribute("title", "Authorizer type: CUSTOM_JWT");
 
     const targets = screen.getByRole("table", { name: "Tool targets" });
     expect(within(targets).getAllByRole("columnheader").map((cell) => cell.textContent))
       .toEqual(["Target", "Behind gateway", "State"]);
-    expect(cells(within(targets).getAllByRole("row")[1]!)).toEqual(["Ssupportruntime", "entry", "Ready"]);
+    expect(cells(within(targets).getAllByRole("row")[1]!)).toEqual(["SsupportAgent runtime", "entry", "Ready"]);
 
     for (const absent of ["Owner", "Envelope", "Tools"]) expect(screen.queryByRole("columnheader", { name: absent })).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();

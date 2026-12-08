@@ -38,6 +38,11 @@ test("the Inventory tab names the backend by its registered identity and lists w
   await expect(gateways.getByRole("row")).toHaveCount(4);
   const gatewayRows = await Promise.all(await rowTexts(gateways));
   expect(gatewayRows.map((cells) => cells[1])).toEqual(["Entry", "Entry", "Tools"]);
+  expect(gatewayRows.map((cells) => cells[2])).toEqual([
+    "Token sign-in · 1 target · no interceptor",
+    "Token sign-in · 1 target · 1 interceptor",
+    "No sign-in check · 2 targets · no interceptor",
+  ]);
   await expect(page.getByRole("table", { name: "Tool targets" }).getByRole("row")).toHaveCount(5);
   await expectReadOnly(page);
 });
@@ -78,5 +83,7 @@ test("a backend that has not reported yet says so, and one outside the organizat
   await page.goto(PRODUCTION);
   await expect(page.getByText("This backend is not connected to your organization.")).toBeVisible();
   await expect(page.getByRole("table")).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link", { name: "Inventory", exact: true }))
+    .toBeVisible();
   await expect(page.getByRole("button", { name: "Scan now" })).toHaveCount(0);
 });

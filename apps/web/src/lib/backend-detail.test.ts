@@ -4,12 +4,14 @@ import { test } from "node:test";
 import {
   backendTab,
   coverageChip,
+  authorizerText,
   gatewayConfiguration,
   gatewayRole,
   inventoryCount,
   openFindingCount,
   scanRows,
   statusChip,
+  targetTypeText,
   type BackendInventoryView,
   type DiscoveryRequestItem,
 } from "./backend-detail.ts";
@@ -32,7 +34,7 @@ const inventory: BackendInventoryView["inventory"] = {
       name: "entry",
       status: "READY",
       authorizerType: "CUSTOM_JWT",
-      targets: [{ targetId: "t1", name: "support", status: "READY", targetType: "runtime", detail: { kind: "runtime", runtimeArn } }],
+      targets: [{ targetId: "t1", name: "support", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn } }],
       interceptors: [{ interceptionPoints: ["REQUEST"], lambdaArn: "arn:example:function/check" }],
     },
     {
@@ -42,8 +44,8 @@ const inventory: BackendInventoryView["inventory"] = {
       status: "FAILED",
       authorizerType: "NONE",
       targets: [
-        { targetId: "t2", name: "tickets", status: "READY", targetType: "openApiSchema" },
-        { targetId: "t3", name: "search", status: "READY", targetType: "lambda" },
+        { targetId: "t2", name: "tickets", status: "READY", targetType: "OPEN_API_SCHEMA" },
+        { targetId: "t3", name: "search", status: "READY", targetType: "LAMBDA" },
       ],
       interceptors: [],
       policyEngine: { arn: "arn:example:policy/engine", mode: "LOG_ONLY" },
@@ -83,12 +85,28 @@ test("a gateway that routes to an agent runtime is an entry gateway; any other i
   assert.equal(gatewayRole(inventory.gateways[1]!), "Tools");
 });
 
-test("a gateway's configuration lists only what the inventory reports", () => {
-  assert.equal(gatewayConfiguration(inventory.gateways[0]!), "Authorizer CUSTOM_JWT · 1 target · 1 interceptor");
+test("a gateway's configuration lists only what the inventory reports, in plain words", () => {
+  assert.equal(gatewayConfiguration(inventory.gateways[0]!), "Token sign-in · 1 target · 1 interceptor");
   assert.equal(
     gatewayConfiguration(inventory.gateways[1]!),
-    "Authorizer NONE · 2 targets · no interceptor · policy engine LOG_ONLY",
+    "No sign-in check · 2 targets · no interceptor · policy engine LOG_ONLY",
   );
+});
+
+// The AgentCore values the Governor reports, in plain words; values not known here are shown as they are.
+test("authorizer and target types are plain words, with unknown values shown as they are", () => {
+  assert.equal(authorizerText("NONE"), "No sign-in check");
+  assert.equal(authorizerText("CUSTOM_JWT"), "Token sign-in");
+  assert.equal(authorizerText("AWS_IAM"), "AWS IAM sign-in");
+  assert.equal(authorizerText("AUTHENTICATE_ONLY"), "Sign-in only");
+  assert.equal(authorizerText("SOMETHING_NEW"), "SOMETHING_NEW");
+  assert.deepEqual(
+    ["AGENTCORE_RUNTIME", "API_GATEWAY", "CONNECTOR", "HTTP_CONNECTOR", "LAMBDA", "MCP_SERVER", "OPEN_API_SCHEMA",
+      "PASSTHROUGH", "PROVIDER", "SMITHY_MODEL", "UNSPECIFIED", "SOMETHING_NEW"].map(targetTypeText),
+    ["Agent runtime", "API Gateway", "Connector", "HTTP connector", "Lambda function", "MCP server", "OpenAPI",
+      "HTTP endpoint", "Model provider", "Smithy model", "Type not reported", "SOMETHING_NEW"],
+  );
+  assert.equal(targetTypeText(undefined), "Type not reported");
 });
 
 test("an agent's open findings are those about its runtime, endpoints and the gateway targets that reach it", () => {
