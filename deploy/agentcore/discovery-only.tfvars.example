@@ -40,8 +40,9 @@ handler_contract = {
 }
 
 # Create this secret before applying and store the one-use enrollment token in
-# it. Invoke the Governor registration function once after apply; it replaces
-# the token with the registered credential used by scheduled renewal.
+# it. Applying registers once with that token and replaces it with the registered
+# credential used by scheduled renewal; the backend_id output names the backend.
+# Applying again never resends it (Governor package v0.1.1 or later).
 governor_credential_secret = {
   secret_arn  = "GOVERNOR_CREDENTIAL_SECRET_ARN"
   kms_key_arn = "GOVERNOR_CREDENTIAL_KMS_KEY_ARN"
