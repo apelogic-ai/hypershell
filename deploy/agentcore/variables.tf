@@ -9,8 +9,20 @@ variable "discovery_only" {
   default     = false
 }
 
+variable "name_prefix" {
+  description = "Prefix for every default Governor resource name and for the credential secret's name (<prefix>/governor-credential)."
+  type        = string
+  default     = "hypershell"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{0,31}$", var.name_prefix))
+    error_message = "name_prefix must be 1 to 32 characters: lowercase letters, digits and hyphens, starting with a letter."
+  }
+}
+
 variable "names" {
-  description = "Names for every resource created by this module."
+  description = "Names for every resource created by this module. The governor_* names default to <name_prefix>-governor and <name_prefix>-governor-renewal."
   type = object({
     gateway                    = optional(string)
     gateway_role               = optional(string)
@@ -43,20 +55,22 @@ variable "names" {
     cancel_role                = optional(string)
     cancel_policy              = optional(string)
     cancel_log_group           = optional(string)
-    governor_function          = string
-    governor_role              = string
-    governor_policy            = string
-    governor_log_group         = string
-    governor_renewal_function  = string
-    governor_renewal_role      = string
-    governor_renewal_policy    = string
-    governor_renewal_log_group = string
-    governor_renewal_schedule  = string
+    governor_function          = optional(string)
+    governor_role              = optional(string)
+    governor_policy            = optional(string)
+    governor_log_group         = optional(string)
+    governor_renewal_function  = optional(string)
+    governor_renewal_role      = optional(string)
+    governor_renewal_policy    = optional(string)
+    governor_renewal_log_group = optional(string)
+    governor_renewal_schedule  = optional(string)
     tool_function              = optional(string)
     tool_role                  = optional(string)
     tool_policy                = optional(string)
     tool_log_group             = optional(string)
   })
+  default  = {}
+  nullable = false
 
 }
 
@@ -257,6 +271,8 @@ variable "governor_invoke_runtime" {
 variable "governor_renewal_interval_minutes" {
   description = "Lease-relative interval between scheduled Governor renewals."
   type        = number
+  default     = 5
+  nullable    = false
 
   validation {
     condition     = var.governor_renewal_interval_minutes >= 1 && floor(var.governor_renewal_interval_minutes) == var.governor_renewal_interval_minutes
@@ -279,19 +295,21 @@ variable "handler_contract" {
   description = "External coordinates required by the Governor and interceptor handlers."
   type = object({
     backend_id       = optional(string)
-    backend_identity = string
+    backend_identity = optional(string)
     authority_keys   = optional(string)
     api_url          = string
   })
 }
 
 variable "governor_credential_secret" {
-  description = "Existing Secrets Manager secret, optional customer key, and optional hosted enrollment role used by the Governor."
+  description = "Existing Secrets Manager secret, optional customer key, and optional hosted enrollment role used by the Governor. Without secret_arn, the secret named <name_prefix>/governor-credential is used; create it first, because if it does not exist the plan stops with the AWS provider's secret lookup error, which names the missing secret."
   type = object({
-    secret_arn                 = string
+    secret_arn                 = optional(string)
     kms_key_arn                = optional(string)
     hosted_enrollment_role_arn = optional(string)
   })
+  default  = {}
+  nullable = false
 
   validation {
     condition = (
@@ -304,20 +322,33 @@ variable "governor_credential_secret" {
         var.governor_credential_secret.hosted_enrollment_role_arn == trimspace(var.governor_credential_secret.hosted_enrollment_role_arn) &&
         !strcontains(var.governor_credential_secret.hosted_enrollment_role_arn, "*") &&
         !strcontains(var.governor_credential_secret.hosted_enrollment_role_arn, "?") &&
-        var.governor_credential_secret.secret_arn == trimspace(var.governor_credential_secret.secret_arn) &&
-        can(regex(
-          "^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[^*?]+$",
-          var.governor_credential_secret.secret_arn
-        )) &&
-        var.governor_credential_secret.kms_key_arn != null &&
-        var.governor_credential_secret.kms_key_arn == trimspace(var.governor_credential_secret.kms_key_arn) &&
-        can(regex(
-          "^arn:[a-z0-9-]+:kms:[a-z0-9-]+:[0-9]{12}:key/[^*?]+$",
-          var.governor_credential_secret.kms_key_arn
-        ))
+        # Without an ARN, the secret is found by its fixed name and the looked-up ARN is exact by construction.
+        (
+          var.governor_credential_secret.secret_arn == null ||
+          try(
+            var.governor_credential_secret.secret_arn == trimspace(var.governor_credential_secret.secret_arn) &&
+            can(regex(
+              "^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[^*?]+$",
+              var.governor_credential_secret.secret_arn
+            )),
+            false
+          )
+        ) &&
+        # With the secret found by name, the key comes from that secret (checked when the plan reads it).
+        (
+          var.governor_credential_secret.secret_arn == null && var.governor_credential_secret.kms_key_arn == null ||
+          try(
+            var.governor_credential_secret.kms_key_arn == trimspace(var.governor_credential_secret.kms_key_arn) &&
+            can(regex(
+              "^arn:[a-z0-9-]+:kms:[a-z0-9-]+:[0-9]{12}:key/[^*?]+$",
+              var.governor_credential_secret.kms_key_arn
+            )),
+            false
+          )
+        )
       )
     )
-    error_message = "Hosted enrollment requires exact role, credential secret, and customer-managed key ARNs without wildcards."
+    error_message = "Hosted enrollment requires an exact role ARN, and exact credential secret and customer-managed key ARNs when they are given, all without wildcards. With no secret ARN, the secret found by name supplies its own key."
   }
 }
 

@@ -21,27 +21,62 @@ data "aws_partition" "current" {}
 
 data "aws_caller_identity" "current" {}
 
+# Only when no ARN is given: the credential secret has a fixed, documented name.
+data "aws_secretsmanager_secret" "governor_credential" {
+  count = var.governor_credential_secret.secret_arn == null ? 1 : 0
+  name  = "${var.name_prefix}/governor-credential"
+}
+
+# A secret found by name brings its own key: DescribeSecret returns the key ID or alias, and IAM needs the ARN.
+# An empty kms_key_id means the AWS-managed key, which needs no grant.
+data "aws_kms_key" "governor_credential" {
+  count = (
+    var.governor_credential_secret.kms_key_arn == null &&
+    one(data.aws_secretsmanager_secret.governor_credential[*].kms_key_id) != null &&
+    one(data.aws_secretsmanager_secret.governor_credential[*].kms_key_id) != ""
+  ) ? 1 : 0
+  key_id = one(data.aws_secretsmanager_secret.governor_credential[*].kms_key_id)
+}
+
+locals {
+  # Explicit names win, so an existing install keeps every name it passed.
+  names = merge(var.names, {
+    governor_function          = coalesce(var.names.governor_function, "${var.name_prefix}-governor")
+    governor_role              = coalesce(var.names.governor_role, "${var.name_prefix}-governor")
+    governor_policy            = coalesce(var.names.governor_policy, "${var.name_prefix}-governor")
+    governor_log_group         = coalesce(var.names.governor_log_group, "/aws/lambda/${var.name_prefix}-governor")
+    governor_renewal_function  = coalesce(var.names.governor_renewal_function, "${var.name_prefix}-governor-renewal")
+    governor_renewal_role      = coalesce(var.names.governor_renewal_role, "${var.name_prefix}-governor-renewal")
+    governor_renewal_policy    = coalesce(var.names.governor_renewal_policy, "${var.name_prefix}-governor-renewal")
+    governor_renewal_log_group = coalesce(var.names.governor_renewal_log_group, "/aws/lambda/${var.name_prefix}-governor-renewal")
+    governor_renewal_schedule  = coalesce(var.names.governor_renewal_schedule, "${var.name_prefix}-governor-renewal")
+  })
+  backend_identity                = coalesce(var.handler_contract.backend_identity, "aws-${data.aws_caller_identity.current.account_id}-${var.aws_region}")
+  governor_credential_secret_arn  = coalesce(var.governor_credential_secret.secret_arn, one(data.aws_secretsmanager_secret.governor_credential[*].arn))
+  governor_credential_kms_key_arn = try(coalesce(var.governor_credential_secret.kms_key_arn, one(data.aws_kms_key.governor_credential[*].arn)), null)
+}
+
 resource "aws_cloudwatch_log_group" "interceptor" {
   count = var.discovery_only ? 0 : 1
 
-  name = var.names.interceptor_log_group
+  name = local.names.interceptor_log_group
   tags = var.tags
 }
 
 resource "aws_cloudwatch_log_group" "governor" {
-  name = var.names.governor_log_group
+  name = local.names.governor_log_group
   tags = var.tags
 }
 
 resource "aws_cloudwatch_log_group" "governor_renewal" {
-  name = var.names.governor_renewal_log_group
+  name = local.names.governor_renewal_log_group
   tags = var.tags
 }
 
 resource "aws_cloudwatch_log_group" "tool_target" {
   count = var.discovery_only ? 0 : 1
 
-  name = var.names.tool_log_group
+  name = local.names.tool_log_group
   tags = var.tags
 }
 
@@ -51,7 +86,7 @@ resource "aws_cloudwatch_log_group" "tool_target" {
 resource "aws_dynamodb_table" "authority" {
   count = var.discovery_only ? 0 : 1
 
-  name         = var.names.authority_table
+  name         = local.names.authority_table
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "run_id"
   tags         = var.tags
@@ -73,7 +108,7 @@ resource "aws_lambda_function" "interceptor" {
   architectures           = ["arm64"]
   code_signing_config_arn = var.interceptor_artifact.code_signing_config_arn
   filename                = var.interceptor_artifact.filename
-  function_name           = var.names.interceptor_function
+  function_name           = local.names.interceptor_function
   handler                 = var.interceptor_artifact.handler
   memory_size             = var.functions.interceptor.memory_mb
   publish                 = true
@@ -106,7 +141,7 @@ resource "aws_lambda_alias" "interceptor" {
 
   function_name    = aws_lambda_function.interceptor[0].function_name
   function_version = coalesce(var.interceptor_alias_version, aws_lambda_function.interceptor[0].version)
-  name             = var.names.interceptor_alias
+  name             = local.names.interceptor_alias
 
   lifecycle {
     precondition {
@@ -119,7 +154,7 @@ resource "aws_lambda_alias" "interceptor" {
 resource "aws_lambda_function" "governor" {
   architectures    = ["arm64"]
   filename         = local.governor_artifact.filename
-  function_name    = var.names.governor_function
+  function_name    = local.names.governor_function
   handler          = local.governor_artifact.handler
   memory_size      = var.functions.governor.memory_mb
   role             = aws_iam_role.execution["governor"].arn
@@ -140,8 +175,8 @@ resource "aws_lambda_function" "governor" {
   environment {
     variables = merge({
       HYPERSHELL_API_URL                        = var.handler_contract.api_url
-      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
-      HYPERSHELL_BACKEND_IDENTITY               = var.handler_contract.backend_identity
+      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = local.governor_credential_secret_arn
+      HYPERSHELL_BACKEND_IDENTITY               = local.backend_identity
       }, var.discovery_only ? {
       HYPERSHELL_GOVERNOR_MODE = "register"
       } : merge({
@@ -161,7 +196,7 @@ resource "aws_lambda_function" "governor" {
 resource "aws_lambda_function" "governor_renewal" {
   architectures    = ["arm64"]
   filename         = local.governor_artifact.filename
-  function_name    = var.names.governor_renewal_function
+  function_name    = local.names.governor_renewal_function
   handler          = local.governor_artifact.handler
   memory_size      = var.functions.governor_renewal.memory_mb
   role             = aws_iam_role.execution["governor_renewal"].arn
@@ -174,7 +209,7 @@ resource "aws_lambda_function" "governor_renewal" {
     variables = merge({
       HYPERSHELL_API_URL                        = var.handler_contract.api_url
       HYPERSHELL_DISCOVERY_INTERVAL_MINUTES     = tostring(var.discovery_interval_minutes)
-      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
+      HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = local.governor_credential_secret_arn
       HYPERSHELL_GOVERNOR_MODE                  = "renew"
       }, var.discovery_only ? {} : {
       HYPERSHELL_AUTHORITY_KEYS                   = var.handler_contract.authority_keys
@@ -230,13 +265,13 @@ resource "aws_lambda_invocation" "initial_grant_sync" {
 }
 
 resource "aws_cloudwatch_event_rule" "governor_renewal" {
-  name                = var.names.governor_renewal_schedule
+  name                = local.names.governor_renewal_schedule
   schedule_expression = "rate(${var.governor_renewal_interval_minutes} ${var.governor_renewal_interval_minutes == 1 ? "minute" : "minutes"})"
   tags                = var.tags
 }
 
 resource "aws_lambda_permission" "governor_renewal" {
-  statement_id  = "${var.names.governor_renewal_schedule}-invoke"
+  statement_id  = "${local.names.governor_renewal_schedule}-invoke"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.governor_renewal.function_name
   principal     = "events.amazonaws.com"
@@ -256,7 +291,7 @@ resource "aws_lambda_function" "tool_target" {
 
   architectures    = [var.tool_artifact.architecture]
   filename         = var.tool_artifact.filename
-  function_name    = var.names.tool_function
+  function_name    = local.names.tool_function
   handler          = var.tool_artifact.handler
   memory_size      = var.functions.tool_target.memory_mb
   role             = aws_iam_role.execution["tool_target"].arn
@@ -278,7 +313,7 @@ resource "aws_lambda_function" "tool_target" {
 resource "aws_bedrockagentcore_agent_runtime" "agent" {
   count = local.create_install_runtime ? 1 : 0
 
-  agent_runtime_name = var.names.runtime
+  agent_runtime_name = local.names.runtime
   role_arn           = aws_iam_role.execution["runtime"].arn
   environment_variables = merge(var.runtime_environment, {
     HYPERSHELL_GATEWAY_URL = aws_bedrockagentcore_gateway.tools[0].gateway_url
@@ -334,7 +369,7 @@ resource "aws_bedrockagentcore_gateway" "tools" {
   count = var.discovery_only ? 0 : 1
 
   authorizer_type = "CUSTOM_JWT"
-  name            = var.names.gateway
+  name            = local.names.gateway
   protocol_type   = "MCP"
   role_arn        = aws_iam_role.execution["gateway"].arn
   tags            = var.tags
@@ -375,7 +410,7 @@ resource "aws_bedrockagentcore_gateway_target" "tools" {
   count = var.discovery_only ? 0 : 1
 
   gateway_identifier = aws_bedrockagentcore_gateway.tools[0].gateway_id
-  name               = var.names.gateway_target
+  name               = local.names.gateway_target
 
   credential_provider_configuration {
     gateway_iam_role {}
