@@ -411,7 +411,7 @@ optional boundary.
 
 - `aws_cloudwatch_log_group.interceptor`, `aws_cloudwatch_log_group.governor`, `aws_cloudwatch_log_group.governor_renewal`, `aws_cloudwatch_log_group.tool_target`
 - `aws_dynamodb_table.authority`, `aws_lambda_function.interceptor`, `aws_lambda_alias.interceptor`
-- `aws_lambda_function.governor`, `aws_lambda_function.governor_renewal`, `aws_lambda_invocation.initial_grant_sync`
+- `aws_lambda_function.governor`, `aws_lambda_function.governor_renewal`, `aws_lambda_invocation.initial_grant_sync`, `aws_lambda_invocation.governor_registration` (discovery-only: registers once during apply)
 - `aws_cloudwatch_event_rule.governor_renewal`, `aws_cloudwatch_event_target.governor_renewal`, `aws_lambda_permission.governor_renewal`
 - `aws_lambda_function.tool_target`, `aws_bedrockagentcore_gateway.tools`, `aws_bedrockagentcore_gateway_target.tools`
 - `aws_iam_role.execution`, `aws_iam_role_policy.execution`, `aws_iam_role.interceptor_updater`, `aws_iam_role_policy.interceptor_updater`, `aws_iam_role_policy.governor_runtime`
