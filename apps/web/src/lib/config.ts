@@ -18,6 +18,14 @@ export interface WebConfig {
   sessionSecret: Buffer;
   sessionTtlSeconds: number;
   providers: readonly WebProvider[];
+  governorPackage?: GovernorPackage;
+}
+
+// The published Governor package the Register page's install snippet uses. One release tag carries both the
+// deploy module and the package, so its version is also the module's source ref.
+export interface GovernorPackage {
+  version: string;
+  sha256: string;
 }
 
 function required(environment: Environment, name: string): string {
@@ -108,6 +116,24 @@ function providers(source: string): WebProvider[] {
   return parsed;
 }
 
+// Reads WEB_GOVERNOR_PACKAGE_VERSION and WEB_GOVERNOR_PACKAGE_SHA256, set by the deployment from the release's
+// SHA256SUMS. Both absent: no package. The install registers during apply, which needs v0.1.1 or later.
+export function readGovernorPackage(environment: Environment = process.env): GovernorPackage | undefined {
+  const version = environment.WEB_GOVERNOR_PACKAGE_VERSION;
+  const sha256 = environment.WEB_GOVERNOR_PACKAGE_SHA256;
+  if (version === undefined && sha256 === undefined) return undefined;
+  const parts = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.exec(version ?? "");
+  if (!parts) throw new Error("WEB_GOVERNOR_PACKAGE_VERSION must be a release version such as v1.2.3.");
+  const [major, minor, patch] = parts.slice(1).map(Number) as [number, number, number];
+  if (major === 0 && (minor === 0 || (minor === 1 && patch < 1))) {
+    throw new Error("WEB_GOVERNOR_PACKAGE_VERSION must be v0.1.1 or later.");
+  }
+  if (sha256 === undefined || !/^[0-9a-f]{64}$/u.test(sha256)) {
+    throw new Error("WEB_GOVERNOR_PACKAGE_SHA256 must be the package's 64-character lowercase hexadecimal SHA-256.");
+  }
+  return { version: version!, sha256 };
+}
+
 export function readWebConfig(environment: Environment = process.env): WebConfig {
   const sessionSecret = Buffer.from(required(environment, "WEB_SESSION_SECRET"), "base64");
   if (sessionSecret.length < 32) throw new Error("WEB_SESSION_SECRET must be at least 32 bytes, base64-encoded.");
@@ -123,5 +149,9 @@ export function readWebConfig(environment: Environment = process.env): WebConfig
     sessionSecret,
     sessionTtlSeconds: ttl,
     providers: providers(required(environment, "WEB_IDENTITY_PROVIDERS_JSON")),
+    ...(() => {
+      const governorPackage = readGovernorPackage(environment);
+      return governorPackage === undefined ? {} : { governorPackage };
+    })(),
   };
 }
