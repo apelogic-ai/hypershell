@@ -131,6 +131,11 @@ where
     if let Ok(registration) = RegistrationSecret::from_json(&enrollment) {
         return Ok(registration.invocation_result());
     }
+    // An enrollment code is never JSON. Anything that looks like a registration but isn't a complete one
+    // (partly written or corrupted, possibly holding the live credential) is refused here, never sent.
+    if enrollment.trim_start().starts_with('{') {
+        return Err(StartupError::IncompleteRegistration.into());
+    }
     let registered = Governor::new(
         GovernorConfig::new(api_url, SecretString::new(enrollment), backend_identity),
         driver,
@@ -304,6 +309,7 @@ impl From<LeaseRenewalError> for StartupHandlerError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartupError {
     CredentialUnavailable,
+    IncompleteRegistration,
     InvalidConfiguration,
     SecretWriteNotAllowed,
     SecretWriteUnavailable,
@@ -315,6 +321,9 @@ impl fmt::Display for StartupError {
             Self::CredentialUnavailable => {
                 formatter.write_str("The Governor startup credential is unavailable.")
             }
+            Self::IncompleteRegistration => formatter.write_str(
+                "The credential secret holds an incomplete registration; replace it with a new enrollment code.",
+            ),
             Self::InvalidConfiguration => {
                 formatter.write_str("The Governor startup configuration is invalid.")
             }

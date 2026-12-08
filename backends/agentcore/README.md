@@ -78,7 +78,10 @@ The one-shot bootstrap uses the same binary with
 enrollment token. Bootstrap registers once, then replaces it with the backend
 credential, session ID, lease generation, and backend ID. Running register mode
 again on a secret that already holds that registration returns the stored
-backend ID and sends nothing, so the enrollment token is never replayed. Normal
+backend ID and sends nothing, so the enrollment token is never replayed. A secret
+that looks like a registration but is incomplete is refused without being sent.
+To register again (for example after the backend was revoked, which the next
+renewal reports), put a new enrollment code in the secret. Normal
 invocations read and reuse that registration; no credential or session value is
 stored in Lambda configuration.
 

@@ -228,6 +228,50 @@ async fn register_handler_returns_the_stored_backend_id_without_registering_agai
     );
 }
 
+// A partly written or corrupted registration can hold the live account credential: refuse it locally,
+// never send it as an enrollment code.
+#[tokio::test]
+async fn register_handler_refuses_an_incomplete_registration_without_sending_it() {
+    for stored in [
+        r#"{"backendCredential":"stored-credential","sessionId":"stored-session","leaseGeneration":"7"}"#,
+        r#"{"backendCredential":"stored-credential","sessionId":"","leaseGeneration":"7","backendId":"backend-1"}"#,
+        r#"  {"backendCredential":"stored-cred"#,
+    ] {
+        let store = FakeSecretStore::with_value(stored);
+        let control_plane = FakeControlPlane::default();
+
+        let error = register_handler(
+            &startup_config(),
+            store.clone(),
+            "https://api.example.test".to_owned(),
+            "instance-1".to_owned(),
+            FakeDriver,
+            control_plane.clone(),
+        )
+        .await
+        .expect_err("an incomplete registration is refused");
+
+        assert_eq!(
+            error.to_string(),
+            "The credential secret holds an incomplete registration; replace it with a new enrollment code."
+        );
+        assert!(
+            !error.to_string().contains("stored"),
+            "the error names no secret value"
+        );
+        assert!(
+            control_plane
+                .registrations
+                .lock()
+                .expect("registrations")
+                .is_empty(),
+            "an incomplete registration must never be sent"
+        );
+        assert_eq!(*control_plane.backend_reads.lock().expect("reads"), 0);
+        assert!(store.writes.lock().expect("writes").is_empty());
+    }
+}
+
 #[tokio::test]
 async fn renew_handler_calls_control_plane_with_stored_session() {
     let store = FakeSecretStore::with_value(stored_registration());
