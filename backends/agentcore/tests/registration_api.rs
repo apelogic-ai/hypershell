@@ -32,3 +32,17 @@ async fn agentcore_registration_and_immediate_renewal_are_accepted_by_api() {
     .await
     .expect("immediate AgentCore renewal succeeds");
 }
+
+#[test]
+fn the_agentcore_driver_names_its_kind_when_it_registers() {
+    use hypershell_governor_core::Driver;
+    let driver = AgentCoreDriver
+        .capabilities()
+        .driver
+        .expect("a driver is named");
+    assert_eq!(driver.kind.as_deref(), Some("agentcore"));
+    assert_eq!(
+        driver.version, None,
+        "the crate version isn't the release version, so none is sent"
+    );
+}

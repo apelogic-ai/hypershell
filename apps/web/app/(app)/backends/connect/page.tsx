@@ -9,10 +9,11 @@ export const dynamic = "force-dynamic";
 
 export default async function ConnectPage() {
   await userSession("/backends/connect");
+  const config = readWebConfig();
   return (
     <Page>
       <PageHeader title="Register backend" back={{ href: "/backends", label: "← Backends" }} />
-      <ConnectFlow apiUrl={readWebConfig().apiBaseUrl} />
+      <ConnectFlow apiUrl={config.apiBaseUrl} governorPackage={config.governorPackage} />
     </Page>
   );
 }

@@ -10,13 +10,16 @@ import { EnrollmentStatus } from "./enrollment-status.tsx";
 const IDLE: StartEnrollmentResult = { kind: "idle" };
 const SIGN_IN_MESSAGE = "Your sign-in expired. Sign in again to create an enrollment.";
 
-export function ConnectFlow({ apiUrl }: { apiUrl: string }) {
+export function ConnectFlow({ apiUrl, governorPackage }: {
+  apiUrl: string;
+  governorPackage?: { version: string; sha256: string } | undefined;
+}) {
   const [result, start, pending] = useActionState(startEnrollment, IDLE);
 
   if (result.kind === "created") {
     return (
       <div className="flex flex-col gap-4">
-        <RegisterStepTwo enrollment={result.enrollment} apiUrl={apiUrl} />
+        <RegisterStepTwo enrollment={result.enrollment} apiUrl={apiUrl} governorPackage={governorPackage} />
         <EnrollmentStatus enrollmentId={result.enrollment.enrollmentId} />
       </div>
     );

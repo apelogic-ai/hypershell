@@ -506,3 +506,25 @@ test("a backend's inventory read may list its recent reports, newest first, with
   }
   assert.notEqual(item.additionalProperties, false);
 });
+
+test("a gateway target may say how many tools it defines, only when its definitions are inline", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  const target = schema.$defs.gatewayTarget;
+  assert.equal(target.required.includes("toolCount"), false, "a count is optional: unknown is left out");
+  assert.equal(target.properties.toolCount.type, "integer");
+  assert.equal(target.properties.toolCount.minimum, 0);
+  assert.match(target.properties.toolCount.description, /inline/u);
+
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  inventory.gateways[0].targets[0].toolCount = 3;
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+  inventory.gateways[0].targets[0].toolCount = 0;
+  assert.equal(validate(inventory), true, "an inline schema may define no tools");
+  for (const bad of [-1, 1.5, "3"]) {
+    inventory.gateways[0].targets[0].toolCount = bad;
+    assert.equal(validate(inventory), false, `toolCount ${JSON.stringify(bad)} is refused`);
+  }
+  delete inventory.gateways[0].targets[0].toolCount;
+  assert.equal(validate(inventory), true, "reports without a count stay valid");
+});

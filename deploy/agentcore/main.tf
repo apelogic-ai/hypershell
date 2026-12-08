@@ -211,6 +211,10 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_DISCOVERY_INTERVAL_MINUTES     = tostring(var.discovery_interval_minutes)
       HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = local.governor_credential_secret_arn
       HYPERSHELL_GOVERNOR_MODE                  = "renew"
+      # Reported with each heartbeat. Only a published package has a release version; a local build reports none.
+      HYPERSHELL_GOVERNOR_PROFILE = var.discovery_only ? "discovery" : "governance"
+      }, var.governor_package == null ? {} : {
+      HYPERSHELL_GOVERNOR_VERSION = var.governor_package.version
       }, var.discovery_only ? {} : {
       HYPERSHELL_AUTHORITY_KEYS                   = var.handler_contract.authority_keys
       HYPERSHELL_AUTHORITY_TABLE                  = aws_dynamodb_table.authority[0].name

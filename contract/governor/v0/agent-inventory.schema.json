@@ -211,7 +211,12 @@
         "name": { "type": "string", "minLength": 1 },
         "status": { "type": "string", "minLength": 1 },
         "targetType": { "type": "string", "minLength": 1 },
-        "detail": { "$ref": "#/$defs/gatewayTargetDetail" }
+        "detail": { "$ref": "#/$defs/gatewayTargetDetail" },
+        "toolCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many tools the target defines, counted from tool definitions held inline in its configuration. Omitted when they aren't inline (for example in S3) or can't be counted."
+        }
       }
     },
     "gatewayInterceptor": {

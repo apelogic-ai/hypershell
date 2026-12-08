@@ -389,6 +389,7 @@ fn inventory(healthy: bool) -> AgentInventory {
                 status: "READY".to_owned(),
                 target_type: "LAMBDA".to_owned(),
                 detail: None,
+                tool_count: None,
             }],
             interceptors: if healthy {
                 vec![AgentInventoryGatewayInterceptor {
@@ -2377,4 +2378,41 @@ async fn failed_report_marks_the_request_failed_without_advancing_the_interval_c
     );
     assert_eq!(*control.completed.lock().expect("completed"), 0);
     assert!(schedule.should_scan(Duration::from_secs(11), false));
+}
+
+#[tokio::test]
+async fn a_lambda_target_with_inline_tools_reports_its_tool_count() {
+    let mut target: serde_json::Value =
+        serde_json::from_str(fixture("target.json")).expect("target fixture");
+    target["targetConfiguration"] = serde_json::json!({
+        "mcp": {
+            "lambda": {
+                "lambdaArn": "arn:aws:lambda:us-west-2:123456789012:function:tools",
+                "toolSchema": {
+                    "inlinePayload": [
+                        { "name": "search", "description": "Search tickets.", "inputSchema": { "type": "object" } },
+                        { "name": "create", "description": "Create a ticket.", "inputSchema": { "type": "object" } }
+                    ]
+                }
+            }
+        }
+    });
+    let target = serde_json::to_string(&target).expect("target response");
+    let inventory = scan_with_target_and_bedrock_catalog_events(
+        fixture("targets-1.json"),
+        &target,
+        vec![service_error_event(
+            "GET",
+            "https://bedrock.invalid/foundation-models",
+        )],
+    )
+    .await;
+
+    let reported = &inventory.gateways[0].targets[0];
+    assert_eq!(reported.tool_count, Some(2));
+    let text = serde_json::to_string(&inventory).expect("inventory");
+    assert!(
+        !text.contains("Search tickets."),
+        "tool definitions are counted, never copied"
+    );
 }

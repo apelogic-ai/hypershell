@@ -8,8 +8,10 @@ import { Button } from "@/components/ui/button";
 import { shortDateTime } from "@/lib/format.ts";
 import {
   bootstrapSnippet,
+  governorSecretCommand,
   enrollmentText,
   maskCode,
+  regionOnlySnippet,
   secretCommand,
   type EnrollmentCreated,
   type EnrollmentView,
@@ -85,16 +87,48 @@ function CodeExpiry({ expiresAt }: { expiresAt: string }) {
 
 // Step two: one fragment per step, as on the earlier connect page, in the prototype's styling. The code is
 // masked until the reader shows it.
-export function RegisterStepTwo({ enrollment, apiUrl }: { enrollment: EnrollmentCreated; apiUrl: string }) {
+export function RegisterStepTwo({ enrollment, apiUrl, governorPackage }: {
+  enrollment: EnrollmentCreated;
+  apiUrl: string;
+  governorPackage?: { version: string; sha256: string } | undefined;
+}) {
   const [shown, setShown] = useState(false);
   const secret = { shown, onToggle: () => setShown((value) => !value) };
   const visible = shown ? enrollment.code : maskCode(enrollment.code);
-  return (
-    <div className="flex flex-col gap-3">
+  const code = (
+    <>
       <StepHeading>Your code</StepHeading>
       <StepText>Copy it now. It is shown only once.</StepText>
       <CodeExpiry expiresAt={enrollment.expiresAt} />
       <CodeFragment text={visible} copyText={enrollment.code} secret={secret} />
+    </>
+  );
+  // With a published Governor release configured, the install is one ready Terraform root: the AWS region is the
+  // only value to fill in.
+  if (governorPackage !== undefined) {
+    const install = regionOnlySnippet(apiUrl, governorPackage);
+    return (
+      <div className="flex flex-col gap-3">
+        {code}
+
+        <StepHeading>1. Store the code in your AWS account</StepHeading>
+        <StepText>Create the secret HyperShell reads, in the AWS region where you will install it:</StepText>
+        <CodeFragment text={governorSecretCommand(visible)} copyText={governorSecretCommand(enrollment.code)} secret={secret} />
+
+        <StepHeading>2. Install HyperShell</StepHeading>
+        <StepText>
+          Save this as <code>main.tf</code> in an empty folder and put in the same AWS region. Then run Terraform. Applying
+          registers this account with the code, replaces the code with the account&apos;s own credential, and installs
+          the HyperShell Governor. It reads your agents and changes nothing in them.
+        </StepText>
+        <CodeFragment text={install} />
+        <CodeFragment text={"terraform init\nterraform apply"} />
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      {code}
 
       <StepHeading>1. Store the code in your AWS account</StepHeading>
       <StepText>Create a secret with the code, in the region where you will install HyperShell:</StepText>

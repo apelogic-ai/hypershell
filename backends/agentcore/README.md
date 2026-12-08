@@ -89,7 +89,10 @@ stored in Lambda configuration.
 A second non-durable function uses the same ZIP with
 `HYPERSHELL_GOVERNOR_MODE=renew`. Its scheduled invocation reads the stored
 registration and calls the heartbeat endpoint. A fenced session is surfaced as
-a failed invocation and is not retried inside the handler. Full-profile renewal
+a failed invocation and is not retried inside the handler. Each heartbeat
+reports `HYPERSHELL_GOVERNOR_VERSION` (the release version; Terraform sets it
+only for a published package) and `HYPERSHELL_GOVERNOR_PROFILE` (`discovery` or
+`governance`) when they are set, and leaves out any that are not. Full-profile renewal
 also requires `HYPERSHELL_GRANT_TABLE`, `HYPERSHELL_RUNTIME_ARN`, and
 `HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS`. It reads the active FlowGrants
 for this backend, stages a complete local snapshot, conditionally swaps the

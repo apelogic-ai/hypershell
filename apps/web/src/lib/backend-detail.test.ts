@@ -3,6 +3,9 @@ import { test } from "node:test";
 
 import {
   backendTab,
+  bedrockAccessText,
+  inferenceEndpointText,
+  inferenceRouteText,
   coverageChip,
   authorizerText,
   gatewayConfiguration,
@@ -138,4 +141,60 @@ test("scans are the latest report and each requested discovery, newest first, wi
   });
   assert.deepEqual(scanRows(undefined, []), []);
   assert.deepEqual(scanRows(undefined, [{ requestId: "r9", status: "running" }])[0]?.result, { label: "Running", tone: "info" });
+});
+
+const roleArn = "arn:example:role/support";
+const withInference = (
+  inference: BackendInventoryView["inventory"]["runtimes"][number]["inference"],
+): BackendInventoryView["inventory"]["runtimes"][number] => ({
+  ...inventory.runtimes[0]!,
+  executionRoleArn: roleArn,
+  ...(inference === undefined ? {} : { inference }),
+});
+
+test("the inference route reads in plain words, and a configured gateway shows its own label", () => {
+  assert.equal(inferenceRouteText(withInference({ endpoints: [], route: "bedrock" })), "Amazon Bedrock (direct)");
+  assert.equal(inferenceRouteText(withInference({ endpoints: [{ variableName: "A", host: "a.example.test" }], route: "gateway" })), "Model gateway");
+  assert.equal(inferenceRouteText(withInference({ endpoints: [], route: "unknown" })), "Unknown");
+  assert.equal(inferenceRouteText(withInference({ endpoints: [], route: "HyperShell LiteLLM" })), "HyperShell LiteLLM");
+  assert.equal(inferenceRouteText(withInference({ endpoints: [] })), "Unknown");
+  assert.equal(inferenceRouteText(withInference(undefined)), "Not reported");
+});
+
+test("model endpoints show hosts, and an endpoint reported without an address says so", () => {
+  assert.equal(inferenceEndpointText(withInference({ endpoints: [] })), "None");
+  assert.equal(inferenceEndpointText(withInference(undefined)), "Not reported");
+  assert.equal(
+    inferenceEndpointText(withInference({
+      endpoints: [
+        { variableName: "MODEL_URL", host: "llm.example.test" },
+        { variableName: "OTHER_URL", host: "llm.example.test" },
+        { variableName: "CREDENTIAL_URL" },
+      ],
+    })),
+    "llm.example.test · CREDENTIAL_URL (address not shown)",
+  );
+});
+
+test("Bedrock access counts the models and profiles the runtime's role is allowed to call", () => {
+  const access = (effect: string, resourceType: string, resourceId: string) => ({ effect, resourceType, resourceId, resourceArn: `arn:example:${resourceId}`, actions: [] });
+  const subject: BackendInventoryView["inventory"] = {
+    ...inventory,
+    inferenceAccess: [
+      { executionRoleArn: roleArn, resources: [
+        access("ALLOW", "FOUNDATION_MODEL", "model-a"),
+        access("ALLOW", "FOUNDATION_MODEL", "model-b"),
+        access("ALLOW", "INFERENCE_PROFILE", "profile-a"),
+        access("DENY", "FOUNDATION_MODEL", "model-c"),
+        access("ALLOW", "FUTURE_RESOURCE", "future-a"),
+      ] },
+      { executionRoleArn: "arn:example:role/other", resources: [access("ALLOW", "FOUNDATION_MODEL", "model-x")] },
+    ],
+  };
+  assert.deepEqual(bedrockAccessText(subject, withInference({ endpoints: [] })), {
+    text: "2 models · 1 profile · 1 other",
+    detail: "model-a, model-b, profile-a, future-a",
+  });
+  assert.deepEqual(bedrockAccessText(subject, { ...withInference({ endpoints: [] }), executionRoleArn: "arn:example:role/none" }), { text: "None" });
+  assert.deepEqual(bedrockAccessText(inventory, withInference({ endpoints: [] })), { text: "Not reported" });
 });
