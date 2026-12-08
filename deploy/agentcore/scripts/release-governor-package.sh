@@ -5,9 +5,11 @@
 #     Writes hypershell-agentcore-governor-<tag>-arm64.zip and SHA256SUMS (build job).
 #
 #   release-governor-package.sh publish <tag> <assets-directory> [--dry-run]
-#     Checks that SHA256SUMS lists exactly that asset and that the asset matches it, then attaches
-#     both to the tag's GitHub release. --dry-run runs the same checks without publishing; without
-#     it, this runs only in the release workflow's build of that same tag.
+#     Checks that SHA256SUMS lists exactly that asset and that the asset matches it, reads the
+#     releases of GITHUB_REPOSITORY with gh, then attaches both files to the tag's GitHub release.
+#     gh always gets --repo, so this works outside a git checkout. --dry-run runs every step except
+#     the final release creation; without it, this runs only in the release workflow's build of
+#     that same tag.
 set -euo pipefail
 
 fail() {
@@ -40,6 +42,8 @@ fi
 
 assets="$3"
 dry_run="${4:-}"
+repo="${GITHUB_REPOSITORY:-}"
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "GITHUB_REPOSITORY must name the repository as owner/name."
 if [[ -z "$dry_run" ]] && [[ "${GITHUB_REF_TYPE:-}" != "tag" || "${GITHUB_REF_NAME:-}" != "$tag" ]]; then
   fail "publish runs only from the build of tag ${tag}."
 fi
@@ -59,8 +63,11 @@ Use it with deploy/agentcore-bootstrap or deploy/agentcore:
       sha256  = \"${digest}\"
     }"
 
+gh release list --repo "$repo" --limit 1 >/dev/null || fail "could not read the releases of ${repo} with gh."
+
 if [[ -n "$dry_run" ]]; then
-  printf 'dry run: would publish %s (sha256 %s) and SHA256SUMS to release %s\n' "$asset" "$digest" "$tag"
+  printf 'dry run: would run gh release create %s --repo %s --verify-tag with %s (sha256 %s) and SHA256SUMS\n' \
+    "$tag" "$repo" "$asset" "$digest"
   exit 0
 fi
-gh release create "$tag" --verify-tag --title "$tag" --notes "$notes" "$asset" SHA256SUMS
+gh release create "$tag" --repo "$repo" --verify-tag --title "$tag" --notes "$notes" "$asset" SHA256SUMS
