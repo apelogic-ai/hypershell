@@ -44,12 +44,38 @@ describe("register step two", () => {
   const renderStep = () => render(<RegisterStepTwo enrollment={enrollment} apiUrl="https://api.example.test" />);
   const fragments = () => screen.getAllByTestId("code-fragment");
 
-  it("shows the expiry in UTC, the connection direction, and asks to copy the code now", () => {
+  it("has no summary box above the steps, and asks to copy the code now", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-04T12:06:00Z") });
     renderStep();
-    expect(screen.getByText("Enrollment token")).toBeInTheDocument();
-    expect(screen.getByText("Dec 4 13:00 UTC · single use")).toBeInTheDocument();
-    expect(screen.getByText("Outbound from the backend only")).toBeInTheDocument();
+    for (const gone of ["Enrollment token", "Connection", "Outbound from the backend only"]) {
+      expect(screen.queryByText(gone)).toBeNull();
+    }
     expect(screen.getByText("Copy it now. It is shown only once.")).toBeInTheDocument();
+  });
+
+  it("counts down to the expiry inside the code section, with the exact UTC time on hover", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-04T12:06:00Z") });
+    renderStep();
+    const expiry = screen.getByTestId("code-expiry");
+    expect(expiry).toHaveTextContent("Expires in 54 minutes · single use");
+    expect(expiry).toHaveAttribute("title", "Dec 4 13:00 UTC");
+    expect(expiry).toHaveAttribute("dateTime", enrollment.expiresAt);
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    expect(expiry).toHaveTextContent("Expires in 53 minutes · single use"); // 53.5 rounds down, never up
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    expect(expiry).toHaveTextContent("Expires in 53 minutes · single use");
+    await act(async () => { vi.advanceTimersByTime(52 * 60_000 + 30_000); });
+    expect(expiry).toHaveTextContent("Expires in 30 seconds · single use");
+  });
+
+  it("says Expired once past and offers a new code", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-04T12:59:59Z") });
+    renderStep();
+    expect(screen.queryByRole("link", { name: "Get a new code" })).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(screen.getByTestId("code-expiry")).toHaveTextContent(/^Expired$/);
+    expect(screen.getByRole("link", { name: "Get a new code" })).toHaveAttribute("href", "/backends/connect");
+    expect(vi.getTimerCount()).toBe(0); // nothing left to count, so the tick stops
   });
 
   it("gives each step its own fragment with a copy button, and keeps step three as prose", () => {

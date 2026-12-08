@@ -19,8 +19,8 @@ test("a tenant owner registers their first backend and opens it", async ({ page 
   await expect(page.getByRole("heading", { name: "Register backend" })).toBeVisible();
   await page.getByRole("button", { name: "Create enrollment" }).click();
 
-  await expect(page.getByText("Enrollment token")).toBeVisible();
-  await expect(page.getByText("Outbound from the backend only")).toBeVisible();
+  await expect(page.getByTestId("code-expiry")).toHaveText(/^Expires in (1 hour|\d+ minutes) · single use$/);
+  await expect(page.getByText("Enrollment token")).toHaveCount(0);
   const command = page.getByTestId("code-fragment").filter({ hasText: "aws secretsmanager create-secret" });
   await expect(command).toContainText("--secret-string 'enr_••••••••••••••••'");
   await expect(command).not.toContainText("Zml4dHVyZS1jb2RlLW9ubHk");
