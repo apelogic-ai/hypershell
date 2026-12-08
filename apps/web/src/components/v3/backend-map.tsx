@@ -83,7 +83,7 @@ export function BackendMap({ view }: { view: BackendInventoryView }) {
     key: `${gateway.gatewayArn}/${target.targetId}`,
     title: target.name,
     sub: `${targetTypeText(target.targetType)} · behind ${gateway.name}`,
-    chips: [targetCheckChip(inventory, gateway)],
+    chips: [targetCheckChip(inventory, gateway)].filter((chip) => chip !== undefined),
   })));
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(210px,1fr))] items-start gap-3">

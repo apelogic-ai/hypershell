@@ -37,8 +37,11 @@ test("the backend opens on its Map: gateways, agents and tool targets as cards w
   await expect(agents.getByRole("link", { name: "Customer support agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
   const targets = page.getByRole("region", { name: "Tool targets" });
   await expect(targets.getByRole("listitem")).toHaveCount(4);
-  await expect(targets.getByRole("listitem").filter({ hasText: "support-runtime" })).toContainText("Unchecked");
-  await expect(targets.getByRole("listitem").filter({ hasText: "triage-runtime" })).toContainText("Checked");
+  // Only triage-entry runs an approved interceptor; support-entry and ticket-tools report none.
+  for (const name of ["support-runtime", "tickets", "knowledge-search"]) {
+    await expect(targets.getByRole("listitem").filter({ hasText: name })).toContainText("Unchecked");
+  }
+  await expect(targets.getByRole("listitem").filter({ hasText: "triage-runtime" })).toContainText(/(?<!Un)checked/iu);
   await expectReadOnly(page);
 });
 

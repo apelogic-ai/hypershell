@@ -71,7 +71,9 @@ describe("backend detail", () => {
     const target = within(targets!).getByRole("listitem");
     expect(target).toHaveTextContent("support");
     expect(target).toHaveTextContent("Agent runtime · behind entry");
-    expect(within(target).getByText("Checked")).toBeInTheDocument();
+    // The entry gateway reports no interceptor, so nothing checks the calls behind it.
+    expect(within(target).getByText("Unchecked")).toBeInTheDocument();
+    expect(target).toHaveAttribute("data-tone", "warn");
   });
 
   it("lists each finding with a plain title, the resource it is about and its topic", () => {

@@ -238,12 +238,16 @@ export function findingResourceText(inventory: BackendInventoryView["inventory"]
   return resourceRef.split(/[/:]/u).filter((part) => part !== "").at(-1) ?? resourceRef;
 }
 
-// A tool target's calls are checked when its gateway runs the approved HyperShell interceptor, which discovery
-// reports as the absence of a gateway.interceptor.unapproved finding for that gateway.
-export function targetCheckChip(inventory: BackendInventoryView["inventory"], gateway: InventoryGateway): Chip {
+// Whether a tool target's calls are checked, from what discovery reported about its gateway: checked only when the
+// gateway has an interceptor and no gateway.interceptor.unapproved finding; unchecked when it has none or an
+// unapproved one; nothing when the report doesn't say which interceptors the gateway has.
+export function targetCheckChip(inventory: BackendInventoryView["inventory"], gateway: InventoryGateway): Chip | undefined {
+  if (gateway.interceptors === undefined) return undefined;
   const unapproved = inventory.findings.some((finding) =>
     finding.code === "gateway.interceptor.unapproved" && finding.resourceRef === gateway.gatewayArn);
-  return unapproved ? { label: "Unchecked", tone: "warn" } : { label: "Checked", tone: "good" };
+  return gateway.interceptors.length > 0 && !unapproved
+    ? { label: "Checked", tone: "good" }
+    : { label: "Unchecked", tone: "warn" };
 }
 
 // A map card's border follows its strongest chip, as in the prototype.

@@ -187,14 +187,23 @@ test("a finding's resource is named by the agent or gateway it is about", () => 
   assert.equal(findingResourceText(inventory, "plain-ref"), "plain-ref");
 });
 
-test("a tool target is checked unless its gateway lacks the approved interceptor", () => {
-  const gateway = inventory.gateways[0]!;
-  assert.deepEqual(targetCheckChip(inventory, gateway), { label: "Checked", tone: "good" });
-  const unchecked = {
-    ...inventory,
-    findings: [...inventory.findings, { topic: "upgrades", code: "gateway.interceptor.unapproved", resourceRef: gateway.gatewayArn }],
+test("a tool target is checked only when its gateway runs an approved interceptor, from what discovery reported", () => {
+  const gateway = { ...inventory.gateways[0]!, interceptors: [{ lambdaArn: "arn:example:function:check" }] };
+  const subject = { ...inventory, gateways: [gateway] };
+  assert.deepEqual(targetCheckChip(subject, gateway), { label: "Checked", tone: "good" });
+
+  const unapproved = {
+    ...subject,
+    findings: [...subject.findings, { topic: "upgrades", code: "gateway.interceptor.unapproved", resourceRef: gateway.gatewayArn }],
   };
-  assert.deepEqual(targetCheckChip(unchecked, gateway), { label: "Unchecked", tone: "warn" });
+  assert.deepEqual(targetCheckChip(unapproved, gateway), { label: "Unchecked", tone: "warn" }, "an unapproved interceptor checks nothing");
+
+  const none = { ...gateway, interceptors: [] };
+  assert.deepEqual(targetCheckChip({ ...inventory, gateways: [none] }, none), { label: "Unchecked", tone: "warn" }, "no interceptor checks nothing");
+
+  const unreported: typeof gateway = { ...gateway };
+  delete (unreported as { interceptors?: unknown[] }).interceptors;
+  assert.equal(targetCheckChip({ ...inventory, gateways: [unreported] }, unreported), undefined, "nothing shown when the data doesn't say");
 });
 
 test("a map card takes the strongest tone of its chips", () => {
