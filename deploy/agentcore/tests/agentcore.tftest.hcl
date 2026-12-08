@@ -1,6 +1,13 @@
 mock_provider "aws" {
   override_during = plan
 
+  override_resource {
+    target = aws_lambda_invocation.governor_registration
+    values = {
+      result = "{\"backendId\":\"example-backend\"}"
+    }
+  }
+
   override_data {
     target = data.aws_partition.current
     values = {
@@ -346,7 +353,7 @@ mock_provider "external" {
     target = data.external.governor_package
     values = {
       result = {
-        filename     = ".terraform/hypershell/hypershell-agentcore-governor-v0.1.0-arm64.zip"
+        filename     = ".terraform/hypershell/hypershell-agentcore-governor-v0.1.1-arm64.zip"
         base64sha256 = "wVxG5k4q/HNi06qZE3cFgg6Yt+nAyjoW+JY0+8kDx5Y="
       }
     }
@@ -2628,15 +2635,15 @@ run "discovery_only_uses_a_published_governor_package" {
     discovery_only    = true
     governor_artifact = null
     governor_package = {
-      version = "v0.1.0"
-      sha256  = "c15c46e64e2afc7362d3aa99137705820e98b7e9c0ca3a16f89634fbc903c796"
+      version = "v0.1.1"
+      sha256  = "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365"
     }
   }
 
   assert {
     condition = (
-      data.external.governor_package[0].query.version == "v0.1.0" &&
-      data.external.governor_package[0].query.sha256 == "c15c46e64e2afc7362d3aa99137705820e98b7e9c0ca3a16f89634fbc903c796"
+      data.external.governor_package[0].query.version == "v0.1.1" &&
+      data.external.governor_package[0].query.sha256 == "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365"
     )
     error_message = "The package download must be asked for the requested version and hash."
   }
@@ -2644,7 +2651,7 @@ run "discovery_only_uses_a_published_governor_package" {
   assert {
     condition = alltrue([
       for function in [aws_lambda_function.governor, aws_lambda_function.governor_renewal] :
-      function.filename == ".terraform/hypershell/hypershell-agentcore-governor-v0.1.0-arm64.zip" &&
+      function.filename == ".terraform/hypershell/hypershell-agentcore-governor-v0.1.1-arm64.zip" &&
       function.source_code_hash == "wVxG5k4q/HNi06qZE3cFgg6Yt+nAyjoW+JY0+8kDx5Y=" &&
       function.handler == "bootstrap" &&
       function.runtime == "provided.al2023"
@@ -2807,4 +2814,91 @@ run "refuses_an_invalid_name_prefix" {
   }
 
   expect_failures = [var.name_prefix]
+}
+
+# One apply: a discovery-only install registers during apply, once, with the register function it creates.
+run "discovery_only_registers_once_during_apply" {
+  command = plan
+
+  variables {
+    discovery_only    = true
+    governor_artifact = null
+    governor_package = {
+      version = "v0.1.1"
+      sha256  = "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365"
+    }
+
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+    run_token_authorizer = null
+    tools                = []
+  }
+
+  assert {
+    condition = (
+      length(aws_lambda_invocation.governor_registration) == 1 &&
+      aws_lambda_invocation.governor_registration[0].function_name == aws_lambda_function.governor.function_name &&
+      aws_lambda_invocation.governor_registration[0].lifecycle_scope == "CREATE_ONLY" &&
+      aws_lambda_invocation.governor_registration[0].input == jsonencode({})
+    )
+    error_message = "A discovery-only install must invoke its register function exactly once, when first applied."
+  }
+
+  assert {
+    condition     = output.backend_id == "example-backend"
+    error_message = "The install must output the backend ID registration returned."
+  }
+}
+
+run "full_profile_does_not_register_during_apply" {
+  command = plan
+
+  assert {
+    condition     = length(aws_lambda_invocation.governor_registration) == 0 && output.backend_id == null
+    error_message = "The full profile has no one-time registration step."
+  }
+}
+
+# Registration runs on every first apply, including an install that already registered; only packages
+# whose registration is safe to repeat may be used, and that is refused at plan time, not mid-apply.
+run "refuses_a_package_older_than_repeatable_registration" {
+  command = plan
+
+  variables {
+    discovery_only    = true
+    governor_artifact = null
+    governor_package = {
+      version = "v0.1.0"
+      sha256  = "c15c46e64e2afc7362d3aa99137705820e98b7e9c0ca3a16f89634fbc903c796"
+    }
+  }
+
+  expect_failures = [var.governor_package]
+}
+
+run "accepts_later_package_versions" {
+  command = plan
+
+  variables {
+    discovery_only    = true
+    governor_artifact = null
+    governor_package = {
+      version = "v0.10.0"
+      sha256  = "be3649e9420f05ab7383b5f9ac1cb1a11a9da27276f8a8de3f1bdd104744b365"
+    }
+
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+    run_token_authorizer = null
+    tools                = []
+  }
+
+  assert {
+    condition     = length(aws_lambda_invocation.governor_registration) == 1
+    error_message = "A later package version must be accepted."
+  }
 }
