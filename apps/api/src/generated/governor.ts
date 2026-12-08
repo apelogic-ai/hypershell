@@ -2281,10 +2281,10 @@ export interface components {
         };
         runtimeInferenceEndpoint: {
             variableName: string;
-            /** @description The URL's host only: no scheme, user information, port, path or query, so no credential can be carried. */
-            host: string;
+            /** @description The URL's host only: no scheme, user information, port, path or query, so no credential can be carried. Absent when the value contains an @ anywhere (it may hold a credential) or does not parse cleanly. */
+            host?: string;
         };
-        /** @description Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host; it never reports a value. */
+        /** @description Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host when it is safe to report; it never reports a value. */
         runtimeInference: {
             endpoints: components["schemas"]["runtimeInferenceEndpoint"][];
             /** @description Set by the control plane, not the Governor. Known routes are bedrock, gateway and unknown, or the label of a configured model gateway; consumers must handle unknown routes. */
@@ -2435,7 +2435,7 @@ export interface components {
                         [key: string]: unknown;
                     };
                 };
-                /** @description Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host; it never reports a value. */
+                /** @description Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host when it is safe to report; it never reports a value. */
                 runtimeInference: {
                     endpoints: components["schemas"]["runtimeInferenceEndpoint"][];
                     /** @description Set by the control plane, not the Governor. Known routes are bedrock, gateway and unknown, or the label of a configured model gateway; consumers must handle unknown routes. */
@@ -2443,8 +2443,8 @@ export interface components {
                 };
                 runtimeInferenceEndpoint: {
                     variableName: string;
-                    /** @description The URL's host only: no scheme, user information, port, path or query, so no credential can be carried. */
-                    host: string;
+                    /** @description The URL's host only: no scheme, user information, port, path or query, so no credential can be carried. Absent when the value contains an @ anywhere (it may hold a credential) or does not parse cleanly. */
+                    host?: string;
                 };
                 runtimeNetwork: {
                     /** @description Known modes include PUBLIC and VPC; consumers must handle unknown modes. */

@@ -447,7 +447,8 @@ test("AgentInventory reports a runtime's model endpoints by variable name and ho
   const schema = await readJson("agent-inventory.schema.json");
   assert.equal(schema.$defs.runtime.properties.inference.$ref, "#/$defs/runtimeInference");
   assert.deepEqual(Object.keys(schema.$defs.runtimeInference.properties), ["endpoints", "route"]);
-  assert.deepEqual(schema.$defs.runtimeInferenceEndpoint.required, ["variableName", "host"]);
+  // A URL with user information in it gets no host at all: only the variable name is reported.
+  assert.deepEqual(schema.$defs.runtimeInferenceEndpoint.required, ["variableName"]);
 
   const validate = await validator("agent-inventory.schema.json");
   const inventory = await readJson("examples/agent-inventory.valid.json");
@@ -460,6 +461,9 @@ test("AgentInventory reports a runtime's model endpoints by variable name and ho
   // The route is an open value set the control plane fills in; readers show unknown values as they are.
   inventory.runtimes[0].inference.route = "future-route";
   assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+
+  inventory.runtimes[0].inference.endpoints.push({ variableName: "CREDENTIAL_URL" });
+  assert.equal(validate(inventory), true, "an endpoint may be reported by name only");
 
   delete inventory.runtimes[0].inference;
   assert.equal(validate(inventory), true, "reports from older Governors have no inference field");

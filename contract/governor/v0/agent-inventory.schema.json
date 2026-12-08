@@ -89,7 +89,7 @@
     },
     "runtimeInference": {
       "type": "object",
-      "description": "Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host; it never reports a value.",
+      "description": "Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host when it is safe to report; it never reports a value.",
       "required": ["endpoints"],
       "properties": {
         "endpoints": {
@@ -105,12 +105,12 @@
     },
     "runtimeInferenceEndpoint": {
       "type": "object",
-      "required": ["variableName", "host"],
+      "required": ["variableName"],
       "properties": {
         "variableName": { "type": "string", "minLength": 1 },
         "host": {
           "type": "string",
-          "description": "The URL's host only: no scheme, user information, port, path or query, so no credential can be carried.",
+          "description": "The URL's host only: no scheme, user information, port, path or query, so no credential can be carried. Absent when the value contains an @ anywhere (it may hold a credential) or does not parse cleanly.",
           "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$"
         }
       }

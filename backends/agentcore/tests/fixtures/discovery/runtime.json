@@ -9,7 +9,8 @@
   "environmentVariables": {
     "HYPERSHELL_GATEWAY_URL": "https://tools.example.invalid",
     "MODEL_BASE_URL": "https://example-user:example-secret@models.example.invalid:4000/v1?key=example-key",
-    "MODEL_API_KEY": "example-api-key"
+    "MODEL_API_KEY": "example-api-key",
+    "MODEL_GATEWAY_URL": "https://gateway.example.invalid:8443/v1/chat?stream=true"
   },
   "authorizerConfiguration": {
     "customJWTAuthorizer": {

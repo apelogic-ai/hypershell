@@ -579,21 +579,20 @@ fn runtime_authorizer_signal(
     )
 }
 
-// Where the runtime's model calls go, from its configuration: for each environment variable whose value is an
-// http(s) URL, its name and the URL's host. No value, user information, port, path or query is ever kept.
-// HyperShell's own variables are left out.
+// Where the runtime's model calls go, from its configuration: each environment variable whose value is an
+// http(s) URL, by name, with the URL's host when that is safe. A value with an @ anywhere may hold a credential,
+// so it gets no host; so does a URL that doesn't parse cleanly or has no plain DNS or IPv4 host. No value, user
+// information, port, path or query is ever kept. HyperShell's own variables are left out.
 fn runtime_inference(
     variables: Option<&std::collections::HashMap<String, String>>,
 ) -> AgentInventoryRuntimeInference {
     let mut endpoints = variables
         .into_iter()
         .flatten()
-        .filter(|(name, _)| !name.starts_with("HYPERSHELL_"))
-        .filter_map(|(name, value)| {
-            Some(AgentInventoryRuntimeInferenceEndpoint {
-                variable_name: name.clone(),
-                host: url_host(value)?,
-            })
+        .filter(|(name, value)| !name.starts_with("HYPERSHELL_") && is_http_url(value))
+        .map(|(name, value)| AgentInventoryRuntimeInferenceEndpoint {
+            variable_name: name.clone(),
+            host: url_host(value),
         })
         .collect::<Vec<_>>();
     endpoints.sort_by(|left, right| left.variable_name.cmp(&right.variable_name));
@@ -603,23 +602,21 @@ fn runtime_inference(
     }
 }
 
-// The host of an http(s) URL, lowercased, or nothing. The URL is parsed by the URL standard, which splits user
-// information at the last @ before the authority ends. Anything that doesn't parse cleanly reports nothing (fail
-// closed), and so does any URL with an @ after its authority. IPv6 literals are left out (the contract carries DNS
-// names and IPv4 addresses only).
+fn is_http_url(value: &str) -> bool {
+    let value = value.trim_start().as_bytes();
+    [b"http://".as_slice(), b"https://".as_slice()]
+        .iter()
+        .any(|scheme| {
+            value.len() >= scheme.len() && value[..scheme.len()].eq_ignore_ascii_case(scheme)
+        })
+}
+
 fn url_host(value: &str) -> Option<String> {
-    let url = url::Url::parse(value.trim()).ok()?;
-    if !matches!(url.scheme(), "http" | "https") {
+    if value.contains('@') {
         return None;
     }
-    // An @ after the authority means a credential may have held / ? or #, which cut the authority early and left
-    // part of the credential where the host goes. It can't be told apart from a harmless @, so report nothing.
-    if url.path().contains('@')
-        || url.query().is_some_and(|query| query.contains('@'))
-        || url
-            .fragment()
-            .is_some_and(|fragment| fragment.contains('@'))
-    {
+    let url = url::Url::parse(value.trim()).ok()?;
+    if !url.username().is_empty() || url.password().is_some() {
         return None;
     }
     let host = match url.host()? {
@@ -4397,7 +4394,7 @@ mod tests {
         runtime_inference(Some(&variables))
             .endpoints
             .into_iter()
-            .map(|endpoint| (endpoint.variable_name, endpoint.host))
+            .map(|endpoint| (endpoint.variable_name, endpoint.host.unwrap_or_default()))
             .collect()
     }
 
@@ -4443,11 +4440,15 @@ mod tests {
             ("F_URL", "https://bad host.example.test/"),
         ]);
 
+        // A URL with an @ anywhere is reported by name only; one that doesn't parse cleanly also has no host.
         assert_eq!(
             endpoints,
             [
-                ("A_URL".to_owned(), "llm.example.test".to_owned()),
+                ("A_URL".to_owned(), String::new()),
                 ("B_URL".to_owned(), "llm.example.test".to_owned()),
+                ("C_URL".to_owned(), String::new()),
+                ("D_URL".to_owned(), String::new()),
+                ("F_URL".to_owned(), String::new()),
             ]
         );
         let reported = format!("{endpoints:?}");
@@ -4464,56 +4465,39 @@ mod tests {
     #[test]
     fn inference_endpoints_fail_closed_on_credentials_with_url_delimiters() {
         let cases = [
-            ("https://user:pa/ss@llm.example.test/v1", None),
-            ("https://user:pa?ss@llm.example.test/v1", None),
-            ("https://user:pa#ss@llm.example.test/v1", None),
-            ("https://token/rest@llm.example.test/", None),
-            ("https://tok?en@llm.example.test/", None),
-            ("https://tok#en@llm.example.test/", None),
+            ("https://AKIAKEY:abc@def/ghi@host", ""),
+            ("https://user:pa@ss/x@llm.example.test", ""),
+            ("https://user:pa/ss@llm.example.test/v1", ""),
+            ("https://user:pa?ss@llm.example.test/v1", ""),
+            ("https://user:pa#ss@llm.example.test/v1", ""),
+            ("https://user:pa:ss@llm.example.test/v1", ""),
+            ("https://user:pw@llm.example.test/v1", ""),
+            ("https://llm.example.test/x@y", ""),
+            ("https://us%40er.example.test/v1", ""),
+            ("https://[::1]:8080/", ""),
+            ("https://[2001:db8::1]/v1", ""),
             (
-                "https://user:p@ss@llm.example.test/v1",
-                Some("llm.example.test"),
+                "https://llm.example.test:4000/v1/chat?stream=true",
+                "llm.example.test",
             ),
-            (
-                "https://user:pa:ss@llm.example.test/v1",
-                Some("llm.example.test"),
-            ),
-            (
-                "https://user:pa%2Fss%3F%23%40@llm.example.test/v1",
-                Some("llm.example.test"),
-            ),
-            (
-                "https://us%40er:pw@llm.example.test",
-                Some("llm.example.test"),
-            ),
-            // An @ after the authority can't be told apart from a credential that held / ? or #.
-            ("https://user:pw@llm.example.test/x@y?z=@", None),
-            ("https://AKIAKEY:abc@def/ghi@host", None),
-            ("https://user:secret@part/rest@llm.example.test", None),
-            ("https://tok@en/rest@llm.example.test/", None),
-            ("https://user:p@ss/x@llm.example.test/v1", None),
-            ("https://[::1]:8080/", None),
-            ("https://user:pw@[2001:db8::1]/", None),
-            ("https://10.0.0.5:4000/v1", Some("10.0.0.5")),
+            ("https://10.0.0.5:4000/v1", "10.0.0.5"),
         ];
         for (value, expected) in cases {
             let endpoints = endpoints_from(&[("MODEL_URL", value)]);
             assert_eq!(
-                endpoints.first().map(|(_, host)| host.as_str()),
-                expected,
+                endpoints,
+                [("MODEL_URL".to_owned(), expected.to_owned())],
                 "{value}"
             );
             let reported = format!("{endpoints:?}");
             for secret in [
-                "user", "pa", "ss", "token", "rest", "tok", "en", "pw", "us", "def", "part",
-                "secret", "AKIAKEY", "abc", "ghi",
+                "AKIAKEY", "abc", "def", "ghi", "user", "pa", "ss", "pw", "secret", "us%40er",
+                "4000", "chat", "stream",
             ] {
-                if expected.is_none_or(|host| !host.contains(secret)) {
-                    assert!(
-                        !reported.contains(secret),
-                        "{secret} leaked from {value}: {reported}"
-                    );
-                }
+                assert!(
+                    !reported.contains(secret),
+                    "{secret} leaked from {value}: {reported}"
+                );
             }
         }
     }

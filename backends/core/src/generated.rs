@@ -274,7 +274,7 @@ pub struct AgentInventoryRuntimeEndpoint {
     )]
     pub target_version: ::std::option::Option<std::string::String>,
 }
-#[doc = "Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host; it never reports a value."]
+#[doc = "Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host when it is safe to report; it never reports a value."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryRuntimeInference {
     pub endpoints: ::std::vec::Vec<AgentInventoryRuntimeInferenceEndpoint>,
@@ -285,8 +285,9 @@ pub struct AgentInventoryRuntimeInference {
 #[doc = "`AgentInventoryRuntimeInferenceEndpoint`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryRuntimeInferenceEndpoint {
-    #[doc = "The URL's host only: no scheme, user information, port, path or query, so no credential can be carried."]
-    pub host: ::std::string::String,
+    #[doc = "The URL's host only: no scheme, user information, port, path or query, so no credential can be carried. Absent when the value contains an @ anywhere (it may hold a credential) or does not parse cleanly."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub host: ::std::option::Option<::std::string::String>,
     #[serde(rename = "variableName")]
     pub variable_name: std::string::String,
 }

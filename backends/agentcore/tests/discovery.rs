@@ -677,7 +677,10 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
                 "governanceGaps": [],
                 "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/runtime",
                 "inference": {
-                    "endpoints": [{ "variableName": "MODEL_BASE_URL", "host": "models.example.invalid" }]
+                    "endpoints": [
+                        { "variableName": "MODEL_BASE_URL" },
+                        { "variableName": "MODEL_GATEWAY_URL", "host": "gateway.example.invalid" }
+                    ]
                 }
             }],
             "gateways": [{
