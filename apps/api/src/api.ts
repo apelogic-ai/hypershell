@@ -280,6 +280,26 @@ interface DiscoveryRow {
   inventory_reported_at: Date | null;
 }
 
+// How many recent inventory reports a backend's scan history keeps.
+const INVENTORY_REPORTS_KEPT = 20;
+
+interface InventoryReportRow {
+  request_id: string | null;
+  reported_at: Date;
+  runtime_count: number;
+  gateway_count: number;
+  finding_count: number;
+}
+
+interface InventoryReportEntry {
+  reportedAt: string;
+  source: string;
+  requestId?: string;
+  runtimeCount: number;
+  gatewayCount: number;
+  findingCount: number;
+}
+
 interface InventoryRow {
   backend_id: string;
   request_id: string | null;
@@ -1635,6 +1655,7 @@ class PortalStore {
     reportedAt: string;
     source: string;
     requestId?: string;
+    reports: InventoryReportEntry[];
     inventory: AgentInventory;
   }> {
     return this.sql.begin(async (transaction) => {
@@ -1647,12 +1668,27 @@ class PortalStore {
       if (row === undefined) {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
       }
+      const reports = await transaction<InventoryReportRow[]>`
+        SELECT request_id, reported_at, runtime_count, gateway_count, finding_count
+        FROM inventory_reports
+        WHERE backend_id = ${backendId} AND tenant_id = ${identity.tenantId}
+        ORDER BY reported_at DESC, report_id DESC
+        LIMIT ${INVENTORY_REPORTS_KEPT}
+      `;
       await this.audit(transaction, identity, "backends.inventory.read", backendId);
       return {
         backendId: row.backend_id,
         reportedAt: row.reported_at.toISOString(),
         source: row.request_id === null ? "scheduled" : "requested",
         ...(row.request_id === null ? {} : { requestId: row.request_id }),
+        reports: reports.map((report) => ({
+          reportedAt: report.reported_at.toISOString(),
+          source: report.request_id === null ? "scheduled" : "requested",
+          ...(report.request_id === null ? {} : { requestId: report.request_id }),
+          runtimeCount: report.runtime_count,
+          gatewayCount: report.gateway_count,
+          findingCount: report.finding_count,
+        })),
         inventory: withInferenceRoutes(row.inventory, this.config.modelGateways ?? []),
       };
     });
@@ -1786,18 +1822,38 @@ class PortalStore {
           throw new ApiError(409, "RESOURCE_CONFLICT", "The discovery request is already complete.");
         }
       }
+      const reportedAt = new Date();
       await transaction`
         INSERT INTO backend_inventories (
           backend_id, tenant_id, request_id, inventory, reported_at
         ) VALUES (
           ${backend.backend_id}, ${backend.tenant_id}, ${requestId ?? null},
-          ${transaction.json(inventory)}, ${new Date()}
+          ${transaction.json(inventory)}, ${reportedAt}
         )
         ON CONFLICT (backend_id) DO UPDATE SET
           tenant_id = EXCLUDED.tenant_id,
           request_id = EXCLUDED.request_id,
           inventory = EXCLUDED.inventory,
           reported_at = EXCLUDED.reported_at
+      `;
+      // The scan history keeps what each report found, never the report itself, and only the newest ones.
+      await transaction`
+        INSERT INTO inventory_reports (
+          report_id, backend_id, tenant_id, request_id, reported_at, runtime_count, gateway_count, finding_count
+        ) VALUES (
+          ${randomUUID()}, ${backend.backend_id}, ${backend.tenant_id}, ${requestId ?? null}, ${reportedAt},
+          ${inventory.runtimes.length}, ${inventory.gateways.length}, ${inventory.findings.length}
+        )
+      `;
+      await transaction`
+        DELETE FROM inventory_reports
+        WHERE backend_id = ${backend.backend_id}
+          AND report_id NOT IN (
+            SELECT report_id FROM inventory_reports
+            WHERE backend_id = ${backend.backend_id}
+            ORDER BY reported_at DESC, report_id DESC
+            LIMIT ${INVENTORY_REPORTS_KEPT}
+          )
       `;
     });
   }
@@ -3693,6 +3749,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/005_end_user_identity.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/006_held_runs.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/007_tenant_owners.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/009_inventory_reports.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

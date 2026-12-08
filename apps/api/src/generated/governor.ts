@@ -1943,6 +1943,18 @@ export interface components {
             source: string;
             /** @description The discovery request the report answered, when it was requested. */
             requestId?: string;
+            /** @description The backend's recent inventory reports, newest first, the latest included: when and how each was made and what it found. At most the newest 20 are kept. */
+            reports?: {
+                /** Format: date-time */
+                reportedAt: string;
+                /** @description Known values are scheduled and requested. Clients accept unknown values. */
+                source: string;
+                /** @description The discovery request the report answered, when it was requested. */
+                requestId?: string;
+                runtimeCount: number;
+                gatewayCount: number;
+                findingCount: number;
+            }[];
             inventory: components["schemas"]["agent-inventory.schema"];
         };
         DiscoveryRequestView: {
