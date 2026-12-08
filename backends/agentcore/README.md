@@ -76,9 +76,11 @@ The one-shot bootstrap uses the same binary with
 `HYPERSHELL_GOVERNOR_MODE=register` and also requires
 `HYPERSHELL_BACKEND_IDENTITY`. The referenced secret initially contains the
 enrollment token. Bootstrap registers once, then replaces it with the backend
-credential, session ID, lease generation, and backend ID. Normal invocations
-read and reuse that registration; no credential or session value is stored in
-Lambda configuration.
+credential, session ID, lease generation, and backend ID. Running register mode
+again on a secret that already holds that registration returns the stored
+backend ID and sends nothing, so the enrollment token is never replayed. Normal
+invocations read and reuse that registration; no credential or session value is
+stored in Lambda configuration.
 
 A second non-durable function uses the same ZIP with
 `HYPERSHELL_GOVERNOR_MODE=renew`. Its scheduled invocation reads the stored

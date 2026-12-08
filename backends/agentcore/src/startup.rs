@@ -126,6 +126,11 @@ where
     C: ControlPlane,
 {
     let enrollment = load_registration_credential(config, secret_store.clone()).await?;
+    // Registration runs on every first apply, including the next apply of an install that already
+    // registered. A secret that already holds the account credential is never sent as a code again.
+    if let Ok(registration) = RegistrationSecret::from_json(&enrollment) {
+        return Ok(registration.invocation_result());
+    }
     let registered = Governor::new(
         GovernorConfig::new(api_url, SecretString::new(enrollment), backend_identity),
         driver,
