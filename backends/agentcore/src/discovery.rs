@@ -603,26 +603,25 @@ fn runtime_inference(
     }
 }
 
-// The host of an http(s) URL, lowercased, or nothing. User information, port, path, query and fragment are
-// dropped, and anything that isn't a plain DNS name is refused, so no credential can be carried.
+// The host of an http(s) URL, lowercased, or nothing. The URL is parsed by the URL standard, which splits user
+// information at the last @ before the authority ends. Anything that doesn't parse cleanly reports nothing (fail
+// closed): in particular an @ that the parse did not take as the end of user information means a credential held
+// a / ? or # and the "host" would be part of it. IPv6 literals are left out (the contract carries DNS names and
+// IPv4 addresses only).
 fn url_host(value: &str) -> Option<String> {
-    let value = value.trim();
-    let scheme_end = value.find("://")?;
-    if !matches!(
-        value[..scheme_end].to_ascii_lowercase().as_str(),
-        "http" | "https"
-    ) {
+    let url = url::Url::parse(value.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    let rest = &value[scheme_end + 3..];
-    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-    let host_and_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = host_and_port
-        .split_once(':')
-        .map_or(host_and_port, |(host, _)| host)
-        .to_ascii_lowercase();
+    let userinfo_parsed = !url.username().is_empty() || url.password().is_some();
+    if value.contains('@') && !userinfo_parsed {
+        return None;
+    }
+    let host = match url.host()? {
+        url::Host::Domain(domain) => domain.to_ascii_lowercase(),
+        url::Host::Ipv4(address) => address.to_string(),
+        url::Host::Ipv6(_) => return None,
+    };
     let valid = !host.is_empty()
         && host.len() <= 253
         && host
@@ -4443,6 +4442,60 @@ mod tests {
                 !reported.contains(secret),
                 "{secret} leaked into {reported}"
             );
+        }
+    }
+
+    // Characters that end the authority (/ ? #) or delimit userinfo (@ :) inside a credential must never let any
+    // part of it out: either the true host comes out, or nothing does.
+    #[test]
+    fn inference_endpoints_fail_closed_on_credentials_with_url_delimiters() {
+        let cases = [
+            ("https://user:pa/ss@llm.example.test/v1", None),
+            ("https://user:pa?ss@llm.example.test/v1", None),
+            ("https://user:pa#ss@llm.example.test/v1", None),
+            ("https://token/rest@llm.example.test/", None),
+            ("https://tok?en@llm.example.test/", None),
+            ("https://tok#en@llm.example.test/", None),
+            (
+                "https://user:p@ss@llm.example.test/v1",
+                Some("llm.example.test"),
+            ),
+            (
+                "https://user:pa:ss@llm.example.test/v1",
+                Some("llm.example.test"),
+            ),
+            (
+                "https://user:pa%2Fss%3F%23%40@llm.example.test/v1",
+                Some("llm.example.test"),
+            ),
+            (
+                "https://us%40er:pw@llm.example.test",
+                Some("llm.example.test"),
+            ),
+            (
+                "https://user:pw@llm.example.test/x@y?z=@",
+                Some("llm.example.test"),
+            ),
+            ("https://[::1]:8080/", None),
+            ("https://user:pw@[2001:db8::1]/", None),
+            ("https://10.0.0.5:4000/v1", Some("10.0.0.5")),
+        ];
+        for (value, expected) in cases {
+            let endpoints = endpoints_from(&[("MODEL_URL", value)]);
+            assert_eq!(
+                endpoints.first().map(|(_, host)| host.as_str()),
+                expected,
+                "{value}"
+            );
+            let reported = format!("{endpoints:?}");
+            for secret in ["user", "pa", "ss", "token", "rest", "tok", "en", "pw", "us"] {
+                if expected.is_none_or(|host| !host.contains(secret)) {
+                    assert!(
+                        !reported.contains(secret),
+                        "{secret} leaked from {value}: {reported}"
+                    );
+                }
+            }
         }
     }
 
