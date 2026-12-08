@@ -95,3 +95,13 @@ output "tool_function_arn" {
   description = "ARN of the minimal Lambda tool target."
   value       = one(aws_lambda_function.tool_target[*].arn)
 }
+
+output "backend_id" {
+  description = "Backend identifier returned by registration during a discovery-only apply; null for the full profile."
+  value       = try(jsondecode(aws_lambda_invocation.governor_registration[0].result).backendId, null)
+
+  precondition {
+    condition     = !var.discovery_only || try(trimspace(jsondecode(aws_lambda_invocation.governor_registration[0].result).backendId) != "", false)
+    error_message = "Registration must return a non-empty backendId."
+  }
+}

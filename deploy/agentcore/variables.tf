@@ -151,6 +151,22 @@ variable "governor_package" {
     )
     error_message = "governor_package needs a release version such as v1.2.3 and a 64-character lowercase hexadecimal sha256."
   }
+
+  # A discovery-only install registers on every first apply, including one that already registered. Only
+  # packages from v0.1.1 on make that safe (registration returns an existing registration instead of resending
+  # it), so older ones are refused here rather than failing mid-apply.
+  validation {
+    condition = !var.discovery_only || var.governor_package == null || try(
+      tonumber(split(".", trimprefix(var.governor_package.version, "v"))[0]) > 0 ||
+      tonumber(split(".", trimprefix(var.governor_package.version, "v"))[1]) > 1 ||
+      (
+        tonumber(split(".", trimprefix(var.governor_package.version, "v"))[1]) == 1 &&
+        tonumber(split(".", trimprefix(var.governor_package.version, "v"))[2]) >= 1
+      ),
+      false
+    )
+    error_message = "A discovery-only install registers during apply, which needs Governor package v0.1.1 or later."
+  }
 }
 
 variable "tool_artifact" {
