@@ -32,6 +32,8 @@ docker run -d --rm --name "$container" -p 3000:3000 \
   -e WEB_PORTAL_CLIENT_SECRET=e2e-secret \
   -e WEB_SESSION_SECRET="$secret" \
   -e 'WEB_IDENTITY_PROVIDERS_JSON=[{"id":"smoke","label":"Okta","issuer":"https://directory.example.test","clientId":"smoke"}]' \
+  -e WEB_GOVERNOR_PACKAGE_VERSION=v0.1.3 \
+  -e WEB_GOVERNOR_PACKAGE_SHA256=9f24a87fced98e1430862a5ae2174575a26f4c4b9415b6d1e798f462d81b47c9 \
   "$image" >/dev/null
 healthy=""
 for _ in $(seq 1 30); do

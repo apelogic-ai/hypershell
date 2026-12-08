@@ -21,7 +21,14 @@ test("a tenant owner registers their first backend and opens it", async ({ page 
 
   await expect(page.getByTestId("code-expiry")).toHaveText(/^Expires in (1 hour|\d+ minutes) · single use$/);
   await expect(page.getByText("Enrollment token")).toHaveCount(0);
+  // The image runs with a published Governor release configured, so the install is one ready root module.
+  await expect(page.getByRole("heading", { name: "2. Install HyperShell" })).toBeVisible();
+  const install = page.getByTestId("code-fragment").filter({ hasText: "module \"hypershell\"" });
+  await expect(install).toContainText('aws_region = "<your AWS region>"');
+  await expect(install).toContainText("ref=v0.1.3");
+  await expect(page.getByText(/agentcore-bootstrap/u)).toHaveCount(0);
   const command = page.getByTestId("code-fragment").filter({ hasText: "aws secretsmanager create-secret" });
+  await expect(command).toContainText("--name hypershell/governor-credential");
   await expect(command).toContainText("--secret-string 'enr_••••••••••••••••'");
   await expect(command).not.toContainText("Zml4dHVyZS1jb2RlLW9ubHk");
   await command.getByRole("button", { name: "Copy" }).click();
