@@ -4,39 +4,20 @@ import type { ReactNode } from "react";
 import { initials } from "@/components/shell/initials";
 import {
   coverageChip,
-  gatewayConfiguration,
-  gatewayRole,
   openFindingCount,
   scanRows,
-  statusChip,
-  targetTypeText,
   type BackendInventoryView,
   type BackendTab,
-  type Chip,
   type DiscoveryRequestItem,
 } from "@/lib/backend-detail.ts";
 import { relativeAge, shortDate, shortDateTime } from "@/lib/format.ts";
 
 import { DataTable, MainCell } from "./data-table";
 import { Fact, Facts } from "./facts";
+import { GatewayTable } from "./gateway-table";
+import { ToneChip } from "./tone-chip";
 
-const TONES: Record<Chip["tone"], string> = {
-  good: "bg-good text-good-foreground",
-  warn: "bg-warn text-warn-foreground",
-  bad: "bg-bad text-bad-foreground",
-  mute: "bg-mute text-mute-foreground",
-  info: "bg-info text-info-foreground",
-  hu: "bg-hu text-hu-foreground",
-};
-
-// The prototype's status badge.
-export function ToneChip({ chip }: { chip: Chip }) {
-  return (
-    <span className={`inline-block whitespace-nowrap rounded-[5px] px-2 py-[3px] text-xs font-semibold leading-[1.3] ${TONES[chip.tone]}`}>
-      {chip.label}
-    </span>
-  );
-}
+export { ToneChip };
 
 // The prototype's tab bar, as links so each tab is its own server-rendered address. Map and Findings come later.
 export function BackendTabs({ backendId, current, inventoryCount }: {
@@ -78,10 +59,9 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 const muted = (text: string) => <span className="font-mono text-xs text-muted-foreground">{text}</span>;
 
-// Owner, envelope and tool counts are not reported yet, so those columns are left out.
+// Owner and envelope are not reported yet, so those columns are left out. Tool targets are listed inside their gateway.
 export function BackendInventoryTables({ view, backendName }: { view: BackendInventoryView; backendName: string }) {
   const { runtimes, gateways } = view.inventory;
-  const targets = gateways.flatMap((gateway) => gateway.targets.map((target) => ({ gateway, target })));
   return (
     <div className="flex flex-col gap-6">
       <Section title="Agents">
@@ -106,37 +86,7 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
         />
       </Section>
       <Section title="Gateways">
-        <DataTable
-          label="Gateways"
-          columns="minmax(0,1.3fr) minmax(0,0.7fr) minmax(0,2fr) 110px"
-          head={["Gateway", "Role", "Configuration", "State"]}
-          empty="No gateways were found in this backend."
-          rows={gateways.map((gateway) => [
-            <MainCell key="gateway" initials={initials(gateway.name)} title={gateway.name} sub={gateway.gatewayId} />,
-            <span key="role" className="text-sm">{gatewayRole(gateway)}</span>,
-            <span
-              key="configuration"
-              className="text-sm text-muted-foreground"
-              title={gateway.authorizerType === undefined ? undefined : `Authorizer type: ${gateway.authorizerType}`}
-            >
-              {gatewayConfiguration(gateway)}
-            </span>,
-            <ToneChip key="state" chip={statusChip(gateway.status)} />,
-          ])}
-        />
-      </Section>
-      <Section title="Tool targets">
-        <DataTable
-          label="Tool targets"
-          columns="minmax(0,1.3fr) minmax(0,1.3fr) 110px"
-          head={["Target", "Behind gateway", "State"]}
-          empty="No tool targets were found in this backend."
-          rows={targets.map(({ gateway, target }) => [
-            <MainCell key="target" initials={initials(target.name)} title={target.name} sub={targetTypeText(target.targetType)} />,
-            <span key="gateway">{muted(gateway.name)}</span>,
-            <ToneChip key="state" chip={statusChip(target.status)} />,
-          ])}
-        />
+        <GatewayTable gateways={gateways} />
       </Section>
     </div>
   );
