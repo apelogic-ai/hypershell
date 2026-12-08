@@ -1338,6 +1338,7 @@ run "plans_only_registration_and_discovery_resources" {
       HYPERSHELL_DISCOVERY_INTERVAL_MINUTES     = tostring(var.discovery_interval_minutes)
       HYPERSHELL_GOVERNOR_CREDENTIAL_SECRET_ARN = var.governor_credential_secret.secret_arn
       HYPERSHELL_GOVERNOR_MODE                  = "renew"
+      HYPERSHELL_GOVERNOR_PROFILE               = "discovery"
     })
     error_message = "Discovery-only renewal must not depend on an interceptor created by the full profile."
   }
@@ -1705,7 +1706,10 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 14 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 15 &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_PROFILE"] == "governance" &&
+      # A locally built Governor has no release version, so none is reported.
+      !contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_GOVERNOR_VERSION") &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_API_URL"] == var.handler_contract.api_url &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == var.handler_contract.authority_keys &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_AUTHORITY_TABLE"] == aws_dynamodb_table.authority[0].name &&
@@ -2657,6 +2661,11 @@ run "discovery_only_uses_a_published_governor_package" {
       function.runtime == "provided.al2023"
     ])
     error_message = "Both Governor functions must run the verified published package."
+  }
+
+  assert {
+    condition     = aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_VERSION"] == "v0.1.1"
+    error_message = "The renewal function must report the published package's release version."
   }
 }
 

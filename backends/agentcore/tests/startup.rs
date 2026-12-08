@@ -1,5 +1,5 @@
 use hypershell_agentcore::{
-    aws::HttpLeaseClient,
+    aws::{HeartbeatReport, HttpLeaseClient},
     startup::{
         CredentialSource, LeaseClient, LeaseRenewalError, RegistrationSecret,
         RegistrationSecretWriter, StartupConfig, StartupMode, load_registration_credential,
@@ -264,4 +264,103 @@ async fn non_register_modes_cannot_write_the_registration_secret() {
         );
         assert!(writer.writes.lock().expect("writes").is_empty());
     }
+}
+
+async fn renew_and_capture_body(
+    lease: HttpLeaseClient,
+    listener: TcpListener,
+) -> (Result<(), LeaseRenewalError>, String) {
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("request");
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        // Read the head and the whole body, as its content-length gives it.
+        loop {
+            let read = stream.read(&mut chunk).expect("read request");
+            request.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&request).into_owned();
+            if let Some(split) = text.find("\r\n\r\n") {
+                let length = text[..split]
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|value| value.trim().parse::<usize>().expect("length"))
+                    })
+                    .unwrap_or(0);
+                if request.len() >= split + 4 + length {
+                    break;
+                }
+            }
+            if read == 0 {
+                break;
+            }
+        }
+        let body = r#"{"renewedAt":"2026-12-08T00:00:00Z","expiresAt":"2026-12-08T00:01:30Z","serverTime":"2026-12-08T00:00:00Z","credentialRotation":null}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("write response");
+        let text = String::from_utf8_lossy(&request).into_owned();
+        let split = text.find("\r\n\r\n").expect("request head");
+        (
+            text[..split].to_ascii_lowercase(),
+            text[split + 4..].to_owned(),
+        )
+    });
+    let result = renew_registration(&registration(), lease).await;
+    let (head, body) = server.join().expect("server exits");
+    assert!(head.contains("content-type: application/json"), "{head}");
+    (result, body)
+}
+
+#[tokio::test]
+async fn heartbeat_reports_the_governor_version_and_profile_it_was_given() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback listener");
+    let address = listener.local_addr().expect("listener address");
+    let lease = HttpLeaseClient::new(format!("http://{address}")).with_report(HeartbeatReport {
+        governor_version: Some("v0.1.4".to_owned()),
+        profile: Some("discovery".to_owned()),
+    });
+
+    let (result, body) = renew_and_capture_body(lease, listener).await;
+
+    result.expect("renewed");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).expect("json body"),
+        serde_json::json!({ "governorVersion": "v0.1.4", "profile": "discovery" })
+    );
+}
+
+#[tokio::test]
+async fn heartbeat_reports_nothing_it_was_not_given() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback listener");
+    let address = listener.local_addr().expect("listener address");
+
+    let (result, body) =
+        renew_and_capture_body(HttpLeaseClient::new(format!("http://{address}")), listener).await;
+
+    result.expect("renewed");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).expect("json body"),
+        serde_json::json!({}),
+        "no version or profile is made up"
+    );
+}
+
+#[test]
+fn heartbeat_report_reads_only_non_empty_values() {
+    assert_eq!(
+        HeartbeatReport::from_values(Some("v0.1.4".to_owned()), Some("governance".to_owned())),
+        HeartbeatReport {
+            governor_version: Some("v0.1.4".to_owned()),
+            profile: Some("governance".to_owned())
+        }
+    );
+    assert_eq!(
+        HeartbeatReport::from_values(Some(String::new()), None),
+        HeartbeatReport::default()
+    );
 }

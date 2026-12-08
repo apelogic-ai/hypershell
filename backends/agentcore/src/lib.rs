@@ -18,7 +18,8 @@ pub mod tool_target;
 use hypershell_governor_core::{
     Driver,
     generated::{
-        RegistrationRequestCapabilities, RegistrationRequestCapabilitiesModelGateway,
+        RegistrationRequestCapabilities, RegistrationRequestCapabilitiesDriver,
+        RegistrationRequestCapabilitiesModelGateway,
         RegistrationRequestCapabilitiesRuntimeContainment,
     },
 };
@@ -40,6 +41,11 @@ impl Driver for AgentCoreDriver {
                 description: Some("Runs in a managed runtime.".to_owned()),
             }),
             supported_features: vec!["registration".to_owned()],
+            // No driver version: the crate version isn't the release version.
+            driver: Some(RegistrationRequestCapabilitiesDriver {
+                kind: Some("agentcore".to_owned()),
+                ..RegistrationRequestCapabilitiesDriver::default()
+            }),
             ..RegistrationRequestCapabilities::default()
         }
     }
