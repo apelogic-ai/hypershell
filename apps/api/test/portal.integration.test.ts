@@ -195,6 +195,7 @@ before(async () => {
     portalTokenAudience: "portal-audience",
     portalTokenValidForSeconds: 300,
     publicOrigin,
+    modelGateways: [{ host: "litellm.example.test", label: "HyperShell LiteLLM" }],
   });
   await new Promise<void>((resolve, reject) => {
     application.server.once("error", reject);
@@ -424,7 +425,14 @@ test("reads one backend's latest inventory, and refuses another tenant's backend
     backendId: first.backendId,
     reportedAt: "string",
     source: "scheduled",
-    inventory: canonicalInventory,
+    // The control plane adds the inference route; the example's endpoint is on no configured gateway.
+    inventory: {
+      ...canonicalInventory,
+      runtimes: canonicalInventory.runtimes.map((runtime) => ({
+        ...runtime,
+        inference: { ...runtime.inference!, route: "gateway" },
+      })),
+    },
   });
 
   for (const backendId of [foreign.backendId, unreported.backendId, "missing-backend"]) {
@@ -501,7 +509,8 @@ test("stores the canonical inventory and returns its agent-linked sections", asy
   });
   assert.equal(detail.status, 200);
   assert.deepEqual(await detail.json(), {
-    runtimes: [runtime],
+    // The control plane adds the inference route; the example's endpoint is on no configured gateway.
+    runtimes: [{ ...runtime, inference: { ...runtime.inference!, route: "gateway" } }],
     gateways: canonicalInventory.gateways,
     policyEngines: canonicalInventory.policyEngines,
     workloadIdentities: canonicalInventory.workloadIdentities,
@@ -739,4 +748,34 @@ test("never reopens or changes a failed discovery request", async () => {
     },
   );
   assert.equal(reopen.status, 409);
+});
+
+test("returns each runtime's inference route, naming a configured gateway by its label", async () => {
+  const backend = await insertBackend("tenant-one");
+  const inventory = structuredClone(canonicalInventory) as AgentInventory;
+  const runtime = inventory.runtimes[0]!;
+  runtime.inference = {
+    endpoints: [{ variableName: "LITELLM_URL", host: "litellm.example.test" }],
+    route: "bedrock",
+  };
+  const put = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ inventory }),
+  });
+  assert.equal(put.status, 204);
+  const headers = portalHeaders(await tokenFor(0));
+
+  const detail = await (await fetch(`${baseUrl}/api/v1/agents/${runtime.agentRuntimeId}`, { headers })).json();
+  const list = await (await fetch(`${baseUrl}/api/v1/agents`, { headers })).json();
+  const backendInventory = await (await fetch(
+    `${baseUrl}/api/v1/backends/${backend.backendId}/inventory`,
+    { headers },
+  )).json();
+
+  // The route a Governor sent is replaced by the control plane's.
+  for (const routed of [detail.runtimes[0], list.items[0], backendInventory.inventory.runtimes[0]]) {
+    assert.equal(routed.inference.route, "HyperShell LiteLLM");
+    assert.deepEqual(routed.inference.endpoints, runtime.inference.endpoints);
+  }
 });

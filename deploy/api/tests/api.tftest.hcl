@@ -228,6 +228,11 @@ run "hosts_the_api_with_managed_credentials" {
   }
 
   assert {
+    condition     = aws_lambda_function.api.environment[0].variables["MODEL_GATEWAYS_JSON"] == "[]"
+    error_message = "No model gateway is named unless one is configured."
+  }
+
+  assert {
     condition = (
       length(aws_subnet.api_private) == 0 &&
       length(aws_eip.api) == 0 &&
@@ -1029,4 +1034,29 @@ run "refuses_an_empty_required_claim_value" {
   }
 
   expect_failures = [var.trusted_identity_providers]
+}
+
+run "passes_configured_model_gateways_to_the_api" {
+  command = plan
+
+  variables {
+    model_gateways = [{ host = "litellm.example.test", label = "HyperShell LiteLLM" }]
+  }
+
+  assert {
+    condition = jsondecode(aws_lambda_function.api.environment[0].variables["MODEL_GATEWAYS_JSON"]) == jsondecode(jsonencode([
+      { host = "litellm.example.test", label = "HyperShell LiteLLM" },
+    ]))
+    error_message = "Configured model gateways must reach the API as host and label only."
+  }
+}
+
+run "refuses_a_model_gateway_that_is_not_a_bare_host" {
+  command = plan
+
+  variables {
+    model_gateways = [{ host = "https://litellm.example.test/v1", label = "HyperShell LiteLLM" }]
+  }
+
+  expect_failures = [var.model_gateways]
 }

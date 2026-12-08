@@ -80,6 +80,7 @@ test("server configuration reads required values and defaults only optional sett
       trustedIdentityProviders: [],
       userTokenValidForSeconds: 300,
       enrollmentTokenValidForSeconds: 3600,
+      modelGateways: [],
     },
   );
 });
@@ -273,4 +274,20 @@ test("server, enrollment, and migration configuration share the Data API coordin
     ENROLLMENT_TOKEN_TTL_SECONDS: "600",
   }).database, database);
   assert.deepEqual(readMigrationConfig(databaseEnvironment), { database });
+});
+
+test("server configuration reads optional model gateways and refuses a malformed list", () => {
+  const base = { DATABASE_URL: databaseUrl, GOVERNOR_LEASE_DURATION_SECONDS: "90", ...authorityEnvironment };
+  assert.deepEqual(readServerConfig(base).modelGateways, []);
+  assert.deepEqual(
+    readServerConfig({
+      ...base,
+      MODEL_GATEWAYS_JSON: '[{"host":"litellm.example.test","label":"HyperShell LiteLLM"}]',
+    }).modelGateways,
+    [{ host: "litellm.example.test", label: "HyperShell LiteLLM" }],
+  );
+  assert.throws(
+    () => readServerConfig({ ...base, MODEL_GATEWAYS_JSON: '[{"host":"https://litellm.example.test","label":"x"}]' }),
+    /MODEL_GATEWAYS_JSON/,
+  );
 });

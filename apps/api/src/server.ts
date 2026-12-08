@@ -25,6 +25,7 @@ const {
   trustedIdentityProviders,
   userTokenValidForSeconds,
   enrollmentTokenValidForSeconds,
+  modelGateways,
 } = readServerConfig();
 // Serve immediately and migrate behind a gate: a paused or unavailable database must not stop startup.
 // Requests that use the database wait for the migration and get a retryable 503 while it fails.
@@ -50,6 +51,7 @@ const application = createApiApplication({
   trustedIdentityProviders,
   userTokenValidForSeconds,
   enrollmentTokenValidForSeconds,
+  modelGateways,
 });
 application.server.listen(port, "0.0.0.0", () => {
   const address = application.server.address();

@@ -28,6 +28,15 @@ issuer's OpenID configuration, plus `claims`, `requiredClaims`,
 `USER_TOKEN_VALID_FOR_SECONDS` sets the user token lifetime and defaults to
 `300`. See `docs/design/end-user-identity.md` for the linking rule.
 
+`MODEL_GATEWAYS_JSON` is optional. It names model gateways the control plane
+knows, such as a hosted LiteLLM, as a JSON array of `{ "host", "label" }`: a
+bare host name and a plain label (not `bedrock`, `gateway` or `unknown`). Agent
+and inventory reads set each runtime's `inference.route` from what its Governor
+reported: the label of a configured gateway whose host matches one of the
+runtime's model endpoints, `gateway` for any other endpoint, `bedrock` when there
+is no endpoint and the runtime's role may call Amazon Bedrock, or `unknown`. A
+route sent by a Governor is always replaced.
+
 Apply the forward-only plain SQL migrations:
 
 ```sh
