@@ -743,6 +743,16 @@ function backendCapabilities(
     throw new ApiError(400, "INVALID_REQUEST", "The modelGateway spendLevel is not supported.");
   }
 
+  // The driver the Governor runs, when it names one; Governors that predate it send none.
+  const driver = capabilities.driver === undefined ? undefined : record(capabilities.driver);
+  if (capabilities.driver !== undefined && driver === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The driver field must be an object.");
+  }
+  const optionalString = (value: unknown, field: string) =>
+    value === undefined ? undefined : requiredString(value, field);
+  const driverVersion = optionalString(driver?.version, "driver version");
+  const driverInterfaceVersion = optionalString(driver?.interfaceVersion, "driver interfaceVersion");
+
   return {
     supportedFeatures,
     runtimeContainment: {
@@ -753,7 +763,32 @@ function backendCapabilities(
       kind: requiredString(gateway.kind, "modelGateway kind"),
       spendLevel,
     },
+    ...(driver === undefined ? {} : {
+      driver: {
+        kind: requiredString(driver.kind, "driver kind"),
+        ...(driverVersion === undefined ? {} : { version: driverVersion }),
+        ...(driverInterfaceVersion === undefined ? {} : { interfaceVersion: driverInterfaceVersion }),
+      },
+    }),
   };
+}
+
+// What a Governor reports about itself with a heartbeat: optional short plain-text values. Fields added later
+// are ignored.
+export interface HeartbeatReport { governorVersion?: string; profile?: string }
+
+export function heartbeatReport(body: unknown): HeartbeatReport {
+  const input = body === undefined ? {} : record(body);
+  if (input === undefined) throw new ApiError(400, "INVALID_REQUEST", "The heartbeat body must be an object.");
+  const field = (name: "governorVersion" | "profile") => {
+    const value = input[name];
+    if (value === undefined) return {};
+    if (typeof value !== "string" || value.length === 0 || value.length > 64 || /[\u0000-\u001f\u007f]/u.test(value)) {
+      throw new ApiError(400, "INVALID_REQUEST", `The ${name} field must be plain text of 1 to 64 characters.`);
+    }
+    return { [name]: value };
+  };
+  return { ...field("governorVersion"), ...field("profile") };
 }
 
 export function buildBackendResource(
@@ -1186,6 +1221,7 @@ class RegistrationStore {
     token: OpaqueToken,
     sessionId: string,
     leaseGeneration: string,
+    report: HeartbeatReport = {},
   ): Promise<HeartbeatResponse> {
     return this.sql.begin(async (transaction) => {
       const backend = await authenticateGovernor(
@@ -1198,9 +1234,12 @@ class RegistrationStore {
       const expiresAt = new Date(
         renewedAt.getTime() + this.config.leaseDurationSeconds * 1_000,
       );
+      // The report is what this heartbeat said: a value it omits is cleared, not kept from an earlier one.
       await transaction`
         UPDATE backend_registrations
-        SET updated_at = ${renewedAt}
+        SET updated_at = ${renewedAt},
+            governor_version = ${report.governorVersion ?? null},
+            governor_profile = ${report.profile ?? null}
         WHERE backend_id = ${backend.backend_id}
       `;
       const timestamp = renewedAt.toISOString();
@@ -1517,7 +1556,7 @@ class PortalStore {
 
   async listBackends(identity: PortalIdentity): Promise<{
     items: BackendResource[];
-    heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
+    heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string; governorVersion?: string; profile?: string }>;
     identities: Array<{ backendId: string; backendIdentity: string }>;
     inventories?: Array<{
       backendId: string;
@@ -1531,12 +1570,15 @@ class PortalStore {
         request_id: string | null;
         reported_at: Date | null;
         last_heartbeat_at: Date | null;
+        governor_version: string | null;
+        governor_profile: string | null;
       }>>`
         SELECT backend.backend_id, backend.tenant_id, backend.instance_id,
                backend.lease_generation::text, backend.active_session_id,
                backend.resource_version, backend.backend_resource, backend.created_at,
                CASE WHEN backend.updated_at > backend.created_at THEN backend.updated_at END
                  AS last_heartbeat_at,
+               backend.governor_version, backend.governor_profile,
                inventory.request_id, inventory.reported_at
         FROM backend_registrations AS backend
         LEFT JOIN backend_inventories AS inventory USING (backend_id)
@@ -1554,6 +1596,8 @@ class PortalStore {
       const heartbeats = rows.flatMap((row) => row.last_heartbeat_at === null ? [] : [{
         backendId: row.backend_id,
         lastHeartbeatAt: row.last_heartbeat_at.toISOString(),
+        ...(row.governor_version === null ? {} : { governorVersion: row.governor_version }),
+        ...(row.governor_profile === null ? {} : { profile: row.governor_profile }),
       }]);
       return {
         items: rows.map((row) => row.backend_resource),
@@ -3145,6 +3189,21 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   }
 }
 
+// A body that may be empty: older Governors send none.
+async function readOptionalJson(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
+  if (text.trim() === "") return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ApiError(400, "INVALID_REQUEST", "The request body is not valid JSON.");
+  }
+}
+
 async function readForm(request: IncomingMessage): Promise<URLSearchParams> {
   const contentType = header(request, "content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (contentType !== "application/x-www-form-urlencoded") {
@@ -3515,6 +3574,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
             identity.token,
             identity.sessionId,
             identity.leaseGeneration,
+            heartbeatReport(await readOptionalJson(request)),
           ),
           { "cache-control": "no-store" },
         );
@@ -3750,6 +3810,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/005_end_user_identity.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/006_held_runs.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/007_tenant_owners.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/008_governor_reports.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/009_inventory_reports.sql", import.meta.url)));
   } finally {
     await sql.end();

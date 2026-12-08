@@ -179,6 +179,7 @@ async function heartbeat(
   credential: string,
   response: RegistrationResponse,
   overrides: Record<string, string> = {},
+  body?: string,
 ): Promise<Response> {
   return fetch(`${baseUrl}/api/v1/governor/heartbeat`, {
     method: "PUT",
@@ -187,8 +188,10 @@ async function heartbeat(
       "x-request-id": randomUUID(),
       "x-governor-session": response.sessionId ?? "",
       "x-governor-lease-generation": response.leaseGeneration ?? "",
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
       ...overrides,
     },
+    ...(body === undefined ? {} : { body }),
   });
 }
 
@@ -559,4 +562,48 @@ test("a later registration fences replay of an older credential registration", a
   const replay = await register(first.credential, secondRequest);
   assert.equal(replay.status, 409);
   assert.equal((await replay.json() as { code: string }).code, "SESSION_FENCED");
+});
+
+test("keeps the driver a Governor names when it registers", async () => {
+  const { response, request } = await registerBackend();
+  assert.deepEqual(response.backend?.spec.capabilities.driver, request.capabilities?.driver);
+});
+
+test("stores the version and profile a heartbeat reports, and clears them when a heartbeat omits them", async () => {
+  const { credential, response } = await registerBackend();
+  const stored = async () => (await sql<{ governor_version: string | null; governor_profile: string | null }[]>`
+    SELECT governor_version, governor_profile FROM backend_registrations WHERE backend_id = ${response.backendId!}
+  `)[0];
+
+  const reported = await heartbeat(credential, response, {}, JSON.stringify({
+    governorVersion: "0.1.4",
+    profile: "discovery",
+    futureField: "ignored",
+  }));
+  assert.equal(reported.status, 200);
+  assert.deepEqual(await stored(), { governor_version: "0.1.4", governor_profile: "discovery" });
+
+  const silent = await heartbeat(credential, response);
+  assert.equal(silent.status, 200);
+  assert.deepEqual(await stored(), { governor_version: null, governor_profile: null }, "what the last heartbeat said");
+});
+
+test("refuses a heartbeat whose report isn't short plain text", async () => {
+  const { credential, response } = await registerBackend();
+  for (const body of [
+    "not json",
+    "[]",
+    JSON.stringify({ governorVersion: 1 }),
+    JSON.stringify({ governorVersion: "" }),
+    JSON.stringify({ governorVersion: "x".repeat(65) }),
+    JSON.stringify({ profile: "dis\ncovery" }),
+    JSON.stringify({ profile: null }),
+  ]) {
+    const result = await heartbeat(credential, response, {}, body);
+    assert.equal(result.status, 400, body);
+  }
+  const rows = await sql<{ governor_version: string | null }[]>`
+    SELECT governor_version FROM backend_registrations WHERE backend_id = ${response.backendId!}
+  `;
+  assert.equal(rows[0]?.governor_version, null, "a refused heartbeat stores nothing");
 });

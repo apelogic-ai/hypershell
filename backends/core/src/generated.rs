@@ -573,12 +573,27 @@ pub struct BackendSpec {
 #[doc = "`BackendSpecCapabilities`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct BackendSpecCapabilities {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub driver: ::std::option::Option<BackendSpecCapabilitiesDriver>,
     #[serde(rename = "modelGateway")]
     pub model_gateway: BackendSpecCapabilitiesModelGateway,
     #[serde(rename = "runtimeContainment")]
     pub runtime_containment: BackendSpecCapabilitiesRuntimeContainment,
     #[serde(rename = "supportedFeatures")]
     pub supported_features: ::std::vec::Vec<::std::string::String>,
+}
+#[doc = "The driver the Governor runs, as its registration reported it."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct BackendSpecCapabilitiesDriver {
+    #[serde(
+        rename = "interfaceVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub interface_version: ::std::option::Option<std::string::String>,
+    #[doc = "Known kinds include agentcore; consumers must handle unknown kinds."]
+    pub kind: std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub version: ::std::option::Option<std::string::String>,
 }
 #[doc = "`BackendSpecCapabilitiesModelGateway`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

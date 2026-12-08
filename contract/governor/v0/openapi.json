@@ -492,6 +492,12 @@
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/HeartbeatRequest" } }
+          }
+        },
         "security": [
           {
             "GovernorCredential": [],
@@ -1599,7 +1605,17 @@
               "required": ["backendId", "lastHeartbeatAt"],
               "properties": {
                 "backendId": { "type": "string", "minLength": 1 },
-                "lastHeartbeatAt": { "type": "string", "format": "date-time" }
+                "lastHeartbeatAt": { "type": "string", "format": "date-time" },
+                "governorVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The Governor version its last heartbeat reported, when it reported one."
+                },
+                "profile": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The install profile its last heartbeat reported, when it reported one. Known values are discovery and governance; consumers must handle unknown values."
+                }
               }
             }
           },
@@ -1915,6 +1931,19 @@
           "leaseDurationSeconds": { "type": "integer", "minimum": 1 },
           "backendCredential": { "$ref": "#/components/schemas/EncryptedCredential" },
           "backend": { "type": "object" }
+        }
+      },
+      "HeartbeatRequest": {
+        "type": "object",
+        "description": "What the Governor reports about itself with each heartbeat. Every field is optional; a Governor that predates a field omits it.",
+        "properties": {
+          "governorVersion": { "type": "string", "minLength": 1, "maxLength": 64, "description": "The running Governor's version." },
+          "profile": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "The install profile the Governor runs under. Known values are discovery and governance; consumers must handle unknown values."
+          }
         }
       },
       "HeartbeatResponse": {

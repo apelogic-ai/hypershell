@@ -777,7 +777,11 @@ export interface paths {
                 path?: never;
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["HeartbeatRequest"];
+                };
+            };
             responses: {
                 /** @description Backend liveness is renewed. */
                 "2XX": {
@@ -1909,6 +1913,10 @@ export interface components {
                 backendId: string;
                 /** Format: date-time */
                 lastHeartbeatAt: string;
+                /** @description The Governor version its last heartbeat reported, when it reported one. */
+                governorVersion?: string;
+                /** @description The install profile its last heartbeat reported, when it reported one. Known values are discovery and governance; consumers must handle unknown values. */
+                profile?: string;
             }[];
             /** @description For each backend, keyed by backend, the backend identity its Governor registered with. Portals show it as the backend's name. */
             identities?: {
@@ -2072,6 +2080,13 @@ export interface components {
             leaseDurationSeconds?: number;
             backendCredential?: components["schemas"]["EncryptedCredential"];
             backend?: Record<string, never>;
+        };
+        /** @description What the Governor reports about itself with each heartbeat. Every field is optional; a Governor that predates a field omits it. */
+        HeartbeatRequest: {
+            /** @description The running Governor's version. */
+            governorVersion?: string;
+            /** @description The install profile the Governor runs under. Known values are discovery and governance; consumers must handle unknown values. */
+            profile?: string;
         };
         HeartbeatResponse: {
             /** Format: date-time */
@@ -2625,6 +2640,13 @@ export interface components {
                         kind: string;
                         /** @description Known values are enforced, observed, and none; consumers must handle unknown values. */
                         spendLevel: string;
+                    };
+                    /** @description The driver the Governor runs, as its registration reported it. */
+                    driver?: {
+                        /** @description Known kinds include agentcore; consumers must handle unknown kinds. */
+                        kind: string;
+                        version?: string;
+                        interfaceVersion?: string;
                     };
                 };
             };

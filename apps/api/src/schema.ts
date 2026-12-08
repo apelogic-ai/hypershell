@@ -40,6 +40,8 @@ export const backendRegistrations = pgTable("backend_registrations", {
   createdAt: timestampWithTimezone("created_at").notNull(),
   updatedAt: timestampWithTimezone("updated_at").notNull(),
   tenantId: text("tenant_id"),
+  governorVersion: text("governor_version"),
+  governorProfile: text("governor_profile"),
 }, (table) => [
   index("backend_registrations_tenant_id_idx").on(table.tenantId, table.backendId),
 ]);
