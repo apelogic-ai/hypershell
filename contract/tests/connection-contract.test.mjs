@@ -9,6 +9,7 @@ const contract = new URL("../governor/v0/", import.meta.url);
 const readJson = async (path) => JSON.parse(await readFile(new URL(path, contract), "utf8"));
 const openApi = await readJson("openapi.json");
 const schemas = openApi.components.schemas;
+const SLUG_PATTERN = "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$";
 
 async function validator(schemaName) {
   const ajv = new Ajv2020({ allErrors: true, strict: true, strictRequired: false, validateFormats: false });
@@ -31,7 +32,9 @@ test("a connection has an immutable name, unique per tenant and system, so sever
   const connection = await readJson("connection.schema.json");
   const spec = connection.properties.spec;
   assert.ok(spec.required.includes("name"));
-  assert.equal(spec.properties.name.pattern, "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$");
+  assert.equal(spec.properties.name.pattern, SLUG_PATTERN);
+  assert.equal(spec.properties.connectionKind.pattern, spec.properties.name.pattern,
+    "systems and connection names use the same slug shape");
   assert.match(spec.properties.name.description, /unique.*tenant.*connectionKind/su);
   assert.match(spec.properties.name.description, /never changes/u);
   assert.equal(spec.properties.connectionKind.enum, undefined, "systems are an open set");
@@ -41,6 +44,10 @@ test("a connection has an immutable name, unique per tenant and system, so sever
   assert.equal(validate(example), true, JSON.stringify(validate.errors));
   for (const name of ["", "Triage", "has space", "-lead", "trail-", "x".repeat(33)]) {
     assert.equal(validate({ ...example, spec: { ...example.spec, name } }), false, `name ${JSON.stringify(name)} is refused`);
+  }
+  for (const connectionKind of ["", "Jira", "jira cloud", "-jira", "jira-", "x".repeat(33)]) {
+    assert.equal(validate({ ...example, spec: { ...example.spec, connectionKind } }), false,
+      `system ${JSON.stringify(connectionKind)} is refused`);
   }
 });
 
@@ -99,6 +106,9 @@ test("creating a connection takes only its system, name, backend and authorizati
   assert.equal(request.additionalProperties, false, "strict, so a secret can't ride along");
   assert.deepEqual([...request.required].sort(), ["authorization", "backendId", "connectionKind", "name"]);
   assert.equal(request.properties.credentialRef, undefined, "the Governor, not the caller, sets the credential reference");
+  assert.equal(request.properties.name.pattern, SLUG_PATTERN);
+  assert.equal(request.properties.connectionKind.pattern, request.properties.name.pattern,
+    "systems and connection names use the same slug shape");
 
   const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
   const validate = ajv.compile({ ...request, $defs: undefined });
@@ -106,6 +116,9 @@ test("creating a connection takes only its system, name, backend and authorizati
   assert.equal(validate(body), true, JSON.stringify(validate.errors));
   for (const field of ["secret", "apiToken", "value", "credentialRef"]) {
     assert.equal(validate({ ...body, [field]: "x" }), false, `${field} is refused`);
+  }
+  for (const connectionKind of ["", "Jira", "jira cloud", "-jira", "jira-", "x".repeat(33)]) {
+    assert.equal(validate({ ...body, connectionKind }), false, `system ${JSON.stringify(connectionKind)} is refused`);
   }
   assert.equal(validate({ ...body, authorization: { mode: "service", subjectRef: "user-1" } }), false,
     "a service connection never names a user");
