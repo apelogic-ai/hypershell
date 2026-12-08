@@ -22,9 +22,10 @@ use hypershell_governor_core::generated::{
     AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap,
     AgentInventoryInferenceResourceAccess, AgentInventoryPolicyEngine,
     AgentInventoryResourcePolicySummary, AgentInventoryRoleInferenceAccess, AgentInventoryRuntime,
-    AgentInventoryRuntimeEndpoint, AgentInventoryRuntimeNetwork, AgentInventoryWorkloadIdentity,
-    DiscoveryRequest, DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate,
-    StatusUpdateStatus,
+    AgentInventoryRuntimeEndpoint, AgentInventoryRuntimeInference,
+    AgentInventoryRuntimeInferenceEndpoint, AgentInventoryRuntimeNetwork,
+    AgentInventoryWorkloadIdentity, DiscoveryRequest, DiscoveryRequestPhase, InventoryReport,
+    ResourceList, StatusUpdate, StatusUpdateStatus,
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
@@ -576,6 +577,61 @@ fn runtime_authorizer_signal(
             "entryGatewayRoleArns": entry_roles,
         }),
     )
+}
+
+// Where the runtime's model calls go, from its configuration: each environment variable whose value is an
+// http(s) URL, by name, with the URL's host when that is safe. A value with an @ anywhere may hold a credential,
+// so it gets no host; so does a URL that doesn't parse cleanly or has no plain DNS or IPv4 host. No value, user
+// information, port, path or query is ever kept. HyperShell's own variables are left out.
+fn runtime_inference(
+    variables: Option<&std::collections::HashMap<String, String>>,
+) -> AgentInventoryRuntimeInference {
+    let mut endpoints = variables
+        .into_iter()
+        .flatten()
+        .filter(|(name, value)| !name.starts_with("HYPERSHELL_") && is_http_url(value))
+        .map(|(name, value)| AgentInventoryRuntimeInferenceEndpoint {
+            variable_name: name.clone(),
+            host: url_host(value),
+        })
+        .collect::<Vec<_>>();
+    endpoints.sort_by(|left, right| left.variable_name.cmp(&right.variable_name));
+    AgentInventoryRuntimeInference {
+        endpoints,
+        route: None,
+    }
+}
+
+fn is_http_url(value: &str) -> bool {
+    let value = value.trim_start().as_bytes();
+    [b"http://".as_slice(), b"https://".as_slice()]
+        .iter()
+        .any(|scheme| {
+            value.len() >= scheme.len() && value[..scheme.len()].eq_ignore_ascii_case(scheme)
+        })
+}
+
+fn url_host(value: &str) -> Option<String> {
+    if value.contains('@') {
+        return None;
+    }
+    let url = url::Url::parse(value.trim()).ok()?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = match url.host()? {
+        url::Host::Domain(domain) => domain.to_ascii_lowercase(),
+        url::Host::Ipv4(address) => address.to_string(),
+        url::Host::Ipv6(_) => return None,
+    };
+    let valid = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+        && host.as_bytes()[0].is_ascii_alphanumeric()
+        && host.as_bytes()[host.len() - 1].is_ascii_alphanumeric();
+    valid.then_some(host)
 }
 
 fn network_signal(
@@ -1317,6 +1373,7 @@ impl AwsDiscoveryScanner {
                 workload_identity_arn: details
                     .workload_identity_details()
                     .map(|identity| identity.workload_identity_arn().to_owned()),
+                inference: Some(runtime_inference(details.environment_variables())),
             });
         }
 
@@ -4326,6 +4383,122 @@ mod tests {
                 runtime_authorizer_signal(None, None, &entry_boundary, &[]).status,
                 GovernanceSignalStatus::Fail
             );
+        }
+    }
+
+    fn endpoints_from(variables: &[(&str, &str)]) -> Vec<(String, String)> {
+        let variables = variables
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect::<std::collections::HashMap<_, _>>();
+        runtime_inference(Some(&variables))
+            .endpoints
+            .into_iter()
+            .map(|endpoint| (endpoint.variable_name, endpoint.host.unwrap_or_default()))
+            .collect()
+    }
+
+    #[test]
+    fn inference_endpoints_keep_only_variable_names_and_url_hosts() {
+        assert_eq!(
+            endpoints_from(&[
+                ("OPENAI_BASE_URL", "https://llm.example.test/v1"),
+                ("MODEL_GATEWAY", "http://gateway.example.test"),
+                ("MODEL_NAME", "example-model"),
+                ("API_KEY", "sk-secret-value"),
+                ("HYPERSHELL_GATEWAY_URL", "https://tools.example.test/mcp"),
+            ]),
+            [
+                (
+                    "MODEL_GATEWAY".to_owned(),
+                    "gateway.example.test".to_owned()
+                ),
+                ("OPENAI_BASE_URL".to_owned(), "llm.example.test".to_owned()),
+            ]
+        );
+        assert!(endpoints_from(&[]).is_empty());
+        assert!(runtime_inference(None).endpoints.is_empty());
+        assert_eq!(
+            runtime_inference(None).route,
+            None,
+            "the control plane sets the route"
+        );
+    }
+
+    // A URL can carry a credential in its user information, path or query: only the bare host may leave.
+    #[test]
+    fn inference_endpoints_never_carry_more_than_the_host() {
+        let endpoints = endpoints_from(&[
+            (
+                "A_URL",
+                "https://user:s3cret@llm.example.test:4000/v1/key-abc?token=xyz#frag",
+            ),
+            ("B_URL", "HTTPS://LLM.Example.TEST?api_key=xyz"),
+            ("C_URL", "https://@/path"),
+            ("D_URL", "https://[::1]:8080/"),
+            ("E_URL", "ftp://files.example.test/"),
+            ("F_URL", "https://bad host.example.test/"),
+        ]);
+
+        // A URL with an @ anywhere is reported by name only; one that doesn't parse cleanly also has no host.
+        assert_eq!(
+            endpoints,
+            [
+                ("A_URL".to_owned(), String::new()),
+                ("B_URL".to_owned(), "llm.example.test".to_owned()),
+                ("C_URL".to_owned(), String::new()),
+                ("D_URL".to_owned(), String::new()),
+                ("F_URL".to_owned(), String::new()),
+            ]
+        );
+        let reported = format!("{endpoints:?}");
+        for secret in ["user", "s3cret", "4000", "key-abc", "token", "xyz", "frag"] {
+            assert!(
+                !reported.contains(secret),
+                "{secret} leaked into {reported}"
+            );
+        }
+    }
+
+    // Characters that end the authority (/ ? #) or delimit userinfo (@ :) inside a credential must never let any
+    // part of it out: either the true host comes out, or nothing does.
+    #[test]
+    fn inference_endpoints_fail_closed_on_credentials_with_url_delimiters() {
+        let cases = [
+            ("https://AKIAKEY:abc@def/ghi@host", ""),
+            ("https://user:pa@ss/x@llm.example.test", ""),
+            ("https://user:pa/ss@llm.example.test/v1", ""),
+            ("https://user:pa?ss@llm.example.test/v1", ""),
+            ("https://user:pa#ss@llm.example.test/v1", ""),
+            ("https://user:pa:ss@llm.example.test/v1", ""),
+            ("https://user:pw@llm.example.test/v1", ""),
+            ("https://llm.example.test/x@y", ""),
+            ("https://us%40er.example.test/v1", ""),
+            ("https://[::1]:8080/", ""),
+            ("https://[2001:db8::1]/v1", ""),
+            (
+                "https://llm.example.test:4000/v1/chat?stream=true",
+                "llm.example.test",
+            ),
+            ("https://10.0.0.5:4000/v1", "10.0.0.5"),
+        ];
+        for (value, expected) in cases {
+            let endpoints = endpoints_from(&[("MODEL_URL", value)]);
+            assert_eq!(
+                endpoints,
+                [("MODEL_URL".to_owned(), expected.to_owned())],
+                "{value}"
+            );
+            let reported = format!("{endpoints:?}");
+            for secret in [
+                "AKIAKEY", "abc", "def", "ghi", "user", "pa", "ss", "pw", "secret", "us%40er",
+                "4000", "chat", "stream",
+            ] {
+                assert!(
+                    !reported.contains(secret),
+                    "{secret} leaked from {value}: {reported}"
+                );
+            }
         }
     }
 

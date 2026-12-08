@@ -374,6 +374,7 @@ fn inventory(healthy: bool) -> AgentInventory {
             governance_state: "ungoverned".to_owned(),
             governance_gaps: vec![],
             workload_identity_arn: None,
+            inference: None,
         }],
         gateways: vec![AgentInventoryGateway {
             gateway_arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example"
@@ -630,6 +631,19 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
     assert_eq!(inventory.gateways[0].interceptors.len(), 1);
     assert_eq!(inventory.policy_engines.len(), 1);
     assert_eq!(inventory.workload_identities.len(), 1);
+    let serialized = serde_json::to_string(&inventory).expect("serialize inventory");
+    for secret in [
+        "example-user",
+        "example-secret",
+        "4000",
+        "example-key",
+        "example-api-key",
+    ] {
+        assert!(
+            !serialized.contains(secret),
+            "{secret} must not reach the inventory"
+        );
+    }
     assert_eq!(
         serde_json::to_value(&inventory).expect("serialize inventory"),
         serde_json::json!({
@@ -661,7 +675,13 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
                 "resourcePolicy": { "present": true, "callerRestricted": true },
                 "governanceState": "governed",
                 "governanceGaps": [],
-                "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/runtime"
+                "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/runtime",
+                "inference": {
+                    "endpoints": [
+                        { "variableName": "MODEL_BASE_URL" },
+                        { "variableName": "MODEL_GATEWAY_URL", "host": "gateway.example.invalid" }
+                    ]
+                }
             }],
             "gateways": [{
                 "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
