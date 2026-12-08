@@ -2348,6 +2348,8 @@ export interface components {
             status: string;
             targetType: string;
             detail?: components["schemas"]["gatewayTargetDetail"];
+            /** @description How many tools the target defines, counted from tool definitions held inline in its configuration. Omitted when they aren't inline (for example in S3) or can't be counted. */
+            toolCount?: number;
         };
         gatewayInterceptor: {
             interceptionPoints: string[];
@@ -2506,6 +2508,8 @@ export interface components {
                     status: string;
                     targetType: string;
                     detail?: components["schemas"]["gatewayTargetDetail"];
+                    /** @description How many tools the target defines, counted from tool definitions held inline in its configuration. Omitted when they aren't inline (for example in S3) or can't be counted. */
+                    toolCount?: number;
                 };
                 gatewayInterceptor: {
                     interceptionPoints: string[];
