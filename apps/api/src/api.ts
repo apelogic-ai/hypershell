@@ -1673,7 +1673,7 @@ class PortalStore {
         FROM inventory_reports
         WHERE backend_id = ${backendId} AND tenant_id = ${identity.tenantId}
         ORDER BY reported_at DESC, report_id DESC
-        LIMIT ${INVENTORY_REPORTS_KEPT}
+        LIMIT ${transaction.numeric(INVENTORY_REPORTS_KEPT)}
       `;
       await this.audit(transaction, identity, "backends.inventory.read", backendId);
       return {
@@ -1841,8 +1841,9 @@ class PortalStore {
         INSERT INTO inventory_reports (
           report_id, backend_id, tenant_id, request_id, reported_at, runtime_count, gateway_count, finding_count
         ) VALUES (
-          ${randomUUID()}, ${backend.backend_id}, ${backend.tenant_id}, ${requestId ?? null}, ${reportedAt},
-          ${inventory.runtimes.length}, ${inventory.gateways.length}, ${inventory.findings.length}
+          ${transaction.uuid(randomUUID())}, ${backend.backend_id}, ${backend.tenant_id}, ${requestId ?? null},
+          ${reportedAt}, ${transaction.numeric(inventory.runtimes.length)},
+          ${transaction.numeric(inventory.gateways.length)}, ${transaction.numeric(inventory.findings.length)}
         )
       `;
       await transaction`
@@ -1852,7 +1853,7 @@ class PortalStore {
             SELECT report_id FROM inventory_reports
             WHERE backend_id = ${backend.backend_id}
             ORDER BY reported_at DESC, report_id DESC
-            LIMIT ${INVENTORY_REPORTS_KEPT}
+            LIMIT ${transaction.numeric(INVENTORY_REPORTS_KEPT)}
           )
       `;
     });
