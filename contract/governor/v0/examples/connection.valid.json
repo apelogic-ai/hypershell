@@ -9,11 +9,13 @@
   "spec": {
     "displayName": "Example connection",
     "connectionKind": "source-control",
+    "name": "release-bot",
     "backendRef": {
       "id": "backend-1"
     },
     "authorization": {
       "mode": "delegated",
+      "subjectRef": "user-1",
       "requestedScopes": ["read"]
     }
   },

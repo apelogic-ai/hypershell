@@ -361,6 +361,123 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/{agent_id}/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the connections bound to an agent
+         * @description Returns exactly the connections bound to this agent in the token's tenant: only those bound to it, with no shared or default connection. X-Acting-User identifies the user represented by this service call.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    agent_id: components["parameters"]["AgentId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The agent's bound connections are returned, never a credential value. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ConnectionList"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/connections/{connection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Bind a connection to an agent
+         * @description Lets the agent use the connection. Only the tenant owner may call it, and only for an agent and a connection of the owner's tenant. Binding an already bound connection changes nothing.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    agent_id: components["parameters"]["AgentId"];
+                    connection_id: components["parameters"]["ConnectionId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The connection is bound to the agent. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        post?: never;
+        /**
+         * Unbind a connection from an agent
+         * @description Stops the agent from using the connection. Only the tenant owner may call it. Unbinding a connection that isn't bound changes nothing.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    agent_id: components["parameters"]["AgentId"];
+                    connection_id: components["parameters"]["ConnectionId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The connection is no longer bound to the agent. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/enrollments": {
         parameters: {
             query?: never;
@@ -1242,6 +1359,125 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the tenant's connections
+         * @description Returns the tenant's connections, never a credential value. X-Acting-User identifies the user represented by this service call.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The tenant's connections are returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ConnectionList"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        /**
+         * Create a connection
+         * @description Creates a named connection to a system in the tenant, with no credential yet: its phase is Unverified until its backend verifies a credential. Only the tenant owner may call it. The name must be unused among the tenant's connections to the same system. The request never carries a credential value.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ConnectionCreateRequest"];
+                };
+            };
+            responses: {
+                /** @description The connection is created. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["connection.schema"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a connection
+         * @description Returns one of the tenant's connections, never a credential value. X-Acting-User identifies the user represented by this service call.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    connection_id: components["parameters"]["ConnectionId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The connection is returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["connection.schema"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/connections/{connection_id}/authorization-requests": {
         parameters: {
             query?: never;
@@ -1838,6 +2074,26 @@ export interface components {
         Backend: components["schemas"]["backend.schema"];
         BudgetLease: components["schemas"]["budget-lease.schema"];
         Connection: components["schemas"]["connection.schema"];
+        /** @description Strict because an unknown field could carry a credential value or a credential reference; the backend sets the reference when it stores a credential. */
+        ConnectionCreateRequest: {
+            /** @description The tenant's backend that holds and uses the credential. */
+            backendId: string;
+            /** @description The system, such as jira, slack or github. */
+            connectionKind: string;
+            /** @description Unique among the tenant's connections to the same system, and never changes. */
+            name: string;
+            displayName?: string;
+            /** @description Strict because unknown authorization fields could change delegated access. */
+            authorization: {
+                /** @description service or delegated, as on the Connection. */
+                mode: string;
+                subjectRef?: string;
+                requestedScopes?: string[];
+            } & (unknown & unknown);
+        };
+        ConnectionList: {
+            items: components["schemas"]["connection.schema"][];
+        };
         DiscoveryRequest: components["schemas"]["discovery-request.schema"];
         BackendContractError: components["schemas"]["error.schema"];
         FlowGrant: components["schemas"]["flow-grant.schema"];
@@ -2037,7 +2293,15 @@ export interface components {
                     version?: string;
                 };
                 runtimeAdapters?: unknown[];
-                connectionKinds?: unknown[];
+                /** @description The systems this backend's driver can verify and use connections for. */
+                connectionKinds?: {
+                    /** @description The system, matching a Connection's connectionKind. */
+                    kind: string;
+                    /** @description The authorization modes the driver supports for this system, such as service and delegated. */
+                    modes?: string[];
+                    /** @description The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values. */
+                    secretFields?: string[];
+                }[];
                 webhookSources?: unknown[];
                 toolEnforcement?: {
                     kind?: string;
@@ -2604,6 +2868,12 @@ export interface components {
             /** Format: date-time */
             updatedAt?: string;
         };
+        /** @description Strict because unknown reference fields would change canonical authority or a meaning-sensitive Governor input. */
+        strictObjectReference: {
+            id: string;
+            generation?: number;
+            resourceVersion?: string;
+        };
         condition: {
             type: string;
             /** @description Known values are True, False, and Unknown; consumers must handle unknown values. */
@@ -2613,6 +2883,49 @@ export interface components {
             lastTransitionTime: string;
             details?: {
                 [key: string]: unknown;
+            };
+        };
+        /** Connection */
+        "connection.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "Connection";
+            metadata: components["schemas"]["metadata"];
+            /** @description Strict because unknown connection fields could change credential use by a Governor. */
+            spec: {
+                displayName: string;
+                /** @description The system the connection reaches, such as jira, slack or github. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability. */
+                connectionKind: string;
+                /** @description Names this connection among the tenant's connections to the same system: unique per tenant and connectionKind, so several connections to one system stay apart. It never changes once the connection exists; agents bind to the connection by its ID. */
+                name: string;
+                backendRef: components["schemas"]["strictObjectReference"];
+                /** @description Opaque reference into the backend secret store; never a credential value. */
+                credentialRef?: string;
+                /** @description Strict because unknown authorization fields could change delegated access. */
+                authorization: {
+                    /** @description Known values are service, the bound agent's own credential with its own identity, which never names a user; and delegated, a user's authorization, which names that contributing user in subjectRef. Consumers must handle unknown values. */
+                    mode: string;
+                    /** @description The contributing user a delegated connection acts for. */
+                    subjectRef?: string;
+                    requestedScopes?: string[];
+                } & (unknown & unknown);
+            };
+            status: {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @description Known values are Unverified (no credential has been verified yet), Active and Revoked; consumers must handle unknown values. */
+                phase?: string;
+                /** @description The identity the connection's system confirmed when the backend last verified its credential, kept apart from anything declared. */
+                verifiedIdentity?: {
+                    /** @description Who the system says the credential belongs to. */
+                    subject: string;
+                    /** Format: date-time */
+                    verifiedAt: string;
+                    scopes?: string[];
+                    /** @description Whether the system confirmed the scopes; false means the scope is unknown or only declared. */
+                    scopeVerified: boolean;
+                };
             };
         };
         resourceStatus: {
@@ -2658,12 +2971,6 @@ export interface components {
         };
         /** @description Known values are pending, running, done, and failed. Clients accept unknown values. */
         phase: string;
-        /** @description Strict because unknown reference fields would change canonical authority or a meaning-sensitive Governor input. */
-        strictObjectReference: {
-            id: string;
-            generation?: number;
-            resourceVersion?: string;
-        };
         /** Contract error */
         "error.schema": {
             /** @description Known values are INVALID_REQUEST, AUTHENTICATION_FAILED, PERMISSION_DENIED, RESOURCE_NOT_FOUND, RESOURCE_CONFLICT, RESOURCE_VERSION_CONFLICT, CURSOR_EXPIRED, IDEMPOTENCY_CONFLICT, POLICY_SNAPSHOT_INVALID, CONNECTION_UNAVAILABLE, BACKEND_UNAVAILABLE, ATTEMPT_LOST, SERVICE_UNAVAILABLE, and INTERNAL_ERROR; consumers must handle unknown values. */
@@ -3165,29 +3472,6 @@ export interface components {
                     matchLabels?: {
                         [key: string]: string;
                     };
-                };
-            };
-            status: components["schemas"]["resourceStatus"];
-        };
-        /** Connection */
-        "connection.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "Connection";
-            metadata: components["schemas"]["metadata"];
-            /** @description Strict because unknown connection fields could change credential use by a Governor. */
-            spec: {
-                displayName: string;
-                connectionKind: string;
-                backendRef: components["schemas"]["strictObjectReference"];
-                /** @description Opaque reference into the backend secret store; never a credential value. */
-                credentialRef?: string;
-                /** @description Strict because unknown authorization fields could change delegated access. */
-                authorization: {
-                    mode: string;
-                    subjectRef?: string;
-                    requestedScopes?: string[];
                 };
             };
             status: components["schemas"]["resourceStatus"];
