@@ -12,10 +12,18 @@
       "type": "object",
       "additionalProperties": false,
       "description": "Strict because unknown connection fields could change credential use by a Governor.",
-      "required": ["displayName", "connectionKind", "backendRef", "authorization"],
+      "required": ["displayName", "connectionKind", "name", "backendRef", "authorization"],
       "properties": {
         "displayName": { "type": "string" },
-        "connectionKind": { "type": "string" },
+        "connectionKind": {
+          "type": "string",
+          "description": "The system the connection reaches, such as jira, slack or github. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability."
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$",
+          "description": "Names this connection among the tenant's connections to the same system: unique per tenant and connectionKind, so several connections to one system stay apart. It never changes once the connection exists; agents bind to the connection by its ID."
+        },
         "backendRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
         "credentialRef": {
           "type": "string",
@@ -27,17 +35,56 @@
           "description": "Strict because unknown authorization fields could change delegated access.",
           "required": ["mode"],
           "properties": {
-            "mode": { "type": "string" },
-            "subjectRef": { "type": "string" },
+            "mode": {
+              "type": "string",
+              "description": "Known values are service, the bound agent's own credential with its own identity, which never names a user; and delegated, a user's authorization, which names that contributing user in subjectRef. Consumers must handle unknown values."
+            },
+            "subjectRef": { "type": "string", "description": "The contributing user a delegated connection acts for." },
             "requestedScopes": {
               "type": "array",
               "items": { "type": "string" },
               "uniqueItems": true
             }
-          }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "mode": { "const": "service" } }, "required": ["mode"] },
+              "then": { "not": { "required": ["subjectRef"] } }
+            },
+            {
+              "if": { "properties": { "mode": { "const": "delegated" } }, "required": ["mode"] },
+              "then": { "required": ["subjectRef"] }
+            }
+          ]
         }
       }
     },
-    "status": { "$ref": "common.schema.json#/$defs/resourceStatus" }
+    "status": {
+      "type": "object",
+      "required": ["observedGeneration", "conditions"],
+      "properties": {
+        "observedGeneration": { "type": "integer", "minimum": 0 },
+        "conditions": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/condition" } },
+        "phase": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known values are Unverified (no credential has been verified yet), Active and Revoked; consumers must handle unknown values."
+        },
+        "verifiedIdentity": {
+          "type": "object",
+          "description": "The identity the connection's system confirmed when the backend last verified its credential, kept apart from anything declared.",
+          "required": ["subject", "verifiedAt", "scopeVerified"],
+          "properties": {
+            "subject": { "type": "string", "minLength": 1, "description": "Who the system says the credential belongs to." },
+            "verifiedAt": { "type": "string", "format": "date-time" },
+            "scopes": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+            "scopeVerified": {
+              "type": "boolean",
+              "description": "Whether the system confirmed the scopes; false means the scope is unknown or only declared."
+            }
+          }
+        }
+      }
+    }
   }
 }

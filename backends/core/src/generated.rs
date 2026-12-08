@@ -1157,12 +1157,13 @@ pub struct RegistrationRequestBackendEncryptionKeysItem {
 #[doc = "`RegistrationRequestCapabilities`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
 pub struct RegistrationRequestCapabilities {
+    #[doc = "The systems this backend's driver can verify and use connections for: each item is a system's name alone, or an object describing it."]
     #[serde(
         rename = "connectionKinds",
         default,
         skip_serializing_if = "::std::vec::Vec::is_empty"
     )]
-    pub connection_kinds: ::std::vec::Vec<::serde_json::Value>,
+    pub connection_kinds: ::std::vec::Vec<RegistrationRequestCapabilitiesConnectionKindsItem>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub driver: ::std::option::Option<RegistrationRequestCapabilitiesDriver>,
     #[serde(
@@ -1199,6 +1200,32 @@ pub struct RegistrationRequestCapabilities {
         skip_serializing_if = "::std::vec::Vec::is_empty"
     )]
     pub webhook_sources: ::std::vec::Vec<::serde_json::Value>,
+}
+#[doc = "`RegistrationRequestCapabilitiesConnectionKindsItem`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum RegistrationRequestCapabilitiesConnectionKindsItem {
+    String(std::string::String),
+    Object {
+        #[doc = "The system, matching a Connection's connectionKind."]
+        kind: std::string::String,
+        #[doc = "The authorization modes the driver supports for this system, such as service and delegated."]
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        modes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+        #[doc = "The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values."]
+        #[serde(
+            rename = "secretFields",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        secret_fields: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    },
+}
+impl ::std::convert::From<std::string::String>
+    for RegistrationRequestCapabilitiesConnectionKindsItem
+{
+    fn from(value: std::string::String) -> Self {
+        Self::String(value)
+    }
 }
 #[doc = "`RegistrationRequestCapabilitiesDriver`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]

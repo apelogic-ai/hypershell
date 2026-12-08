@@ -243,6 +243,65 @@
         }
       }
     },
+    "/api/v1/agents/{agent_id}/connections": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "List the connections bound to an agent",
+        "description": "Returns exactly the connections bound to this agent in the token's tenant: only those bound to it, with no shared or default connection. X-Acting-User identifies the user represented by this service call.",
+        "parameters": [
+          { "$ref": "#/components/parameters/AgentId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The agent's bound connections are returned, never a credential value.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ConnectionList" } }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/agents/{agent_id}/connections/{connection_id}": {
+      "put": {
+        "x-hypershell-stability": "internal",
+        "summary": "Bind a connection to an agent",
+        "description": "Lets the agent use the connection. Only the tenant owner may call it, and only for an agent and a connection of the owner's tenant. Binding an already bound connection changes nothing.",
+        "parameters": [
+          { "$ref": "#/components/parameters/AgentId" },
+          { "$ref": "#/components/parameters/ConnectionId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "204": { "description": "The connection is bound to the agent." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "x-hypershell-stability": "internal",
+        "summary": "Unbind a connection from an agent",
+        "description": "Stops the agent from using the connection. Only the tenant owner may call it. Unbinding a connection that isn't bound changes nothing.",
+        "parameters": [
+          { "$ref": "#/components/parameters/AgentId" },
+          { "$ref": "#/components/parameters/ConnectionId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "204": { "description": "The connection is no longer bound to the agent." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/enrollments": {
       "post": {
         "x-hypershell-stability": "internal",
@@ -859,6 +918,77 @@
         }
       }
     },
+    "/api/v1/connections": {
+      "post": {
+        "x-hypershell-stability": "internal",
+        "summary": "Create a connection",
+        "description": "Creates a named connection to a system in the tenant, with no credential yet: its phase is Unverified until its backend verifies a credential. Only the tenant owner may call it. The name must be unused among the tenant's connections to the same system. The request never carries a credential value.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/ConnectionCreateRequest" } }
+          }
+        },
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "201": {
+            "description": "The connection is created.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Connection" } }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "List the tenant's connections",
+        "description": "Returns the tenant's connections, never a credential value. X-Acting-User identifies the user represented by this service call.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tenant's connections are returned.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ConnectionList" } }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "Read a connection",
+        "description": "Returns one of the tenant's connections, never a credential value. X-Acting-User identifies the user represented by this service call.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ConnectionId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The connection is returned.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Connection" } }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/connections/{connection_id}/authorization-requests": {
       "post": {
         "x-hypershell-stability": "internal",
@@ -1439,6 +1569,50 @@
       "Backend": { "$ref": "./backend.schema.json" },
       "BudgetLease": { "$ref": "./budget-lease.schema.json" },
       "Connection": { "$ref": "./connection.schema.json" },
+      "ConnectionCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because an unknown field could carry a credential value or a credential reference; the backend sets the reference when it stores a credential.",
+        "required": ["backendId", "connectionKind", "name", "authorization"],
+        "properties": {
+          "backendId": { "type": "string", "minLength": 1, "description": "The tenant's backend that holds and uses the credential." },
+          "connectionKind": { "type": "string", "minLength": 1, "description": "The system, such as jira, slack or github." },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$",
+            "description": "Unique among the tenant's connections to the same system, and never changes."
+          },
+          "displayName": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "authorization": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Strict because unknown authorization fields could change delegated access.",
+            "required": ["mode"],
+            "properties": {
+              "mode": { "type": "string", "minLength": 1, "description": "service or delegated, as on the Connection." },
+              "subjectRef": { "type": "string", "minLength": 1 },
+              "requestedScopes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "mode": { "const": "service" } }, "required": ["mode"] },
+                "then": { "not": { "required": ["subjectRef"] } }
+              },
+              {
+                "if": { "properties": { "mode": { "const": "delegated" } }, "required": ["mode"] },
+                "then": { "required": ["subjectRef"] }
+              }
+            ]
+          }
+        }
+      },
+      "ConnectionList": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/Connection" } }
+        }
+      },
       "DiscoveryRequest": { "$ref": "./discovery-request.schema.json" },
       "BackendContractError": { "$ref": "./error.schema.json" },
       "FlowGrant": { "$ref": "./flow-grant.schema.json" },
@@ -1865,7 +2039,34 @@
                 }
               },
               "runtimeAdapters": { "type": "array", "items": {} },
-              "connectionKinds": { "type": "array", "items": {} },
+              "connectionKinds": {
+                "type": "array",
+                "description": "The systems this backend's driver can verify and use connections for: each item is a system's name alone, or an object describing it.",
+                "items": {
+                  "oneOf": [
+                    { "type": "string", "minLength": 1, "description": "A system the driver supports, by name." },
+                    {
+                      "type": "object",
+                      "required": ["kind"],
+                      "properties": {
+                        "kind": { "type": "string", "minLength": 1, "description": "The system, matching a Connection's connectionKind." },
+                        "modes": {
+                          "type": "array",
+                          "items": { "type": "string" },
+                          "uniqueItems": true,
+                          "description": "The authorization modes the driver supports for this system, such as service and delegated."
+                        },
+                        "secretFields": {
+                          "type": "array",
+                          "items": { "type": "string" },
+                          "uniqueItems": true,
+                          "description": "The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values."
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
               "webhookSources": { "type": "array", "items": {} },
               "toolEnforcement": {
                 "type": "object",
