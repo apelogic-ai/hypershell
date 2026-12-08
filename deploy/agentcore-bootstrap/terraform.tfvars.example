@@ -9,12 +9,21 @@ names = {
   log_group = "GOVERNOR_BOOTSTRAP_LOG_GROUP_NAME"
 }
 
-governor_artifact = {
-  filename         = "GOVERNOR_ZIP_PATH"
-  source_code_hash = "GOVERNOR_ZIP_BASE64_SHA256"
-  handler          = "bootstrap"
-  runtime          = "provided.al2023"
+# The published Governor package for a HyperShell release: it is downloaded
+# from the release and used only if it matches this SHA-256 (hex).
+governor_package = {
+  version = "HYPERSHELL_RELEASE_TAG"
+  sha256  = "GOVERNOR_PACKAGE_SHA256"
 }
+
+# Or, instead of governor_package, a package you built with
+# backends/agentcore/package.sh:
+# governor_artifact = {
+#   filename         = "GOVERNOR_ZIP_PATH"
+#   source_code_hash = "GOVERNOR_ZIP_BASE64_SHA256"
+#   handler          = "bootstrap"
+#   runtime          = "provided.al2023"
+# }
 
 registration = {
   api_url          = "HTTPS_API_URL"
