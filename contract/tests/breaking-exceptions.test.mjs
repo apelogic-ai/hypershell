@@ -34,9 +34,11 @@ POST /api/v1/runs removed the enum constraint from the \`run/status/phase\` resp
 POST /api/v1/runs removed the enum constraint from the \`run/status/phase\` response property for the response status \`201\`
 POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`200\`
 POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`201\`
+PUT /api/v1/governor/registration added the new required request property \`capabilities/connectionKinds/items/kind\`
+PUT /api/v1/governor/registration the \`capabilities/connectionKinds/items\` request property \`type\` changed from \`any\` to \`object\`
 `;
 
-test("the breaking-change exception is limited to 29 pre-release changes", async () => {
+test("the breaking-change exception is limited to 31 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",
