@@ -13,6 +13,14 @@ export interface InventoryRuntime {
   endpoints?: Array<{ agentRuntimeEndpointArn: string; id?: string; name?: string; status?: string }>;
   governanceState?: string;
   governanceGaps?: Array<{ kind?: string; summary?: string }>;
+  executionRoleArn?: string;
+  // Where the runtime's model calls go: its Governor reports endpoints, the control plane sets the route.
+  inference?: { endpoints: Array<{ variableName: string; host?: string }>; route?: string };
+}
+
+export interface RoleInferenceAccess {
+  executionRoleArn: string;
+  resources: Array<{ effect: string; resourceType: string; resourceId: string; resourceArn?: string; actions?: string[] }>;
 }
 
 export interface InventoryGatewayTarget {
@@ -44,6 +52,7 @@ export interface BackendInventoryView {
     runtimes: InventoryRuntime[];
     gateways: InventoryGateway[];
     findings: Array<{ topic?: string; code?: string; resourceRef: string; evidence?: unknown }>;
+    inferenceAccess?: RoleInferenceAccess[];
   };
 }
 
@@ -255,4 +264,58 @@ export function cardTone(chips: readonly Chip[]): "bad" | "warn" | "plain" {
   if (chips.some((chip) => chip.tone === "bad")) return "bad";
   if (chips.some((chip) => chip.tone === "warn")) return "warn";
   return "plain";
+}
+
+// The route the control plane set. A configured model gateway's label is shown as it is, and so is any route
+// value added later. A runtime without inference evidence comes from an older Governor.
+export function inferenceRouteText(runtime: InventoryRuntime): string {
+  if (runtime.inference === undefined) return "Not reported";
+  switch (runtime.inference.route) {
+    case undefined:
+    case "unknown":
+      return "Unknown";
+    case "bedrock":
+      return "Amazon Bedrock (direct)";
+    case "gateway":
+      return "Model gateway";
+    default:
+      return runtime.inference.route;
+  }
+}
+
+// Each distinct model endpoint host. An endpoint the Governor reported without an address (its value could hold
+// a credential) is named by its setting.
+export function inferenceEndpointText(runtime: InventoryRuntime): string {
+  if (runtime.inference === undefined) return "Not reported";
+  const endpoints = runtime.inference.endpoints;
+  if (endpoints.length === 0) return "None";
+  const hosts = [...new Set(endpoints.flatMap((endpoint) => (endpoint.host === undefined ? [] : [endpoint.host])))];
+  const unnamed = endpoints
+    .filter((endpoint) => endpoint.host === undefined)
+    .map((endpoint) => `${endpoint.variableName} (address not shown)`);
+  return [...hosts, ...unnamed].join(" · ");
+}
+
+// The Bedrock models and inference profiles the runtime's role may call, counted by kind, with their IDs as
+// detail. Kinds added later are counted as "other".
+export function bedrockAccessText(
+  inventory: BackendInventoryView["inventory"],
+  runtime: InventoryRuntime,
+): { text: string; detail?: string } {
+  if (inventory.inferenceAccess === undefined) return { text: "Not reported" };
+  const allowed = inventory.inferenceAccess
+    .filter((access) => runtime.executionRoleArn !== undefined && access.executionRoleArn === runtime.executionRoleArn)
+    .flatMap((access) => access.resources)
+    .filter((resource) => resource.effect === "ALLOW");
+  if (allowed.length === 0) return { text: "None" };
+  const count = (kind: string) => allowed.filter((resource) => resource.resourceType === kind).length;
+  const models = count("FOUNDATION_MODEL");
+  const profiles = count("INFERENCE_PROFILE");
+  const other = allowed.length - models - profiles;
+  const parts = [
+    models === 0 ? "" : `${models} model${models === 1 ? "" : "s"}`,
+    profiles === 0 ? "" : `${profiles} profile${profiles === 1 ? "" : "s"}`,
+    other === 0 ? "" : `${other} other`,
+  ].filter((part) => part !== "");
+  return { text: parts.join(" · "), detail: allowed.map((resource) => resource.resourceId).join(", ") };
 }

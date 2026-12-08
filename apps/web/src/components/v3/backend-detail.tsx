@@ -3,7 +3,10 @@ import type { ReactNode } from "react";
 
 import { initials } from "@/components/shell/initials";
 import {
+  bedrockAccessText,
   coverageChip,
+  inferenceEndpointText,
+  inferenceRouteText,
   openFindingCount,
   scanRows,
   type BackendInventoryView,
@@ -84,6 +87,24 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
                 {gaps === 0 ? null : <ToneChip chip={{ label: `${gaps} gap${gaps === 1 ? "" : "s"}`, tone: "bad" }} />}
               </span>,
               <span key="findings" className="font-mono text-sm">{openFindingCount(view.inventory, runtime)}</span>,
+            ];
+          })}
+        />
+      </Section>
+      <Section title="Inference">
+        <DataTable
+          label="Inference"
+          columns="minmax(0,1.4fr) minmax(0,1fr) minmax(0,1.6fr) minmax(0,1fr)"
+          head={["Agent", "Route", "Model endpoint", "Bedrock access"]}
+          empty="No agents, so no model calls to show."
+          rows={runtimes.map((runtime) => {
+            const name = runtime.agentRuntimeName ?? runtime.agentRuntimeId;
+            const access = bedrockAccessText(view.inventory, runtime);
+            return [
+              <MainCell key="agent" initials={initials(name)} title={name} href={`/agents/${encodeURIComponent(runtime.agentRuntimeId)}`} sub={runtime.agentRuntimeId} />,
+              <span key="route" className="text-sm">{inferenceRouteText(runtime)}</span>,
+              <span key="endpoint" className="font-mono text-sm [overflow-wrap:anywhere]">{inferenceEndpointText(runtime)}</span>,
+              <span key="access" className="text-sm text-muted-foreground" title={access.detail}>{access.text}</span>,
             ];
           })}
         />

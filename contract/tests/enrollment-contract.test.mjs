@@ -79,3 +79,36 @@ test("the backend list reports each backend's last heartbeat beside the resource
     "the shared Backend resource is unchanged",
   );
 });
+
+test("a heartbeat may say which Governor version and profile is running, and older Governors send nothing", () => {
+  const operation = openApi.paths["/api/v1/governor/heartbeat"].put;
+  assert.ok(operation.requestBody, "the heartbeat declares a body");
+  assert.equal(operation.requestBody.required, false, "the body is optional, so older Governors stay valid");
+  const request = schemas.HeartbeatRequest;
+  assert.equal(operation.requestBody.content["application/json"].schema.$ref, "#/components/schemas/HeartbeatRequest");
+  assert.equal(request.type, "object");
+  assert.equal(request.required, undefined, "every field is optional");
+  assert.notEqual(request.additionalProperties, false, "fields added later are ignored, not refused");
+  assert.deepEqual(Object.keys(request.properties), ["governorVersion", "profile"]);
+  assert.equal(request.properties.profile.enum, undefined, "profile is an open value set");
+  assert.match(request.properties.profile.description, /discovery.*governance/u);
+});
+
+test("the backend list reports what each backend's Governor last said about its version and profile", () => {
+  const items = schemas.BackendList.properties.heartbeats.items;
+  assert.deepEqual([...items.required].sort(), ["backendId", "lastHeartbeatAt"], "both stay optional");
+  assert.equal(items.properties.governorVersion.type, "string");
+  assert.equal(items.properties.profile.type, "string");
+  assert.equal(items.properties.profile.enum, undefined, "profile is an open value set");
+});
+
+test("a backend's capabilities may name the driver its Governor runs, as registration reports it", async () => {
+  const backend = JSON.parse(await readFile(new URL("../governor/v0/backend.schema.json", import.meta.url), "utf8"));
+  const capabilities = backend.properties.spec.properties.capabilities;
+  assert.equal(capabilities.required.includes("driver"), false, "driver is optional, for Governors that don't send it");
+  const driver = capabilities.properties.driver;
+  assert.equal(driver.type, "object");
+  assert.deepEqual(driver.required, ["kind"]);
+  assert.deepEqual(Object.keys(driver.properties), ["kind", "version", "interfaceVersion"]);
+  assert.equal(driver.properties.kind.enum, undefined, "kind is an open value set");
+});

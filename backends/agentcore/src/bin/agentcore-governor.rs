@@ -12,7 +12,7 @@ use hypershell_agentcore::{
     approval::{HttpApprovalRecordClient, complete_renewal, sync_approval_records},
     aws::{
         AwsGovernorConfig, AwsGovernorEffects, DynamoAuthorityStore, DynamoGrantStore,
-        EntryGatewayUpdater, HttpLeaseClient, SecretsManagerCredentialSource,
+        EntryGatewayUpdater, HeartbeatReport, HttpLeaseClient, SecretsManagerCredentialSource,
     },
     discovery::{
         AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, HttpDiscoveryControl,
@@ -42,6 +42,8 @@ const AUTHORITY_TABLE_ENV: &str = "HYPERSHELL_AUTHORITY_TABLE";
 const AUTHORITY_KEYS_ENV: &str = "HYPERSHELL_AUTHORITY_KEYS";
 const BACKEND_IDENTITY_ENV: &str = "HYPERSHELL_BACKEND_IDENTITY";
 const MODE_ENV: &str = "HYPERSHELL_GOVERNOR_MODE";
+const GOVERNOR_VERSION_ENV: &str = "HYPERSHELL_GOVERNOR_VERSION";
+const GOVERNOR_PROFILE_ENV: &str = "HYPERSHELL_GOVERNOR_PROFILE";
 const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
 const INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_INTERCEPTOR_ARN";
 const ADMISSION_INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_ADMISSION_INTERCEPTOR_ARN";
@@ -59,6 +61,7 @@ enum RenewalOperation {
 
 #[derive(Clone)]
 struct RenewalDiscovery {
+    lease: HttpLeaseClient,
     scanner: AwsDiscoveryScanner,
     control: HttpDiscoveryControl,
     schedule: Arc<Mutex<DiscoverySchedule>>,
@@ -150,6 +153,10 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             scanner = scanner.with_private_network(private_network, Ec2Client::new(&sdk_config));
         }
         let discovery = RenewalDiscovery {
+            lease: HttpLeaseClient::new(api_url.clone()).with_report(HeartbeatReport::from_values(
+                env::var(GOVERNOR_VERSION_ENV).ok(),
+                env::var(GOVERNOR_PROFILE_ENV).ok(),
+            )),
             scanner,
             control: HttpDiscoveryControl::new(api_url.clone()),
             schedule: Arc::new(Mutex::new(DiscoverySchedule::new(interval_minutes))),
@@ -164,7 +171,6 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             invoke_renew(
                 startup.clone(),
                 secret_store.clone(),
-                api_url.clone(),
                 discovery.clone(),
                 event.payload,
             )
@@ -213,7 +219,6 @@ async fn invoke_register(
 async fn invoke_renew(
     startup: StartupConfig,
     secret_store: SecretsManagerCredentialSource,
-    api_url: String,
     discovery: RenewalDiscovery,
     invocation: Value,
 ) -> Result<(), lambda_runtime::Error> {
@@ -223,7 +228,7 @@ async fn invoke_renew(
     }
     let stored = load_registration_credential(&startup, secret_store).await?;
     let registration = RegistrationSecret::from_json(&stored)?;
-    if let Err(error) = renew_registration(&registration, HttpLeaseClient::new(api_url)).await {
+    if let Err(error) = renew_registration(&registration, discovery.lease.clone()).await {
         eprintln!("{error}");
         return Err(error.into());
     }

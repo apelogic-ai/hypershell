@@ -346,10 +346,32 @@ impl RegistrationSecretWriter for SecretsManagerCredentialSource {
     }
 }
 
+/// What the Governor says about itself with each heartbeat. A value it wasn't given is left out, never made up.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub governor_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl HeartbeatReport {
+    /// Keeps only the values that are set and non-empty.
+    #[must_use]
+    pub fn from_values(governor_version: Option<String>, profile: Option<String>) -> Self {
+        Self {
+            governor_version: governor_version.filter(|value| !value.is_empty()),
+            profile: profile.filter(|value| !value.is_empty()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct HttpLeaseClient {
     base_url: String,
     client: HttpClient,
+    report: HeartbeatReport,
 }
 
 impl HttpLeaseClient {
@@ -358,7 +380,14 @@ impl HttpLeaseClient {
         Self {
             base_url: base_url.into(),
             client: HttpClient::new(),
+            report: HeartbeatReport::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_report(mut self, report: HeartbeatReport) -> Self {
+        self.report = report;
+        self
     }
 }
 
@@ -373,9 +402,11 @@ impl LeaseClient for HttpLeaseClient {
         );
         let client = self.client.clone();
         let registration = registration.clone();
+        let report = self.report.clone();
         async move {
             let response = client
                 .put(url)
+                .json(&report)
                 .bearer_auth(registration.backend_credential)
                 .header(
                     "X-Request-Id",

@@ -177,7 +177,7 @@ function readEnrollment(token: string, enrollmentId: string): Promise<Response> 
 
 async function listBackends(token: string): Promise<{
   items: unknown[];
-  heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
+  heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string; governorVersion?: string; profile?: string }>;
 }> {
   const response = await fetch(`${baseUrl}/api/v1/backends`, {
     headers: { authorization: `Bearer ${token}`, "x-acting-user": actingUserFor(token) },
@@ -185,7 +185,7 @@ async function listBackends(token: string): Promise<{
   assert.equal(response.status, 200);
   return response.json() as Promise<{
     items: unknown[];
-    heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
+    heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string; governorVersion?: string; profile?: string }>;
   }>;
 }
 
@@ -369,6 +369,16 @@ test("an owner's enrollment code registers a Governor and its status follows the
     { backendId: registration.backendId, lastHeartbeatAt: online.backend.lastHeartbeatAt },
     "the backend list reports the same last heartbeat",
   );
+
+  const reporting = await fetch(`${baseUrl}/api/v1/governor/heartbeat`, {
+    method: "PUT",
+    headers: { ...governorHeaders(registration), "content-type": "application/json" },
+    body: JSON.stringify({ governorVersion: "0.1.4", profile: "discovery" }),
+  });
+  assert.equal(reporting.status, 200);
+  const reported = (await listBackends(owner.token)).heartbeats?.find((item) => item.backendId === registration.backendId);
+  assert.equal(reported?.governorVersion, "0.1.4", "the backend list reports the Governor version");
+  assert.equal(reported?.profile, "discovery", "the backend list reports the install profile");
 
   const inventory = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
     method: "PUT",

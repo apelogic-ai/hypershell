@@ -76,6 +76,14 @@ test("the Inventory tab names the backend by its registered identity and lists w
   ]);
   await expect(agents.getByRole("link", { name: "Customer support agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
 
+  const inference = page.getByRole("table", { name: "Inference" });
+  await expect(inference.getByRole("row")).toHaveCount(3);
+  const inferenceRows = await Promise.all(await rowTexts(inference));
+  expect(inferenceRows.map((cells) => cells.slice(1))).toEqual([
+    ["HyperShell LiteLLM", "litellm.example.test", "None"],
+    ["Amazon Bedrock (direct)", "None", "2 models · 1 profile"],
+  ]);
+
   const gateways = page.getByRole("table", { name: "Gateways" });
   await expect(gateways.getByRole("row")).toHaveCount(4);
   const gatewayRows = await Promise.all(await rowTexts(gateways));
