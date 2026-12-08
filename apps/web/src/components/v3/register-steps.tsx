@@ -1,7 +1,8 @@
 "use client";
 
+import { formatDistanceStrict } from "date-fns";
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { shortDateTime } from "@/lib/format.ts";
@@ -15,7 +16,7 @@ import {
 } from "@/lib/onboarding.ts";
 
 import { CodeFragment } from "./code-fragment";
-import { Fact, Facts, Spinner } from "./facts";
+import { Spinner } from "./facts";
 
 export type RegistrationStatus =
   | { kind: "loading" }
@@ -53,22 +54,46 @@ function StepText({ children }: { children: ReactNode }) {
   return <p className="m-0 text-[13px] leading-normal text-muted-foreground">{children}</p>;
 }
 
+// Live countdown to the code's expiry, re-rendered every second on its own so the steps around it stay put.
+// Rounded down, so it never claims more time than is left. The exact UTC time stays on hover. Once past, the
+// link loads a fresh page (a plain <a>, so the flow resets to step one) to create a new code.
+function CodeExpiry({ expiresAt }: { expiresAt: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  const expires = new Date(expiresAt);
+  const expired = now >= expires.getTime();
+  useEffect(() => {
+    if (expired) return;
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [expired]);
+  return (
+    <p className="m-0 flex flex-wrap items-center gap-2 text-[13px] leading-normal text-muted-foreground">
+      <time data-testid="code-expiry" dateTime={expiresAt} title={`${shortDateTime(expiresAt)} UTC`}>
+        {expired ? "Expired" : `Expires ${formatDistanceStrict(expires, now, { addSuffix: true, roundingMethod: "floor" })} · single use`}
+      </time>
+      {expired ? (
+        <a
+          href="/backends/connect"
+          className="font-medium text-hunter underline decoration-link-underline underline-offset-[3px] hover:bg-link-hover hover:decoration-tangerine"
+        >
+          Get a new code
+        </a>
+      ) : null}
+    </p>
+  );
+}
+
 // Step two: one fragment per step, as on the earlier connect page, in the prototype's styling. The code is
-// masked until the reader shows it; the summary always shows it masked.
+// masked until the reader shows it.
 export function RegisterStepTwo({ enrollment, apiUrl }: { enrollment: EnrollmentCreated; apiUrl: string }) {
   const [shown, setShown] = useState(false);
   const secret = { shown, onToggle: () => setShown((value) => !value) };
   const visible = shown ? enrollment.code : maskCode(enrollment.code);
   return (
     <div className="flex flex-col gap-3">
-      <Facts>
-        <Fact label="Enrollment token" mono>{maskCode(enrollment.code)}</Fact>
-        <Fact label="Expires">{shortDateTime(enrollment.expiresAt)} UTC · single use</Fact>
-        <Fact label="Connection">Outbound from the backend only</Fact>
-      </Facts>
-
       <StepHeading>Your code</StepHeading>
       <StepText>Copy it now. It is shown only once.</StepText>
+      <CodeExpiry expiresAt={enrollment.expiresAt} />
       <CodeFragment text={visible} copyText={enrollment.code} secret={secret} />
 
       <StepHeading>1. Store the code in your AWS account</StepHeading>
