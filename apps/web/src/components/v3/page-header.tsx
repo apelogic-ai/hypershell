@@ -1,10 +1,12 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-// The prototype's page heading: an optional back link, the title in hunter, actions on the right.
-export function PageHeader({ title, back, actions }: {
+// The prototype's page heading: an optional back link, the title in hunter with any badges beside it, actions on
+// the right.
+export function PageHeader({ title, back, badges, actions }: {
   title: string;
   back?: { href: string; label: string };
+  badges?: ReactNode;
   actions?: ReactNode;
 }) {
   return (
@@ -18,7 +20,10 @@ export function PageHeader({ title, back, actions }: {
         </Link>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="m-0 text-2xl font-bold tracking-[-0.02em] text-hunter">{title}</h1>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="m-0 text-2xl font-bold tracking-[-0.02em] text-hunter">{title}</h1>
+          {badges}
+        </div>
         {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
       </div>
     </div>

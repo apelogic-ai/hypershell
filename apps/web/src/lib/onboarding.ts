@@ -22,14 +22,14 @@ export interface EnrollmentView {
 export interface BackendResource {
   apiVersion?: string;
   metadata: { id: string; createdAt?: string };
-  spec?: { displayName?: string };
+  spec?: { displayName?: string; capabilities?: { driver?: { kind?: string } } };
 }
 
 export interface BackendList {
   items: BackendResource[];
   identities?: Array<{ backendId: string; backendIdentity: string }>;
   inventories?: Array<{ backendId: string; reportedAt: string; source: string }>;
-  heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
+  heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string; governorVersion?: string; profile?: string }>;
 }
 
 export interface DiscoveryView {
@@ -160,6 +160,10 @@ export interface BackendRow {
   registeredAt: string | undefined;
   lastDiscoveryAt: string | undefined;
   lastHeartbeatAt: string | undefined;
+  // What the Governor's last heartbeat reported about itself, and the driver it registered with.
+  governorVersion?: string | undefined;
+  profile?: string | undefined;
+  kind?: string | undefined;
 }
 
 export function backendRows(list: BackendList): BackendRow[] {
@@ -170,8 +174,18 @@ export function backendRows(list: BackendList): BackendRow[] {
       ?? backend.spec?.displayName ?? backend.metadata.id,
     registeredAt: backend.metadata.createdAt,
     lastDiscoveryAt: list.inventories?.find((inventory) => inventory.backendId === backend.metadata.id)?.reportedAt,
-    lastHeartbeatAt: list.heartbeats?.find((heartbeat) => heartbeat.backendId === backend.metadata.id)?.lastHeartbeatAt,
+    ...heartbeatFacts(list, backend.metadata.id),
+    kind: backend.spec?.capabilities?.driver?.kind,
   }));
+}
+
+function heartbeatFacts(list: BackendList, backendId: string) {
+  const heartbeat = list.heartbeats?.find((item) => item.backendId === backendId);
+  return {
+    lastHeartbeatAt: heartbeat?.lastHeartbeatAt,
+    governorVersion: heartbeat?.governorVersion,
+    profile: heartbeat?.profile,
+  };
 }
 
 export interface AgentRow {

@@ -20,6 +20,10 @@ import {
   scanRows,
   statusChip,
   targetTypeText,
+  backendKindText,
+  profileChip,
+  profileText,
+  targetToolsText,
   type BackendInventoryView,
   type DiscoveryRequestItem,
 } from "./backend-detail.ts";
@@ -269,4 +273,52 @@ test("Bedrock access counts the models and profiles the runtime's role is allowe
   });
   assert.deepEqual(bedrockAccessText(subject, { ...withInference({ endpoints: [] }), executionRoleArn: "arn:example:role/none" }), { text: "None" });
   assert.deepEqual(bedrockAccessText(inventory, withInference({ endpoints: [] })), { text: "Not reported" });
+});
+
+test("the backend kind reads as the product it runs on, and a new kind shows as it is", () => {
+  assert.equal(backendKindText("agentcore"), "Amazon Bedrock AgentCore");
+  assert.equal(backendKindText("future-driver"), "future-driver");
+  assert.equal(backendKindText(undefined), undefined);
+});
+
+test("the install profile reads in plain words, and says when the Governor hasn't been heard from", () => {
+  assert.deepEqual(profileChip("discovery", true), { label: "Discovery only", tone: "info" });
+  assert.deepEqual(profileChip("governance", true), { label: "Discovery and governance", tone: "good" });
+  assert.deepEqual(profileChip("future-profile", true), { label: "future-profile", tone: "mute" });
+  assert.deepEqual(profileChip(undefined, false), { label: "Waiting for Governor", tone: "mute" });
+  assert.equal(profileChip(undefined, true), undefined, "an older Governor that doesn't report its profile shows none");
+  assert.equal(profileText("discovery"), "Discovery only");
+  assert.equal(profileText("governance"), "Discovery and governance");
+  assert.equal(profileText(undefined), undefined);
+});
+
+test("a target's tool count shows only when discovery could count it", () => {
+  const target = { targetId: "t", name: "t" };
+  assert.equal(targetToolsText({ ...target, toolCount: 6 }), "6 tools");
+  assert.equal(targetToolsText({ ...target, toolCount: 1 }), "1 tool");
+  assert.equal(targetToolsText({ ...target, toolCount: 0 }), "0 tools");
+  assert.equal(targetToolsText(target), undefined);
+});
+
+// With the report history, scheduled scans before the latest are listed too, and a requested scan is listed once,
+// as its request, with what its report found.
+test("scans list every recent report and each requested discovery, newest first", () => {
+  const latest: BackendInventoryView = {
+    backendId: "b1", reportedAt: "2026-12-07T22:00:00Z", source: "scheduled", inventory,
+    reports: [
+      { reportedAt: "2026-12-07T22:00:00Z", source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
+      { reportedAt: "2026-12-07T21:10:00Z", source: "requested", requestId: "r2", runtimeCount: 1, gatewayCount: 2, findingCount: 1 },
+      { reportedAt: "2026-12-07T21:00:00Z", source: "scheduled", runtimeCount: 1, gatewayCount: 1, findingCount: 0 },
+    ],
+  };
+  const requests: DiscoveryRequestItem[] = [
+    { requestId: "r2", status: "done", createdAt: "2026-12-07T21:09:00Z", inventoryReportedAt: "2026-12-07T21:10:00Z" },
+    { requestId: "r1", status: "failed", createdAt: "2026-12-07T20:00:00Z", failureReason: "The account could not be read." },
+  ];
+  assert.deepEqual(scanRows(latest, requests), [
+    { when: "2026-12-07T22:00:00Z", trigger: "Schedule", result: { label: "Completed", tone: "good" }, detail: "2 runtimes, 3 gateways" },
+    { when: "2026-12-07T21:09:00Z", trigger: "Requested", result: { label: "Completed", tone: "good" }, detail: "1 runtime, 2 gateways" },
+    { when: "2026-12-07T21:00:00Z", trigger: "Schedule", result: { label: "Completed", tone: "good" }, detail: "1 runtime, 1 gateway" },
+    { when: "2026-12-07T20:00:00Z", trigger: "Requested", result: { label: "Failed", tone: "bad" }, detail: "The account could not be read." },
+  ]);
 });

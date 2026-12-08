@@ -7,6 +7,7 @@ import { SignInAgain } from "@/components/sections.tsx";
 import { DetailSkeleton, ListSkeleton } from "@/components/skeletons.tsx";
 import { Button } from "@/components/ui/button";
 import {
+  BackendBadges,
   BackendGovernorFacts,
   BackendInventoryTables,
   BackendScans,
@@ -88,7 +89,12 @@ async function BackendHeader({ session, backendId, returnPath }: SectionProps) {
   }
   return (
     <div className="flex flex-col gap-1">
-      <PageHeader title={backend.row.name} back={{ href: "/backends", label: "← Backends" }} actions={<ScanNow backendId={backendId} />} />
+      <PageHeader
+        title={backend.row.name}
+        back={{ href: "/backends", label: "← Backends" }}
+        badges={<BackendBadges kind={backend.row.kind} profile={backend.row.profile} heard={backend.row.lastHeartbeatAt !== undefined} />}
+        actions={<ScanNow backendId={backendId} />}
+      />
       <p className="m-0 font-mono text-xs text-muted-foreground">Backend ID {backendId}</p>
     </div>
   );
@@ -142,6 +148,8 @@ async function GovernorSummary({ session, backendId, returnPath }: SectionProps)
       apiVersion={backend.item.apiVersion}
       lastHeartbeatAt={backend.row.lastHeartbeatAt}
       registeredAt={backend.row.registeredAt}
+      governorVersion={backend.row.governorVersion}
+      profile={backend.row.profile}
     />
   );
 }

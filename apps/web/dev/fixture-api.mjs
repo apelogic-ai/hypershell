@@ -30,8 +30,8 @@ const base64url = (value) => Buffer.from(JSON.stringify(value)).toString("base64
 const token = (claims) => `${base64url({ alg: "none", typ: "JWT" })}.${base64url(claims)}.fixture`;
 
 const user = { id: "3b2a1c0d-0000-4000-8000-000000000001", tenant: "example-tenant", name: "Alex Example", email: "alex@example.test" };
-const production = { id: "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01", name: "Production" };
-const staging = { id: "c4d5e6f7-1a2b-4c3d-8e9f-0a1b2c3d4e5f", name: "Staging" };
+const production = { id: "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01", name: "Production", profile: "governance" };
+const staging = { id: "c4d5e6f7-1a2b-4c3d-8e9f-0a1b2c3d4e5f", name: "Staging", profile: "discovery" };
 const enrollmentId = "enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b";
 const STEPS = ["pending", "registered", "online", "discovered"];
 const agents = [
@@ -65,6 +65,12 @@ function productionInventory() {
     backendId: production.id,
     reportedAt: ago(5),
     source: "scheduled",
+    // The recent reports, newest first: the latest and two earlier scheduled scans.
+    reports: [
+      { reportedAt: ago(5), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
+      { reportedAt: ago(65), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
+      { reportedAt: ago(125), source: "scheduled", runtimeCount: 2, gatewayCount: 2, findingCount: 3 },
+    ],
     inventory: {
       runtimes,
       gateways: [
@@ -82,7 +88,8 @@ function productionInventory() {
           gatewayArn: arn("gateway", "ticket-tools-m7"), gatewayId: "ticket-tools-m7", name: "ticket-tools", status: "READY",
           authorizerType: "NONE", interceptors: [],
           targets: [
-            { targetId: "tk1", name: "tickets", status: "READY", targetType: "OPEN_API_SCHEMA" },
+            // Counted from inline tool definitions; a target whose definitions aren't inline has no count.
+            { targetId: "tk1", name: "tickets", status: "READY", targetType: "OPEN_API_SCHEMA", toolCount: 5 },
             { targetId: "tk2", name: "knowledge-search", status: "READY", targetType: "LAMBDA" },
           ],
         },
@@ -136,10 +143,15 @@ function backendList() {
   if (enrolled && enrolled !== "pending") items.push(staging);
   return {
     // As the API does: the display name is the backend ID, and the name is the identity it registered with.
-    items: items.map((backend) => ({ apiVersion: "v0", metadata: { id: backend.id, createdAt: ago(60 * 24 * 3) }, spec: { displayName: backend.id } })),
+    items: items.map((backend) => ({
+      apiVersion: "v0",
+      metadata: { id: backend.id, createdAt: ago(60 * 24 * 3) },
+      spec: { displayName: backend.id, capabilities: { driver: { kind: "agentcore" } } },
+    })),
     identities: items.map((backend) => ({ backendId: backend.id, backendIdentity: backend.name })),
     inventories: items.map((backend) => ({ backendId: backend.id, reportedAt: ago(5), source: "requested" })),
-    heartbeats: items.map((backend) => ({ backendId: backend.id, lastHeartbeatAt: ago(0.2) })),
+    // What each Governor's last heartbeat reported about itself.
+    heartbeats: items.map((backend) => ({ backendId: backend.id, lastHeartbeatAt: ago(0.2), governorVersion: "v0.1.4", profile: backend.profile })),
   };
 }
 
