@@ -30,7 +30,8 @@ issuer's OpenID configuration, plus `claims`, `requiredClaims`,
 
 `MODEL_GATEWAYS_JSON` is optional. It names model gateways the control plane
 knows, such as a hosted LiteLLM, as a JSON array of `{ "host", "label" }`: a
-bare host name and a plain label (not `bedrock`, `gateway` or `unknown`). Agent
+bare host name, listed once, and a plain label without control characters (not
+`bedrock`, `gateway` or `unknown`). Agent
 and inventory reads set each runtime's `inference.route` from what its Governor
 reported: the label of a configured gateway whose host matches one of the
 runtime's model endpoints, `gateway` for any other endpoint, `bedrock` when there

@@ -115,6 +115,8 @@ test("MODEL_GATEWAYS_JSON refuses anything but a bare host and a plain label", (
     '[{"host":"litellm.example.test","label":"bedrock"}]',
     '[{"host":"litellm.example.test","label":"line\\nbreak"}]',
     `[{"host":"litellm.example.test","label":"${"x".repeat(81)}"}]`,
+    '[{"host":"litellm.example.test","label":"Lite\\u007fLLM"}]',
+    '[{"host":"litellm.example.test","label":"a"},{"host":"LiteLLM.example.test","label":"b"}]',
   ]) {
     assert.throws(() => readModelGateways(source), /MODEL_GATEWAYS_JSON/, source);
   }

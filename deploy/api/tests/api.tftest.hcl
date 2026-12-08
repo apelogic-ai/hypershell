@@ -1060,3 +1060,26 @@ run "refuses_a_model_gateway_that_is_not_a_bare_host" {
 
   expect_failures = [var.model_gateways]
 }
+
+run "refuses_a_model_gateway_label_with_a_control_character" {
+  command = plan
+
+  variables {
+    model_gateways = [{ host = "litellm.example.test", label = "Lite\tLLM" }]
+  }
+
+  expect_failures = [var.model_gateways]
+}
+
+run "refuses_duplicate_model_gateway_hosts" {
+  command = plan
+
+  variables {
+    model_gateways = [
+      { host = "litellm.example.test", label = "First" },
+      { host = "LiteLLM.example.test", label = "Second" },
+    ]
+  }
+
+  expect_failures = [var.model_gateways]
+}
