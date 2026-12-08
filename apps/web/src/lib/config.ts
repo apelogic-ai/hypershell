@@ -117,7 +117,8 @@ function providers(source: string): WebProvider[] {
 }
 
 // Reads WEB_GOVERNOR_PACKAGE_VERSION and WEB_GOVERNOR_PACKAGE_SHA256, set by the deployment from the release's
-// SHA256SUMS. Both absent: no package. The install registers during apply, which needs v0.1.1 or later.
+// SHA256SUMS. Both absent: no package. The version is also the install snippet's module ref, so it needs the first
+// release whose deploy module registers during apply and has the region-only defaults: v0.1.3 or later.
 export function readGovernorPackage(environment: Environment = process.env): GovernorPackage | undefined {
   const version = environment.WEB_GOVERNOR_PACKAGE_VERSION;
   const sha256 = environment.WEB_GOVERNOR_PACKAGE_SHA256;
@@ -125,8 +126,8 @@ export function readGovernorPackage(environment: Environment = process.env): Gov
   const parts = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.exec(version ?? "");
   if (!parts) throw new Error("WEB_GOVERNOR_PACKAGE_VERSION must be a release version such as v1.2.3.");
   const [major, minor, patch] = parts.slice(1).map(Number) as [number, number, number];
-  if (major === 0 && (minor === 0 || (minor === 1 && patch < 1))) {
-    throw new Error("WEB_GOVERNOR_PACKAGE_VERSION must be v0.1.1 or later.");
+  if (major === 0 && (minor === 0 || (minor === 1 && patch < 3))) {
+    throw new Error("WEB_GOVERNOR_PACKAGE_VERSION must be v0.1.3 or later: earlier releases' deploy module can't install from the region alone.");
   }
   if (sha256 === undefined || !/^[0-9a-f]{64}$/u.test(sha256)) {
     throw new Error("WEB_GOVERNOR_PACKAGE_SHA256 must be the package's 64-character lowercase hexadecimal SHA-256.");
