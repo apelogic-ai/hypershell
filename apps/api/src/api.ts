@@ -67,6 +67,7 @@ export type RegistrationResponse = Omit<
   backend: BackendResource;
 };
 export type BackendResource = components["schemas"]["Backend"];
+export type ConnectionResource = components["schemas"]["Connection"];
 type HeartbeatResponse = components["schemas"]["HeartbeatResponse"];
 type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
 type DiscoveryRequest = Omit<components["schemas"]["DiscoveryRequest"], "$defs">;
