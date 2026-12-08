@@ -2078,7 +2078,7 @@ export interface components {
         ConnectionCreateRequest: {
             /** @description The tenant's backend that holds and uses the credential. */
             backendId: string;
-            /** @description The system, such as jira, slack or github. */
+            /** @description The system as a lower-case slug, such as jira, slack or github. */
             connectionKind: string;
             /** @description Unique among the tenant's connections to the same system, and never changes. */
             name: string;
@@ -2895,7 +2895,7 @@ export interface components {
             /** @description Strict because unknown connection fields could change credential use by a Governor. */
             spec: {
                 displayName: string;
-                /** @description The system the connection reaches, such as jira, slack or github. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability. */
+                /** @description The system the connection reaches as a lower-case slug, such as jira, slack or github. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability. */
                 connectionKind: string;
                 /** @description Names this connection among the tenant's connections to the same system: unique per tenant and connectionKind, so several connections to one system stay apart. It never changes once the connection exists; agents bind to the connection by its ID. */
                 name: string;
