@@ -19,7 +19,7 @@ async function expectReadOnly(page: Page) {
   const buttons = page.locator("main").getByRole("button");
   await expect(buttons.filter({ hasText: "Scan now" })).toHaveCount(1);
   for (const label of await buttons.evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") || item.textContent?.trim()))) {
-    expect(label).toMatch(/^(Scan now|(Show|Hide) the targets of .+|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Caller|Entry gateway|Agent|Tool gateway|Tool target|Missing entry gateway) .+)$/u);
+    expect(label).toMatch(/^(Scan now|Scanning…|(Show|Hide) the targets of .+|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Caller|Entry gateway|Agent|Tool gateway|Tool target|Missing entry gateway) .+)$/u);
   }
 }
 
@@ -323,22 +323,128 @@ test("the Governor tab summarizes the Governor and lists its scans, and Scan now
   ]);
   await expectReadOnly(page);
 
+  // Scan now keeps the person here: same address, same tab, the button busy until the scan ends.
+  const address = page.url();
   await page.getByRole("button", { name: "Scan now" }).click();
-  await expect(page).toHaveURL(/\?tab=governor&discovery=disc-/u);
-  await expect(page.getByText("Discovery is queued.")).toBeVisible();
-  // The redirect after the scan request is not a failure of the header that holds the button.
-  // (The framework's own route announcer is also an alert, so this looks at the page's sections.)
+  const scanning = page.getByRole("button", { name: "Scanning…" });
+  await expect(scanning).toBeDisabled();
+  await expect(scanning.getByTestId("scan-progress")).toBeVisible();
+  expect(page.url()).toBe(address);
   await expect(page.locator("p.notice[role='alert']")).toHaveCount(0);
-  await expect(page.getByText("This backend could not be loaded. Try again shortly.")).toHaveCount(0);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Scan now" })).toBeVisible();
-  await expect(scans.getByRole("row").nth(1).getByRole("cell").nth(2)).toHaveText("Queued");
+
+  // The request has been accepted and the page is waiting for the scan itself.
+  await expect(scanning).toHaveAttribute("data-scan", "waiting");
+  await setFixture("scan=done");
+  await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 15_000 });
+  // The Scans table was refreshed in place: the new request is listed, and no longer as queued.
+  await expect(scans.getByRole("row")).toHaveCount(6);
+  await expect(scans.getByRole("row").nth(1).getByRole("cell").nth(1)).toHaveText("Requested");
+  await expect(scans.getByRole("row").nth(1).getByRole("cell").nth(2)).not.toHaveText("Queued");
+  expect(page.url()).toBe(address);
+  await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link", { name: "Governor" }))
+    .toHaveAttribute("aria-current", "page");
+});
+
+// Scan now never takes the person to another page or tab, whichever tab they are on.
+for (const [tab, label] of [["map", "Map"], ["inventory", /^Inventory/u], ["findings", /^Findings/u], ["governor", "Governor"]] as const) {
+  test(`Scan now from the ${tab} tab stays on that tab at the same place and refreshes it when the scan ends`, async ({ page }) => {
+    await page.goto(tab === "map" ? PRODUCTION : `${PRODUCTION}?tab=${tab}`);
+    const tabs = page.getByRole("navigation", { name: "Backend sections" });
+    await expect(tabs.getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
+    await expect(tabs.getByRole("link", { name: /^Findings/u })).toHaveText("Findings 4");
+    // Under the button, quietly: when the backend last completed a scan, with the exact time on hover.
+    const lastScanned = page.getByTestId("last-scanned");
+    await expect(lastScanned).toContainText("Last scanned 5 min ago");
+    await expect(lastScanned.locator("time")).toHaveAttribute("title", /^[A-Z][a-z]{2} \d{1,2} \d{2}:\d{2} UTC$/u);
+    await expect(lastScanned.locator("time")).toHaveAttribute("datetime", /^\d{4}-\d{2}-\d{2}T/u);
+    expect(Number.parseFloat(await lastScanned.evaluate((element) => getComputedStyle(element).fontSize))).toBeLessThanOrEqual(12);
+    const address = page.url();
+    // A mark on this document: leaving the page or loading it again, in this tab, would lose it.
+    await page.evaluate(() => { (window as unknown as { stayed?: boolean }).stayed = true; });
+    // Somewhere down the page, where a jump back to the top would show.
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await page.evaluate(() => window.scrollTo(0, 160));
+    const scrolled = await page.evaluate(() => window.scrollY);
+    expect(scrolled).toBeGreaterThan(0);
+
+    // Pressed where the page is, as from the keyboard: the test tool's own click would first scroll the button
+    // into view, and that scroll is not the page's doing.
+    await page.getByRole("button", { name: "Scan now" }).evaluate((button) => (button as HTMLButtonElement).click());
+    const scanning = page.getByRole("button", { name: "Scanning…" });
+    await expect(scanning).toBeDisabled();
+    await expect(scanning).toHaveAttribute("aria-busy", "true");
+    await expect(scanning.getByTestId("scan-progress")).toBeVisible();
+    // Still busy after the first check of the scan's progress.
+    await page.waitForTimeout(3_500);
+    await expect(scanning).toBeDisabled();
+    expect(page.url()).toBe(address);
+
+    // The scan ends and the backend now reports more: the page shows it without being left or reloaded.
+    await setFixture("scan=done&inventory=callers");
+    await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 15_000 });
+    // The line under the button now tells of the scan that just finished.
+    await expect(lastScanned).toContainText(/Last scanned (just now|\d+ s ago)/u);
+    if (tab === "map") await expect(page.getByTestId("backend-map-canvas")).toContainText("Callers2");
+    if (tab === "governor") await expect(page.getByRole("table", { name: "Scans" }).getByRole("row")).toHaveCount(6);
+    expect(page.url()).toBe(address);
+    expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(true);
+    await expect(tabs.getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+    await expect(page.getByRole("alert").filter({ hasText: /scan/iu })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Refresh" })).toHaveCount(0);
+  });
+}
+
+test("a scan already in progress shows as scanning when the page loads, and an old address still opens the page", async ({ page }) => {
+  await page.goto(`${PRODUCTION}?tab=findings`);
+  await page.getByRole("button", { name: "Scan now" }).click();
+  await expect(page.getByRole("button", { name: "Scanning…" })).toHaveAttribute("data-scan", "waiting");
+  await setFixture("scan=running");
+
+  // Opened afresh, on another tab: the button is busy from the start, without a click.
+  await page.goto(`${PRODUCTION}?tab=inventory`);
+  const scanning = page.getByRole("button", { name: "Scanning…" });
+  await expect(scanning).toBeDisabled();
+  await expect(scanning.getByTestId("scan-progress")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scan now" })).toHaveCount(0);
+  await setFixture("scan=done");
+  await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 15_000 });
+  await expect(page).toHaveURL(/\?tab=inventory$/u);
+
+  // An address from before this change, which named a scan, opens the page as usual.
+  await page.goto(`${PRODUCTION}?tab=governor&discovery=disc-1f2e3d4c`);
+  await expect(page.getByRole("table", { name: "Scans" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled();
+});
+
+test("a scan that fails, or cannot be started, says so in plain words on the same page", async ({ page }) => {
+  await page.goto(`${PRODUCTION}?tab=inventory`);
+  const address = page.url();
+  await page.getByRole("button", { name: "Scan now" }).click();
+  await expect(page.getByRole("button", { name: "Scanning…" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Scanning…" })).toHaveAttribute("data-scan", "waiting");
+  await setFixture("scan=failed");
+  const failed = page.getByRole("alert").filter({ hasText: "The scan failed. The account's agents could not be read." });
+  await expect(failed).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled();
+  expect(page.url()).toBe(address);
+  await expect(page.getByRole("table", { name: "Agents" })).toBeVisible();
+
+  await setFixture("scanStart=refused");
+  await page.getByRole("button", { name: "Scan now" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "The scan could not be started. Try again shortly." })).toBeVisible();
+  await expect(failed).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled();
+  expect(page.url()).toBe(address);
+  await setFixture("scanStart=accepted");
 });
 
 test("a backend that has not reported yet says so, and one outside the organization shows nothing", async ({ page }) => {
   await setFixture("inventory=none");
   await page.goto(PRODUCTION);
   await expect(page.getByText("This backend hasn't reported its inventory yet. Use Scan now to ask for it.")).toBeVisible();
+  await expect(page.getByTestId("last-scanned")).toHaveText("Never scanned");
   await page.goto(`${PRODUCTION}?tab=governor`);
   const scans = page.getByRole("table", { name: "Scans" });
   await expect(scans.getByRole("row")).toHaveCount(2);
@@ -384,6 +490,22 @@ test.describe("at phone width", () => {
     for (const card of await mobile.getByRole("button").all()) {
       expect((await card.boundingBox())!.height).toBeLessThan(90);
     }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test("Scan now stays on the page at phone width, busy until the scan ends", async ({ page }) => {
+    await page.goto(`${PRODUCTION}?tab=findings`);
+    const address = page.url();
+    await page.getByRole("button", { name: "Scan now" }).click();
+    const scanning = page.getByRole("button", { name: "Scanning…" });
+    await expect(scanning).toBeDisabled();
+    await expect(scanning.getByTestId("scan-progress")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await expect(scanning).toHaveAttribute("data-scan", "waiting");
+    await setFixture("scan=failed");
+    await expect(page.getByRole("alert").filter({ hasText: "The scan failed." })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled();
+    expect(page.url()).toBe(address);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 

@@ -10,7 +10,7 @@
 //                         --experimental-https` creates; the fixture waits for them
 //   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
 //   FIXTURE_STEP_MS       time per enrollment step (registered, online, discovered); default 10000
-// POST /__state?backends=empty|one&enrollment=pending|registered|online|discovered&inventory=reported|callers|none&scans=reset
+// POST /__state?backends=empty|one&enrollment=pending|registered|online|discovered&inventory=reported|callers|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
 // sets what it returns.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -76,10 +76,14 @@ function productionInventory() {
   });
   return {
     backendId: production.id,
-    reportedAt: ago(5),
-    source: "scheduled",
+    // A requested scan that completed (scan=done) is the latest report, a moment ago.
+    reportedAt: state.scanReportedAt ?? ago(5),
+    source: state.scanReportedAt === undefined ? "scheduled" : "requested",
     // The recent reports, newest first: the latest and two earlier scheduled scans.
     reports: [
+      ...(state.scanReportedAt === undefined ? [] : [{
+        reportedAt: state.scanReportedAt, source: "requested", requestId: state.scanRequestId, runtimeCount: 2, gatewayCount: 3, findingCount: 4,
+      }]),
       { reportedAt: ago(5), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
       { reportedAt: ago(65), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
       { reportedAt: ago(125), source: "scheduled", runtimeCount: 2, gatewayCount: 2, findingCount: 3 },
@@ -226,7 +230,24 @@ async function handle(request, response) {
       if (key === "backends") state.backends = value;
       if (key === "enrollment") state.enrollmentOverride = value;
       if (key === "inventory") state.inventory = value;
-      if (key === "scans" && value === "reset") scans.splice(0, scans.length - 1);
+      if (key === "scans" && value === "reset") {
+        scans.splice(0, scans.length - 1);
+        state.scanStart = "accepted";
+        state.scanReportedAt = undefined;
+        state.scanRequestId = undefined;
+      }
+      // scan=<status> moves the newest requested scan on, as its Governor would; scanStart=refused makes the
+      // next request to start one fail.
+      if (key === "scan" && scans.length > 1) {
+        scans[0].status = value;
+        if (value === "failed") scans[0].failureReason = "The account's agents could not be read.";
+        if (value === "done") {
+          scans[0].inventoryReportedAt = ago(0);
+          state.scanReportedAt = scans[0].inventoryReportedAt;
+          state.scanRequestId = scans[0].requestId;
+        }
+      }
+      if (key === "scanStart") state.scanStart = value;
     }
     return send(200, { backends: state.backends, enrollment: enrollmentState() ?? null });
   }
@@ -244,6 +265,7 @@ async function handle(request, response) {
   }
   const discovery = url.pathname.match(/^\/api\/v1\/backends\/([^/]+)\/discovery-requests(?:\/([^/]+))?$/u);
   if (discovery && request.method === "POST") {
+    if (state.scanStart === "refused") return send(503, { error: "unavailable" });
     const scan = { backendId: decodeURIComponent(discovery[1]), requestId: `disc-${randomUUID().slice(0, 8)}`, status: "pending", createdAt: ago(0) };
     scans.unshift(scan);
     return send(202, { requestId: scan.requestId, status: scan.status });

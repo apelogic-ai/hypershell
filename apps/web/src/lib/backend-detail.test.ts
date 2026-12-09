@@ -25,6 +25,9 @@ import {
   profileText,
   targetToolsText,
   type BackendInventoryView,
+  activeScan,
+  scanOutcome,
+  SCAN_WAIT_MINUTES,
   type DiscoveryRequestItem,
 } from "./backend-detail.ts";
 
@@ -321,4 +324,38 @@ test("scans list every recent report and each requested discovery, newest first"
     { when: "2026-12-07T21:00:00Z", trigger: "Schedule", result: { label: "Completed", tone: "good" }, detail: "1 runtime, 1 gateway" },
     { when: "2026-12-07T20:00:00Z", trigger: "Requested", result: { label: "Failed", tone: "bad" }, detail: "The account could not be read." },
   ]);
+});
+
+test("a scan counts as in progress only while it is queued or running, and recent", () => {
+  const now = Date.parse("2026-12-09T12:00:00Z");
+  const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  // The newest unfinished request is the one to follow.
+  assert.equal(activeScan([
+    { requestId: "newest", status: "pending", createdAt: at(1) },
+    { requestId: "older", status: "running", createdAt: at(3) },
+  ], now), "newest");
+  assert.equal(activeScan([{ requestId: "running", status: "running", createdAt: at(10) }], now), "running");
+  // A finished or failed request, or one in a state added later, is not in progress.
+  assert.equal(activeScan([
+    { requestId: "done", status: "done", createdAt: at(1) },
+    { requestId: "failed", status: "failed", createdAt: at(1) },
+    { requestId: "later", status: "a-later-state", createdAt: at(1) },
+  ], now), undefined);
+  // A request nothing has answered for a long time does not keep the button disabled for ever.
+  assert.equal(activeScan([{ requestId: "stuck", status: "pending", createdAt: at(SCAN_WAIT_MINUTES + 1) }], now), undefined);
+  assert.equal(activeScan([{ requestId: "undated", status: "pending" }], now), undefined);
+  assert.equal(activeScan([], now), undefined);
+});
+
+test("what a scan's progress means for the button, in plain words", () => {
+  assert.deepEqual(scanOutcome({ status: "pending" }), { kind: "scanning" });
+  assert.deepEqual(scanOutcome({ status: "running" }), { kind: "scanning" });
+  assert.deepEqual(scanOutcome({ status: "done" }), { kind: "finished" });
+  assert.deepEqual(scanOutcome({ status: "failed", failureReason: "The account's agents could not be read." }), {
+    kind: "failed",
+    message: "The scan failed. The account's agents could not be read.",
+  });
+  assert.deepEqual(scanOutcome({ status: "failed" }), { kind: "failed", message: "The scan failed." });
+  // A state added later is not guessed at: the scan is treated as over and the page shows what was reported.
+  assert.deepEqual(scanOutcome({ status: "a-later-state" }), { kind: "finished" });
 });

@@ -9,8 +9,8 @@ export class SectionBoundary extends Component<{ fallback: string; children: Rea
 
   static getDerivedStateFromError(error: unknown): { failed: boolean } {
     // A redirect or "not found" travels as an error to the framework's own boundary: a form inside a
-    // section whose server action redirects (Scan now) arrives here first. It is not a failure of
-    // this section, so it is passed on instead of being shown as one.
+    // section whose server action redirects arrives here first. It is not a failure of this section,
+    // so it is passed on instead of being shown as one.
     unstable_rethrow(error);
     return { failed: true };
   }
