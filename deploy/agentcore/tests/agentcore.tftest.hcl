@@ -1178,7 +1178,7 @@ run "plans_alias_rollback_without_gateway_reconfiguration" {
       aws_bedrockagentcore_gateway.entry[0].authorizer_type == "NONE" &&
       aws_bedrockagentcore_gateway.entry[0].role_arn == aws_iam_role.execution["entry_gateway"].arn &&
       aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].input_configuration[0].pass_request_headers &&
-      toset(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
+      toset(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interception_points) == toset(["REQUEST", "RESPONSE"]) &&
       length(aws_bedrockagentcore_gateway.entry[0].policy_engine_configuration) == 0
     )
     error_message = "Rolling either alias back must retain both Gateways' complete existing configuration."
@@ -2415,11 +2415,11 @@ run "plans_entry_admission_and_runtime_closure" {
       aws_bedrockagentcore_gateway.entry[0].authorizer_type == "NONE" &&
       length(aws_bedrockagentcore_gateway.entry[0].authorizer_configuration) == 0 &&
       length(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration) == 1 &&
-      toset(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
+      toset(aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interception_points) == toset(["REQUEST", "RESPONSE"]) &&
       aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.admission[0].arn &&
       aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].input_configuration[0].pass_request_headers
     )
-    error_message = "The full profile must create one NONE-authorized entry Gateway with only the validating admission REQUEST interceptor."
+    error_message = "The full profile must create one NONE-authorized entry Gateway whose only interceptor is the validating admission function, on requests and on responses as the Governor keeps it."
   }
 
   assert {
