@@ -186,6 +186,7 @@ describe("backend map model", () => {
       ["operator", "arn:example:iam::role/team/operator", true],
       ["later-kind", "arn:example:iam::role/later-kind", true],
     ]);
+    expect(callers[0]!.facts).toContainEqual({ label: "Principal", value: "arn:example:iam::role/team/operator" });
     expect(model.edges.filter((edge) => edge.tone === "bypass").map(({ source, target }) => [source, target])).toEqual([
       ["caller:arn:example:iam::role/team/operator", runtimeArn("checked")],
       ["caller:arn:example:iam::role/later-kind", runtimeArn("checked")],
@@ -197,7 +198,11 @@ describe("backend map model", () => {
     ]);
     const facts_ = Object.fromEntries(model.nodeById[runtimeArn("checked")]!.facts.map(({ label, value }) => [label, value]));
     expect(facts_["Who can call"]).toBe("Only entry-role, operator, later-kind");
-    expect(facts_["Calls tools through"]).toBe("tools-checked, tools-unchecked");
+    // A gateway the agent names but this report does not contain is said so, not dropped.
+    expect(facts_["Calls tools through"]).toBe("tools-checked, tools-unchecked, a gateway not in this report");
+    // The other agent reports callers but names no gateway: that is stated, not left blank.
+    const other = Object.fromEntries(model.nodeById[runtimeArn("bypass")]!.facts.map(({ label, value }) => [label, value]));
+    expect(other["Calls tools through"]).toBe("None stated in its configuration");
   });
 
   it("shows open and token callers as one node each and never as a list", () => {
@@ -215,9 +220,12 @@ describe("backend map model", () => {
     const model = buildBackendMapModel(facts);
 
     expect(model.nodes.filter((node) => node.kind === "caller").map(({ title, sub }) => [title, sub])).toEqual([
-      ["Any principal this account's IAM allows", "Not listed"],
-      ["Anyone with an accepted token", "Not listed"],
+      ["Any principal this account's IAM allows", ""],
+      ["Anyone with an accepted token", ""],
     ]);
+    for (const node of model.nodes.filter((candidate) => candidate.kind === "caller")) {
+      expect(node.facts).toContainEqual({ label: "Named in the report", value: "No" });
+    }
     expect(model.edges.filter((edge) => edge.tone === "bypass").map(({ source, target }) => [source, target])).toEqual([
       ["caller:any-iam-principal", runtimeArn("checked")],
       ["caller:any-iam-principal", runtimeArn("bypass")],
