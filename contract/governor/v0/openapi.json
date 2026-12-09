@@ -2265,6 +2265,44 @@
             "minLength": 1,
             "maxLength": 64,
             "description": "The install profile the Governor runs under. Known values are discovery and governance; consumers must handle unknown values."
+          },
+          "encryptionKeys": {
+            "type": "array",
+            "description": "The public keys the backend can decrypt connection values with, held by the backend for as long as it publishes them. The control plane offers exactly the keys of the latest heartbeat for encrypting connection values to this backend; a heartbeat that omits the field leaves the backend with none.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Strict because only the declared public-key fields may be published.",
+              "required": ["keyId", "algorithm", "suites", "publicKeyJwk"],
+              "properties": {
+                "keyId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$",
+                  "description": "An opaque name for the key that carries no account, region or provider resource path."
+                },
+                "algorithm": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "What this key does inside a suite: how a value's data key is wrapped or encapsulated to it. The known value is RSA-OAEP-256. A control plane neither stores nor offers a key whose algorithm it does not know, and still accepts the heartbeat, so a later algorithm is added as a new known value."
+                },
+                "suites": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "description": "The encryption suites the backend accepts with this key, as open names. The known suite is RSA-OAEP-256+A256GCM: a random data key wrapped with RSA-OAEP-256, and the value encrypted with AES-256-GCM. A control plane keeps only the suites it knows, and neither stores nor offers a key left with none.",
+                  "items": { "type": "string", "minLength": 1 }
+                },
+                "publicKeyJwk": {
+                  "type": "object",
+                  "description": "The public key as a JWK for the named algorithm. Private members are refused."
+                }
+              }
+            }
+          },
+          "connectionKinds": {
+            "type": "array",
+            "description": "The systems the backend can provision connections to now, in the shape of the Backend capability of the same name. A heartbeat that omits the field leaves the backend with none.",
+            "items": { "$ref": "./backend.schema.json#/properties/spec/properties/capabilities/properties/connectionKinds/items" }
           }
         }
       },

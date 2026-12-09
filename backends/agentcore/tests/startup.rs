@@ -323,6 +323,7 @@ async fn heartbeat_reports_the_governor_version_and_profile_it_was_given() {
     let lease = HttpLeaseClient::new(format!("http://{address}")).with_report(HeartbeatReport {
         governor_version: Some("v0.1.4".to_owned()),
         profile: Some("discovery".to_owned()),
+        ..HeartbeatReport::default()
     });
 
     let (result, body) = renew_and_capture_body(lease, listener).await;
@@ -356,11 +357,81 @@ fn heartbeat_report_reads_only_non_empty_values() {
         HeartbeatReport::from_values(Some("v0.1.4".to_owned()), Some("governance".to_owned())),
         HeartbeatReport {
             governor_version: Some("v0.1.4".to_owned()),
-            profile: Some("governance".to_owned())
+            profile: Some("governance".to_owned()),
+            ..HeartbeatReport::default()
         }
     );
     assert_eq!(
         HeartbeatReport::from_values(Some(String::new()), None),
         HeartbeatReport::default()
     );
+}
+
+const CONNECTION_KEYS: &str = r#"[{"keyId":"0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f","algorithm":"RSA-OAEP-256","suites":["RSA-OAEP-256+A256GCM"],"publicKeyJwk":{"kty":"RSA","n":"example-modulus","e":"AQAB"}}]"#;
+
+#[tokio::test]
+async fn heartbeat_publishes_the_configured_connection_keys_and_no_connection_kinds_yet() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback listener");
+    let address = listener.local_addr().expect("listener address");
+    let report = HeartbeatReport::from_values(Some("v0.1.8".to_owned()), None)
+        .with_connection_keys(Some(CONNECTION_KEYS));
+    let lease = HttpLeaseClient::new(format!("http://{address}")).with_report(report);
+
+    let (result, body) = renew_and_capture_body(lease, listener).await;
+
+    result.expect("renewed");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).expect("json body"),
+        serde_json::json!({
+            "governorVersion": "v0.1.8",
+            "encryptionKeys": [{
+                "keyId": "0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f",
+                "algorithm": "RSA-OAEP-256",
+                "suites": ["RSA-OAEP-256+A256GCM"],
+                "publicKeyJwk": { "kty": "RSA", "n": "example-modulus", "e": "AQAB" }
+            }],
+            "connectionKinds": []
+        })
+    );
+}
+
+#[test]
+fn connection_keys_that_are_not_public_keys_under_opaque_names_are_never_published() {
+    let unset = HeartbeatReport::default();
+    assert_eq!(HeartbeatReport::default().with_connection_keys(None), unset);
+    assert_eq!(
+        HeartbeatReport::default().with_connection_keys(Some("")),
+        unset
+    );
+    for configured in [
+        "not json",
+        "{}",
+        // A private member of any key type.
+        r#"[{"keyId":"key-1","algorithm":"RSA-OAEP-256","suites":["RSA-OAEP-256+A256GCM"],"publicKeyJwk":{"kty":"RSA","n":"n","e":"AQAB","d":"private"}}]"#,
+        r#"[{"keyId":"key-1","algorithm":"A-LATER-ALGORITHM","suites":["A-LATER-SUITE"],"publicKeyJwk":{"kty":"OKP","x":"x","d":"private"}}]"#,
+        r#"[{"keyId":"key-1","algorithm":"A256","suites":["A-LATER-SUITE"],"publicKeyJwk":{"kty":"oct","k":"secret"}}]"#,
+        // A field beside the three published ones.
+        r#"[{"keyId":"key-1","algorithm":"RSA-OAEP-256","suites":["RSA-OAEP-256+A256GCM"],"publicKeyJwk":{"kty":"RSA","n":"n","e":"AQAB"},"privateKey":"x"}]"#,
+        // A name that carries an account or a resource path.
+        r#"[{"keyId":"arn:aws:kms:us-east-1:123456789012:key/0b9c1f6e","algorithm":"RSA-OAEP-256","suites":["RSA-OAEP-256+A256GCM"],"publicKeyJwk":{"kty":"RSA","n":"n","e":"AQAB"}}]"#,
+        r#"[{"keyId":"","algorithm":"RSA-OAEP-256","suites":["RSA-OAEP-256+A256GCM"],"publicKeyJwk":{"kty":"RSA","n":"n","e":"AQAB"}}]"#,
+        r#"[{"keyId":"key-1","algorithm":"","suites":["RSA-OAEP-256+A256GCM"],"publicKeyJwk":{"kty":"RSA","n":"n","e":"AQAB"}}]"#,
+        r#"[{"keyId":"key-1","algorithm":"RSA-OAEP-256","suites":["RSA-OAEP-256+A256GCM"],"publicKeyJwk":{}}]"#,
+        // No suite, or an empty suite name.
+        r#"[{"keyId":"key-1","algorithm":"RSA-OAEP-256","suites":[],"publicKeyJwk":{"kty":"RSA","n":"n","e":"AQAB"}}]"#,
+        r#"[{"keyId":"key-1","algorithm":"RSA-OAEP-256","suites":[""],"publicKeyJwk":{"kty":"RSA","n":"n","e":"AQAB"}}]"#,
+        r#"[{"keyId":"key-1","algorithm":"RSA-OAEP-256","publicKeyJwk":{"kty":"RSA","n":"n","e":"AQAB"}}]"#,
+        r#"[{"keyId":"key-1","algorithm":"RSA-OAEP-256"}]"#,
+    ] {
+        assert_eq!(
+            HeartbeatReport::default().with_connection_keys(Some(configured)),
+            unset,
+            "{configured} must publish nothing"
+        );
+    }
+    // The algorithm is data: a key for an algorithm added later is forwarded as configured.
+    let later = HeartbeatReport::default().with_connection_keys(Some(
+        r#"[{"keyId":"key-2","algorithm":"A-LATER-ALGORITHM","suites":["A-LATER-SUITE"],"publicKeyJwk":{"kty":"LATER","pub":"value"}}]"#,
+    ));
+    assert_eq!(later.encryption_keys.as_ref().map(Vec::len), Some(1));
 }

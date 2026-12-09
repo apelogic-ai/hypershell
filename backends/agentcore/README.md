@@ -135,6 +135,33 @@ an earlier published version. The first alias-enabled apply updates each
 Gateway once while carrying its complete authorizer, role, protocol,
 interceptor-input, and policy-engine configuration.
 
+## Connection key
+
+A governed install has one key for connection values: an asymmetric KMS key
+(`RSA_4096`, encrypt and decrypt) created by the deployment module. A browser
+encrypts a connection's secret to its public half; the private half never leaves
+KMS. The module reads the public half when it plans and gives it to the renewal
+function as `HYPERSHELL_CONNECTION_ENCRYPTION_KEYS`, a JSON list of
+`{ keyId, algorithm, suites, publicKeyJwk }`. Renewal sends that list with every
+heartbeat, and the control plane offers exactly the keys of the latest heartbeat.
+A list that holds anything but public keys under opaque names is not sent at
+all. The key is named by its KMS key ID, never its ARN, so nothing published
+carries an account or region.
+
+The algorithm and the suites are data, not code: the Governor forwards them as
+configured. Today the one key is published with algorithm `RSA-OAEP-256` and
+suite `RSA-OAEP-256+A256GCM` (a random data key wrapped to the key, the value
+encrypted with AES-256-GCM). A later algorithm or suite is another entry in the
+module's list and another known value on the control plane, which keeps only
+the keys and suites it knows and still accepts the heartbeat.
+
+No role can decrypt with the key yet. That permission belongs to the connection
+provisioner and arrives with it. The key a Governor registers with is a
+different key: it exists only in the registering process and is used once, to
+receive the Governor's credential; it is never published for connection values.
+A discovery-only install has no connection key and publishes none. Replacing the
+key takes an apply, which publishes the new one at the next heartbeat.
+
 ## Governed-loop exit artifacts
 
 The entry Gateway's interceptor runs on requests and on responses. The

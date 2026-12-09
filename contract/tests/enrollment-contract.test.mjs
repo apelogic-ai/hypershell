@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
+
+import Ajv2020 from "ajv/dist/2020.js";
 
 const openApi = JSON.parse(
   await readFile(new URL("../governor/v0/openapi.json", import.meta.url), "utf8"),
@@ -89,9 +91,34 @@ test("a heartbeat may say which Governor version and profile is running, and old
   assert.equal(request.type, "object");
   assert.equal(request.required, undefined, "every field is optional");
   assert.notEqual(request.additionalProperties, false, "fields added later are ignored, not refused");
-  assert.deepEqual(Object.keys(request.properties), ["governorVersion", "profile"]);
+  assert.deepEqual(Object.keys(request.properties), ["governorVersion", "profile", "encryptionKeys", "connectionKinds"]);
   assert.equal(request.properties.profile.enum, undefined, "profile is an open value set");
   assert.match(request.properties.profile.description, /discovery.*governance/u);
+});
+
+test("a heartbeat publishes the backend's connection keys as data, with an open algorithm and an opaque key name", () => {
+  const key = schemas.HeartbeatRequest.properties.encryptionKeys.items;
+  assert.deepEqual(key.required, ["keyId", "algorithm", "suites", "publicKeyJwk"]);
+  assert.equal(key.properties.suites.items.enum, undefined, "suites are open names");
+  assert.match(key.properties.suites.description, /RSA-OAEP-256\+A256GCM/u);
+  assert.equal(key.additionalProperties, false, "nothing beside the declared public-key fields is published");
+  assert.equal(key.properties.algorithm.const, undefined, "the algorithm is a named value, not a constant");
+  assert.equal(key.properties.algorithm.enum, undefined, "the algorithm is an open value set");
+  assert.match(key.properties.algorithm.description, /RSA-OAEP-256/u);
+  const keyId = new RegExp(key.properties.keyId.pattern, "u");
+  assert.ok(keyId.test("0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f"));
+  for (const leaking of [
+    "arn:aws:kms:us-east-1:123456789012:key/0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f",
+    "123456789012/key",
+    "key id",
+    "",
+  ]) {
+    assert.equal(keyId.test(leaking), false, `${leaking} is not an opaque key name`);
+  }
+  assert.equal(
+    schemas.HeartbeatRequest.properties.connectionKinds.items.$ref,
+    "./backend.schema.json#/properties/spec/properties/capabilities/properties/connectionKinds/items",
+  );
 });
 
 test("the backend list reports what each backend's Governor last said about its version and profile", () => {
@@ -113,13 +140,45 @@ test("a backend's capabilities may name the driver its Governor runs, as registr
   assert.equal(driver.properties.kind.enum, undefined, "kind is an open value set");
 });
 
-test("a backend publishes only its durable public encryption keys and connection kinds", async () => {
-  const backend = JSON.parse(await readFile(new URL("../governor/v0/backend.schema.json", import.meta.url), "utf8"));
-  const spec = backend.properties.spec;
-  const keys = spec.properties.encryptionKeys;
-  assert.equal(keys.type, "array");
+test("a backend publishes only public encryption keys, with the algorithm open and the RSA rule tied to its algorithm", async () => {
+  const contract = new URL("../governor/v0/", import.meta.url);
+  const ajv = new Ajv2020({ allErrors: true, strict: true, strictRequired: false, validateFormats: false });
+  for (const entry of (await readdir(contract)).filter((name) => name.endsWith(".schema.json"))) {
+    ajv.addSchema(JSON.parse(await readFile(new URL(entry, contract), "utf8")));
+  }
+  const validate = ajv.getSchema("backend.schema.json");
+  const backend = JSON.parse(await readFile(new URL("backend.schema.json", contract), "utf8"));
+  const keys = backend.properties.spec.properties.encryptionKeys;
   assert.deepEqual([...keys.items.required].sort(), ["algorithm", "keyId", "publicKeyJwk"]);
-  assert.deepEqual(keys.items.properties.algorithm, { type: "string", const: "RSA-OAEP-256" });
-  assert.deepEqual(Object.keys(keys.items.properties.publicKeyJwk.properties).sort(), ["e", "kty", "n"]);
-  assert.ok(spec.properties.capabilities.properties.connectionKinds);
+  assert.equal(keys.items.properties.algorithm.const, undefined, "the algorithm is a named value, not a constant");
+  assert.equal(keys.items.properties.algorithm.enum, undefined, "the algorithm is an open value set");
+  assert.match(keys.items.properties.algorithm.description, /RSA-OAEP-256/u);
+  assert.match(keys.items.properties.algorithm.description, /ignore/u, "readers skip a key they do not know");
+  assert.ok(backend.properties.spec.properties.capabilities.properties.connectionKinds);
+
+  const example = JSON.parse(await readFile(new URL("examples/backend.valid.json", contract), "utf8"));
+  const withKeys = (encryptionKeys) => ({ ...example, spec: { ...example.spec, encryptionKeys } });
+  const rsa = { keyId: "key-1", algorithm: "RSA-OAEP-256", suites: ["RSA-OAEP-256+A256GCM"], publicKeyJwk: { kty: "RSA", n: "modulus", e: "AQAB" } };
+  assert.equal(validate(withKeys([rsa])), true, JSON.stringify(validate.errors));
+  // A key for an algorithm added later is a valid document: no new contract version is needed for it.
+  assert.equal(validate(withKeys([rsa, {
+    keyId: "key-2",
+    algorithm: "A-LATER-ALGORITHM",
+    suites: ["A-LATER-SUITE"],
+    publicKeyJwk: { kty: "LATER", pub: "value" },
+  }])), true, JSON.stringify(validate.errors));
+  // The RSA rule still holds for RSA keys: exactly the public members, never a private one.
+  for (const publicKeyJwk of [
+    { ...rsa.publicKeyJwk, d: "private" },
+    { ...rsa.publicKeyJwk, p: "prime" },
+    { kty: "RSA", n: "modulus" },
+    { kty: "EC", n: "modulus", e: "AQAB" },
+    { ...rsa.publicKeyJwk, alg: "RSA-OAEP-256" },
+  ]) {
+    assert.equal(validate(withKeys([{ ...rsa, publicKeyJwk }])), false, JSON.stringify(publicKeyJwk));
+  }
+  // Whatever the algorithm, nothing beside the declared key fields is published.
+  assert.equal(validate(withKeys([{ ...rsa, privateKey: "x" }])), false);
+  assert.equal(validate(withKeys([{ keyId: "key-3", algorithm: "A-LATER-ALGORITHM", publicKeyJwk: { kty: "LATER" }, secret: "x" }])), false);
+  assert.equal(validate(withKeys([{ keyId: "key-3", algorithm: "", publicKeyJwk: { kty: "LATER" } }])), false);
 });

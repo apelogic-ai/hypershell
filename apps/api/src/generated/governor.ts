@@ -2471,6 +2471,19 @@ export interface components {
             governorVersion?: string;
             /** @description The install profile the Governor runs under. Known values are discovery and governance; consumers must handle unknown values. */
             profile?: string;
+            /** @description The public keys the backend can decrypt connection values with, held by the backend for as long as it publishes them. The control plane offers exactly the keys of the latest heartbeat for encrypting connection values to this backend; a heartbeat that omits the field leaves the backend with none. */
+            encryptionKeys?: {
+                /** @description An opaque name for the key that carries no account, region or provider resource path. */
+                keyId: string;
+                /** @description What this key does inside a suite: how a value's data key is wrapped or encapsulated to it. The known value is RSA-OAEP-256. A control plane neither stores nor offers a key whose algorithm it does not know, and still accepts the heartbeat, so a later algorithm is added as a new known value. */
+                algorithm: string;
+                /** @description The encryption suites the backend accepts with this key, as open names. The known suite is RSA-OAEP-256+A256GCM: a random data key wrapped with RSA-OAEP-256, and the value encrypted with AES-256-GCM. A control plane keeps only the suites it knows, and neither stores nor offers a key left with none. */
+                suites: string[];
+                /** @description The public key as a JWK for the named algorithm. Private members are refused. */
+                publicKeyJwk: Record<string, never>;
+            }[];
+            /** @description The systems the backend can provision connections to now, in the shape of the Backend capability of the same name. A heartbeat that omits the field leaves the backend with none. */
+            connectionKinds?: components["schemas"]["items"][];
         };
         HeartbeatResponse: {
             /** Format: date-time */
@@ -3100,18 +3113,17 @@ export interface components {
             spec: {
                 displayName: string;
                 /** @description Public keys the browser may use to encrypt connection values for this backend. Private key material is never published. */
-                encryptionKeys?: {
+                encryptionKeys?: ({
                     keyId: string;
-                    /** @constant */
-                    algorithm: "RSA-OAEP-256";
-                    /** @description Strict because a published JWK must not admit private key material. */
+                    /** @description What this key does inside a suite: how a value's data key is wrapped or encapsulated to it. The known value is RSA-OAEP-256. Consumers must ignore a key whose algorithm they do not know. */
+                    algorithm: string;
+                    /** @description The encryption suites the backend accepts with this key. The known suite is RSA-OAEP-256+A256GCM; consumers must ignore suites they do not know. Absent on keys published before suites existed. */
+                    suites?: string[];
+                    /** @description The public key as a JWK for the named algorithm. Its members depend on the algorithm; for a known algorithm only its public members are allowed. */
                     publicKeyJwk: {
-                        /** @constant */
-                        kty: "RSA";
-                        n: string;
-                        e: string;
+                        [key: string]: unknown;
                     };
-                }[];
+                } & unknown)[];
                 capabilities: {
                     supportedFeatures: string[];
                     runtimeContainment: {
@@ -3204,6 +3216,12 @@ export interface components {
                 finishedAt?: string;
                 error?: components["schemas"]["error.schema"];
             };
+        };
+        items: string | {
+            kind: string;
+            modes?: string[];
+            /** @description Field names only; never values. */
+            secretFields?: string[];
         };
         /** InventoryReport */
         "inventory-report.schema": {

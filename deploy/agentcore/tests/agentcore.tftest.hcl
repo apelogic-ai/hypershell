@@ -48,6 +48,16 @@ mock_provider "aws" {
   }
 
   override_data {
+    target = data.aws_kms_public_key.connection
+    values = {
+      customer_master_key_spec = "RSA_4096"
+      key_usage                = "ENCRYPT_DECRYPT"
+      public_key_pem           = "fixture-connection-public-key"
+      encryption_algorithms    = ["RSAES_OAEP_SHA_256"]
+    }
+  }
+
+  override_data {
     target = data.aws_iam_session_context.current
     values = {
       issuer_arn  = "arn:aws:iam::aws:role/example-deployer"
@@ -218,6 +228,14 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_kms_key.connection
+    values = {
+      arn    = "arn:aws:kms:us-east-2:aws:key/0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f"
+      key_id = "0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f"
+    }
+  }
+
+  override_resource {
     target = aws_s3_bucket.run_token_issuer
     values = {
       arn                         = "arn:aws:s3:::example-run-token-issuer"
@@ -365,6 +383,16 @@ mock_provider "external" {
       result = {
         x = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
         y = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
+      }
+    }
+  }
+
+  override_data {
+    target = data.external.connection_key_jwk
+    values = {
+      result = {
+        n = "example-modulus"
+        e = "AQAB"
       }
     }
   }
@@ -2031,6 +2059,103 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
   }
 }
 
+run "publishes_a_durable_connection_key_that_no_role_can_use_yet" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_kms_key.connection[0].customer_master_key_spec == "RSA_4096" &&
+      aws_kms_key.connection[0].key_usage == "ENCRYPT_DECRYPT" &&
+      aws_kms_key.connection[0].multi_region == false &&
+      aws_kms_key.connection[0].tags == var.tags
+    )
+    error_message = "The connection key must be one single-region RSA_4096 encryption key whose private half stays in KMS."
+  }
+
+  # The value itself is the key's public half, which Terraform reads from the created key, so under the mock
+  # provider it is not known at plan time; what can be pinned here is that renewal is given it at all.
+  assert {
+    condition     = contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS")
+    error_message = "Renewal must be given the connection key to publish."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, function in {
+        governor    = aws_lambda_function.governor
+        interceptor = aws_lambda_function.interceptor[0]
+        admission   = aws_lambda_function.admission[0]
+        cancel      = aws_lambda_function.cancel[0]
+      } : !contains(keys(function.environment[0].variables), "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS")
+    ])
+    error_message = "Only renewal, which sends the heartbeat, is told the connection key."
+  }
+
+  # No role may decrypt with, or otherwise use, the connection key until the provisioner that needs it exists:
+  # no policy names the key, and no statement with a KMS action covers every key.
+  assert {
+    condition = alltrue(flatten([
+      for policy in concat(
+        [for role_policy in aws_iam_role_policy.execution : role_policy.policy],
+        [aws_iam_role_policy.governor_renewal_entry_gateway[0].policy],
+        ) : [
+        !strcontains(policy, aws_kms_key.connection[0].arn),
+        !strcontains(policy, aws_kms_key.connection[0].key_id),
+        alltrue([
+          for statement in jsondecode(policy).Statement :
+          !anytrue([for action in flatten([statement.Action]) : startswith(lower(action), "kms:") || action == "*"]) ||
+          !anytrue([for resource in flatten([statement.Resource]) : resource == "*"])
+        ]),
+      ]
+    ]))
+    error_message = "No role's policy may name the connection key or grant a KMS action on every key in this change."
+  }
+}
+
+run "creates_no_connection_key_for_discovery_only" {
+  command = plan
+
+  variables {
+    discovery_only = true
+    handler_contract = {
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+  }
+
+  assert {
+    condition = (
+      length(aws_kms_key.connection) == 0 &&
+      length(data.external.connection_key_jwk) == 0 &&
+      !contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS")
+    )
+    error_message = "A discovery-only install provisions no connections, so it has no connection key and publishes none."
+  }
+}
+
+run "refuses_a_renewal_configuration_over_the_lambda_limit" {
+  command = plan
+
+  # A discovery-only install keeps every value known at plan time, so the size check can be exercised here.
+  variables {
+    discovery_only = true
+    handler_contract = {
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid/${join("", [for index in range(410) : "0123456789"])}"
+    }
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+  }
+
+  expect_failures = [aws_lambda_function.governor_renewal]
+}
+
 run "schedules_lease_renewal" {
   command = plan
 
@@ -2041,7 +2166,7 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 15 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 16 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_PROFILE"] == "governance" &&
       # A locally built Governor has no release version, so none is reported.
       !contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_GOVERNOR_VERSION") &&

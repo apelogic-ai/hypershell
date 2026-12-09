@@ -354,15 +354,75 @@ pub struct HeartbeatReport {
     pub governor_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The public keys the install can decrypt connection values with. Absent when the install has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encryption_keys: Option<Vec<PublishedEncryptionKey>>,
+    /// The systems this Governor can provision connections to now. Sent with the keys; empty until a template
+    /// ships.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_kinds: Option<Vec<Value>>,
+}
+
+/// One public key as the install's configuration states it. The algorithm and the key are data: nothing here
+/// depends on which algorithm it is.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PublishedEncryptionKey {
+    pub key_id: String,
+    pub algorithm: String,
+    /// The encryption suites the install accepts with this key, as named in its configuration.
+    pub suites: Vec<String>,
+    pub public_key_jwk: serde_json::Map<String, Value>,
+}
+
+// JWK members that hold private or secret key material, for every key type.
+const PRIVATE_JWK_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
+
+impl PublishedEncryptionKey {
+    fn is_publishable(&self) -> bool {
+        let opaque_name = !self.key_id.is_empty()
+            && self.key_id.len() <= 128
+            && self
+                .key_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        opaque_name
+            && !self.algorithm.is_empty()
+            && !self.suites.is_empty()
+            && self.suites.iter().all(|suite| !suite.is_empty())
+            && !self.public_key_jwk.is_empty()
+            && !PRIVATE_JWK_MEMBERS
+                .iter()
+                .any(|member| self.public_key_jwk.contains_key(*member))
+    }
 }
 
 impl HeartbeatReport {
+    /// Adds the connection keys the install was configured with, as a JSON list. Nothing is published unless
+    /// every entry is a public key under an opaque name: a list with any other entry is left out whole, and
+    /// the heartbeat goes on without it. No value from the list is ever logged.
+    #[must_use]
+    pub fn with_connection_keys(mut self, configured: Option<&str>) -> Self {
+        let Some(configured) = configured.filter(|value| !value.is_empty()) else {
+            return self;
+        };
+        match serde_json::from_str::<Vec<PublishedEncryptionKey>>(configured) {
+            Ok(keys) if keys.iter().all(PublishedEncryptionKey::is_publishable) => {
+                self.encryption_keys = Some(keys);
+                self.connection_kinds = Some(Vec::new());
+            }
+            _ => eprintln!("The configured connection keys are not valid; none are published."),
+        }
+        self
+    }
+
     /// Keeps only the values that are set and non-empty.
     #[must_use]
     pub fn from_values(governor_version: Option<String>, profile: Option<String>) -> Self {
         Self {
             governor_version: governor_version.filter(|value| !value.is_empty()),
             profile: profile.filter(|value| !value.is_empty()),
+            ..Self::default()
         }
     }
 }
