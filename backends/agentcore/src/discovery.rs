@@ -3184,20 +3184,20 @@ fn runtime_callers(
     }) {
         return callers(CALLERS_UNKNOWN, Vec::new());
     }
+    // Only a denial of the whole invoke family bounds callers: one that leaves another invoke action open
+    // neither closes the runtime nor removes a caller, so no list can be stated.
+    if statements.iter().any(|statement| {
+        statement_is_partial_caller_deny(statement)
+            && statement_resource_covers_runtime(statement, runtime_arn)
+    }) {
+        return callers(CALLERS_UNKNOWN, Vec::new());
+    }
     // A principal must be excepted by every denial that covers the runtime, so the lists intersect.
     let mut listed: Option<std::collections::BTreeSet<String>> = None;
     for statement in statements.iter().filter(|statement| {
         statement_is_unlisted_caller_deny(statement)
             && statement_resource_covers_runtime(statement, runtime_arn)
     }) {
-        // Only a denial of the whole invoke family bounds callers: one that leaves another invoke action
-        // open (running a command in a session, for one) neither closes the runtime nor removes a caller.
-        if !statement
-            .get("Action")
-            .is_some_and(value_covers_runtime_invocation_family)
-        {
-            return callers(CALLERS_UNKNOWN, Vec::new());
-        }
         let excepted = match statement.get("Condition") {
             None => std::collections::BTreeSet::new(),
             Some(condition) if !condition_is_bounded_principal_exception_list(condition) => {
@@ -3333,15 +3333,24 @@ fn statement_allows_unrestricted_runtime_invocation(statement: &Value) -> bool {
             .is_some_and(condition_restricts_caller)
 }
 
+// A denial that closes the runtime to unlisted callers must cover the whole invoke action family: one that
+// names only the base action leaves the others (running a command in a session, for one) open.
 fn statement_is_unlisted_caller_deny(statement: &Value) -> bool {
-    statement
-        .get("Effect")
-        .and_then(Value::as_str)
-        .is_some_and(|effect| effect.eq_ignore_ascii_case("Deny"))
+    statement_is_deny(statement)
         && statement
             .get("Action")
-            .is_some_and(value_allows_runtime_invocation)
+            .is_some_and(value_covers_runtime_invocation_family)
         && statement.get("NotAction").is_none()
+        && statement.get("Principal").is_some_and(principal_allows_all)
+}
+
+// A denial for every principal that touches invocation but covers less than the whole invoke action family.
+fn statement_is_partial_caller_deny(statement: &Value) -> bool {
+    statement_is_deny(statement)
+        && statement.get("Action").is_some_and(|action| {
+            value_allows_runtime_invocation(action)
+                && !value_covers_runtime_invocation_family(action)
+        })
         && statement.get("Principal").is_some_and(principal_allows_all)
 }
 
@@ -4622,7 +4631,7 @@ mod tests {
             "Version": "2012-10-17",
             "Statement": [{
                 "Effect": "Deny",
-                "Action": "bedrock-agentcore:Invoke?gentRuntime",
+                "Action": "bedrock-agentcore:Invoke?gentRuntime*",
                 "Principal": "*",
                 "Resource": RUNTIME_ARN,
                 "Condition": {
@@ -4637,6 +4646,63 @@ mod tests {
 
         assert!(assessment.summary.present);
         assert!(assessment.summary.caller_restricted);
+    }
+
+    #[test]
+    fn a_denial_of_less_than_the_invoke_family_does_not_prove_the_caller_boundary() {
+        let entry_role = "arn:aws:iam::123456789012:role/example";
+        for action in [
+            serde_json::json!("bedrock-agentcore:InvokeAgentRuntime"),
+            serde_json::json!("bedrock-agentcore:Invoke?gentRuntime"),
+            serde_json::json!([
+                "bedrock-agentcore:InvokeAgentRuntime",
+                "bedrock-agentcore:InvokeAgentRuntimeCommand"
+            ]),
+        ] {
+            let policy = serde_json::json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": action,
+                    "Principal": "*",
+                    "Resource": RUNTIME_ARN,
+                    "Condition": { "ArnNotEquals": { "aws:PrincipalArn": entry_role } }
+                }]
+            })
+            .to_string();
+
+            let assessment = assess_resource_policy(Some(&policy), RUNTIME_ARN);
+            assert!(assessment.summary.present, "{action}");
+            assert!(!assessment.summary.caller_restricted, "{action}");
+            assert_eq!(assessment.failure_reason, Some(POLICY_NO_DENY), "{action}");
+
+            // Even with a governed entry gateway whose role is the only exception, the runtime stays open.
+            let for_entry =
+                assess_runtime_policy(Some(&policy), RUNTIME_ARN, &[entry_role.to_owned()]);
+            assert!(!for_entry.summary.caller_restricted, "{action}");
+        }
+        for action in [
+            "bedrock-agentcore:InvokeAgentRuntime*",
+            "bedrock-agentcore:*",
+            "*",
+        ] {
+            let policy = serde_json::json!({
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": action,
+                    "Principal": "*",
+                    "Resource": RUNTIME_ARN,
+                    "Condition": { "ArnNotEquals": { "aws:PrincipalArn": entry_role } }
+                }]
+            })
+            .to_string();
+            assert!(
+                assess_resource_policy(Some(&policy), RUNTIME_ARN)
+                    .summary
+                    .caller_restricted,
+                "{action}"
+            );
+        }
     }
 
     #[test]
