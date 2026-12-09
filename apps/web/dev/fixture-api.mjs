@@ -68,7 +68,7 @@ function productionInventory() {
         { principalArn: role("triage-entry"), route: "entryGateway", gatewayArn: arn("gateway", "triage-entry-p4") },
       ],
     };
-    support.toolGatewayArns = [arn("gateway", "ticket-tools-m7")];
+    // The support agent's configuration names no gateway; the triage agent's names the tool gateway.
     triage.toolGatewayArns = [arn("gateway", "ticket-tools-m7")];
   }
   const model = (resourceType, resourceId) => ({
