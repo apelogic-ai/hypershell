@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +30,26 @@ const provisioningPublicJwk = await exportJWK(provisioningKey.publicKey);
 const rotatedProvisioningPublicJwk = await exportJWK(
   generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey,
 );
+
+// An encrypted connection value as a browser would submit it: version 2 of the envelope, with sizes that fit the
+// 2048-bit test keys. Its bytes are random: the control plane stores it without being able to read it.
+const SUITE = "RSA-OAEP-256+A256GCM";
+const valueLimits = JSON.parse(readFileSync(
+  new URL("../../../contract/governor/v0/connection-value.json", import.meta.url), "utf8",
+)) as { maxPlaintextBytes: number; freshnessSeconds: number; clockToleranceSeconds: number };
+const nowSeconds = () => Math.floor(Date.now() / 1_000);
+const randomText = (bytes: number) => randomBytes(bytes).toString("base64url");
+function envelope(keyId: string, plaintextBytes = 64) {
+  return {
+    format: "encrypted",
+    version: 2,
+    suite: SUITE,
+    issuedAt: nowSeconds(),
+    recipients: [{ keyId, algorithm: "RSA-OAEP-256", encapsulation: randomText(256) }],
+    nonce: randomText(12),
+    ciphertext: randomText(plaintextBytes + 16),
+  };
+}
 
 const run = randomUUID().slice(0, 8);
 const tenants = { one: `connections-one-${run}`, two: `connections-two-${run}` };
@@ -169,7 +189,7 @@ async function insertProvisioningBackend(tenantId: string): Promise<{
     spec: {
       displayName: backendId,
       encryptionKeys: [{
-        keyId: "provisioning-key", algorithm: "RSA-OAEP-256", publicKeyJwk: provisioningPublicJwk,
+        keyId: "provisioning-key", algorithm: "RSA-OAEP-256", suites: [SUITE], publicKeyJwk: provisioningPublicJwk,
       }],
       capabilities: {
         supportedFeatures: ["connections"],
@@ -291,12 +311,8 @@ test("creating a connection refuses a credential value, wrong authorization, bad
     [{ ...body, connectionKind: "jira cloud" }, 400],
     [{ ...body, connectionKind: "jira-" }, 400],
     [{ ...body, connectionKind: "" }, 400],
-    [{ ...body, encryptedValue: {
-      format: "encrypted", keyId: "unknown-key", algorithm: "RSA-OAEP-256", ciphertext: "opaque",
-    } }, 400],
-    [{ ...body, encryptedValue: {
-      format: "encrypted", keyId: "key", algorithm: "RSA-OAEP-256", ciphertext: "opaque", plaintext: "x",
-    } }, 400],
+    [{ ...body, encryptedValue: envelope("unknown-key") }, 400],
+    [{ ...body, encryptedValue: { ...envelope("key"), plaintext: "x" } }, 400],
     [{ ...body, backendId: foreignBackend }, 404],
     [{ ...body, backendId: "missing-backend" }, 404],
     ["not an object", 400],
@@ -316,12 +332,7 @@ test("encrypted connection material is private to its backend and cleared after 
   const { owner } = await tenantPeople(tenants.one);
   const backend = await insertProvisioningBackend(tenants.one);
   const otherBackend = await insertProvisioningBackend(tenants.two);
-  const encryptedValue = {
-    format: "encrypted",
-    keyId: "provisioning-key",
-    algorithm: "RSA-OAEP-256",
-    ciphertext: "browser-produced-ciphertext",
-  };
+  const encryptedValue = envelope("provisioning-key");
   const connection = await create(owner.token, {
     backendId: backend.backendId,
     connectionKind: "jira",
@@ -421,6 +432,83 @@ test("encrypted connection material is private to its backend and cleared after 
   assert.equal(cleared[0]?.encrypted_value, null);
 });
 
+test("a submitted value is stored only as a well-formed version 2 envelope for a key and suite the backend publishes", async () => {
+  const { owner } = await tenantPeople(tenants.one);
+  const backend = await insertProvisioningBackend(tenants.one);
+  let sequence = 0;
+  const submit = (encryptedValue: unknown) => call(owner.token, "POST", "/api/v1/connections", {
+    backendId: backend.backendId,
+    connectionKind: "jira",
+    name: `envelope-${run}-${sequence += 1}`,
+    authorization: { mode: "service" },
+    encryptedValue,
+  });
+  const stored = async () => (await sql<{ count: number }[]>`
+    SELECT count(*)::int AS count FROM connections WHERE backend_id = ${backend.backendId}
+  `)[0]!.count;
+  const good = () => envelope("provisioning-key");
+  const before = await stored();
+
+  const refusals: Array<[string, unknown]> = [
+    ["the first format", { format: "encrypted", keyId: "provisioning-key", algorithm: "RSA-OAEP-256", ciphertext: randomText(64) }],
+    ["another version", { ...good(), version: 3 }],
+    ["an unknown suite", { ...good(), suite: "A-LATER-SUITE" }],
+    ["no recipient", { ...good(), recipients: [] }],
+    ["two recipients for a one-recipient suite", { ...good(), recipients: [...good().recipients, ...good().recipients] }],
+    ["a recipient algorithm the suite does not name", { ...good(), recipients: [{ ...good().recipients[0], algorithm: "A-LATER-ALGORITHM" }] }],
+    ["a key that is not the backend's", envelope("another-key")],
+    ["an encapsulation of the wrong size for the key", { ...good(), recipients: [{ ...good().recipients[0], encapsulation: randomText(128) }] }],
+    ["an extra recipient member", { ...good(), recipients: [{ ...good().recipients[0], dataKey: "x" }] }],
+    ["a nonce of the wrong size", { ...good(), nonce: randomText(16) }],
+    ["padded base64", { ...good(), nonce: `${randomText(12)}=` }],
+    ["a ciphertext with no value", { ...good(), ciphertext: randomText(16) }],
+    ["a value over the size limit", envelope("provisioning-key", valueLimits.maxPlaintextBytes + 1)],
+    ["a plaintext field beside the envelope", { ...good(), value: "secret" }],
+    ["no time of encryption", { ...good(), issuedAt: undefined }],
+    ["a time that is not whole seconds", { ...good(), issuedAt: nowSeconds() + 0.5 }],
+    ["a time given as text", { ...good(), issuedAt: String(nowSeconds()) }],
+    ["a value older than the freshness window", { ...good(), issuedAt: nowSeconds() - valueLimits.freshnessSeconds - valueLimits.clockToleranceSeconds - 30 }],
+    ["a value dated in the future", { ...good(), issuedAt: nowSeconds() + valueLimits.clockToleranceSeconds + 30 }],
+    ["not an object", "ciphertext"],
+  ];
+  for (const [what, encryptedValue] of refusals) {
+    const response = await submit(encryptedValue);
+    const text = await response.text();
+    assert.equal(response.status, 400, what);
+    // A refusal never echoes submitted material.
+    const submitted = JSON.stringify(encryptedValue);
+    for (const part of submitted.match(/[A-Za-z0-9_-]{40,}/gu) ?? []) assert.equal(text.includes(part), false, what);
+  }
+  assert.equal(await stored(), before, "a refused value stores nothing");
+
+  // A key the backend publishes, but not for this suite, cannot be used with it.
+  const rows = await sql<{ backend_resource: BackendResource }[]>`
+    SELECT backend_resource FROM backend_registrations WHERE backend_id = ${backend.backendId}
+  `;
+  const otherSuite = structuredClone(rows[0]!.backend_resource);
+  otherSuite.spec.encryptionKeys![0]!.suites = ["A-LATER-SUITE"];
+  await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(otherSuite)} WHERE backend_id = ${backend.backendId}`;
+  assert.equal((await submit(good())).status, 400, "the backend's key does not list the suite");
+  const noSuites = structuredClone(rows[0]!.backend_resource);
+  delete noSuites.spec.encryptionKeys![0]!.suites;
+  await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(noSuites)} WHERE backend_id = ${backend.backendId}`;
+  assert.equal((await submit(good())).status, 400, "a key published without suites cannot be used");
+  await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(rows[0]!.backend_resource)} WHERE backend_id = ${backend.backendId}`;
+  assert.equal(await stored(), before);
+
+  // A device clock a little slow or fast is tolerated; the backend's own check decides later.
+  assert.equal((await submit({ ...good(), issuedAt: nowSeconds() - valueLimits.freshnessSeconds + 30 })).status, 201);
+  assert.equal((await submit({ ...good(), issuedAt: nowSeconds() + valueLimits.clockToleranceSeconds - 30 })).status, 201);
+  assert.equal(await stored(), before + 2);
+  const expired = await submit({ ...good(), issuedAt: nowSeconds() - 86_400 });
+  assert.match(((await expired.json()) as { reason: string }).reason, /expired\. Enter it again/u);
+
+  // The largest value the contract allows is accepted, and so is an ordinary one.
+  assert.equal((await submit(envelope("provisioning-key", valueLimits.maxPlaintextBytes))).status, 201);
+  assert.equal((await submit(good())).status, 201);
+  assert.equal(await stored(), before + 4);
+});
+
 test("new connection submissions refuse an encryption key removed by backend rotation", async () => {
   const { owner } = await tenantPeople(tenants.one);
   const backend = await insertProvisioningBackend(tenants.one);
@@ -429,9 +517,7 @@ test("new connection submissions refuse an encryption key removed by backend rot
     connectionKind: "jira",
     name,
     authorization: { mode: "service" },
-    encryptedValue: {
-      format: "encrypted", keyId, algorithm: "RSA-OAEP-256", ciphertext: "opaque-ciphertext",
-    },
+    encryptedValue: envelope(keyId),
   });
   assert.equal((await call(owner.token, "POST", "/api/v1/connections", request(`before-rotation-${run}`, "provisioning-key"))).status, 201);
 
@@ -444,6 +530,7 @@ test("new connection submissions refuse an encryption key removed by backend rot
   rotated.spec.encryptionKeys = [{
     keyId: "rotated-key",
     algorithm: "RSA-OAEP-256",
+    suites: [SUITE],
     publicKeyJwk: rotatedProvisioningPublicJwk as { kty: "RSA"; n: string; e: string },
   }];
   await sql`

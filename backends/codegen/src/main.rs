@@ -170,11 +170,24 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         }
         definitions.insert((*name).to_owned(), schema);
     }
-    let encrypted_connection_value = components
+    let mut encrypted_connection_value = components
         .get("ConnectionCreateRequest")
         .and_then(|value| value.pointer("/properties/encryptedValue"))
         .ok_or("connection encrypted value schema is missing")?
         .clone();
+    // The Governor decodes these fields itself and refuses what does not decode. Keeping their patterns in the
+    // Rust model would make typify generate a regex dependency for plain strings.
+    for pointer in [
+        "/properties/nonce",
+        "/properties/ciphertext",
+        "/properties/recipients/items/properties/encapsulation",
+    ] {
+        encrypted_connection_value
+            .pointer_mut(pointer)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| format!("connection encrypted value schema {pointer} is missing"))?
+            .remove("pattern");
+    }
     definitions
         .get_mut("EncryptedConnectionValue")
         .and_then(|value| value.pointer_mut("/properties/encryptedValue"))

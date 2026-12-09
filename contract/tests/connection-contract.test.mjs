@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
+import { constants, createCipheriv, createDecipheriv, createPrivateKey, privateDecrypt } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 
 import Ajv2020 from "ajv/dist/2020.js";
+import canonicalize from "canonicalize";
 
 // A connection is a named instance of a system's credential, bound to agents by id. Several can exist per system.
 const contract = new URL("../governor/v0/", import.meta.url);
 const readJson = async (path) => JSON.parse(await readFile(new URL(path, contract), "utf8"));
 const openApi = await readJson("openapi.json");
 const schemas = openApi.components.schemas;
+// The limits and suite parameters both sides read, and one worked example of an encrypted value.
+const limits = await readJson("connection-value.json");
+const vector = await readJson("vectors/connection-value/suite-a.json");
 const SLUG_PATTERN = "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$";
 
 async function validator(schemaName) {
@@ -114,9 +120,12 @@ test("creating a connection may carry only a strict browser-encrypted value", as
   assert.equal(request.properties.credentialRef, undefined, "the Governor, not the caller, sets the credential reference");
   const encrypted = request.properties.encryptedValue;
   assert.equal(encrypted.additionalProperties, false);
-  assert.deepEqual([...encrypted.required].sort(), ["algorithm", "ciphertext", "format", "keyId"]);
+  assert.deepEqual([...encrypted.required].sort(), ["ciphertext", "format", "issuedAt", "nonce", "recipients", "suite", "version"]);
   assert.deepEqual(encrypted.properties.format, { type: "string", const: "encrypted" });
-  assert.deepEqual(encrypted.properties.algorithm, { type: "string", const: "RSA-OAEP-256" });
+  assert.deepEqual(encrypted.properties.version, { type: "integer", const: 2 });
+  assert.equal(encrypted.properties.suite.const, undefined, "the suite is a named value, not a constant");
+  assert.equal(encrypted.properties.suite.enum, undefined, "the suite is an open value set");
+  assert.equal(encrypted.properties.recipients.items.additionalProperties, false);
   assert.equal(request.properties.name.pattern, SLUG_PATTERN);
   assert.equal(request.properties.connectionKind.pattern, request.properties.name.pattern,
     "systems and connection names use the same slug shape");
@@ -127,11 +136,30 @@ test("creating a connection may carry only a strict browser-encrypted value", as
   assert.equal(validate(body), true, JSON.stringify(validate.errors));
   const withEncryptedValue = {
     ...body,
-    encryptedValue: {
-      format: "encrypted", keyId: "key-1", algorithm: "RSA-OAEP-256", ciphertext: "opaque-ciphertext",
-    },
+    encryptedValue: vector.encryptedValue,
   };
   assert.equal(validate(withEncryptedValue), true, JSON.stringify(validate.errors));
+  // The first format, one RSA ciphertext of the whole value, is no longer a valid request.
+  assert.equal(validate({
+    ...body,
+    encryptedValue: { format: "encrypted", keyId: "key-1", algorithm: "RSA-OAEP-256", ciphertext: "opaque-ciphertext" },
+  }), false);
+  for (const change of [
+    (value) => { value.version = 1; },
+    (value) => { delete value.suite; },
+    (value) => { delete value.issuedAt; },
+    (value) => { value.issuedAt = "1796850000"; },
+    (value) => { value.issuedAt = 1796850000.5; },
+    (value) => { value.issuedAt = -1; },
+    (value) => { value.recipients = []; },
+    (value) => { value.recipients[0].privateKey = "x"; },
+    (value) => { value.nonce = "not base64url!"; },
+    (value) => { value.ciphertext = "A".repeat(encrypted.properties.ciphertext.maxLength + 1); },
+  ]) {
+    const value = structuredClone(vector.encryptedValue);
+    change(value);
+    assert.equal(validate({ ...body, encryptedValue: value }), false);
+  }
   for (const field of ["secret", "apiToken", "value", "credentialRef", "clientSecret"]) {
     assert.equal(validate({ ...body, [field]: "x" }), false, `${field} is refused`);
   }
@@ -143,6 +171,78 @@ test("creating a connection may carry only a strict browser-encrypted value", as
     "a service connection never names a user");
   assert.equal(validate({ ...body, authorization: { mode: "delegated" } }), false, "a delegated one always does");
   assert.equal(validate({ ...body, authorization: { mode: "delegated", subjectRef: "user-1" } }), true);
+});
+
+test("the size limit is one contract number, and the schema's ciphertext limit follows from it", () => {
+  const suite = limits.suites["RSA-OAEP-256+A256GCM"];
+  assert.equal(limits.maxPlaintextBytes, 16384);
+  // A value waits at most one five-minute renewal before its backend sees it; the window covers three of them
+  // and more. The tolerance is how far a device's clock may run ahead.
+  assert.equal(limits.freshnessSeconds, 1200);
+  assert.equal(limits.clockToleranceSeconds, 120);
+  assert.deepEqual(suite, { recipientAlgorithms: ["RSA-OAEP-256"], dataKeyBytes: 32, nonceBytes: 12, tagBytes: 16 });
+  const encodedLength = (bytes) => Math.ceil((bytes * 4) / 3);
+  assert.equal(
+    schemas.ConnectionCreateRequest.properties.encryptedValue.properties.ciphertext.maxLength,
+    encodedLength(limits.maxPlaintextBytes + suite.tagBytes),
+  );
+});
+
+test("the shared vector decrypts to its plaintext only with its own binding, and re-encrypts to the same bytes", () => {
+  const suite = limits.suites[vector.encryptedValue.suite];
+  const decode = (value) => Buffer.from(value, "base64url");
+  const [recipient] = vector.encryptedValue.recipients;
+  assert.equal(vector.authenticatedData, canonicalize(vector.binding));
+  assert.deepEqual(
+    Object.keys(vector.binding).sort(),
+    ["backendId", "connectionKind", "issuedAt", "keyIds", "mode", "name", "suite", "version"],
+  );
+  assert.equal(vector.binding.version, vector.encryptedValue.version);
+  assert.equal(vector.binding.issuedAt, vector.encryptedValue.issuedAt);
+  assert.deepEqual(vector.binding.keyIds, vector.encryptedValue.recipients.map((entry) => entry.keyId));
+  assert.equal(vector.binding.suite, vector.encryptedValue.suite);
+
+  const privateKey = createPrivateKey(readFileSync(new URL("vectors/connection-value/test-only-private-key.pem", contract)));
+  const dataKey = privateDecrypt(
+    { key: privateKey, oaepHash: "sha256", padding: constants.RSA_PKCS1_OAEP_PADDING },
+    decode(recipient.encapsulation),
+  );
+  assert.equal(dataKey.length, suite.dataKeyBytes);
+  assert.equal(dataKey.toString("base64url"), vector.dataKey);
+  assert.equal(decode(vector.encryptedValue.nonce).length, suite.nonceBytes);
+
+  const open = (authenticatedData, ciphertext = decode(vector.encryptedValue.ciphertext)) => {
+    const decipher = createDecipheriv("aes-256-gcm", dataKey, decode(vector.encryptedValue.nonce));
+    decipher.setAAD(Buffer.from(authenticatedData, "utf8"));
+    decipher.setAuthTag(ciphertext.subarray(ciphertext.length - suite.tagBytes));
+    return Buffer.concat([decipher.update(ciphertext.subarray(0, ciphertext.length - suite.tagBytes)), decipher.final()]).toString("utf8");
+  };
+  assert.equal(open(vector.authenticatedData), vector.plaintext);
+  assert.ok(Buffer.byteLength(vector.plaintext) <= limits.maxPlaintextBytes);
+
+  // Another backend, system, name, mode, key name, suite or format version, or another time of encryption: the
+  // tag does not verify. So a value cannot be moved to another slot, and its issuedAt cannot be made newer.
+  for (const [member, other] of [
+    ["backendId", "backend-other"],
+    ["connectionKind", "other-system"],
+    ["name", "other-connection"],
+    ["mode", "delegated"],
+    ["keyIds", ["other-key"]],
+    ["suite", "A-LATER-SUITE"],
+    ["version", 3],
+    ["issuedAt", vector.binding.issuedAt + 1],
+  ]) {
+    assert.throws(() => open(canonicalize({ ...vector.binding, [member]: other })), `${member} is bound`);
+  }
+  // One changed bit of the ciphertext is refused too.
+  const tampered = decode(vector.encryptedValue.ciphertext);
+  tampered[0] ^= 1;
+  assert.throws(() => open(vector.authenticatedData, tampered));
+
+  const cipher = createCipheriv("aes-256-gcm", dataKey, decode(vector.encryptedValue.nonce));
+  cipher.setAAD(Buffer.from(vector.authenticatedData, "utf8"));
+  const again = Buffer.concat([cipher.update(vector.plaintext, "utf8"), cipher.final(), cipher.getAuthTag()]);
+  assert.equal(again.toString("base64url"), vector.encryptedValue.ciphertext);
 });
 
 test("a Governor fetches encrypted material separately and reports an idempotent provisioning result", () => {

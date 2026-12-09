@@ -842,9 +842,105 @@ function connectionKindList(value: unknown): ConnectionKinds {
 }
 
 // The algorithms a published connection key may name, and the suites a key may be used in. A later algorithm
-// or suite is added here, with its key checks.
+// is added here with its key checks; a later suite is added to the contract's connection-value.json.
 const CONNECTION_KEY_ALGORITHMS = new Set(["RSA-OAEP-256"]);
-const CONNECTION_VALUE_SUITES = new Set(["RSA-OAEP-256+A256GCM"]);
+// The contract's limits and suite parameters for an encrypted connection value. The Governor reads the same file.
+const CONNECTION_VALUE: {
+  maxPlaintextBytes: number;
+  freshnessSeconds: number;
+  clockToleranceSeconds: number;
+  suites: Record<string, { recipientAlgorithms: string[]; dataKeyBytes: number; nonceBytes: number; tagBytes: number }>;
+} = JSON.parse(readFileSync(new URL("connection-value.json", contractDirectory), "utf8"));
+const CONNECTION_VALUE_SUITES = new Set(Object.keys(CONNECTION_VALUE.suites));
+
+type EncryptedConnectionValue = NonNullable<components["schemas"]["ConnectionCreateRequest"]["encryptedValue"]>;
+
+// Unpadded base64url that decodes and re-encodes to itself, or undefined.
+function base64urlBytes(value: unknown): Buffer | undefined {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/u.test(value)) return undefined;
+  const bytes = Buffer.from(value, "base64url");
+  return bytes.toString("base64url") === value ? bytes : undefined;
+}
+
+// The shape of a submitted value, before it is matched to a backend: version 2 of the envelope, a suite this
+// control plane knows, one recipient entry per algorithm the suite names, and sizes within the contract's limits.
+// The value cannot be read here; what is checked is that nothing but a well-formed envelope is stored.
+function encryptedConnectionValue(encrypted: Record<string, unknown>, now: Date = new Date()): EncryptedConnectionValue {
+  const refuse = (reason: string): never => { throw new ApiError(400, "INVALID_REQUEST", reason); };
+  if (encrypted.version === undefined) {
+    refuse("The encrypted value uses the first format, which is no longer accepted. Submit a version 2 value.");
+  }
+  exactProperties(encrypted, ["format", "version", "suite", "issuedAt", "recipients", "nonce", "ciphertext"], "encrypted value");
+  if (encrypted.format !== "encrypted" || encrypted.version !== 2) {
+    refuse("The encrypted value format or version is not supported.");
+  }
+  // The time is the submitting device's own. An obviously stale or future value is refused here so the user
+  // hears at once; the backend's check on its own clock, before it uses the value, is the one that counts.
+  const issuedAt = encrypted.issuedAt;
+  if (typeof issuedAt !== "number" || !Number.isSafeInteger(issuedAt) || issuedAt < 0) {
+    return refuse("The encrypted value must say when it was encrypted, in whole seconds.");
+  }
+  const age = Math.floor(now.getTime() / 1_000) - issuedAt;
+  if (age > CONNECTION_VALUE.freshnessSeconds + CONNECTION_VALUE.clockToleranceSeconds) {
+    return refuse("The submitted value has expired. Enter it again; if it keeps expiring, check this device's clock.");
+  }
+  if (age < -CONNECTION_VALUE.clockToleranceSeconds) {
+    return refuse("The submitted value is dated in the future. Check this device's clock and enter it again.");
+  }
+  const suiteName = requiredString(encrypted.suite, "encrypted value suite");
+  const suite = CONNECTION_VALUE.suites[suiteName];
+  if (suite === undefined) return refuse("The encrypted value suite is not supported.");
+  if (!Array.isArray(encrypted.recipients) || encrypted.recipients.length !== suite.recipientAlgorithms.length) {
+    return refuse("The encrypted value does not have the recipients its suite requires.");
+  }
+  const recipients = encrypted.recipients.map((item, index) => {
+    const recipient = record(item);
+    if (recipient === undefined) return refuse("Each encrypted value recipient must be an object.");
+    exactProperties(recipient, ["keyId", "algorithm", "encapsulation"], "encrypted value recipient");
+    if (recipient.algorithm !== suite.recipientAlgorithms[index]) {
+      return refuse("The encrypted value does not have the recipients its suite requires.");
+    }
+    if (base64urlBytes(recipient.encapsulation) === undefined) {
+      return refuse("An encrypted value recipient's encapsulation must be unpadded base64url.");
+    }
+    return {
+      keyId: requiredString(recipient.keyId, "encrypted value recipient keyId"),
+      algorithm: recipient.algorithm as string,
+      encapsulation: recipient.encapsulation as string,
+    };
+  });
+  if (base64urlBytes(encrypted.nonce)?.length !== suite.nonceBytes) {
+    return refuse("The encrypted value nonce is not the size its suite requires.");
+  }
+  const ciphertext = base64urlBytes(encrypted.ciphertext);
+  if (ciphertext === undefined || ciphertext.length <= suite.tagBytes) {
+    return refuse("The encrypted value ciphertext must be unpadded base64url with its authentication tag.");
+  }
+  if (ciphertext.length > CONNECTION_VALUE.maxPlaintextBytes + suite.tagBytes) {
+    return refuse(`The encrypted value is larger than the ${CONNECTION_VALUE.maxPlaintextBytes} bytes a connection value may be.`);
+  }
+  return {
+    format: "encrypted",
+    version: 2,
+    suite: suiteName,
+    issuedAt,
+    recipients,
+    nonce: encrypted.nonce as string,
+    ciphertext: encrypted.ciphertext as string,
+  };
+}
+
+// Whether a submitted value fits the selected backend: every recipient names a current key of that backend,
+// with that key's algorithm, published for the value's suite, and an encapsulation of that key's size.
+function valueMatchesBackendKeys(value: EncryptedConnectionValue, keys: EncryptionKeys): boolean {
+  return value.recipients.every((recipient) => {
+    const key = keys.find((candidate) => candidate.keyId === recipient.keyId && candidate.algorithm === recipient.algorithm);
+    return key !== undefined &&
+      (key.suites ?? []).includes(value.suite) &&
+      typeof key.publicKeyJwk.n === "string" &&
+      Buffer.from(recipient.encapsulation, "base64url").length === Buffer.from(key.publicKeyJwk.n, "base64url").length;
+  });
+}
 
 // The keys a registration request offers. They are checked here, and used only to return the Governor's
 // credential: a registration key lives in the registering process's memory, so it is never published as a key
@@ -1608,16 +1704,7 @@ export function connectionCreateRequest(value: unknown): ConnectionCreate {
       if (encrypted === undefined) {
         throw new ApiError(400, "INVALID_REQUEST", "The encryptedValue field must be an object.");
       }
-      exactProperties(encrypted, ["format", "keyId", "algorithm", "ciphertext"], "encrypted value");
-      if (encrypted.format !== "encrypted" || encrypted.algorithm !== "RSA-OAEP-256") {
-        throw new ApiError(400, "INVALID_REQUEST", "The encrypted value format or algorithm is not supported.");
-      }
-      return {
-        format: "encrypted" as const,
-        keyId: requiredString(encrypted.keyId, "encrypted value keyId"),
-        algorithm: "RSA-OAEP-256" as const,
-        ciphertext: requiredString(encrypted.ciphertext, "encrypted value ciphertext"),
-      };
+      return encryptedConnectionValue(encrypted);
     })();
   return {
     backendId: requiredString(input.backendId, "backendId"),
@@ -1956,11 +2043,8 @@ class PortalStore {
       if (backends.length === 0) throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
       const backend = backends[0]!;
       if (input.encryptedValue !== undefined) {
-        const key = backend.backend_resource.spec?.encryptionKeys?.find((candidate) =>
-          candidate.keyId === input.encryptedValue!.keyId && candidate.algorithm === input.encryptedValue!.algorithm
-        );
-        if (key === undefined) {
-          throw new ApiError(400, "INVALID_REQUEST", "The encrypted value does not use a current key of the selected backend.");
+        if (!valueMatchesBackendKeys(input.encryptedValue, backend.backend_resource.spec?.encryptionKeys ?? [])) {
+          throw new ApiError(400, "INVALID_REQUEST", "The encrypted value does not use a current key of the selected backend for its suite.");
         }
         const declaredKind = backend.backend_resource.spec?.capabilities?.connectionKinds?.find((candidate) =>
           typeof candidate === "string" ? candidate === input.connectionKind : candidate.kind === input.connectionKind

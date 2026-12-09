@@ -183,6 +183,50 @@ Where a runtime needs a broker or short-lived handle, that mechanism remains a
 driver implementation detail. The shared contract does not require one
 credential product or storage system.
 
+### Submitting a connection's secret
+
+A connection's secret is encrypted on the device that enters it, to a public key
+its backend publishes, and travels through the control plane as ciphertext the
+control plane cannot read. The backend's private key never leaves the
+customer-side security boundary. The format is the encrypted value in the
+Governor OpenAPI document; its limits are in `connection-value.json` and a
+worked example is under `vectors/connection-value/`.
+
+The value is an envelope. A random data key encrypts the secret, and each
+recipient entry protects that data key for one published key. The `suite` names
+how, as an open value: a backend lists the suites it accepts with each key it
+publishes, and a value is refused unless its suite is on that list. A later
+suite is a new name, not a new format.
+
+A value is bound to where and when it may be used. Its authenticated data
+covers the format version, the suite, the key names, the backend, the
+connection's system, name and mode, and the time it was encrypted. A value
+therefore opens only for that backend and that connection slot, and changing
+any of these, including the time, makes it unreadable. The time comes from the
+submitting device's own clock. The control plane refuses a value that is
+already expired or dated in the future, so the person hears at once; the
+backend applies the same rule on its own clock before it uses the value, and
+that check is the one that counts. A value is fresh for `freshnessSeconds`
+(twenty minutes, several times the interval at which a backend collects new
+values), and a device clock may run ahead by `clockToleranceSeconds`. A value
+that expires before its backend uses it ends the connection in a failed state
+with a plain reason, and the person enters it again.
+
+What this does not prevent: the binding names the connection's slot (backend,
+system and name), not a single connection, because the device does not yet know
+the connection's identifier when it encrypts. Someone who can submit values for
+the tenant and holds an earlier ciphertext for the same slot could submit it
+again within the freshness window, which would install a secret the tenant
+itself once submitted for that slot. After the window it is refused. Without the
+time in the binding the same replay would work indefinitely, including after
+the secret was rotated. A backend does not remember the values it has already
+used; it could, by keeping a digest of each used value until its window ends,
+and that is not built.
+
+A value may be at most `maxPlaintextBytes` (16 KiB) before encryption, which
+leaves room for a PEM private key. Both sides read that number from the
+contract.
+
 ## Observations, events, and errors
 
 A driver response reports observed state, not user-facing workflow text. The

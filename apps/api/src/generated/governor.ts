@@ -2176,13 +2176,26 @@ export interface components {
             /** @description Unique among the tenant's connections to the same system, and never changes. */
             name: string;
             displayName?: string;
-            /** @description Strict because the browser-encrypted envelope must not admit a plaintext credential field. Omitted by clients that create connection metadata before collecting a credential. */
+            /** @description Strict because the browser-encrypted envelope must not admit a plaintext credential field. Version 2: a random data key encrypts the value, and each recipient entry protects that data key for one of the backend's published keys. The value is bound through the authenticated data, which is the RFC 8785 canonical JSON of an object with the members version, suite, keyIds (the recipients' key names in order), backendId, connectionKind, name, mode (the connection's authorization mode) and issuedAt. It therefore decrypts only for that backend, that connection slot and that mode, and only while it is fresh. The limits, the freshness window and the suite parameters are in connection-value.json. Omitted by clients that create connection metadata before collecting a credential. */
             encryptedValue?: {
                 /** @constant */
                 format: "encrypted";
-                keyId: string;
                 /** @constant */
-                algorithm: "RSA-OAEP-256";
+                version: 2;
+                /** @description When the value was encrypted, in whole seconds since the Unix epoch, from the clock of the device that encrypted it. It is part of the authenticated data, so it cannot be changed afterwards. A value is refused once it is older than freshnessSeconds, or dated further ahead than clockToleranceSeconds; the backend applies this on its own clock before it uses the value. */
+                issuedAt: number;
+                /** @description The encryption suite, an open name. The known suite is RSA-OAEP-256+A256GCM: one recipient whose key wraps a random 32-byte data key with RSA-OAEP-256, and the value encrypted with AES-256-GCM under that data key. A value is refused unless the selected backend publishes a key that lists its suite. */
+                suite: string;
+                recipients: {
+                    keyId: string;
+                    /** @description The published key's algorithm, such as RSA-OAEP-256. */
+                    algorithm: string;
+                    /** @description The data key protected for this key, base64url without padding. */
+                    encapsulation: string;
+                }[];
+                /** @description The value cipher's nonce, base64url without padding. */
+                nonce: string;
+                /** @description The encrypted value with its authentication tag appended, base64url without padding. The length limit follows from maxPlaintextBytes in connection-value.json. */
                 ciphertext: string;
             };
             /** @description Strict because unknown authorization fields could change delegated access. */

@@ -1,0 +1,45 @@
+{
+  "description": "Test vector for the connection value envelope, suite RSA-OAEP-256+A256GCM. The private key beside this file is for tests only.",
+  "publicKey": {
+    "keyId": "test-only-key",
+    "algorithm": "RSA-OAEP-256",
+    "suites": [
+      "RSA-OAEP-256+A256GCM"
+    ],
+    "publicKeyJwk": {
+      "kty": "RSA",
+      "n": "pe7cY84Tlza2zJ-higdv7pJxRmqrkdG9pSj_J0bNYRrbiVd4H1m-4lpnb_9kS21nAqTk2dYrnNYYcazToTMQ1xdzSKyu_mLCHJPUahKrVnGcqKUNO2sIeWNR9oOFK1oWZdPIL87Bd2WdjpNjMXoq6obC1dEVlD8z__FMIVrHsNh4DhBNpUocVJUFDtrei6ulsKctVRRW3vpKjI50Pr_WpDCxzdS3CKP08IfcFBFPrrZwinMqxPtd_T5JwxTUickX_ZK7qI7CEI5vPfznjQj_du8B3ecIo0JADa65NjfC9_sPGVX7qqLIvuH8U81GdKKy5qA6lXOUvJ5iwgTYnrMxqw",
+      "e": "AQAB"
+    }
+  },
+  "binding": {
+    "version": 2,
+    "suite": "RSA-OAEP-256+A256GCM",
+    "keyIds": [
+      "test-only-key"
+    ],
+    "backendId": "backend-vector",
+    "connectionKind": "example-system",
+    "name": "example-connection",
+    "mode": "service",
+    "issuedAt": 1796850000
+  },
+  "authenticatedData": "{\"backendId\":\"backend-vector\",\"connectionKind\":\"example-system\",\"issuedAt\":1796850000,\"keyIds\":[\"test-only-key\"],\"mode\":\"service\",\"name\":\"example-connection\",\"suite\":\"RSA-OAEP-256+A256GCM\",\"version\":2}",
+  "dataKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "plaintext": "{\"clientId\":\"example-client-id\",\"clientSecret\":\"example-client-secret\"}",
+  "encryptedValue": {
+    "format": "encrypted",
+    "version": 2,
+    "suite": "RSA-OAEP-256+A256GCM",
+    "issuedAt": 1796850000,
+    "recipients": [
+      {
+        "keyId": "test-only-key",
+        "algorithm": "RSA-OAEP-256",
+        "encapsulation": "JnxGY3rxSRbrjknJzov9tJNz4KJGOPvaUbwyje_l4_E9mVeYkW4wbfSlLkABH0ZJwXYhQtvK6hEddCZ6DSox4JPZajy7pIBYlAElO3S8FKutTzucFMHArbKs6QXOzFmNhDblvGbZcl5vKZUdDaZBLtPEMrfnsL5gx-cLkBE3BHXJAL3X5GkIVMcS0n9QQUBLyTCGqJ36GhLL0novqJXjilu7tG8M5Q2q2jNcjyxoI3tHQ-0lUsxfefPamlKJo3OnYQCo9bRhJvNYVt70tKr42_JFU4584jWAjFzw88Iv4O5dj2qQBs8dfZE3h56Bzs9RmBs2G9JmSJ97K09gqC1aag"
+      }
+    ],
+    "nonce": "oKGio6Slpqeoqaqr",
+    "ciphertext": "nTofQSyubMsrAaXpJR-4vx3cNXW_1C4F-WBSqxbPVy3wFSuWykwnbjr_dq19WLnbImMnJRK8f1MiMmI7ygSow9Hf9wpEh5lAXJYZFAAU9EDzm9khbZNz"
+  }
+}

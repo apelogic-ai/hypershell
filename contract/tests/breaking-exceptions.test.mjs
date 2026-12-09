@@ -39,11 +39,22 @@ GET /api/v1/backends the \`algorithm\` response property const value \`RSA-OAEP-
 GET /api/v1/backends removed the required property \`items/items/spec/encryptionKeys/items/publicKeyJwk/e\` from the response with the \`200\` status
 GET /api/v1/backends removed the required property \`items/items/spec/encryptionKeys/items/publicKeyJwk/kty\` from the response with the \`200\` status
 GET /api/v1/backends removed the required property \`items/items/spec/encryptionKeys/items/publicKeyJwk/n\` from the response with the \`200\` status
+POST /api/v1/connections added the new required request property \`encryptedValue/issuedAt\`
+POST /api/v1/connections added the new required request property \`encryptedValue/nonce\`
+POST /api/v1/connections added the new required request property \`encryptedValue/recipients\`
+POST /api/v1/connections added the new required request property \`encryptedValue/suite\`
+POST /api/v1/connections added the new required request property \`encryptedValue/version\`
+POST /api/v1/connections the \`encryptedValue/ciphertext\` request property's maxLength was set to \`21867\`
+POST /api/v1/connections added the pattern \`^[A-Za-z0-9_-]+\$\` to the request property \`encryptedValue/ciphertext\`
+GET /api/v1/governor/resources/{kind}/{resource_id}/encrypted-value removed the required property \`encryptedValue/algorithm\` from the response with the \`200\` status
+GET /api/v1/governor/resources/{kind}/{resource_id}/encrypted-value removed the required property \`encryptedValue/keyId\` from the response with the \`200\` status
 `;
 
 // The last four entries open a published connection key's algorithm and public key in the Backend document, so a
 // later algorithm needs no new contract version. No reader of those fields existed when they were opened.
-test("the breaking-change exception is limited to 34 pre-release changes", async () => {
+// The nine after those replace the first format of a submitted connection value, one RSA ciphertext of the whole
+// value that no backend could ever decrypt, with the version 2 envelope. No caller of the first format exists.
+test("the breaking-change exception is limited to 43 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",

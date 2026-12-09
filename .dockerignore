@@ -11,6 +11,7 @@ contract/governor/*
 !contract/governor/v0/
 contract/governor/v0/*
 !contract/governor/v0/*.schema.json
+!contract/governor/v0/connection-value.json
 deploy
 docs
 node_modules
