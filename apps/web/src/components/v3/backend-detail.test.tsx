@@ -105,6 +105,14 @@ describe("backend detail", () => {
     expect(shell).toHaveAttribute("data-panel-open", "false");
   });
 
+  it("keeps backend map controls on the app's light-only theme", () => {
+    render(<BackendMap view={view} />);
+
+    for (const button of screen.getAllByRole("button")) {
+      expect(button.className.split(/\s+/u).some((className) => className.startsWith("dark:"))).toBe(false);
+    }
+  });
+
   it("lists each finding with a plain title, the resource it is about and its topic", () => {
     render(<BackendFindings view={{
       ...view,
