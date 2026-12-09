@@ -2710,7 +2710,7 @@ export interface components {
         };
         /** @description Who may invoke the runtime, as far as the runtime's own authorizer and resource policy state it. Identity policies elsewhere in the account are not read. */
         runtimeCallers: {
-            /** @description Known evaluations are listed (the resource policy denies invocation to every principal except those in principals), open (no such denial: any principal that the account's IAM allows may invoke, and none are listed), tokenOnly (no such denial on a runtime that accepts tokens, not IAM principals: any holder of an accepted token may invoke) and unknown (the policy could not be read unambiguously); consumers must handle unknown evaluations. */
+            /** @description Known evaluations are listed (on a runtime that accepts IAM principals, the resource policy denies the whole invoke action family to every principal except those in principals), open (no such denial: any principal that the account's IAM allows may invoke, and none are listed), tokenOnly (a runtime that accepts tokens, not IAM principals, with no caller denial: any holder of an accepted token may invoke) and unknown (the policy could not be read exactly, denies only part of the invoke action family, or denies callers on a token runtime); consumers must handle unknown evaluations. */
             evaluation: string;
             /** @description The principals the resource policy excepts from its denial. Empty unless the evaluation is listed. */
             principals: components["schemas"]["runtimeCaller"][];
@@ -2906,7 +2906,7 @@ export interface components {
                 };
                 /** @description Who may invoke the runtime, as far as the runtime's own authorizer and resource policy state it. Identity policies elsewhere in the account are not read. */
                 runtimeCallers: {
-                    /** @description Known evaluations are listed (the resource policy denies invocation to every principal except those in principals), open (no such denial: any principal that the account's IAM allows may invoke, and none are listed), tokenOnly (no such denial on a runtime that accepts tokens, not IAM principals: any holder of an accepted token may invoke) and unknown (the policy could not be read unambiguously); consumers must handle unknown evaluations. */
+                    /** @description Known evaluations are listed (on a runtime that accepts IAM principals, the resource policy denies the whole invoke action family to every principal except those in principals), open (no such denial: any principal that the account's IAM allows may invoke, and none are listed), tokenOnly (a runtime that accepts tokens, not IAM principals, with no caller denial: any holder of an accepted token may invoke) and unknown (the policy could not be read exactly, denies only part of the invoke action family, or denies callers on a token runtime); consumers must handle unknown evaluations. */
                     evaluation: string;
                     /** @description The principals the resource policy excepts from its denial. Empty unless the evaluation is listed. */
                     principals: components["schemas"]["runtimeCaller"][];

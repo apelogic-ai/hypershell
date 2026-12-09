@@ -3175,12 +3175,29 @@ fn runtime_callers(
     {
         return callers(CALLERS_UNKNOWN, Vec::new());
     }
+    // A denial of invocation that names its principals another way isn't read here.
+    if statements.iter().any(|statement| {
+        statement.get("NotPrincipal").is_some()
+            && statement_is_deny(statement)
+            && statement_action_allows_runtime_invocation(statement)
+            && statement_resource_covers_runtime(statement, runtime_arn)
+    }) {
+        return callers(CALLERS_UNKNOWN, Vec::new());
+    }
     // A principal must be excepted by every denial that covers the runtime, so the lists intersect.
     let mut listed: Option<std::collections::BTreeSet<String>> = None;
     for statement in statements.iter().filter(|statement| {
         statement_is_unlisted_caller_deny(statement)
             && statement_resource_covers_runtime(statement, runtime_arn)
     }) {
+        // Only a denial of the whole invoke family bounds callers: one that leaves another invoke action
+        // open (running a command in a session, for one) neither closes the runtime nor removes a caller.
+        if !statement
+            .get("Action")
+            .is_some_and(value_covers_runtime_invocation_family)
+        {
+            return callers(CALLERS_UNKNOWN, Vec::new());
+        }
         let excepted = match statement.get("Condition") {
             None => std::collections::BTreeSet::new(),
             Some(condition) if !condition_is_bounded_principal_exception_list(condition) => {
@@ -3200,6 +3217,11 @@ fn runtime_callers(
     let Some(listed) = listed else {
         return callers(unbounded, Vec::new());
     };
+    // A token runtime refuses IAM callers, and nothing shows that a denial keyed on IAM principals binds token
+    // holders, so its principal list can't be stated.
+    if authorizer_type != "IAM" {
+        return callers(CALLERS_UNKNOWN, Vec::new());
+    }
     callers(
         CALLERS_LISTED,
         listed
@@ -3222,6 +3244,26 @@ fn runtime_callers(
             })
             .collect(),
     )
+}
+
+fn statement_is_deny(statement: &Value) -> bool {
+    statement
+        .get("Effect")
+        .and_then(Value::as_str)
+        .is_some_and(|effect| effect.eq_ignore_ascii_case("Deny"))
+}
+
+// Whether one action pattern matches every action whose name starts with InvokeAgentRuntime, not just the base
+// action: it must also match a name with an arbitrary suffix.
+fn value_covers_runtime_invocation_family(value: &Value) -> bool {
+    match value {
+        Value::String(action) => {
+            iam_action_matches(action, "bedrock-agentcore:InvokeAgentRuntime")
+                && iam_action_matches(action, "bedrock-agentcore:InvokeAgentRuntimeAnySuffix")
+        }
+        Value::Array(actions) => actions.iter().any(value_covers_runtime_invocation_family),
+        _ => false,
+    }
 }
 
 // The principal ARNs a bounded exception list names, or None when any of its keys excepts a whole account or
@@ -5783,7 +5825,7 @@ mod tests {
                 },
                 {
                     "Effect": "Deny",
-                    "Action": "bedrock-agentcore:InvokeAgentRuntime",
+                    "Action": ["bedrock-agentcore:GetAgentRuntime", "bedrock-agentcore:Invoke*"],
                     "Principal": "*",
                     "Resource": "*",
                     "Condition": { "StringNotEquals": { "aws:PrincipalArn": ENTRY_ROLE } }
@@ -5799,6 +5841,75 @@ mod tests {
             caller_routes(&callers),
             [(ENTRY_ROLE, "entryGateway", Some(ENTRY_GATEWAY))]
         );
+    }
+
+    fn deny_action_except(action: Value, principals: Value) -> Value {
+        json!({
+            "Effect": "Deny",
+            "Action": action,
+            "Principal": "*",
+            "Resource": RUNTIME_ARN,
+            "Condition": { "ArnNotEquals": { "aws:PrincipalArn": principals } }
+        })
+    }
+
+    #[test]
+    fn a_denial_of_less_than_the_invoke_family_never_bounds_or_removes_callers() {
+        let family = "bedrock-agentcore:InvokeAgentRuntime*";
+        for narrow in [
+            json!("bedrock-agentcore:InvokeAgentRuntime"),
+            json!([
+                "bedrock-agentcore:InvokeAgentRuntime",
+                "bedrock-agentcore:InvokeAgentRuntimeCommand"
+            ]),
+            json!("bedrock-agentcore:InvokeAgentRuntim?"),
+        ] {
+            // Alone: other invoke actions stay open to everyone, so no list of callers can be stated.
+            let alone =
+                json!({ "Statement": [deny_action_except(narrow.clone(), json!(ENTRY_ROLE))] });
+            let callers_alone = callers(Some(&alone.to_string()), "IAM");
+            assert_eq!(callers_alone.evaluation, "unknown", "{narrow}");
+            assert!(callers_alone.principals.is_empty(), "{narrow}");
+
+            // With a family denial that also excepts another role: that role keeps the other invoke actions,
+            // so it must not silently drop out of a list.
+            let combined = json!({ "Statement": [
+                deny_action_except(json!(family), json!([ENTRY_ROLE, OTHER_ROLE])),
+                deny_action_except(narrow.clone(), json!(ENTRY_ROLE)),
+            ] });
+            let callers_combined = callers(Some(&combined.to_string()), "IAM");
+            assert_eq!(callers_combined.evaluation, "unknown", "{narrow}");
+            assert!(callers_combined.principals.is_empty(), "{narrow}");
+        }
+        for covering in [
+            family,
+            "bedrock-agentcore:Invoke*",
+            "bedrock-agentcore:*",
+            "*",
+        ] {
+            let policy =
+                json!({ "Statement": [deny_action_except(json!(covering), json!(ENTRY_ROLE))] });
+            assert_eq!(
+                callers(Some(&policy.to_string()), "IAM").evaluation,
+                "listed",
+                "{covering}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_denial_that_names_principals_with_not_principal_is_unknown() {
+        let policy = json!({ "Statement": [{
+            "Effect": "Deny",
+            "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+            "NotPrincipal": { "AWS": ENTRY_ROLE },
+            "Resource": RUNTIME_ARN,
+        }] });
+
+        let callers = callers(Some(&policy.to_string()), "IAM");
+
+        assert_eq!(callers.evaluation, "unknown");
+        assert!(callers.principals.is_empty());
     }
 
     #[test]
@@ -5902,19 +6013,27 @@ mod tests {
     }
 
     #[test]
-    fn callers_of_a_token_runtime_are_listed_by_its_policy_or_token_only() {
+    fn callers_of_a_token_runtime_are_token_only_or_unknown_and_never_listed() {
         let policy = deny_except(json!({ "ArnNotEquals": { "aws:PrincipalArn": ENTRY_ROLE } }));
 
-        let bounded = callers(Some(&policy), "CUSTOM_JWT");
-        assert_eq!(bounded.evaluation, "listed");
-        assert_eq!(
-            caller_routes(&bounded),
-            [(ENTRY_ROLE, "entryGateway", Some(ENTRY_GATEWAY))]
-        );
+        // A token runtime refuses IAM callers; whether a denial keyed on IAM principals binds token holders
+        // is not established, so no principal is listed.
+        let denied = callers(Some(&policy), "CUSTOM_JWT");
+        assert_eq!(denied.evaluation, "unknown");
+        assert!(denied.principals.is_empty());
 
-        let jwt = callers(None, "CUSTOM_JWT");
-        assert_eq!(jwt.evaluation, "tokenOnly");
-        assert!(jwt.principals.is_empty());
+        let allow_only = serde_json::json!({ "Statement": [{
+            "Effect": "Allow",
+            "Action": "bedrock-agentcore:InvokeAgentRuntime",
+            "Principal": { "AWS": OTHER_ROLE },
+            "Resource": RUNTIME_ARN,
+        }] })
+        .to_string();
+        for policy in [None, Some(""), Some(allow_only.as_str())] {
+            let jwt = callers(policy, "CUSTOM_JWT");
+            assert_eq!(jwt.evaluation, "tokenOnly", "{policy:?}");
+            assert!(jwt.principals.is_empty());
+        }
 
         let unreadable = callers(Some("not json"), "CUSTOM_JWT");
         assert_eq!(unreadable.evaluation, "unknown");

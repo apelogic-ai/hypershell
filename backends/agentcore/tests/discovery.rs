@@ -685,14 +685,7 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
                         { "variableName": "MODEL_GATEWAY_URL", "host": "gateway.example.invalid" }
                     ]
                 },
-                "callers": {
-                    "evaluation": "listed",
-                    "principals": [{
-                        "principalArn": "arn:aws:iam::123456789012:role/example-caller",
-                        "route": "entryGateway",
-                        "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example"
-                    }]
-                },
+                "callers": { "evaluation": "unknown", "principals": [] },
                 "toolGatewayArns": ["arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/tools"]
             }],
             "gateways": [{
@@ -1212,18 +1205,10 @@ async fn passthrough_target_links_the_exact_runtime_from_the_same_scan() {
     let runtime = &inventory.runtimes[0];
     assert!(runtime.resource_policy.caller_restricted);
     assert_eq!(runtime.governance_state, "governed");
+    // The fixture runtime accepts tokens and has a denial keyed on an IAM principal: no caller list is stated.
     let callers = runtime.callers.as_ref().expect("callers");
-    assert_eq!(callers.evaluation, "listed");
-    assert_eq!(callers.principals.len(), 1);
-    assert_eq!(
-        callers.principals[0].principal_arn,
-        "arn:aws:iam::123456789012:role/example-caller"
-    );
-    assert_eq!(callers.principals[0].route, "entryGateway");
-    assert_eq!(
-        callers.principals[0].gateway_arn.as_deref(),
-        Some(inventory.gateways[0].gateway_arn.as_str())
-    );
+    assert_eq!(callers.evaluation, "unknown");
+    assert!(callers.principals.is_empty());
     assert_eq!(
         runtime.tool_gateway_arns,
         ["arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/tools"]
