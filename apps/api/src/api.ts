@@ -902,6 +902,8 @@ function encryptionKeyList(value: unknown, field: string, strict: boolean): Encr
     try {
       const publicKey = createPublicKey({ key: publicKeyJwk, format: "jwk" });
       if (publicKey.asymmetricKeyType !== "rsa") throw new Error("not RSA");
+      // Below 2048 bits an RSA key no longer protects what is encrypted to it.
+      if ((publicKey.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) throw new Error("too small");
     } catch {
       throw new ApiError(400, "INVALID_REQUEST", "The backend public key is not valid.");
     }

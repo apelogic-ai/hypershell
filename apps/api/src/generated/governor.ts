@@ -3113,20 +3113,17 @@ export interface components {
             spec: {
                 displayName: string;
                 /** @description Public keys the browser may use to encrypt connection values for this backend. Private key material is never published. */
-                encryptionKeys?: {
+                encryptionKeys?: ({
                     keyId: string;
-                    /** @constant */
-                    algorithm: "RSA-OAEP-256";
+                    /** @description What this key does inside a suite: how a value's data key is wrapped or encapsulated to it. The known value is RSA-OAEP-256. Consumers must ignore a key whose algorithm they do not know. */
+                    algorithm: string;
                     /** @description The encryption suites the backend accepts with this key. The known suite is RSA-OAEP-256+A256GCM; consumers must ignore suites they do not know. Absent on keys published before suites existed. */
                     suites?: string[];
-                    /** @description Strict because a published JWK must not admit private key material. */
+                    /** @description The public key as a JWK for the named algorithm. Its members depend on the algorithm; for a known algorithm only its public members are allowed. */
                     publicKeyJwk: {
-                        /** @constant */
-                        kty: "RSA";
-                        n: string;
-                        e: string;
+                        [key: string]: unknown;
                     };
-                }[];
+                } & unknown)[];
                 capabilities: {
                     supportedFeatures: string[];
                     runtimeContainment: {

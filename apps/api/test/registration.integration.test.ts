@@ -700,7 +700,9 @@ test("refuses a heartbeat whose published keys are not opaque-named public keys 
   const privateJwk = privateKey.export({ format: "jwk" }) as Record<string, unknown>;
   const ecJwk = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ format: "jwk" });
   const good = publishedKey("key-1");
+  const smallJwk = generateKeyPairSync("rsa", { modulusLength: 1024 }).publicKey.export({ format: "jwk" });
   for (const encryptionKeys of [
+    [{ ...good, publicKeyJwk: { kty: "RSA", n: smallJwk.n, e: smallJwk.e } }],
     "key-1",
     [{ ...good, publicKeyJwk: privateJwk }],
     [{ ...good, publicKeyJwk: { ...good.publicKeyJwk, d: "private" } }],

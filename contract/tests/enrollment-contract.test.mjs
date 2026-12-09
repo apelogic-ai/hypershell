@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
+
+import Ajv2020 from "ajv/dist/2020.js";
 
 const openApi = JSON.parse(
   await readFile(new URL("../governor/v0/openapi.json", import.meta.url), "utf8"),
@@ -138,13 +140,45 @@ test("a backend's capabilities may name the driver its Governor runs, as registr
   assert.equal(driver.properties.kind.enum, undefined, "kind is an open value set");
 });
 
-test("a backend publishes only its durable public encryption keys and connection kinds", async () => {
-  const backend = JSON.parse(await readFile(new URL("../governor/v0/backend.schema.json", import.meta.url), "utf8"));
-  const spec = backend.properties.spec;
-  const keys = spec.properties.encryptionKeys;
-  assert.equal(keys.type, "array");
+test("a backend publishes only public encryption keys, with the algorithm open and the RSA rule tied to its algorithm", async () => {
+  const contract = new URL("../governor/v0/", import.meta.url);
+  const ajv = new Ajv2020({ allErrors: true, strict: true, strictRequired: false, validateFormats: false });
+  for (const entry of (await readdir(contract)).filter((name) => name.endsWith(".schema.json"))) {
+    ajv.addSchema(JSON.parse(await readFile(new URL(entry, contract), "utf8")));
+  }
+  const validate = ajv.getSchema("backend.schema.json");
+  const backend = JSON.parse(await readFile(new URL("backend.schema.json", contract), "utf8"));
+  const keys = backend.properties.spec.properties.encryptionKeys;
   assert.deepEqual([...keys.items.required].sort(), ["algorithm", "keyId", "publicKeyJwk"]);
-  assert.deepEqual(keys.items.properties.algorithm, { type: "string", const: "RSA-OAEP-256" });
-  assert.deepEqual(Object.keys(keys.items.properties.publicKeyJwk.properties).sort(), ["e", "kty", "n"]);
-  assert.ok(spec.properties.capabilities.properties.connectionKinds);
+  assert.equal(keys.items.properties.algorithm.const, undefined, "the algorithm is a named value, not a constant");
+  assert.equal(keys.items.properties.algorithm.enum, undefined, "the algorithm is an open value set");
+  assert.match(keys.items.properties.algorithm.description, /RSA-OAEP-256/u);
+  assert.match(keys.items.properties.algorithm.description, /ignore/u, "readers skip a key they do not know");
+  assert.ok(backend.properties.spec.properties.capabilities.properties.connectionKinds);
+
+  const example = JSON.parse(await readFile(new URL("examples/backend.valid.json", contract), "utf8"));
+  const withKeys = (encryptionKeys) => ({ ...example, spec: { ...example.spec, encryptionKeys } });
+  const rsa = { keyId: "key-1", algorithm: "RSA-OAEP-256", suites: ["RSA-OAEP-256+A256GCM"], publicKeyJwk: { kty: "RSA", n: "modulus", e: "AQAB" } };
+  assert.equal(validate(withKeys([rsa])), true, JSON.stringify(validate.errors));
+  // A key for an algorithm added later is a valid document: no new contract version is needed for it.
+  assert.equal(validate(withKeys([rsa, {
+    keyId: "key-2",
+    algorithm: "A-LATER-ALGORITHM",
+    suites: ["A-LATER-SUITE"],
+    publicKeyJwk: { kty: "LATER", pub: "value" },
+  }])), true, JSON.stringify(validate.errors));
+  // The RSA rule still holds for RSA keys: exactly the public members, never a private one.
+  for (const publicKeyJwk of [
+    { ...rsa.publicKeyJwk, d: "private" },
+    { ...rsa.publicKeyJwk, p: "prime" },
+    { kty: "RSA", n: "modulus" },
+    { kty: "EC", n: "modulus", e: "AQAB" },
+    { ...rsa.publicKeyJwk, alg: "RSA-OAEP-256" },
+  ]) {
+    assert.equal(validate(withKeys([{ ...rsa, publicKeyJwk }])), false, JSON.stringify(publicKeyJwk));
+  }
+  // Whatever the algorithm, nothing beside the declared key fields is published.
+  assert.equal(validate(withKeys([{ ...rsa, privateKey: "x" }])), false);
+  assert.equal(validate(withKeys([{ keyId: "key-3", algorithm: "A-LATER-ALGORITHM", publicKeyJwk: { kty: "LATER" }, secret: "x" }])), false);
+  assert.equal(validate(withKeys([{ keyId: "key-3", algorithm: "", publicKeyJwk: { kty: "LATER" } }])), false);
 });

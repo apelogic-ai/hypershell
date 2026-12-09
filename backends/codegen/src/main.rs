@@ -107,7 +107,14 @@ fn string_conversion_schemas(contract_directory: &Path) -> Result<Vec<Value>, Bo
 
 fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>> {
     let openapi: Value = read_json(&contract_directory.join("openapi.json"))?;
-    let backend: Value = read_json(&contract_directory.join("backend.schema.json"))?;
+    let mut backend: Value = read_json(&contract_directory.join("backend.schema.json"))?;
+    // Typify cannot represent if/then requirements. The control plane applies the per-algorithm key rule
+    // before a Backend document is stored, so the Rust model keeps each key's JWK as an open object.
+    backend
+        .pointer_mut("/properties/spec/properties/encryptionKeys/items")
+        .and_then(Value::as_object_mut)
+        .ok_or("backend encryption key schema is missing")?
+        .remove("allOf");
     let mut connection: Value = read_json(&contract_directory.join("connection.schema.json"))?;
     // Typify cannot represent if/then requirements. The API validates the
     // Active-phase pair before this resource reaches a Rust consumer.

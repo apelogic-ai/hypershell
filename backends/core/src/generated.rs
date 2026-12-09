@@ -694,22 +694,16 @@ pub struct BackendSpecCapabilitiesRuntimeContainmentControlsItem {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct BackendSpecEncryptionKeysItem {
-    pub algorithm: ::std::string::String,
+    #[doc = "What this key does inside a suite: how a value's data key is wrapped or encapsulated to it. The known value is RSA-OAEP-256. Consumers must ignore a key whose algorithm they do not know."]
+    pub algorithm: std::string::String,
     #[serde(rename = "keyId")]
     pub key_id: std::string::String,
+    #[doc = "The public key as a JWK for the named algorithm. Its members depend on the algorithm; for a known algorithm only its public members are allowed."]
     #[serde(rename = "publicKeyJwk")]
-    pub public_key_jwk: BackendSpecEncryptionKeysItemPublicKeyJwk,
+    pub public_key_jwk: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[doc = "The encryption suites the backend accepts with this key. The known suite is RSA-OAEP-256+A256GCM; consumers must ignore suites they do not know. Absent on keys published before suites existed."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub suites: ::std::option::Option<::std::vec::Vec<std::string::String>>,
-}
-#[doc = "Strict because a published JWK must not admit private key material."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct BackendSpecEncryptionKeysItemPublicKeyJwk {
-    pub e: std::string::String,
-    pub kty: ::std::string::String,
-    pub n: std::string::String,
 }
 #[doc = "`BudgetLease`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

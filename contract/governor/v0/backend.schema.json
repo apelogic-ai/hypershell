@@ -23,7 +23,11 @@
             "required": ["keyId", "algorithm", "publicKeyJwk"],
             "properties": {
               "keyId": { "type": "string", "minLength": 1 },
-              "algorithm": { "type": "string", "const": "RSA-OAEP-256" },
+              "algorithm": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What this key does inside a suite: how a value's data key is wrapped or encapsulated to it. The known value is RSA-OAEP-256. Consumers must ignore a key whose algorithm they do not know."
+              },
               "suites": {
                 "type": "array",
                 "uniqueItems": true,
@@ -32,16 +36,30 @@
               },
               "publicKeyJwk": {
                 "type": "object",
-                "additionalProperties": false,
-                "description": "Strict because a published JWK must not admit private key material.",
-                "required": ["kty", "n", "e"],
-                "properties": {
-                  "kty": { "type": "string", "const": "RSA" },
-                  "n": { "type": "string", "minLength": 1 },
-                  "e": { "type": "string", "minLength": 1 }
+                "additionalProperties": true,
+                "description": "The public key as a JWK for the named algorithm. Its members depend on the algorithm; for a known algorithm only its public members are allowed."
+              }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "algorithm": { "const": "RSA-OAEP-256" } }, "required": ["algorithm"] },
+                "then": {
+                  "properties": {
+                    "publicKeyJwk": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "Strict because a published RSA key must not admit private key material.",
+                      "required": ["kty", "n", "e"],
+                      "properties": {
+                        "kty": { "type": "string", "const": "RSA" },
+                        "n": { "type": "string", "minLength": 1 },
+                        "e": { "type": "string", "minLength": 1 }
+                      }
+                    }
+                  }
                 }
               }
-            }
+            ]
           }
         },
         "capabilities": {
