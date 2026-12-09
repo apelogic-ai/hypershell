@@ -31,3 +31,7 @@ POST /api/v1/runs removed the enum constraint from the `run/status/phase` respon
 POST /api/v1/runs removed the enum constraint from the `run/status/phase` response property for the response status `201`
 POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the `status/conditions/items/status` response property for the response status `200`
 POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the `status/conditions/items/status` response property for the response status `201`
+GET /api/v1/backends the `algorithm` response property const value `RSA-OAEP-256` was removed for the status `200`
+GET /api/v1/backends removed the required property `items/items/spec/encryptionKeys/items/publicKeyJwk/e` from the response with the `200` status
+GET /api/v1/backends removed the required property `items/items/spec/encryptionKeys/items/publicKeyJwk/kty` from the response with the `200` status
+GET /api/v1/backends removed the required property `items/items/spec/encryptionKeys/items/publicKeyJwk/n` from the response with the `200` status

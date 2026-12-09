@@ -637,7 +637,9 @@ test("refuses a heartbeat whose report isn't short plain text", async () => {
   assert.equal(rows[0]?.governor_version, null, "a refused heartbeat stores nothing");
 });
 
-const publishedKey = (keyId: string, jwk: Record<string, unknown> = publicKeyJwk as Record<string, unknown>) => ({
+// A published connection key must be at least 3072 bits; the registration key above is a 2048-bit one.
+const connectionKeyJwk = generateKeyPairSync("rsa", { modulusLength: 3072 }).publicKey.export({ format: "jwk" });
+const publishedKey = (keyId: string, jwk: Record<string, unknown> = connectionKeyJwk as Record<string, unknown>) => ({
   keyId,
   algorithm: "RSA-OAEP-256",
   suites: ["RSA-OAEP-256+A256GCM"],
@@ -701,6 +703,8 @@ test("refuses a heartbeat whose published keys are not opaque-named public keys 
   const ecJwk = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ format: "jwk" });
   const good = publishedKey("key-1");
   for (const encryptionKeys of [
+    // The registration key's size, 2048 bits, is below the floor for a published connection key.
+    [{ ...good, publicKeyJwk: { kty: "RSA", n: publicKeyJwk.n, e: publicKeyJwk.e } }],
     "key-1",
     [{ ...good, publicKeyJwk: privateJwk }],
     [{ ...good, publicKeyJwk: { ...good.publicKeyJwk, d: "private" } }],

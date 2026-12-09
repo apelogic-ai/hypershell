@@ -310,6 +310,15 @@ resource "aws_lambda_function" "governor_renewal" {
     })
   }
 
+  # Lambda allows 4 KB of environment in total. The connection key adds about 850 bytes to a configuration that
+  # also grows with the number of governed runtimes, so say plainly what happened instead of a provider error.
+  lifecycle {
+    postcondition {
+      condition     = sum([for name, value in self.environment[0].variables : length(name) + length(value)]) <= 4096
+      error_message = "The renewal function's configuration is larger than the 4 KB that Lambda allows. It grows with the number of governed runtimes; reduce them or split the install."
+    }
+  }
+
   # The full-profile configuration lands only after the IAM wait. Until then, scheduled runs keep the
   # discovery configuration, which never calls UpdateGateway; afterwards every invocation uses an
   # execution environment that starts after the wait.

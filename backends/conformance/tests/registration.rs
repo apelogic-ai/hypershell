@@ -91,3 +91,38 @@ async fn errors_and_debug_output_never_expose_secret_material() {
         assert!(!rendered.contains(secret), "error exposed secret material");
     }
 }
+
+// A Governor reads its own Backend document back. A key published for an algorithm added later must not make
+// that document unreadable: the key's algorithm and JWK are data.
+#[test]
+fn a_backend_document_with_a_key_for_a_later_algorithm_is_readable() {
+    let mut document: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../contract/governor/v0/examples/backend.valid.json"
+    ))
+    .expect("backend example");
+    document["spec"]["encryptionKeys"] = serde_json::json!([
+        {
+            "keyId": "key-1",
+            "algorithm": "RSA-OAEP-256",
+            "suites": ["RSA-OAEP-256+A256GCM"],
+            "publicKeyJwk": { "kty": "RSA", "n": "modulus", "e": "AQAB" }
+        },
+        {
+            "keyId": "key-2",
+            "algorithm": "A-LATER-ALGORITHM",
+            "suites": ["A-LATER-SUITE"],
+            "publicKeyJwk": { "kty": "LATER", "pub": "value" }
+        }
+    ]);
+
+    let backend: hypershell_governor_core::generated::Backend =
+        serde_json::from_value(document).expect("a later algorithm is still a readable Backend");
+
+    let algorithms = backend
+        .spec
+        .encryption_keys
+        .iter()
+        .map(|key| key.algorithm.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(algorithms, ["RSA-OAEP-256", "A-LATER-ALGORITHM"]);
+}

@@ -35,9 +35,15 @@ POST /api/v1/runs removed the enum constraint from the \`run/status/phase\` resp
 POST /api/v1/runs removed the enum constraint from the \`run/status/phase\` response property for the response status \`201\`
 POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`200\`
 POST /api/v1/runs/{run_id}/approval-records removed the enum constraint from the \`status/conditions/items/status\` response property for the response status \`201\`
+GET /api/v1/backends the \`algorithm\` response property const value \`RSA-OAEP-256\` was removed for the status \`200\`
+GET /api/v1/backends removed the required property \`items/items/spec/encryptionKeys/items/publicKeyJwk/e\` from the response with the \`200\` status
+GET /api/v1/backends removed the required property \`items/items/spec/encryptionKeys/items/publicKeyJwk/kty\` from the response with the \`200\` status
+GET /api/v1/backends removed the required property \`items/items/spec/encryptionKeys/items/publicKeyJwk/n\` from the response with the \`200\` status
 `;
 
-test("the breaking-change exception is limited to 30 pre-release changes", async () => {
+// The last four entries open a published connection key's algorithm and public key in the Backend document, so a
+// later algorithm needs no new contract version. No reader of those fields existed when they were opened.
+test("the breaking-change exception is limited to 34 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",
