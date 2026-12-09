@@ -58,7 +58,12 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   expect(semanticCenters).toEqual([...semanticCenters].sort((left, right) => left - right));
   const canvasBox = (await canvas.boundingBox())!;
   expect(semanticCenters.at(-1)! - semanticCenters[0]!).toBeGreaterThan(canvasBox.width * 0.65);
-  expect(canvasBox.height).toBeLessThan(400);
+  const initialViewport = page.viewportSize()!;
+  expect(initialViewport.height - canvasBox.y - canvasBox.height).toBeGreaterThanOrEqual(16);
+  expect(initialViewport.height - canvasBox.y - canvasBox.height).toBeLessThanOrEqual(32);
+  await page.setViewportSize({ ...initialViewport, height: initialViewport.height + 140 });
+  await expect.poll(async () => (await canvas.boundingBox())!.height).toBeGreaterThan(canvasBox.height + 120);
+  await page.setViewportSize(initialViewport);
   const graphTop = Math.min(...semanticNodes.map((box) => box!.y));
   expect(graphTop - canvasBox.y).toBeLessThan(90);
   for (const box of semanticNodes) {
@@ -109,6 +114,17 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await panel.getByRole("button", { name: "Close" }).click();
   await expect(panel).toHaveCount(0);
   await expectReadOnly(page);
+});
+
+test.describe("with a dark operating-system appearance", () => {
+  test.use({ colorScheme: "dark" });
+
+  test("the map keeps the application's light canvas", async ({ page }) => {
+    await page.goto(PRODUCTION);
+    const canvas = page.getByTestId("backend-map-canvas");
+    await expect(canvas).toHaveCSS("background-color", "rgb(247, 251, 241)");
+    await expect(canvas.locator(".react-flow")).toHaveClass(/\blight\b/u);
+  });
 });
 
 test("the Findings tab lists each finding with a plain title, its resource and its topic", async ({ page }) => {

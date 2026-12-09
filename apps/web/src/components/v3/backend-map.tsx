@@ -19,7 +19,7 @@ import {
 import ELK from "elkjs/lib/elk.bundled.js";
 import { Minus, Plus, RotateCcw, X } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cardTone, type BackendInventoryView } from "@/lib/backend-detail.ts";
@@ -254,8 +254,21 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
   const initial = useMemo(() => fallbackNodes(model, onHover), [model, onHover]);
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(initial);
   const [layout, setLayout] = useState<FlowNode[]>(initial);
+  const canvasRef = useRef<HTMLDivElement>(null);
   const rowCount = Math.max(1, ...model.columns.map((column) => column.nodeIds.length));
-  const flowHeight = Math.max(180, COLUMN_TOP + rowCount * NODE_HEIGHT + (rowCount - 1) * ROW_GAP + 52);
+  const minimumCanvasHeight = Math.max(220, COLUMN_TOP + rowCount * NODE_HEIGHT + (rowCount - 1) * ROW_GAP + 90);
+  const [canvasHeight, setCanvasHeight] = useState(minimumCanvasHeight);
+
+  useEffect(() => {
+    const resize = () => {
+      const top = canvasRef.current?.getBoundingClientRect().top;
+      if (top === undefined) return;
+      setCanvasHeight(Math.max(minimumCanvasHeight, Math.floor(window.innerHeight - top - 24)));
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [minimumCanvasHeight]);
 
   const fitToTop = useCallback(async (next: FlowNode[]) => {
     await fitView({ padding: FIT_PADDING, maxZoom: 1, duration: 0 });
@@ -294,11 +307,12 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
   }, [fitToTop, layout, setNodes]);
 
   return (
-    <div data-testid="backend-map-canvas" className="min-w-0 overflow-hidden rounded-card border border-good bg-[#f7fbf1]">
+    <div ref={canvasRef} data-testid="backend-map-canvas" style={{ height: canvasHeight }} className="flex min-w-0 flex-col overflow-hidden rounded-card border border-good bg-[#f7fbf1]">
       <ColumnLabels model={model} />
-      <div style={{ height: flowHeight }}>
+      <div className="min-h-0 flex-1">
         <ReactFlow<FlowNode>
           aria-label="Backend relationship map"
+          forceColorMode="light"
           nodes={displayNodes}
           edges={flowEdges(model.edges, active, filter === "gaps")}
           nodeTypes={nodeTypes}
@@ -313,7 +327,6 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
           elementsSelectable
           fitView
           fitViewOptions={{ padding: FIT_PADDING, maxZoom: 1 }}
-          proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#c5d5ad" />
           <MapControls onReset={reset} />
