@@ -255,7 +255,7 @@ async fn register_mode_writes_the_exact_registration_secret() {
 
 #[tokio::test]
 async fn non_register_modes_cannot_write_the_registration_secret() {
-    for mode in [StartupMode::Run, StartupMode::Renew] {
+    for mode in [StartupMode::Run, StartupMode::Renew, StartupMode::Provision] {
         let writer = FakeWriter::default();
         assert!(
             store_registration_secret(mode, &startup_config(), &registration(), writer.clone(),)
@@ -264,6 +264,28 @@ async fn non_register_modes_cannot_write_the_registration_secret() {
         );
         assert!(writer.writes.lock().expect("writes").is_empty());
     }
+}
+
+#[test]
+fn the_mode_is_named_exactly_and_an_unknown_name_is_refused() {
+    assert_eq!(
+        StartupMode::from_value(None).expect("default"),
+        StartupMode::Run
+    );
+    assert_eq!(
+        StartupMode::from_value(Some("register")).expect("register"),
+        StartupMode::Register
+    );
+    assert_eq!(
+        StartupMode::from_value(Some("renew")).expect("renew"),
+        StartupMode::Renew
+    );
+    assert_eq!(
+        StartupMode::from_value(Some("provision")).expect("provision"),
+        StartupMode::Provision
+    );
+    assert!(StartupMode::from_value(Some("Provision")).is_err());
+    assert!(StartupMode::from_value(Some("")).is_err());
 }
 
 async fn renew_and_capture_body(

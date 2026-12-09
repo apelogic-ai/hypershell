@@ -24,50 +24,54 @@ variable "name_prefix" {
 variable "names" {
   description = "Names for every resource created by this module. The governor_* names default to <name_prefix>-governor and <name_prefix>-governor-renewal."
   type = object({
-    gateway                    = optional(string)
-    gateway_role               = optional(string)
-    gateway_policy             = optional(string)
-    gateway_target             = optional(string)
-    entry_gateway              = optional(string)
-    entry_gateway_role         = optional(string)
-    entry_gateway_policy       = optional(string)
-    entry_gateway_target       = optional(string)
-    authority_table            = optional(string)
-    grant_table                = optional(string)
-    run_token_issuer_bucket    = optional(string)
-    run_token_issuer_oac       = optional(string)
-    runtime                    = optional(string)
-    runtime_role               = optional(string)
-    runtime_policy             = optional(string)
-    interceptor_function       = optional(string)
-    interceptor_alias          = optional(string)
-    interceptor_role           = optional(string)
-    interceptor_policy         = optional(string)
-    interceptor_updater_role   = optional(string)
-    interceptor_updater_policy = optional(string)
-    interceptor_log_group      = optional(string)
-    admission_function         = optional(string)
-    admission_alias            = optional(string)
-    admission_role             = optional(string)
-    admission_policy           = optional(string)
-    admission_log_group        = optional(string)
-    cancel_function            = optional(string)
-    cancel_role                = optional(string)
-    cancel_policy              = optional(string)
-    cancel_log_group           = optional(string)
-    governor_function          = optional(string)
-    governor_role              = optional(string)
-    governor_policy            = optional(string)
-    governor_log_group         = optional(string)
-    governor_renewal_function  = optional(string)
-    governor_renewal_role      = optional(string)
-    governor_renewal_policy    = optional(string)
-    governor_renewal_log_group = optional(string)
-    governor_renewal_schedule  = optional(string)
-    tool_function              = optional(string)
-    tool_role                  = optional(string)
-    tool_policy                = optional(string)
-    tool_log_group             = optional(string)
+    gateway                          = optional(string)
+    gateway_role                     = optional(string)
+    gateway_policy                   = optional(string)
+    gateway_target                   = optional(string)
+    entry_gateway                    = optional(string)
+    entry_gateway_role               = optional(string)
+    entry_gateway_policy             = optional(string)
+    entry_gateway_target             = optional(string)
+    authority_table                  = optional(string)
+    grant_table                      = optional(string)
+    run_token_issuer_bucket          = optional(string)
+    run_token_issuer_oac             = optional(string)
+    runtime                          = optional(string)
+    runtime_role                     = optional(string)
+    runtime_policy                   = optional(string)
+    interceptor_function             = optional(string)
+    interceptor_alias                = optional(string)
+    interceptor_role                 = optional(string)
+    interceptor_policy               = optional(string)
+    interceptor_updater_role         = optional(string)
+    interceptor_updater_policy       = optional(string)
+    interceptor_log_group            = optional(string)
+    admission_function               = optional(string)
+    admission_alias                  = optional(string)
+    admission_role                   = optional(string)
+    admission_policy                 = optional(string)
+    admission_log_group              = optional(string)
+    cancel_function                  = optional(string)
+    cancel_role                      = optional(string)
+    cancel_policy                    = optional(string)
+    cancel_log_group                 = optional(string)
+    governor_function                = optional(string)
+    governor_role                    = optional(string)
+    governor_policy                  = optional(string)
+    governor_log_group               = optional(string)
+    governor_renewal_function        = optional(string)
+    governor_renewal_role            = optional(string)
+    governor_renewal_policy          = optional(string)
+    governor_renewal_log_group       = optional(string)
+    governor_renewal_schedule        = optional(string)
+    connection_provisioner_function  = optional(string)
+    connection_provisioner_role      = optional(string)
+    connection_provisioner_policy    = optional(string)
+    connection_provisioner_log_group = optional(string)
+    tool_function                    = optional(string)
+    tool_role                        = optional(string)
+    tool_policy                      = optional(string)
+    tool_log_group                   = optional(string)
   })
   default  = {}
   nullable = false
@@ -201,6 +205,11 @@ variable "functions" {
       memory_mb = number
       timeout   = number
     })
+    # Optional so a configuration written before this function existed still applies.
+    connection_provisioner = optional(object({
+      memory_mb = number
+      timeout   = number
+    }), { memory_mb = 256, timeout = 30 })
   })
   default = {
     interceptor = {
@@ -228,6 +237,7 @@ variable "functions" {
         var.functions.governor,
         var.functions.governor_renewal,
         var.functions.tool_target,
+        var.functions.connection_provisioner,
       ] :
       function.memory_mb >= 128 && function.memory_mb <= 10240 && floor(function.memory_mb) == function.memory_mb &&
       function.timeout >= 1 && function.timeout <= 900 && floor(function.timeout) == function.timeout

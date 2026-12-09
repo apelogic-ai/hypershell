@@ -2,6 +2,7 @@ locals {
   discovery_read_actions       = jsondecode(file("${path.module}/discovery-read-actions.json"))
   entry_gateway_update_actions = jsondecode(file("${path.module}/entry-gateway-update-actions.json"))
   renewal_authority_actions    = jsondecode(file("${path.module}/renewal-authority-actions.json"))
+  connection_provisioning      = jsondecode(file("${path.module}/connection-provisioning-actions.json"))
   create_install_runtime       = !var.discovery_only && var.runtime != null
   install_runtime_endpoint     = "DEFAULT"
   existing_governed_runtimes = {
@@ -101,6 +102,11 @@ locals {
       policy_name        = local.names.governor_renewal_policy
       assume_role_policy = local.lambda_assume_role_policy
     }
+    connection_provisioner = {
+      role_name          = local.names.connection_provisioner_role
+      policy_name        = local.names.connection_provisioner_policy
+      assume_role_policy = local.lambda_assume_role_policy
+    }
     interceptor = {
       role_name          = local.names.interceptor_role
       policy_name        = local.names.interceptor_policy
@@ -124,15 +130,16 @@ locals {
     (role != "runtime" || local.create_install_runtime)
   }
 
-  governor_qualified_arn   = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.governor_function}:*"
-  governor_role_arn        = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${local.names.governor_role}"
-  entry_gateway_role_arn   = var.discovery_only ? "" : aws_iam_role.execution["entry_gateway"].arn
-  admission_function_arn   = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.admission_function}"
-  admission_alias_arn      = var.discovery_only ? "" : "${local.admission_function_arn}:${local.names.admission_alias}"
-  interceptor_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.interceptor_function}"
-  interceptor_alias_arn    = var.discovery_only ? "" : "${local.interceptor_function_arn}:${local.names.interceptor_alias}"
-  tool_function_arn        = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.tool_function}"
-  runtime_log_group_arn    = local.create_install_runtime ? "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${local.names.runtime}-*" : ""
+  governor_qualified_arn              = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.governor_function}:*"
+  connection_provisioner_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.connection_provisioner_function}"
+  governor_role_arn                   = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${local.names.governor_role}"
+  entry_gateway_role_arn              = var.discovery_only ? "" : aws_iam_role.execution["entry_gateway"].arn
+  admission_function_arn              = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.admission_function}"
+  admission_alias_arn                 = var.discovery_only ? "" : "${local.admission_function_arn}:${local.names.admission_alias}"
+  interceptor_function_arn            = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.interceptor_function}"
+  interceptor_alias_arn               = var.discovery_only ? "" : "${local.interceptor_function_arn}:${local.names.interceptor_alias}"
+  tool_function_arn                   = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.tool_function}"
+  runtime_log_group_arn               = local.create_install_runtime ? "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${local.names.runtime}-*" : ""
 
   governed_runtime_arns = concat(
     [for runtime in local.existing_governed_runtimes : runtime.arn],
@@ -328,6 +335,12 @@ locals {
             Action   = local.renewal_authority_actions
             Resource = [one(aws_dynamodb_table.authority[*].arn)]
           },
+          {
+            # Renewal hands a submitted connection value to the provisioner; it cannot open one itself.
+            Effect   = "Allow"
+            Action   = local.connection_provisioning.renewal
+            Resource = [local.connection_provisioner_function_arn]
+          },
         ],
         local.governor_credential_kms_key_arn == null ? [] : [{
           Effect   = "Allow"
@@ -405,6 +418,27 @@ locals {
           Resource = var.runtime.model_arns
         }],
       )
+    }
+
+    # The connection provisioner may write its own log and ask the connection key to unwrap a data key with
+    # the contract's algorithm. Nothing else: no secret, no table, no AgentCore call. A recipe that creates
+    # resources brings its own statements when it ships.
+    connection_provisioner = {
+      statements = [
+        {
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = var.discovery_only ? [] : ["${one(aws_cloudwatch_log_group.connection_provisioner[*].arn)}:*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = local.connection_provisioning.provisioner
+          Resource = var.discovery_only ? [] : [one(aws_kms_key.connection[*].arn)]
+          Condition = {
+            StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" }
+          }
+        },
+      ]
     }
 
     gateway = {

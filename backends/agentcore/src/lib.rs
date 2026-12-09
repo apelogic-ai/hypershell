@@ -1,6 +1,8 @@
 pub mod admission;
 pub mod approval;
 pub mod aws;
+pub mod connection_provisioning;
+pub mod connection_value;
 pub mod discovery;
 pub mod entry;
 pub mod entry_identity;

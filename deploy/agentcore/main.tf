@@ -41,15 +41,19 @@ data "aws_kms_key" "governor_credential" {
 locals {
   # Explicit names win, so an existing install keeps every name it passed.
   names = merge(var.names, {
-    governor_function          = coalesce(var.names.governor_function, "${var.name_prefix}-governor")
-    governor_role              = coalesce(var.names.governor_role, "${var.name_prefix}-governor")
-    governor_policy            = coalesce(var.names.governor_policy, "${var.name_prefix}-governor")
-    governor_log_group         = coalesce(var.names.governor_log_group, "/aws/lambda/${var.name_prefix}-governor")
-    governor_renewal_function  = coalesce(var.names.governor_renewal_function, "${var.name_prefix}-governor-renewal")
-    governor_renewal_role      = coalesce(var.names.governor_renewal_role, "${var.name_prefix}-governor-renewal")
-    governor_renewal_policy    = coalesce(var.names.governor_renewal_policy, "${var.name_prefix}-governor-renewal")
-    governor_renewal_log_group = coalesce(var.names.governor_renewal_log_group, "/aws/lambda/${var.name_prefix}-governor-renewal")
-    governor_renewal_schedule  = coalesce(var.names.governor_renewal_schedule, "${var.name_prefix}-governor-renewal")
+    governor_function                = coalesce(var.names.governor_function, "${var.name_prefix}-governor")
+    governor_role                    = coalesce(var.names.governor_role, "${var.name_prefix}-governor")
+    governor_policy                  = coalesce(var.names.governor_policy, "${var.name_prefix}-governor")
+    governor_log_group               = coalesce(var.names.governor_log_group, "/aws/lambda/${var.name_prefix}-governor")
+    governor_renewal_function        = coalesce(var.names.governor_renewal_function, "${var.name_prefix}-governor-renewal")
+    governor_renewal_role            = coalesce(var.names.governor_renewal_role, "${var.name_prefix}-governor-renewal")
+    governor_renewal_policy          = coalesce(var.names.governor_renewal_policy, "${var.name_prefix}-governor-renewal")
+    governor_renewal_log_group       = coalesce(var.names.governor_renewal_log_group, "/aws/lambda/${var.name_prefix}-governor-renewal")
+    governor_renewal_schedule        = coalesce(var.names.governor_renewal_schedule, "${var.name_prefix}-governor-renewal")
+    connection_provisioner_function  = coalesce(var.names.connection_provisioner_function, "${var.name_prefix}-connection-provisioner")
+    connection_provisioner_role      = coalesce(var.names.connection_provisioner_role, "${var.name_prefix}-connection-provisioner")
+    connection_provisioner_policy    = coalesce(var.names.connection_provisioner_policy, "${var.name_prefix}-connection-provisioner")
+    connection_provisioner_log_group = coalesce(var.names.connection_provisioner_log_group, "/aws/lambda/${var.name_prefix}-connection-provisioner")
   })
   backend_identity   = coalesce(var.handler_contract.backend_identity, "aws-${data.aws_caller_identity.current.account_id}-${var.aws_region}")
   authority_keys_url = "${trimsuffix(var.handler_contract.api_url, "/")}/.well-known/hypershell-authority-keys.json"
@@ -93,8 +97,8 @@ data "http" "authority_keys" {
 
 # The backend's durable key for connection values. A browser encrypts a value to its public half; the private
 # half never leaves KMS. Renewal publishes the public half with each heartbeat, read here at plan time, so no
-# role needs any permission on the key to publish it. No role may decrypt with it yet: that permission belongs
-# to the connection provisioner and arrives with it. Replacing the key takes an apply, which publishes the new one.
+# role needs any permission on the key to publish it. Only the connection provisioner's role may decrypt with
+# it. Replacing the key takes an apply, which publishes the new one.
 resource "aws_kms_key" "connection" {
   count = var.discovery_only ? 0 : 1
 
@@ -103,6 +107,51 @@ resource "aws_kms_key" "connection" {
   key_usage                = "ENCRYPT_DECRYPT"
   multi_region             = false
   tags                     = var.tags
+
+  # The first statement is the default key policy: the account's IAM policies decide who may administer the
+  # key, so whoever manages it today (Terraform included) still can: describe it, read its public half, change
+  # this policy, tag it, schedule its deletion. The denials then take the private half's use away from every
+  # principal but the provisioner, whatever their IAM policies say, an administrator with kms:* included.
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AccountAdministersTheKey"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:root" }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "OnlyTheProvisionerDecrypts"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          ArnNotEquals = { "aws:PrincipalArn" = aws_iam_role.execution["connection_provisioner"].arn }
+        }
+      },
+      {
+        Sid       = "OnlyTheContractAlgorithm"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringNotEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" }
+        }
+      },
+      {
+        # Re-encryption would open a value and hand it to another key.
+        Sid       = "NoReEncryption"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = ["kms:ReEncryptFrom", "kms:ReEncryptTo"]
+        Resource  = "*"
+      },
+    ]
+  })
 }
 
 data "aws_kms_public_key" "connection" {
@@ -150,6 +199,43 @@ resource "aws_cloudwatch_log_group" "governor" {
 resource "aws_cloudwatch_log_group" "governor_renewal" {
   name = local.names.governor_renewal_log_group
   tags = var.tags
+}
+
+resource "aws_cloudwatch_log_group" "connection_provisioner" {
+  count = var.discovery_only ? 0 : 1
+
+  name = local.names.connection_provisioner_log_group
+  tags = var.tags
+}
+
+# Opens a submitted connection value. The same Governor package as renewal, started in another mode, under its
+# own role: it is the only function that may decrypt with the connection key, and it is given neither the
+# control plane's address nor the Governor's credential. Renewal invokes it; nothing else may.
+resource "aws_lambda_function" "connection_provisioner" {
+  count = var.discovery_only ? 0 : 1
+
+  architectures    = ["arm64"]
+  filename         = local.governor_artifact.filename
+  function_name    = local.names.connection_provisioner_function
+  handler          = local.governor_artifact.handler
+  memory_size      = var.functions.connection_provisioner.memory_mb
+  role             = aws_iam_role.execution["connection_provisioner"].arn
+  runtime          = local.governor_artifact.runtime
+  source_code_hash = local.governor_artifact.source_code_hash
+  tags             = var.tags
+  timeout          = var.functions.connection_provisioner.timeout
+
+  environment {
+    variables = {
+      HYPERSHELL_CONNECTION_ENCRYPTION_KEYS = local.connection_encryption_keys
+      HYPERSHELL_GOVERNOR_MODE              = "provision"
+    }
+  }
+
+  depends_on = [
+    aws_cloudwatch_log_group.connection_provisioner,
+    aws_iam_role_policy.execution["connection_provisioner"],
+  ]
 }
 
 resource "aws_cloudwatch_log_group" "tool_target" {
@@ -298,6 +384,7 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_AUTHORITY_KEYS                   = local.authority_keys
       HYPERSHELL_AUTHORITY_TABLE                  = aws_dynamodb_table.authority[0].name
       HYPERSHELL_CONNECTION_ENCRYPTION_KEYS       = local.connection_encryption_keys
+      HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION  = aws_lambda_function.connection_provisioner[0].function_name
       HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
       HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
       HYPERSHELL_ADMISSION_INTERCEPTOR_ARN        = aws_lambda_alias.admission[0].arn
