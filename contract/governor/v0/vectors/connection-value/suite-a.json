@@ -1,5 +1,6 @@
 {
   "description": "Test vector for the connection value envelope, suite RSA-OAEP-256+A256GCM. The private key beside this file is for tests only.",
+  "privateKeyFile": "test-only-private-key.pem",
   "publicKey": {
     "keyId": "test-only-key",
     "algorithm": "RSA-OAEP-256",

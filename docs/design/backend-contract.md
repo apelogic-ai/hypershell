@@ -200,15 +200,21 @@ suite is a new name, not a new format.
 
 A value is bound to where and when it may be used. Its authenticated data
 covers the format version, the suite, the key names, the backend, the
-connection's system, name and mode, and the time it was encrypted. A value
-therefore opens only for that backend and that connection slot, and changing
-any of these, including the time, makes it unreadable. The time comes from the
+connection's system, name and mode, the time it was encrypted and, for a
+delegated connection, the user it acts for. A value therefore opens only for
+that backend and that connection slot, a delegated value only under its own
+user's connection, and changing any of these, including the time, makes it
+unreadable. Until a backend can provision a delegated connection from a
+submitted value, a value is accepted only for a service connection. The time comes from the
 submitting device's own clock. The control plane refuses a value that is
 already expired or dated in the future, so the person hears at once; the
-backend applies the same rule on its own clock before it uses the value, and
-that check is the one that counts. A value is fresh for `freshnessSeconds`
-(twenty minutes, several times the interval at which a backend collects new
-values), and a device clock may run ahead by `clockToleranceSeconds`. A value
+backend applies exactly the same rule on its own clock before it uses the
+value, and that check is the one that counts. The rule: a value is refused when
+the checker's clock is more than `freshnessSeconds` plus
+`clockToleranceSeconds` past the time in the value, or when that time is more
+than `clockToleranceSeconds` ahead of the checker's clock. `freshnessSeconds`
+is twenty minutes, several times the interval at which a backend collects new
+values. A value
 that expires before its backend uses it ends the connection in a failed state
 with a plain reason, and the person enters it again.
 

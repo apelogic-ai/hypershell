@@ -1,0 +1,47 @@
+{
+  "description": "Test vector for the connection value envelope, suite RSA-OAEP-256+A256GCM, for a delegated connection: the user is part of the binding, free-text members need canonical escaping, and the key is 4096 bits. The private key beside this file is for tests only.",
+  "privateKeyFile": "test-only-private-key-4096.pem",
+  "publicKey": {
+    "keyId": "test-only-key-4096",
+    "algorithm": "RSA-OAEP-256",
+    "suites": [
+      "RSA-OAEP-256+A256GCM"
+    ],
+    "publicKeyJwk": {
+      "kty": "RSA",
+      "n": "mMhlh5JdbEnl_964DLBusG-5nv42PIb53WkGCUayPfUk057u-iMYJkIyPocpVTPnMspIbAQHKINe06yHut2kQDu8QvoE_baQXYgYflGYIzOOcYvdj2qcTlRDFRUF-6x4iaRfaHmLGXESReYpCoJg6feAIZzLopFkZ8KpNRtLptFH_cbY2oZQ2MkH36vq1wqraSG2RsKCxftxYM_izYdLkCyP8MmA4ZhuqZOnVp5L7PzQw-lnSCajP4yUnv_RBIYN4is0iRzevMj4tq1HmOHXPLB9PnSHCE5WDXnyo7qCi_A71I3g3-DFhCtFt0_rmfyxdsNC9d-sfAqxLuXP0_T2s98M3QhbtUWvSpo7Yn1ojae4HbL7kmW3b-iw4UNqRtI_Bzjc3phbkqhY_zBcQcA2mHynDsjTY824iQZdfwvDWq5iuWpOUV425gkBnHhfx-3_l2T3M36Pj2-K9WA_zHpQIQSX1YBlAK8_-GJFroriI5q7Gfh2MEr0gsvTPAGsE8Wh3cam6uL14GXkyS94uJGFcBUKlhA0Ot6XejQIPOp2f_m8E-Cr2K4u5O0Ae7WB6R_zzfcG8uZpteqoVPbcesVpLie946mlhBHNb398Nevg2gbNejiEuC1sNl19iQcBGCTSyN1Hjdcl_a9ncqOtAZ4NF1wTylTnfCaLX31nXb0yeSs",
+      "e": "AQAB"
+    }
+  },
+  "binding": {
+    "version": 2,
+    "suite": "RSA-OAEP-256+A256GCM",
+    "keyIds": [
+      "test-only-key-4096"
+    ],
+    "backendId": "backend \"Zürich\" \\ \u0007 éè 🔑",
+    "connectionKind": "example-system",
+    "name": "example-connection",
+    "mode": "delegated",
+    "subjectRef": "user/Ñoño 漢字 €",
+    "issuedAt": 1796850000
+  },
+  "authenticatedData": "{\"backendId\":\"backend \\\"Zürich\\\" \\\\ \\u0007 éè 🔑\",\"connectionKind\":\"example-system\",\"issuedAt\":1796850000,\"keyIds\":[\"test-only-key-4096\"],\"mode\":\"delegated\",\"name\":\"example-connection\",\"subjectRef\":\"user/Ñoño 漢字 €\",\"suite\":\"RSA-OAEP-256+A256GCM\",\"version\":2}",
+  "dataKey": "__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA",
+  "plaintext": "{\"refreshToken\":\"example-refresh-token üñîçødé 🔐\"}",
+  "encryptedValue": {
+    "format": "encrypted",
+    "version": 2,
+    "suite": "RSA-OAEP-256+A256GCM",
+    "issuedAt": 1796850000,
+    "recipients": [
+      {
+        "keyId": "test-only-key-4096",
+        "algorithm": "RSA-OAEP-256",
+        "encapsulation": "aFL6POTVLfwgEnoHmt8XyI_1HiSS3ClBA1vK4ybei-0jFlwXKdSHFCas6C0vC90oINBc1EmVnvm5953opxuhgeQ43nas1hhzy_PXi1X5aaV4iWzs7tL4BC4yXi0eTtMfDyEAKHyRPHdW8O5FQwWV2idyvJ-rTh6vhUco92WOnXJkK8ZlFI3_toqpCOp14AQ9U2KQ4NslBtcxWPj7cpfttaO2P-NN_WzrWBuIQHmwjg_0ArsDY2xZ4wNa6HNH5iAvHmalNrJnXPiuqmvhfagWdq3iJ3P9ePykogzMWT2qbyAPAxwHPptKQ4DJypuEr0E4O8xUoehqZEWPp90YclQhNw6oL8sVz47QqJSVhzmGSz2-LcYWXReeTWl6J9ecgLcadLpS6p8r56Xu7pMR-o4b9pr-5Dv-f_-HEPucybkPvNPk-x3qGAtZdmTmEMg3PDwOSs2XqLgYQKEk1DO2EJp0n-N193QYivu9J3kgvLtyfmVlIcDPeW10IIacIXlu7Ll6VEARPR_3uH6oZm0EUCmV__qAvnAS5r56iN3UiLs_ZPVJJuIfulcm_LDFEjlkyMhIhLXB1JfXd5LeQydXa1bdcb59DZ27feVvGR1h1I5SqnRE3_MsLBa-AsUHVW_Ef_YtcUzJ9NUVp4bS22qn6DYF8J7v2F8TB9S7ZKvhkR7DvBc"
+      }
+    ],
+    "nonce": "EBESExQVFhcYGRob",
+    "ciphertext": "x2CaHLuJV1PdH05eSzEvDjdv9UqdRdNbXz6Pf7pGYJhoeF2OOzuDekGguOxSuad_eKMXBeDZfjE7Q-w2Jc1n1YvYu60p4z3dBDUl"
+  }
+}
