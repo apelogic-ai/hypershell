@@ -218,6 +218,21 @@ values. A value
 that expires before its backend uses it ends the connection in a failed state
 with a plain reason, and the person enters it again.
 
+On a backend, fetching a value and opening it are kept apart. The part that
+talks to the control plane holds the backend's credential: it finds a
+connection waiting for its value, fetches the encrypted value and reports the
+result, and it cannot decrypt. The part that can ask the backend's key to
+unwrap a value holds no control-plane credential and is told only the
+connection's system, name and mode and the encrypted value; it cannot be told
+which gateway, scope or resource name to use, because those come only from the
+backend's fixed recipe for that system. It looks up the recipe first, so a value
+for a system the backend cannot set up is never opened, and it runs every check
+that needs no key (version, mode, freshness, size, the named key and suite)
+before the key is asked for anything. The opened value must carry exactly the
+recipe's fields. Every refusal is reported as fixed, plain text; no part of a
+value, a key or a key service's answer appears in a status, a log line or an
+error.
+
 What this does not prevent: the binding names the connection's slot (backend,
 system and name), not a single connection, because the device does not yet know
 the connection's identifier when it encrypts. Someone who can submit values for

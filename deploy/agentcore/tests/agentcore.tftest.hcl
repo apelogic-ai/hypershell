@@ -147,6 +147,13 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target = aws_cloudwatch_log_group.connection_provisioner
+    values = {
+      arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/connection-provisioner"
+    }
+  }
+
+  override_resource {
     target = aws_cloudwatch_log_group.cancel
     values = {
       arn = "arn:aws:logs:us-east-2:aws:log-group:/aws/lambda/cancel"
@@ -1831,7 +1838,11 @@ run "enforces_sensitive_role_permissions" {
             ], var.governor_credential_secret.kms_key_arn == null ? [] : [
             "Allow|kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
           ])
+          connection_provisioner = [
+            "Allow|kms:Decrypt|${aws_kms_key.connection[0].arn}",
+          ]
           governor_renewal = concat([
+            "Allow|lambda:InvokeFunction|${local.connection_provisioner_function_arn}",
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
@@ -2013,7 +2024,11 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
             "Allow|lambda:GetDurableExecutionState|${local.governor_qualified_arn}",
             "Allow|secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
           ]
+          connection_provisioner = [
+            "Allow|kms:Decrypt|${aws_kms_key.connection[0].arn}",
+          ]
           governor_renewal = [
+            "Allow|lambda:InvokeFunction|${local.connection_provisioner_function_arn}",
             "Allow|dynamodb:DeleteItem|${aws_dynamodb_table.grants[0].arn}",
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.grants[0].arn}",
@@ -2091,13 +2106,13 @@ run "publishes_a_durable_connection_key_that_no_role_can_use_yet" {
     error_message = "Only renewal, which sends the heartbeat, is told the connection key."
   }
 
-  # No role may decrypt with, or otherwise use, the connection key until the provisioner that needs it exists:
-  # no policy names the key, and no statement with a KMS action covers every key.
+  # Only the provisioner's policy names the connection key, and no statement with a KMS action covers every key.
   assert {
     condition = alltrue(flatten([
       for policy in concat(
-        [for role_policy in aws_iam_role_policy.execution : role_policy.policy],
+        [for role, role_policy in aws_iam_role_policy.execution : role_policy.policy if role != "connection_provisioner"],
         [aws_iam_role_policy.governor_renewal_entry_gateway[0].policy],
+        [aws_iam_role_policy.interceptor_updater[0].policy],
         ) : [
         !strcontains(policy, aws_kms_key.connection[0].arn),
         !strcontains(policy, aws_kms_key.connection[0].key_id),
@@ -2108,7 +2123,113 @@ run "publishes_a_durable_connection_key_that_no_role_can_use_yet" {
         ]),
       ]
     ]))
-    error_message = "No role's policy may name the connection key or grant a KMS action on every key in this change."
+    error_message = "No role but the connection provisioner may be granted anything on the connection key, and none a KMS action on every key."
+  }
+}
+
+run "gives_the_connection_key_to_the_provisioner_alone" {
+  command = plan
+
+  # Everything the provisioner may do: write its own log, and unwrap with the one key and the one algorithm.
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement == [
+        {
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = ["${aws_cloudwatch_log_group.connection_provisioner[0].arn}:*"]
+        },
+        {
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt"]
+          Resource  = [aws_kms_key.connection[0].arn]
+          Condition = { StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" } }
+        },
+      ] &&
+      jsondecode(file("${path.module}/connection-provisioning-actions.json")) == {
+        provisioner = ["kms:Decrypt"]
+        renewal     = ["lambda:InvokeFunction"]
+      }
+    )
+    error_message = "The connection provisioner's role must allow only its own log and decryption with the connection key and the contract's algorithm."
+  }
+
+  # The provisioner is the Governor package in another mode. It is given the keys and nothing that reaches the
+  # control plane: no address, no credential location, no table.
+  assert {
+    condition = (
+      # The key document's value is not known at plan time under the mock provider; its name is.
+      toset(keys(aws_lambda_function.connection_provisioner[0].environment[0].variables)) == toset([
+        "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS",
+        "HYPERSHELL_GOVERNOR_MODE",
+      ]) &&
+      aws_lambda_function.connection_provisioner[0].environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "provision" &&
+      aws_lambda_function.connection_provisioner[0].role == aws_iam_role.execution["connection_provisioner"].arn &&
+      aws_lambda_function.connection_provisioner[0].filename == var.governor_artifact.filename &&
+      aws_lambda_function.connection_provisioner[0].handler == var.governor_artifact.handler &&
+      aws_lambda_function.connection_provisioner[0].function_name == "${var.name_prefix}-connection-provisioner" &&
+      aws_iam_role.execution["connection_provisioner"].name == "${var.name_prefix}-connection-provisioner" &&
+      aws_cloudwatch_log_group.connection_provisioner[0].name == "/aws/lambda/${var.name_prefix}-connection-provisioner" &&
+      !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "secretsmanager") &&
+      !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "dynamodb") &&
+      !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "bedrock")
+    )
+    error_message = "The connection provisioner must run under its own role with the keys only: no control-plane address, credential, table or AgentCore permission."
+  }
+
+  # Only renewal may invoke the provisioner, and that is the only function renewal may invoke.
+  assert {
+    condition = (
+      [
+        for role, policy in aws_iam_role_policy.execution : role
+        if strcontains(policy.policy, local.connection_provisioner_function_arn)
+      ] == ["governor_renewal"] &&
+      [
+        for statement in jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement : statement.Resource
+        if contains(statement.Action, "lambda:InvokeFunction")
+      ] == [[local.connection_provisioner_function_arn]] &&
+      length(regexall("aws_lambda_permission\"\\s+\"connection_provisioner", join("\n", [for name in fileset(path.module, "*.tf") : file("${path.module}/${name}")]))) == 0
+    )
+    error_message = "Only renewal's role may invoke the connection provisioner, and no service is given permission to."
+  }
+
+  # The key policy. Administration stays with the account's IAM policies, exactly as under the default key
+  # policy, so the key can still be described, its public half read, its policy changed and its deletion
+  # scheduled by whoever manages it. The denials name only the private half's uses.
+  assert {
+    condition = (
+      jsondecode(aws_kms_key.connection[0].policy).Statement[0] == {
+        Sid       = "AccountAdministersTheKey"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:root" }
+        Action    = "kms:*"
+        Resource  = "*"
+      } &&
+      [for statement in jsondecode(aws_kms_key.connection[0].policy).Statement : statement.Effect] == ["Allow", "Deny", "Deny", "Deny"] &&
+      toset(flatten([
+        for statement in jsondecode(aws_kms_key.connection[0].policy).Statement : statement.Action
+        if statement.Effect == "Deny"
+      ])) == toset(["kms:Decrypt", "kms:ReEncryptFrom", "kms:ReEncryptTo"])
+    )
+    error_message = "The connection key's policy must leave administration to the account and deny only decryption and re-encryption."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_kms_key.connection[0].policy).Statement[1] == {
+        Sid       = "OnlyTheProvisionerDecrypts"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = aws_iam_role.execution["connection_provisioner"].arn } }
+      } &&
+      jsondecode(aws_kms_key.connection[0].policy).Statement[2].Condition == {
+        StringNotEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" }
+      } &&
+      !contains(keys(jsondecode(aws_kms_key.connection[0].policy).Statement[3]), "Condition")
+    )
+    error_message = "Decryption with the connection key must be denied to every principal but the provisioner's role and for every other algorithm, and re-encryption to all."
   }
 }
 
@@ -2131,6 +2252,11 @@ run "creates_no_connection_key_for_discovery_only" {
     condition = (
       length(aws_kms_key.connection) == 0 &&
       length(data.external.connection_key_jwk) == 0 &&
+      length(aws_lambda_function.connection_provisioner) == 0 &&
+      length(aws_cloudwatch_log_group.connection_provisioner) == 0 &&
+      !contains(keys(aws_iam_role.execution), "connection_provisioner") &&
+      !contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION") &&
+      !strcontains(aws_iam_role_policy.execution["governor_renewal"].policy, "lambda:InvokeFunction") &&
       !contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS")
     )
     error_message = "A discovery-only install provisions no connections, so it has no connection key and publishes none."
@@ -2166,7 +2292,8 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 16 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 17 &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION"] == "${var.name_prefix}-connection-provisioner" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_PROFILE"] == "governance" &&
       # A locally built Governor has no release version, so none is reported.
       !contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_GOVERNOR_VERSION") &&
@@ -2976,6 +3103,7 @@ run "grants_each_admission_action_to_only_its_role" {
       ])) == toset([
       "logs:CreateLogStream|${aws_cloudwatch_log_group.governor_renewal.arn}:*",
       "logs:PutLogEvents|${aws_cloudwatch_log_group.governor_renewal.arn}:*",
+      "lambda:InvokeFunction|${local.connection_provisioner_function_arn}",
       "secretsmanager:GetSecretValue|${var.governor_credential_secret.secret_arn}",
       "kms:Decrypt|${var.governor_credential_secret.kms_key_arn}",
       "bedrock-agentcore:GetAgentRuntime|*",

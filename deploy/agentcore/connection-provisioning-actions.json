@@ -1,0 +1,4 @@
+{
+  "provisioner": ["kms:Decrypt"],
+  "renewal": ["lambda:InvokeFunction"]
+}

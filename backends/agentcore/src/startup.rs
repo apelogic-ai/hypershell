@@ -16,6 +16,8 @@ pub enum StartupMode {
     Run,
     Register,
     Renew,
+    /// The connection provisioner: it holds no control-plane credential and reads none.
+    Provision,
 }
 
 impl StartupMode {
@@ -24,6 +26,7 @@ impl StartupMode {
             None => Ok(Self::Run),
             Some("register") => Ok(Self::Register),
             Some("renew") => Ok(Self::Renew),
+            Some("provision") => Ok(Self::Provision),
             Some(_) => Err(StartupError::InvalidConfiguration),
         }
     }

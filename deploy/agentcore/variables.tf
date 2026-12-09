@@ -64,10 +64,16 @@ variable "names" {
     governor_renewal_policy    = optional(string)
     governor_renewal_log_group = optional(string)
     governor_renewal_schedule  = optional(string)
-    tool_function              = optional(string)
-    tool_role                  = optional(string)
-    tool_policy                = optional(string)
-    tool_log_group             = optional(string)
+
+    # The connection provisioner's names.
+    connection_provisioner_function  = optional(string)
+    connection_provisioner_role      = optional(string)
+    connection_provisioner_policy    = optional(string)
+    connection_provisioner_log_group = optional(string)
+    tool_function                    = optional(string)
+    tool_role                        = optional(string)
+    tool_policy                      = optional(string)
+    tool_log_group                   = optional(string)
   })
   default  = {}
   nullable = false
@@ -201,6 +207,11 @@ variable "functions" {
       memory_mb = number
       timeout   = number
     })
+    # Optional so a configuration written before this function existed still applies.
+    connection_provisioner = optional(object({
+      memory_mb = number
+      timeout   = number
+    }), { memory_mb = 256, timeout = 30 })
   })
   default = {
     interceptor = {
@@ -228,6 +239,7 @@ variable "functions" {
         var.functions.governor,
         var.functions.governor_renewal,
         var.functions.tool_target,
+        var.functions.connection_provisioner,
       ] :
       function.memory_mb >= 128 && function.memory_mb <= 10240 && floor(function.memory_mb) == function.memory_mb &&
       function.timeout >= 1 && function.timeout <= 900 && floor(function.timeout) == function.timeout

@@ -1,0 +1,513 @@
+//! Handing a submitted connection value from renewal to the provisioner, and what the provisioner does with it.
+//!
+//! Two functions with two roles. Renewal holds the control-plane credential: it finds connections waiting for a
+//! value, fetches the encrypted value and reports the result, but it cannot decrypt. The provisioner can ask
+//! the key service to unwrap a value's data key, but it has no control-plane credential and calls nothing but
+//! the key service. A request names only the connection; it cannot choose a gateway, a scope or a resource name.
+
+use aws_sdk_kms::{
+    Client as KmsClient, operation::decrypt::DecryptError, primitives::Blob,
+    types::EncryptionAlgorithmSpec,
+};
+use aws_sdk_lambda::{Client as LambdaClient, primitives::Blob as LambdaBlob};
+use reqwest::{Client as HttpClient, RequestBuilder, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{error::Error, fmt, future::Future};
+use url::Url;
+
+use crate::{
+    aws::PublishedEncryptionKey,
+    connection_value::{
+        ConnectionSlot, DataKey, DataKeyUnwrapper, EncryptedValue, OpenError, Refusal, Template,
+        UnwrapError, ValueLimits, open_value,
+    },
+    startup::RegistrationSecret,
+};
+
+const UNVERIFIED_PHASE: &str = "Unverified";
+const FAILED_PHASE: &str = "Failed";
+const KMS_RSA_OAEP_SHA256: &str = "RSA-OAEP-256";
+
+/// The systems this Governor can set up, by fixed recipe. Empty until the first system's recipe ships, so every
+/// value is answered "no template" without the key service being asked.
+pub const TEMPLATES: &[Template] = &[];
+
+/// What renewal hands the provisioner. Unknown members are refused, so nothing but the connection's identity
+/// and its encrypted value can be asked for.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProvisionRequest {
+    pub backend_id: String,
+    pub connection_id: String,
+    pub connection: ConnectionSlot,
+    pub encrypted_value: EncryptedValue,
+}
+
+/// What the provisioner answers: a plain reason, or that it is worth asking again. Never any part of the value.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "outcome", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ProvisionOutcome {
+    Failed { reason: String },
+    Retry,
+}
+
+impl ProvisionOutcome {
+    fn refused(refusal: Refusal) -> Self {
+        Self::Failed {
+            reason: refusal.reason().to_owned(),
+        }
+    }
+
+    /// The one line the provisioner logs for a request: the connection's ID and how it ended.
+    #[must_use]
+    pub fn log_line(&self, connection_id: &str) -> String {
+        match self {
+            Self::Failed { reason } => {
+                format!("connection={connection_id} outcome=failed reason={reason:?}")
+            }
+            Self::Retry => format!("connection={connection_id} outcome=retry"),
+        }
+    }
+}
+
+/// The provisioner's whole decision for one request.
+///
+/// The system's template is looked up first, so a value for a system this Governor cannot set up is never
+/// opened. Then the value is opened for exactly this connection and must carry exactly the template's fields.
+pub async fn provision(
+    request: &ProvisionRequest,
+    now: u64,
+    limits: &ValueLimits,
+    keys: &[PublishedEncryptionKey],
+    templates: &[Template],
+    unwrapper: &impl DataKeyUnwrapper,
+) -> ProvisionOutcome {
+    let Some(template) = templates.iter().find(|template| {
+        template.connection_kind == request.connection.connection_kind
+            && template.mode == request.connection.mode
+    }) else {
+        return ProvisionOutcome::refused(Refusal::NoTemplate);
+    };
+    let fields = match open_value(
+        &request.encrypted_value,
+        &request.backend_id,
+        &request.connection,
+        now,
+        limits,
+        keys,
+        unwrapper,
+    )
+    .await
+    {
+        Ok(fields) => fields,
+        Err(OpenError::Refused(refusal)) => return ProvisionOutcome::refused(refusal),
+        Err(OpenError::TryAgain) => return ProvisionOutcome::Retry,
+    };
+    if !template.accepts(&fields) {
+        return ProvisionOutcome::refused(Refusal::WrongFields);
+    }
+    // No template creates anything yet: the opened value is dropped, and wiped, here.
+    ProvisionOutcome::refused(Refusal::NoTemplate)
+}
+
+/// Unwraps data keys with the install's connection key in KMS. The private key never leaves KMS.
+#[derive(Clone)]
+pub struct KmsDataKeyUnwrapper {
+    client: KmsClient,
+}
+
+impl KmsDataKeyUnwrapper {
+    #[must_use]
+    pub fn new(client: KmsClient) -> Self {
+        Self { client }
+    }
+
+    /// The IAM actions this type calls. The deployment policy is tested against this list.
+    #[must_use]
+    pub const fn required_iam_actions() -> [&'static str; 1] {
+        ["kms:Decrypt"]
+    }
+}
+
+impl DataKeyUnwrapper for KmsDataKeyUnwrapper {
+    async fn unwrap_data_key(
+        &self,
+        key_id: &str,
+        algorithm: &str,
+        encapsulation: &[u8],
+    ) -> Result<DataKey, UnwrapError> {
+        if algorithm != KMS_RSA_OAEP_SHA256 {
+            return Err(UnwrapError::Refused);
+        }
+        let output = self
+            .client
+            .decrypt()
+            .key_id(key_id)
+            .encryption_algorithm(EncryptionAlgorithmSpec::RsaesOaepSha256)
+            .ciphertext_blob(Blob::new(encapsulation))
+            .send()
+            .await
+            .map_err(|error| match error.as_service_error() {
+                // The key service looked at this encapsulation and will never open it.
+                Some(
+                    DecryptError::InvalidCiphertextException(_)
+                    | DecryptError::IncorrectKeyException(_),
+                ) => UnwrapError::Refused,
+                _ => UnwrapError::Unavailable,
+            })?;
+        output
+            .plaintext
+            .map(|plaintext| DataKey::new(plaintext.into_inner()))
+            .ok_or(UnwrapError::Unavailable)
+    }
+}
+
+/// A connection waiting for its value to be provisioned, as the control plane lists it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingConnection {
+    pub id: String,
+    pub resource_version: String,
+    pub generation: u64,
+    pub slot: ConnectionSlot,
+}
+
+impl PendingConnection {
+    /// Reads a listed resource; `None` unless it is a Connection in the Unverified phase.
+    #[must_use]
+    pub fn from_resource(item: &Map<String, Value>) -> Option<Self> {
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+        if item.get("kind").and_then(Value::as_str) != Some("Connection")
+            || item.get("status")?.get("phase").and_then(Value::as_str) != Some(UNVERIFIED_PHASE)
+        {
+            return None;
+        }
+        let metadata = item.get("metadata")?;
+        let spec = item.get("spec")?;
+        let authorization = spec.get("authorization")?;
+        Some(Self {
+            id: text(metadata.get("id"))?,
+            resource_version: text(metadata.get("resourceVersion"))?,
+            generation: metadata.get("generation")?.as_u64()?,
+            slot: ConnectionSlot {
+                connection_kind: text(spec.get("connectionKind"))?,
+                name: text(spec.get("name"))?,
+                mode: text(authorization.get("mode"))?,
+                subject_ref: text(authorization.get("subjectRef")),
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConnectionSyncError;
+
+impl fmt::Display for ConnectionSyncError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Connection provisioning could not be completed.")
+    }
+}
+
+impl Error for ConnectionSyncError {}
+
+/// Renewal's view of the control plane for connections.
+pub trait ConnectionControl: Send + Sync {
+    fn pending(
+        &self,
+        registration: &RegistrationSecret,
+    ) -> impl Future<Output = Result<Vec<PendingConnection>, ConnectionSyncError>> + Send;
+
+    /// The connection's encrypted value, or `None` when it has none waiting.
+    fn encrypted_value(
+        &self,
+        registration: &RegistrationSecret,
+        connection_id: &str,
+    ) -> impl Future<Output = Result<Option<EncryptedValue>, ConnectionSyncError>> + Send;
+
+    fn report_failed(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &PendingConnection,
+        reason: &str,
+        now: &str,
+    ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
+}
+
+/// Renewal's way to ask the provisioner.
+pub trait Provisioner: Send + Sync {
+    fn provision(
+        &self,
+        request: &ProvisionRequest,
+    ) -> impl Future<Output = Result<ProvisionOutcome, ConnectionSyncError>> + Send;
+}
+
+/// One pass over the connections waiting for a value. A connection that cannot be handled now is left for the
+/// next pass and does not stop the others; the pass then ends in an error so the failure is visible.
+///
+/// # Errors
+/// [`ConnectionSyncError`] when the list could not be read or any connection could not be handled.
+pub async fn sync_connections(
+    registration: &RegistrationSecret,
+    control: &impl ConnectionControl,
+    provisioner: &impl Provisioner,
+    now: &str,
+) -> Result<(), ConnectionSyncError> {
+    let mut result = Ok(());
+    for connection in control.pending(registration).await? {
+        let handled = async {
+            let Some(encrypted_value) = control
+                .encrypted_value(registration, &connection.id)
+                .await?
+            else {
+                return Ok("waiting");
+            };
+            let outcome = provisioner
+                .provision(&ProvisionRequest {
+                    backend_id: registration.backend_id.clone(),
+                    connection_id: connection.id.clone(),
+                    connection: connection.slot.clone(),
+                    encrypted_value,
+                })
+                .await?;
+            match outcome {
+                ProvisionOutcome::Failed { reason } => {
+                    control
+                        .report_failed(registration, &connection, &reason, now)
+                        .await?;
+                    Ok("failed")
+                }
+                ProvisionOutcome::Retry => Ok("retry"),
+            }
+        }
+        .await;
+        match handled {
+            Ok(outcome) => println!("connection={} provisioning={outcome}", connection.id),
+            Err(error) => {
+                eprintln!("connection={} provisioning=unavailable", connection.id);
+                result = Err(error);
+            }
+        }
+    }
+    result
+}
+
+/// Asks the provisioner function. The payload is the encrypted value; the answer is a plain outcome.
+#[derive(Clone)]
+pub struct LambdaProvisioner {
+    client: LambdaClient,
+    function_name: String,
+}
+
+impl LambdaProvisioner {
+    #[must_use]
+    pub fn new(client: LambdaClient, function_name: String) -> Self {
+        Self {
+            client,
+            function_name,
+        }
+    }
+
+    /// The IAM actions this type calls. The deployment policy is tested against this list.
+    #[must_use]
+    pub const fn required_iam_actions() -> [&'static str; 1] {
+        ["lambda:InvokeFunction"]
+    }
+}
+
+impl Provisioner for LambdaProvisioner {
+    async fn provision(
+        &self,
+        request: &ProvisionRequest,
+    ) -> Result<ProvisionOutcome, ConnectionSyncError> {
+        let payload = serde_json::to_vec(request).map_err(|_| ConnectionSyncError)?;
+        let output = self
+            .client
+            .invoke()
+            .function_name(&self.function_name)
+            .payload(LambdaBlob::new(payload))
+            .send()
+            .await
+            .map_err(|_| ConnectionSyncError)?;
+        if output.function_error().is_some() {
+            return Err(ConnectionSyncError);
+        }
+        let payload = output.payload().ok_or(ConnectionSyncError)?;
+        serde_json::from_slice(payload.as_ref()).map_err(|_| ConnectionSyncError)
+    }
+}
+
+#[derive(Deserialize)]
+struct ResourcePage {
+    items: Vec<Map<String, Value>>,
+    #[serde(rename = "continue")]
+    continue_: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EncryptedValueDocument {
+    encrypted_value: EncryptedValue,
+}
+
+/// The control plane's Governor API for connections.
+#[derive(Clone)]
+pub struct HttpConnectionControl {
+    base_url: String,
+    client: HttpClient,
+}
+
+impl HttpConnectionControl {
+    #[must_use]
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_owned(),
+            client: HttpClient::new(),
+        }
+    }
+
+    fn url(&self, segments: &[&str]) -> Result<Url, ConnectionSyncError> {
+        let mut url = Url::parse(&self.base_url).map_err(|_| ConnectionSyncError)?;
+        url.path_segments_mut()
+            .map_err(|()| ConnectionSyncError)?
+            .extend(segments);
+        Ok(url)
+    }
+
+    fn authenticated(
+        request: RequestBuilder,
+        registration: &RegistrationSecret,
+        request_id: String,
+    ) -> RequestBuilder {
+        request
+            .bearer_auth(&registration.backend_credential)
+            .header("X-Request-Id", request_id)
+            .header("X-Governor-Session", &registration.session_id)
+            .header(
+                "X-Governor-Lease-Generation",
+                &registration.lease_generation,
+            )
+    }
+}
+
+impl ConnectionControl for HttpConnectionControl {
+    async fn pending(
+        &self,
+        registration: &RegistrationSecret,
+    ) -> Result<Vec<PendingConnection>, ConnectionSyncError> {
+        let mut pending = Vec::new();
+        let mut continue_token: Option<String> = None;
+        loop {
+            let mut url = self.url(&["api", "v1", "governor", "resources"])?;
+            {
+                let mut query = url.query_pairs_mut();
+                query.append_pair("limit", "100");
+                if let Some(token) = &continue_token {
+                    query.append_pair("continue", token);
+                }
+            }
+            let response = Self::authenticated(
+                self.client.get(url),
+                registration,
+                format!("{}-connection-resources", registration.backend_id),
+            )
+            .send()
+            .await
+            .map_err(|_| ConnectionSyncError)?;
+            if !response.status().is_success() {
+                return Err(ConnectionSyncError);
+            }
+            let page = response
+                .json::<ResourcePage>()
+                .await
+                .map_err(|_| ConnectionSyncError)?;
+            pending.extend(
+                page.items
+                    .iter()
+                    .filter_map(PendingConnection::from_resource),
+            );
+            continue_token = page.continue_;
+            if continue_token.is_none() {
+                return Ok(pending);
+            }
+        }
+    }
+
+    async fn encrypted_value(
+        &self,
+        registration: &RegistrationSecret,
+        connection_id: &str,
+    ) -> Result<Option<EncryptedValue>, ConnectionSyncError> {
+        let url = self.url(&[
+            "api",
+            "v1",
+            "governor",
+            "resources",
+            "Connection",
+            connection_id,
+            "encrypted-value",
+        ])?;
+        let response = Self::authenticated(
+            self.client.get(url),
+            registration,
+            format!("{connection_id}-encrypted-value"),
+        )
+        .send()
+        .await
+        .map_err(|_| ConnectionSyncError)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(ConnectionSyncError);
+        }
+        // A value this Governor cannot read as an envelope is left where it is; it expires by itself.
+        response
+            .json::<EncryptedValueDocument>()
+            .await
+            .map(|document| Some(document.encrypted_value))
+            .map_err(|_| ConnectionSyncError)
+    }
+
+    async fn report_failed(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &PendingConnection,
+        reason: &str,
+        now: &str,
+    ) -> Result<(), ConnectionSyncError> {
+        let url = self.url(&[
+            "api",
+            "v1",
+            "governor",
+            "resources",
+            "Connection",
+            &connection.id,
+            "status",
+        ])?;
+        // The same result for the same version of the connection is the same update, however often it is sent.
+        let update_id = format!("{}-{}-failed", connection.id, connection.resource_version);
+        let response = Self::authenticated(self.client.put(url), registration, update_id.clone())
+            .json(&json!({
+                "updateId": update_id,
+                "resourceVersion": connection.resource_version,
+                "status": {
+                    "observedGeneration": connection.generation,
+                    "phase": FAILED_PHASE,
+                    "conditions": [{
+                        "type": "Provisioned",
+                        "status": "False",
+                        "reason": reason,
+                        "lastTransitionTime": now,
+                    }],
+                },
+            }))
+            .send()
+            .await
+            .map_err(|_| ConnectionSyncError)?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(ConnectionSyncError)
+        }
+    }
+}

@@ -5,6 +5,7 @@ use aws_sdk_bedrockagentcorecontrol::Client as ControlClient;
 use aws_sdk_dynamodb::Client as DynamoClient;
 use aws_sdk_ec2::Client as Ec2Client;
 use aws_sdk_iam::Client as IamClient;
+use aws_sdk_kms::Client as KmsClient;
 use aws_sdk_lambda::Client as LambdaClient;
 use aws_sdk_secretsmanager::Client as SecretsClient;
 use hypershell_agentcore::{
@@ -12,8 +13,14 @@ use hypershell_agentcore::{
     approval::{HttpApprovalRecordClient, complete_renewal, sync_approval_records},
     aws::{
         AwsGovernorConfig, AwsGovernorEffects, DynamoAuthorityStore, DynamoGrantStore,
-        EntryGatewayUpdater, HeartbeatReport, HttpLeaseClient, SecretsManagerCredentialSource,
+        EntryGatewayUpdater, HeartbeatReport, HttpLeaseClient, PublishedEncryptionKey,
+        SecretsManagerCredentialSource,
     },
+    connection_provisioning::{
+        HttpConnectionControl, KmsDataKeyUnwrapper, LambdaProvisioner, ProvisionOutcome,
+        ProvisionRequest, TEMPLATES, provision, sync_connections,
+    },
+    connection_value::ValueLimits,
     discovery::{
         AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, HttpDiscoveryControl,
         PrivateNetworkBoundary, run_discovery,
@@ -45,6 +52,7 @@ const MODE_ENV: &str = "HYPERSHELL_GOVERNOR_MODE";
 const GOVERNOR_VERSION_ENV: &str = "HYPERSHELL_GOVERNOR_VERSION";
 const GOVERNOR_PROFILE_ENV: &str = "HYPERSHELL_GOVERNOR_PROFILE";
 const CONNECTION_ENCRYPTION_KEYS_ENV: &str = "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS";
+const CONNECTION_PROVISIONER_FUNCTION_ENV: &str = "HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION";
 const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
 const INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_INTERCEPTOR_ARN";
 const ADMISSION_INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_ADMISSION_INTERCEPTOR_ARN";
@@ -72,6 +80,13 @@ struct RenewalDiscovery {
     entry_gateway: Option<RenewalEntryGateway>,
     held_reports: Option<RenewalHeldReports>,
     approval_sync: Option<RenewalApprovalSync>,
+    connections: Option<RenewalConnections>,
+}
+
+#[derive(Clone)]
+struct RenewalConnections {
+    control: HttpConnectionControl,
+    provisioner: LambdaProvisioner,
 }
 
 #[derive(Clone)]
@@ -106,8 +121,20 @@ struct RenewalApprovalSync {
 async fn main() -> Result<(), lambda_runtime::Error> {
     aws_durable_execution_sdk::init_default_subscriber()?;
     let sdk_config = aws_config::load_defaults(BehaviorVersion::latest()).await;
-    let startup = StartupConfig::from_env()?;
     let mode = StartupMode::from_value(env::var(MODE_ENV).ok().as_deref())?;
+    // Decided before anything reads the control-plane credential's location: the provisioner is given none.
+    if mode == StartupMode::Provision {
+        let keys = HeartbeatReport::default()
+            .with_connection_keys(env::var(CONNECTION_ENCRYPTION_KEYS_ENV).ok().as_deref())
+            .encryption_keys
+            .unwrap_or_default();
+        let unwrapper = KmsDataKeyUnwrapper::new(KmsClient::new(&sdk_config));
+        return lambda_runtime::run(service_fn(move |event: LambdaEvent<ProvisionRequest>| {
+            invoke_provision(event.payload, keys.clone(), unwrapper.clone())
+        }))
+        .await;
+    }
+    let startup = StartupConfig::from_env()?;
     let secrets = SecretsClient::new(&sdk_config);
     let secret_store = SecretsManagerCredentialSource(secrets);
     if mode == StartupMode::Register {
@@ -169,6 +196,13 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             grant_sync,
             entry_gateway,
             held_reports: renewal_held_reports(&api_url, DynamoClient::new(&sdk_config)),
+            connections: env::var(CONNECTION_PROVISIONER_FUNCTION_ENV)
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(|function| RenewalConnections {
+                    control: HttpConnectionControl::new(api_url.clone()),
+                    provisioner: LambdaProvisioner::new(LambdaClient::new(&sdk_config), function),
+                }),
             approval_sync: renewal_approval_sync(&api_url, DynamoClient::new(&sdk_config))?,
         };
         return lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
@@ -280,6 +314,18 @@ async fn invoke_renew(
     drop(schedule);
 
     complete_renewal(discovery_result, async {
+        // Connections first and to the end, so a failure here does not hold back approval records.
+        let connections = match &discovery.connections {
+            Some(connections) => sync_connections(
+                &registration,
+                &connections.control,
+                &connections.provisioner,
+                &jiff::Timestamp::now().to_string(),
+            )
+            .await
+            .map_err(lambda_runtime::Error::from),
+            None => Ok(()),
+        };
         if let Some(sync) = &discovery.approval_sync {
             let verifier = AuthorityVerifier::new(
                 sync.keys.clone(),
@@ -295,9 +341,30 @@ async fn invoke_renew(
             )
             .await?;
         }
-        Ok(())
+        connections
     })
     .await
+}
+
+// One request, one line in the log: the connection's ID and how it ended. Never the request.
+async fn invoke_provision(
+    request: ProvisionRequest,
+    keys: Vec<PublishedEncryptionKey>,
+    unwrapper: KmsDataKeyUnwrapper,
+) -> Result<ProvisionOutcome, lambda_runtime::Error> {
+    let now = u64::try_from(jiff::Timestamp::now().as_second())
+        .map_err(|_| io::Error::other("The clock is invalid."))?;
+    let outcome = provision(
+        &request,
+        now,
+        &ValueLimits::contract(),
+        &keys,
+        TEMPLATES,
+        &unwrapper,
+    )
+    .await;
+    println!("{}", outcome.log_line(&request.connection_id));
+    Ok(outcome)
 }
 
 fn renewal_held_reports(api_url: &str, dynamo: DynamoClient) -> Option<RenewalHeldReports> {
