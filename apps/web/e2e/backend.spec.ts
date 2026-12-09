@@ -19,7 +19,7 @@ async function expectReadOnly(page: Page) {
   const buttons = page.locator("main").getByRole("button");
   await expect(buttons.filter({ hasText: "Scan now" })).toHaveCount(1);
   for (const label of await buttons.evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") || item.textContent?.trim()))) {
-    expect(label).toMatch(/^(Scan now|(Show|Hide) the targets of .+|All paths|Gaps only|Zoom (In|Out)|Reset layout|Close|(Entry gateway|Agent|Tool gateway|Tool target|Missing entry gateway) .+)$/u);
+    expect(label).toMatch(/^(Scan now|(Show|Hide) the targets of .+|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Entry gateway|Agent|Tool gateway|Tool target|Missing entry gateway) .+)$/u);
   }
 }
 
@@ -48,6 +48,28 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   // Runtime targets are represented as Entry gateway → Agent edges, not duplicated as tool targets.
   await expect(canvas.getByRole("button", { name: /support-runtime|triage-runtime/u })).toHaveCount(0);
 
+  const semanticNodes = await Promise.all([
+    canvas.getByRole("button", { name: "Entry gateway support-entry" }).boundingBox(),
+    canvas.getByRole("button", { name: "Agent Customer support agent" }).boundingBox(),
+    canvas.getByRole("button", { name: "Tool gateway ticket-tools" }).boundingBox(),
+    canvas.getByRole("button", { name: "Tool target tickets" }).boundingBox(),
+  ]);
+  const semanticCenters = semanticNodes.map((box) => box!.x + box!.width / 2);
+  expect(semanticCenters).toEqual([...semanticCenters].sort((left, right) => left - right));
+  const canvasBox = (await canvas.boundingBox())!;
+  expect(semanticCenters.at(-1)! - semanticCenters[0]!).toBeGreaterThan(canvasBox.width * 0.65);
+  for (const box of semanticNodes) expect(box!.height).toBeLessThan(70);
+  for (const label of ["Customer support agent", "Token sign-in · 1 target · no interceptor"]) {
+    const text = canvas.getByText(label, { exact: true });
+    expect(await text.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
+  const mapControls = canvas.getByRole("group", { name: "Map controls" });
+  await expect(mapControls.getByRole("button", { name: "Zoom out" })).toBeVisible();
+  await expect(mapControls.getByText(/%$/u)).toHaveText(/\d+%/u);
+  await expect(mapControls.getByRole("button", { name: "Zoom in" })).toBeVisible();
+  await expect(mapControls.getByRole("button", { name: "Reset layout" })).toBeVisible();
+  await expect(canvas.locator(".react-flow__controls")).toHaveCount(0);
+
   const movableAgent = canvas.getByRole("button", { name: "Agent Ticket triage agent" });
   const originalAgentBox = (await movableAgent.boundingBox())!;
   const dragStart = { x: originalAgentBox.x + originalAgentBox.width / 2, y: originalAgentBox.y + originalAgentBox.height / 2 };
@@ -56,7 +78,7 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await page.mouse.move(dragStart.x + 50, dragStart.y + 25, { steps: 5 });
   await page.mouse.up();
   expect(Math.abs((await movableAgent.boundingBox())!.x - originalAgentBox.x)).toBeGreaterThan(20);
-  await canvas.getByRole("button", { name: "Reset layout" }).click();
+  await mapControls.getByRole("button", { name: "Reset layout" }).click();
 
   const before = (await canvas.boundingBox())!;
   await canvas.getByRole("button", { name: "Agent Customer support agent" }).click();
@@ -74,9 +96,9 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
 
   const viewport = canvas.locator(".react-flow__viewport");
   const beforeZoom = await viewport.getAttribute("style");
-  await canvas.getByRole("button", { name: "Zoom in" }).click();
+  await mapControls.getByRole("button", { name: "Zoom in" }).click();
   await expect(viewport).not.toHaveAttribute("style", beforeZoom ?? "");
-  await canvas.getByRole("button", { name: "Reset layout" }).click();
+  await mapControls.getByRole("button", { name: "Reset layout" }).click();
   await panel.getByRole("button", { name: "Close" }).click();
   await expect(panel).toHaveCount(0);
   await expectReadOnly(page);
@@ -205,6 +227,9 @@ test.describe("at phone width", () => {
     await expect(mobile.getByRole("region", { name: "Agents" }).getByRole("button")).toHaveCount(2);
     await expect(mobile.getByRole("region", { name: "Tool gateways" }).getByRole("button")).toHaveCount(1);
     await expect(mobile.getByRole("region", { name: "Tool targets" }).getByRole("button")).toHaveCount(2);
+    for (const card of await mobile.getByRole("button").all()) {
+      expect((await card.boundingBox())!.height).toBeLessThan(90);
+    }
     await mobile.getByRole("button", { name: "Agent Customer support agent" }).click();
     await expect(page.getByRole("complementary", { name: "Customer support agent details" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

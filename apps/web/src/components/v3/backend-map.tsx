@@ -3,21 +3,21 @@
 import {
   Background,
   BackgroundVariant,
-  ControlButton,
-  Controls,
   Handle,
   MarkerType,
+  Panel,
   Position,
   ReactFlow,
   ReactFlowProvider,
   useNodesState,
   useReactFlow,
+  useViewport,
   type Edge,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
 import ELK from "elkjs/lib/elk.bundled.js";
-import { RotateCcw, X } from "lucide-react";
+import { Minus, Plus, RotateCcw, X } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -37,8 +37,11 @@ import {
 import { ToneChip } from "./tone-chip";
 
 const elk = new ELK();
-const NODE_WIDTH = 208;
-const NODE_HEIGHT = 82;
+const NODE_WIDTH = 292;
+const NODE_HEIGHT = 62;
+const COLUMN_GAP = 44;
+const COLUMN_LEFT = 24;
+const COLUMN_TOP = 54;
 const COLUMN_INDEX: Record<MapColumnId, number> = {
   "entry-gateways": 0,
   agents: 1,
@@ -90,10 +93,10 @@ function NodeCard({ item, selected, dimmed, onFocus, showHandles = true, showChi
       onBlur={() => onFocus(undefined)}
       className={`flex h-full w-full items-center gap-2 rounded-[10px] border bg-card px-2.5 text-left shadow-sm transition-[opacity,box-shadow] ${BORDERS[tone]} ${item.kind === "missing-entry" ? "border-dashed" : ""} ${selected ? "ring-2 ring-tangerine ring-offset-2" : ""} ${dimmed ? "opacity-30" : "opacity-100"}`}
     >
-      <span className={`flex size-7 shrink-0 items-center justify-center rounded-[6px] text-xs font-bold ${chip}`}>{LETTERS[item.kind]}</span>
+      <span className={`flex size-6 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-bold ${chip}`}>{LETTERS[item.kind]}</span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate font-mono text-xs font-semibold">{item.title}</span>
-        <span className="truncate text-[11px] text-muted-foreground">{item.sub}</span>
+        <span className="truncate font-mono text-[11px] font-semibold">{item.title}</span>
+        <span className="truncate text-[10px] text-muted-foreground">{item.sub}</span>
         {showChips ? <span className="mt-1 flex flex-wrap gap-1">{item.chips.map((badge) => <ToneChip key={badge.label} chip={badge} />)}</span> : null}
       </span>
       {showHandles ? <>
@@ -118,7 +121,10 @@ function fallbackNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"]):
     return {
       id: item.id,
       type: "map",
-      position: { x: COLUMN_INDEX[item.column] * 276 + 24, y: row * 112 + 58 },
+      position: {
+        x: COLUMN_LEFT + COLUMN_INDEX[item.column] * (NODE_WIDTH + COLUMN_GAP),
+        y: COLUMN_TOP + row * (NODE_HEIGHT + 28),
+      },
       data: { item, dimmed: false, selected: false, onFocus },
       width: NODE_WIDTH,
       height: NODE_HEIGHT,
@@ -134,9 +140,9 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
       "elk.algorithm": "layered",
       "elk.direction": "RIGHT",
       "elk.partitioning.activate": "true",
-      "elk.spacing.nodeNode": "30",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "68",
-      "elk.padding": "[top=58,left=24,bottom=30,right=24]",
+      "elk.spacing.nodeNode": "28",
+      "elk.layered.spacing.nodeNodeBetweenLayers": "44",
+      "elk.padding": `[top=${COLUMN_TOP},left=${COLUMN_LEFT},bottom=30,right=${COLUMN_LEFT}]`,
     },
     children: model.nodes.map((item) => ({
       id: item.id,
@@ -151,7 +157,10 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
     return {
       id: item.id,
       type: "map",
-      position: { x: node?.x ?? 0, y: node?.y ?? 0 },
+      position: {
+        x: COLUMN_LEFT + COLUMN_INDEX[item.column] * (NODE_WIDTH + COLUMN_GAP),
+        y: node?.y ?? COLUMN_TOP,
+      },
       data: { item, dimmed: false, selected: false, onFocus },
       width: NODE_WIDTH,
       height: NODE_HEIGHT,
@@ -202,6 +211,27 @@ function ColumnLabels({ model }: { model: BackendMapModel }) {
   );
 }
 
+function MapControls({ onReset }: { onReset: () => void }) {
+  const { zoomIn, zoomOut } = useReactFlow();
+  const { zoom } = useViewport();
+  return (
+    <Panel position="bottom-left" className="!m-3">
+      <div role="group" aria-label="Map controls" className="flex items-center overflow-hidden rounded-control border border-hunter bg-card shadow-sm">
+        <Button type="button" variant="ghost" size="icon-sm" aria-label="Zoom out" onClick={() => void zoomOut({ duration: 150 })} className="rounded-none">
+          <Minus aria-hidden />
+        </Button>
+        <span className="w-12 border-x border-good text-center font-mono text-[11px] tabular-nums text-hunter">{Math.round(zoom * 100)}%</span>
+        <Button type="button" variant="ghost" size="icon-sm" aria-label="Zoom in" onClick={() => void zoomIn({ duration: 150 })} className="rounded-none">
+          <Plus aria-hidden />
+        </Button>
+        <Button type="button" variant="ghost" size="sm" aria-label="Reset layout" onClick={onReset} className="rounded-none border-l border-good">
+          <RotateCcw aria-hidden className="size-3.5" />Reset
+        </Button>
+      </div>
+    </Panel>
+  );
+}
+
 function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover }: {
   model: BackendMapModel;
   selected: string | undefined;
@@ -224,7 +254,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
       if (!current) return;
       setNodes(next);
       setLayout(next);
-      requestAnimationFrame(() => void fitView({ padding: 0.14, duration: 250 }));
+      requestAnimationFrame(() => void fitView({ padding: 0.06, maxZoom: 1, duration: 250 }));
     });
     return () => { current = false; };
   }, [fitView, model, onHover, setNodes]);
@@ -241,7 +271,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
   }));
   const reset = useCallback(() => {
     setNodes(layout);
-    requestAnimationFrame(() => void fitView({ padding: 0.14, duration: 250 }));
+    requestAnimationFrame(() => void fitView({ padding: 0.06, maxZoom: 1, duration: 250 }));
   }, [fitView, layout, setNodes]);
 
   return (
@@ -263,12 +293,11 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
           nodesConnectable={false}
           elementsSelectable
           fitView
-          fitViewOptions={{ padding: 0.14 }}
+          fitViewOptions={{ padding: 0.06, maxZoom: 1 }}
+          proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#c5d5ad" />
-          <Controls showInteractive={false} showFitView={false}>
-            <ControlButton onClick={reset} aria-label="Reset layout" title="Reset layout"><RotateCcw aria-hidden className="size-3.5" /></ControlButton>
-          </Controls>
+          <MapControls onReset={reset} />
         </ReactFlow>
       </div>
     </div>
@@ -291,7 +320,7 @@ function MobileColumn({ label, nodes, selected, active, gapsOnly, onSelect }: {
       {nodes.length === 0 ? <p className="m-0 text-xs text-muted-foreground">None reported.</p> : (
         <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
           {nodes.map((node) => (
-            <li key={node.id} className="min-h-[96px]" onClick={() => onSelect(node.id)}>
+            <li key={node.id} className="min-h-[78px]" onClick={() => onSelect(node.id)}>
               <NodeCard
                 item={node}
                 selected={selected === node.id}
