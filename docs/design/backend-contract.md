@@ -231,7 +231,19 @@ that needs no key (version, mode, freshness, size, the named key and suite)
 before the key is asked for anything. The opened value must carry exactly the
 recipe's fields. Every refusal is reported as fixed, plain text; no part of a
 value, a key or a key service's answer appears in a status, a log line or an
-error.
+error. A value the backend can never use ends the connection in a failed state
+the person sees: one that is not a readable encrypted value, one the key will
+not open, and a key the backend is not allowed to use, which is reported as
+that and not as an expired value. Only a key service that is temporarily
+unreachable is tried again. A connection's identifier is written to a log only
+when it is shaped like one, so whoever supplies it cannot write log lines.
+
+What this separation does not cover on AgentCore: the key's policy names the
+provisioner's role, not its function. Anyone in the account who may change that
+function's code or configuration, or pass its role to another function, can
+decrypt submitted values; and "only renewal invokes the provisioner" is true
+of the roles this install creates, not of every principal in the account.
+Guarding those permissions is the account's job.
 
 What this does not prevent: the binding names the connection's slot (backend,
 system and name), not a single connection, because the device does not yet know

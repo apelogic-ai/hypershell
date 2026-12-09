@@ -8,11 +8,10 @@ use hypershell_agentcore::{
     connection_provisioning::{
         ConnectionControl, ConnectionSyncError, HttpConnectionControl, KmsDataKeyUnwrapper,
         LambdaProvisioner, PendingConnection, ProvisionOutcome, ProvisionRequest, Provisioner,
-        TEMPLATES, provision, sync_connections,
+        TEMPLATES, WaitingValue, is_connection_id, provision, sync_connections, unwrap_error_for,
     },
     connection_value::{
-        ConnectionSlot, DataKey, DataKeyUnwrapper, EncryptedValue, Refusal, Template, UnwrapError,
-        ValueLimits,
+        ConnectionSlot, DataKey, DataKeyUnwrapper, Refusal, Template, UnwrapError, ValueLimits,
     },
     startup::RegistrationSecret,
 };
@@ -41,6 +40,7 @@ const EXAMPLE: Template = Template {
 struct TestKey {
     asked: AtomicUsize,
     unavailable: bool,
+    unusable: bool,
 }
 
 impl TestKey {
@@ -48,6 +48,7 @@ impl TestKey {
         Self {
             asked: AtomicUsize::new(0),
             unavailable: false,
+            unusable: false,
         }
     }
 }
@@ -62,6 +63,9 @@ impl DataKeyUnwrapper for TestKey {
         self.asked.fetch_add(1, Ordering::SeqCst);
         if self.unavailable {
             return Err(UnwrapError::Unavailable);
+        }
+        if self.unusable {
+            return Err(UnwrapError::KeyUnusable);
         }
         let der = STANDARD
             .decode(
@@ -218,6 +222,7 @@ async fn with_a_template_the_value_is_opened_checked_and_still_creates_nothing()
     let down = TestKey {
         asked: AtomicUsize::new(0),
         unavailable: true,
+        unusable: false,
     };
     let outcome = provision(
         &example.request,
@@ -354,21 +359,29 @@ impl ConnectionControl for FakeControl {
         &self,
         _: &RegistrationSecret,
     ) -> Result<Vec<PendingConnection>, ConnectionSyncError> {
-        Ok(["no-value", "refused", "unreadable", "later", "down"]
-            .into_iter()
-            .map(pending)
-            .collect())
+        Ok([
+            "no-value",
+            "refused",
+            "unreachable",
+            "later",
+            "down",
+            "not-an-envelope",
+        ]
+        .into_iter()
+        .map(pending)
+        .collect())
     }
 
     async fn encrypted_value(
         &self,
         _: &RegistrationSecret,
         id: &str,
-    ) -> Result<Option<EncryptedValue>, ConnectionSyncError> {
+    ) -> Result<WaitingValue, ConnectionSyncError> {
         match id {
-            "no-value" => Ok(None),
-            "unreadable" => Err(ConnectionSyncError),
-            _ => Ok(Some(example().request.encrypted_value)),
+            "no-value" => Ok(WaitingValue::None),
+            "unreachable" => Err(ConnectionSyncError),
+            "not-an-envelope" => Ok(WaitingValue::Unreadable),
+            _ => Ok(WaitingValue::Value(example().request.encrypted_value)),
         }
     }
 
@@ -436,7 +449,15 @@ async fn renewal_hands_over_each_waiting_value_and_reports_only_a_final_answer()
     ));
     assert_eq!(
         *control.reported.lock().expect("reported"),
-        [("refused".to_owned(), "A plain reason.".to_owned())]
+        [
+            ("refused".to_owned(), "A plain reason.".to_owned()),
+            // Something stored that is not an encrypted value will never become one: the person is told,
+            // and the provisioner is not asked.
+            (
+                "not-an-envelope".to_owned(),
+                "The submitted value is not a valid encrypted value. Enter it again.".to_owned()
+            ),
+        ]
     );
 }
 
@@ -542,26 +563,22 @@ async fn renewal_reads_and_reports_through_the_governor_api_with_its_identity() 
         ("404 Not Found", "{}".to_owned()),
         ("200 OK", "{}".to_owned()),
         ("409 Conflict", "{}".to_owned()),
+        ("200 OK", json!({ "connectionId": "connection-1", "encryptedValue": { "format": "something-else" } }).to_string()),
+        ("200 OK", "not json".to_owned()),
     ]);
     let control = HttpConnectionControl::new(format!("{base}/"));
     let registration = registration();
 
     let pending = control.pending(&registration).await.expect("list");
     assert_eq!(pending.len(), 1);
-    assert!(
-        control
-            .encrypted_value(&registration, "connection-1")
-            .await
-            .expect("value")
-            .is_some()
-    );
-    assert!(
-        control
-            .encrypted_value(&registration, "connection-1")
-            .await
-            .expect("no value")
-            .is_none()
-    );
+    assert!(matches!(
+        control.encrypted_value(&registration, "connection-1").await,
+        Ok(WaitingValue::Value(_))
+    ));
+    assert!(matches!(
+        control.encrypted_value(&registration, "connection-1").await,
+        Ok(WaitingValue::None)
+    ));
     control
         .report_failed(
             &registration,
@@ -582,6 +599,17 @@ async fn renewal_reads_and_reports_through_the_governor_api_with_its_identity() 
             )
             .await,
         Err(ConnectionSyncError)
+    );
+    // A stored value that is not an envelope is final; a body that is not JSON may be a broken transfer.
+    assert!(matches!(
+        control.encrypted_value(&registration, "connection-1").await,
+        Ok(WaitingValue::Unreadable)
+    ));
+    assert!(
+        control
+            .encrypted_value(&registration, "connection-1")
+            .await
+            .is_err()
     );
     server.join().expect("server");
 
@@ -633,5 +661,106 @@ fn each_side_and_its_deployment_policy_share_the_exact_action_set() {
     assert_eq!(
         manifest["renewal"],
         json!(LambdaProvisioner::required_iam_actions())
+    );
+}
+
+#[tokio::test]
+async fn a_key_this_backend_may_not_use_is_said_plainly_and_not_retried_into_expiry() {
+    let example = example();
+    let refused = TestKey {
+        asked: AtomicUsize::new(0),
+        unavailable: false,
+        unusable: true,
+    };
+    let outcome = provision(
+        &example.request,
+        example.issued_at,
+        &ValueLimits::contract(),
+        &example.keys,
+        &[EXAMPLE],
+        &refused,
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        ProvisionOutcome::Failed {
+            reason:
+                "This backend's key for connection values cannot be used. Ask the backend's operator."
+                    .to_owned()
+        }
+    );
+
+    // By the key service's error code alone; its message is never read.
+    for code in [
+        "AccessDeniedException",
+        "DisabledException",
+        "InvalidKeyUsageException",
+        "KMSInvalidStateException",
+        "NotFoundException",
+    ] {
+        assert_eq!(
+            unwrap_error_for(Some(code)),
+            UnwrapError::KeyUnusable,
+            "{code}"
+        );
+    }
+    for code in ["InvalidCiphertextException", "IncorrectKeyException"] {
+        assert_eq!(unwrap_error_for(Some(code)), UnwrapError::Refused, "{code}");
+    }
+    for code in [
+        Some("ThrottlingException"),
+        Some("KMSInternalException"),
+        Some("KeyUnavailableException"),
+        Some("DependencyTimeoutException"),
+        Some("SomethingNew"),
+        None,
+    ] {
+        assert_eq!(unwrap_error_for(code), UnwrapError::Unavailable, "{code:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_id_that_is_not_shaped_like_one_reaches_no_log_line() {
+    let forged = "connection-1 outcome=provisioned\nconnection=other outcome=failed";
+    for id in [
+        "connection-1",
+        "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01",
+        "a.b:c_d".replace('_', "-").as_str(),
+    ] {
+        assert!(is_connection_id(id), "{id}");
+    }
+    let long = "a".repeat(129);
+    for id in ["", forged, "a b", "a/b", "a\tb", "caf\u{e9}", long.as_str()] {
+        assert!(!is_connection_id(id), "{id:?}");
+    }
+
+    let mut example = example();
+    example.request.connection_id = forged.to_owned();
+    let key = TestKey::new();
+    let outcome = provision(
+        &example.request,
+        example.issued_at,
+        &ValueLimits::contract(),
+        &example.keys,
+        &[EXAMPLE],
+        &key,
+    )
+    .await;
+    assert_eq!(outcome, failed(Refusal::Malformed));
+    assert_eq!(key.asked.load(Ordering::SeqCst), 0);
+    let line = outcome.log_line(forged);
+    assert_eq!(line.lines().count(), 1);
+    assert!(line.starts_with("connection=<invalid> outcome=failed"));
+
+    // Renewal does not take such a connection from the list at all.
+    let listed = json!({
+        "kind": "Connection",
+        "metadata": { "id": forged, "generation": 1, "resourceVersion": "v" },
+        "spec": { "connectionKind": "jira", "name": "main", "authorization": { "mode": "service" } },
+        "status": { "phase": "Unverified" },
+    });
+    assert_eq!(
+        PendingConnection::from_resource(listed.as_object().expect("object")),
+        None
     );
 }

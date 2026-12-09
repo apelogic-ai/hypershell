@@ -101,6 +101,7 @@ pub enum Refusal {
     CannotOpen,
     WrongFields,
     NoTemplate,
+    KeyUnusable,
 }
 
 impl Refusal {
@@ -129,6 +130,9 @@ impl Refusal {
                 "The submitted value does not have the fields this connection needs. Enter it again."
             }
             Self::NoTemplate => "This backend cannot set up connections to this system.",
+            Self::KeyUnusable => {
+                "This backend's key for connection values cannot be used. Ask the backend's operator."
+            }
         }
     }
 }
@@ -138,6 +142,8 @@ impl Refusal {
 pub enum UnwrapError {
     /// The key service refused this encapsulation: it will never open.
     Refused,
+    /// The key service will not let this backend use the key at all: its permission or the key's state.
+    KeyUnusable,
     /// The key service could not be reached or answered with a fault: worth trying again.
     Unavailable,
 }
@@ -322,6 +328,7 @@ pub async fn open_value(
         .await
         .map_err(|error| match error {
             UnwrapError::Refused => OpenError::Refused(Refusal::CannotOpen),
+            UnwrapError::KeyUnusable => OpenError::Refused(Refusal::KeyUnusable),
             UnwrapError::Unavailable => OpenError::TryAgain,
         })?;
     if data_key.0.len() != suite.data_key_bytes {
