@@ -3,6 +3,7 @@
 import {
   Background,
   BackgroundVariant,
+  BaseEdge,
   Handle,
   MarkerType,
   Panel,
@@ -13,6 +14,7 @@ import {
   useReactFlow,
   useViewport,
   type Edge,
+  type EdgeProps,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
@@ -44,14 +46,11 @@ const COLUMN_LEFT = 24;
 const COLUMN_TOP = 16;
 const ROW_GAP = 28;
 const FIT_PADDING = "3%";
-const COLUMN_INDEX: Record<MapColumnId, number> = {
-  "entry-gateways": 0,
-  agents: 1,
-  "tool-gateways": 2,
-  "tool-targets": 3,
-};
+// Columns are placed in the model's order; the Callers column is present only when a report names direct callers.
+const columnIndex = (model: BackendMapModel, column: MapColumnId) => model.columns.findIndex((candidate) => candidate.id === column);
 const BORDERS = { bad: "border-foreground", warn: "border-tangerine", plain: "border-good" } as const;
 const LETTERS: Record<MapNodeKind, string> = {
+  caller: "C",
   "entry-gateway": "E",
   agent: "A",
   "tool-gateway": "G",
@@ -59,6 +58,7 @@ const LETTERS: Record<MapNodeKind, string> = {
   "missing-entry": "!",
 };
 const KINDS: Record<MapNodeKind, string> = {
+  caller: "Caller",
   "entry-gateway": "Entry gateway",
   agent: "Agent",
   "tool-gateway": "Tool gateway",
@@ -81,7 +81,7 @@ function NodeCard({ item, selected, dimmed, onFocus, showHandles = true, showChi
     ? "bg-hunter text-white"
     : item.kind === "tool-target"
       ? "border border-muted-foreground bg-white text-foreground"
-      : item.kind === "missing-entry"
+      : item.kind === "missing-entry" || item.kind === "caller"
         ? "bg-foreground text-background"
         : "bg-olive text-foreground";
   return (
@@ -115,6 +115,26 @@ function FlowNodeCard({ data }: NodeProps<FlowNode>) {
 
 const nodeTypes = { map: FlowNodeCard };
 
+// A direct caller's path skips the entry-gateway column, so it runs through the gap above the agent's row
+// instead of behind a gateway card, where it would read as passing through that gateway.
+function BypassEdge({ sourceX, sourceY, targetX, targetY, markerEnd, style }: EdgeProps) {
+  const radius = 10;
+  const laneY = targetY - (NODE_HEIGHT + ROW_GAP) / 2;
+  const leave = sourceX + 14;
+  const arrive = targetX - 14;
+  const toLane = sourceY > laneY ? -radius : radius;
+  const path = [
+    `M ${sourceX},${sourceY} L ${leave - radius},${sourceY}`,
+    `Q ${leave},${sourceY} ${leave},${sourceY + toLane} L ${leave},${laneY - toLane}`,
+    `Q ${leave},${laneY} ${leave + radius},${laneY} L ${arrive - radius},${laneY}`,
+    `Q ${arrive},${laneY} ${arrive},${laneY + radius} L ${arrive},${targetY - radius}`,
+    `Q ${arrive},${targetY} ${arrive + radius},${targetY} L ${targetX},${targetY}`,
+  ].join(" ");
+  return <BaseEdge path={path} {...(markerEnd === undefined ? {} : { markerEnd })} {...(style === undefined ? {} : { style })} />;
+}
+
+const edgeTypes = { bypass: BypassEdge };
+
 function fallbackNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"]): FlowNode[] {
   const rows = new Map<MapColumnId, number>();
   return model.nodes.map((item) => {
@@ -124,7 +144,7 @@ function fallbackNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"]):
       id: item.id,
       type: "map",
       position: {
-        x: COLUMN_LEFT + COLUMN_INDEX[item.column] * (NODE_WIDTH + COLUMN_GAP),
+        x: COLUMN_LEFT + columnIndex(model, item.column) * (NODE_WIDTH + COLUMN_GAP),
         y: COLUMN_TOP + row * (NODE_HEIGHT + ROW_GAP),
       },
       data: { item, dimmed: false, selected: false, onFocus },
@@ -150,7 +170,7 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
       id: item.id,
       width: NODE_WIDTH,
       height: NODE_HEIGHT,
-      layoutOptions: { "elk.partitioning.partition": String(COLUMN_INDEX[item.column]) },
+      layoutOptions: { "elk.partitioning.partition": String(columnIndex(model, item.column)) },
     })),
     edges: model.edges.map((edge) => ({ id: edge.id, sources: [edge.source], targets: [edge.target] })),
   });
@@ -168,7 +188,7 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
       id: item.id,
       type: "map",
       position: {
-        x: COLUMN_LEFT + COLUMN_INDEX[item.column] * (NODE_WIDTH + COLUMN_GAP),
+        x: COLUMN_LEFT + columnIndex(model, item.column) * (NODE_WIDTH + COLUMN_GAP),
         y: COLUMN_TOP + (rowById.get(item.id) ?? 0) * (NODE_HEIGHT + ROW_GAP),
       },
       data: { item, dimmed: false, selected: false, onFocus },
@@ -187,6 +207,7 @@ function flowEdges(edges: readonly BackendMapEdge[], active: ReadonlySet<string>
     const dashed = edge.tone !== "checked";
     return {
       ...edge,
+      ...(edge.tone === "bypass" ? { type: "bypass" } : {}),
       className: dashed ? "map-edge-animated" : "",
       markerEnd: { type: MarkerType.ArrowClosed, color: colors[edge.tone], width: 16, height: 16 },
       style: {
@@ -211,7 +232,7 @@ function MapLegend() {
 
 function ColumnLabels({ model }: { model: BackendMapModel }) {
   return (
-    <div className="grid grid-cols-4 gap-3 border-b border-good bg-map-column/95 px-4 py-2">
+    <div style={{ gridTemplateColumns: `repeat(${model.columns.length}, minmax(0, 1fr))` }} className="grid gap-3 border-b border-good bg-map-column/95 px-4 py-2">
       {model.columns.map((column) => (
         <span key={column.id} className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-[.05em] text-hunter">
           {column.label}<span className="font-mono font-normal text-muted-foreground">{column.nodeIds.length}</span>
@@ -317,6 +338,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
           nodes={displayNodes}
           edges={flowEdges(model.edges, active, filter === "gaps")}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           onNodesChange={onNodesChange}
           onNodeClick={(_, node) => onSelect(node.id)}
           onNodeMouseEnter={(_, node) => onHover(node.id)}

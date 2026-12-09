@@ -19,7 +19,7 @@ async function expectReadOnly(page: Page) {
   const buttons = page.locator("main").getByRole("button");
   await expect(buttons.filter({ hasText: "Scan now" })).toHaveCount(1);
   for (const label of await buttons.evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") || item.textContent?.trim()))) {
-    expect(label).toMatch(/^(Scan now|(Show|Hide) the targets of .+|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Entry gateway|Agent|Tool gateway|Tool target|Missing entry gateway) .+)$/u);
+    expect(label).toMatch(/^(Scan now|(Show|Hide) the targets of .+|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Caller|Entry gateway|Agent|Tool gateway|Tool target|Missing entry gateway) .+)$/u);
   }
 }
 
@@ -119,6 +119,64 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await mapControls.getByRole("button", { name: "Reset layout" }).click();
   await panel.getByRole("button", { name: "Close" }).click();
   await expect(panel).toHaveCount(0);
+  await expectReadOnly(page);
+});
+
+// A Governor that reports callers and each agent's tool gateway: direct callers get their own column and a
+// "bypasses admission" path; open callers are one card, never a list; agents connect to their tool gateway.
+test("the map shows who can call each agent directly and which tool gateway it uses", async ({ page }) => {
+  await setFixture("backends=one&inventory=callers&scans=reset");
+  await page.goto(PRODUCTION);
+  const canvas = page.getByTestId("backend-map-canvas");
+  await expect(canvas).toContainText("Callers2");
+  await expect(canvas).toContainText("Entry gateways2");
+  await expect(canvas.locator(".react-flow__node")).toHaveCount(9);
+  // Four as before, two direct callers, two agent-to-tool-gateway paths.
+  await expect(canvas.locator(".react-flow__edge")).toHaveCount(8);
+  const anyone = canvas.getByRole("button", { name: "Caller Any principal this account's IAM allows" });
+  const operator = canvas.getByRole("button", { name: "Caller on-call-operator" });
+  await expect(anyone).toBeVisible();
+  await expect(operator).toBeVisible();
+  // The entry gateway's own role is the gateway's path, not a caller.
+  await expect(canvas.getByRole("button", { name: /Caller triage-entry/u })).toHaveCount(0);
+  // The layout settles after load (placement, then fit), so these are retried until it has.
+  await expect(async () => {
+    const centers = await Promise.all([
+      anyone,
+      canvas.getByRole("button", { name: "Entry gateway support-entry" }),
+      canvas.getByRole("button", { name: "Agent Customer support agent" }),
+      canvas.getByRole("button", { name: "Tool gateway ticket-tools" }),
+      canvas.getByRole("button", { name: "Tool target tickets" }),
+    ].map(async (node) => { const box = (await node.boundingBox())!; return box.x + box.width / 2; }));
+    expect(centers).toEqual([...centers].sort((left, right) => left - right));
+    const canvasBox = (await canvas.boundingBox())!;
+    for (const node of await canvas.locator(".react-flow__node").all()) {
+      const box = (await node.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(canvasBox.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(canvasBox.x + canvasBox.width);
+    }
+  }).toPass({ timeout: 5000 });
+  await expect(canvas.locator('.react-flow__edge path.react-flow__edge-path[style*="rgb(0, 0, 0)"]')).toHaveCount(2);
+  // A direct caller's path runs through the gap above the row, never behind an entry gateway's card.
+  await expect(async () => {
+    const supportEntry = (await canvas.getByRole("button", { name: "Entry gateway support-entry" }).boundingBox())!;
+    const anyoneBox = (await anyone.boundingBox())!;
+    const lane = (await canvas.locator('.react-flow__edge[data-id^="caller:any-iam-principal"] path.react-flow__edge-path').boundingBox())!;
+    expect(Math.abs(supportEntry.y - anyoneBox.y)).toBeLessThan(2);
+    expect(lane.y).toBeLessThan(supportEntry.y);
+  }).toPass({ timeout: 5000 });
+
+  await canvas.getByRole("button", { name: "Agent Ticket triage agent" }).click();
+  const panel = page.getByRole("complementary", { name: "Ticket triage agent details" });
+  await expect(panel).toContainText("Who can call");
+  await expect(panel).toContainText("Only on-call-operator, triage-entry");
+  await expect(panel).toContainText("Calls tools through");
+  await expect(panel).toContainText("ticket-tools");
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  await operator.click();
+  const callerPanel = page.getByRole("complementary", { name: "on-call-operator details" });
+  await expect(callerPanel).toContainText("Calls the agent directly, without passing an entry gateway");
   await expectReadOnly(page);
 });
 
@@ -282,6 +340,18 @@ test.describe("at phone width", () => {
     }
     await mobile.getByRole("button", { name: "Agent Customer support agent" }).click();
     await expect(page.getByRole("complementary", { name: "Customer support agent details" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test("reported callers get their own card column at phone width", async ({ page }) => {
+    await setFixture("backends=one&inventory=callers&scans=reset");
+    await page.goto(PRODUCTION);
+    const mobile = page.getByTestId("backend-map-mobile");
+    await expect(mobile.getByRole("region").first()).toHaveAccessibleName("Callers");
+    await expect(mobile.getByRole("region", { name: "Callers" }).getByRole("button")).toHaveCount(2);
+    for (const card of await mobile.getByRole("button").all()) {
+      expect((await card.boundingBox())!.height).toBeLessThan(90);
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 

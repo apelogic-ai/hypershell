@@ -43,7 +43,24 @@
             "host": "models.example.test"
           }
         ]
-      }
+      },
+      "callers": {
+        "evaluation": "listed",
+        "principals": [
+          {
+            "principalArn": "arn:aws:iam::example-account:role/example-gateway-role",
+            "route": "entryGateway",
+            "gatewayArn": "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-entry-gateway"
+          },
+          {
+            "principalArn": "arn:aws:iam::example-account:role/example-operator-role",
+            "route": "direct"
+          }
+        ]
+      },
+      "toolGatewayArns": [
+        "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway"
+      ]
     }
   ],
   "gateways": [
