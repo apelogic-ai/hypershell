@@ -319,3 +319,37 @@ fn renewal_with_a_bad_signature_is_refused() {
 
     assert!(error.is_signature());
 }
+
+#[test]
+fn refuses_a_signature_that_names_another_algorithm() {
+    let mut resource: serde_json::Value =
+        serde_json::from_str(FLOW_GRANT_VALID).expect("valid fixture");
+    resource["spec"]["signature"]["algorithm"] = json!("ES256");
+
+    let error = AuthorityScenario::new()
+        .verify_flow_grant(&resource.to_string())
+        .expect_err("a signature under another algorithm is refused");
+
+    assert!(error.is_signature());
+}
+
+#[test]
+fn refuses_published_key_documents_that_are_not_ed25519_public_key_maps() {
+    let x = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
+    for document in [
+        json!([]),
+        json!({ "keys": [{ "kid": "key-1", "kty": "OKP", "crv": "Ed25519", "x": x }] }),
+        json!({ "": { "kty": "OKP", "crv": "Ed25519", "x": x } }),
+        json!({ "key-1": { "kty": "EC", "crv": "P-256", "x": x } }),
+        json!({ "key-1": { "kty": "OKP", "crv": "X25519", "x": x } }),
+        json!({ "key-1": { "kty": "OKP", "crv": "Ed25519", "x": x, "alg": "ES256" } }),
+        json!({ "key-1": { "kty": "OKP", "crv": "Ed25519", "x": x, "d": x } }),
+        json!({ "key-1": { "kty": "OKP", "crv": "Ed25519", "x": "c2hvcnQ" } }),
+        json!({ "key-1": { "kty": "OKP", "crv": "Ed25519" } }),
+    ] {
+        assert!(
+            AuthorityScenario::with_key_set(&document.to_string(), "backend-1").is_err(),
+            "{document} must be refused"
+        );
+    }
+}

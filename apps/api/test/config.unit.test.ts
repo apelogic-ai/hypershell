@@ -291,3 +291,24 @@ test("server configuration reads optional model gateways and refuses a malformed
     /MODEL_GATEWAYS_JSON/,
   );
 });
+
+test("server configuration reads optional authority overlap keys and refuses a non-object", () => {
+  const environment = {
+    ...authorityEnvironment,
+    DATABASE_URL: databaseUrl,
+    GOVERNOR_LEASE_DURATION_SECONDS: "90",
+  };
+  assert.equal(readServerConfig(environment).authorityOverlapKeys, undefined);
+  const keys = { "authority-key-0": { kty: "OKP", crv: "Ed25519", x: "example" } };
+  assert.deepEqual(
+    readServerConfig({ ...environment, AUTHORITY_OVERLAP_KEYS_JSON: JSON.stringify(keys) })
+      .authorityOverlapKeys,
+    keys,
+  );
+  for (const value of ["{", "[]", "null", '"keys"']) {
+    assert.throws(
+      () => readServerConfig({ ...environment, AUTHORITY_OVERLAP_KEYS_JSON: value }),
+      /AUTHORITY_OVERLAP_KEYS_JSON must be a JSON object/,
+    );
+  }
+});

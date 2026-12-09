@@ -196,6 +196,7 @@ run "hosts_the_api_with_managed_credentials" {
       contains(keys(aws_lambda_function.api.environment[0].variables), "DATABASE_SECRET_ARN") &&
       !contains(keys(aws_lambda_function.api.environment[0].variables), "DATABASE_URL") &&
       !contains(keys(aws_lambda_function.api.environment[0].variables), "AUTHORITY_SIGNING_PRIVATE_KEY") &&
+      !contains(keys(aws_lambda_function.api.environment[0].variables), "AUTHORITY_OVERLAP_KEYS_JSON") &&
       !contains(keys(aws_lambda_function.api.environment[0].variables), "RUN_TOKEN_SIGNING_PRIVATE_KEY")
     )
     error_message = "Lambda must receive only secret coordinates, never database or signing credentials."
@@ -1082,4 +1083,31 @@ run "refuses_duplicate_model_gateway_hosts" {
   }
 
   expect_failures = [var.model_gateways]
+}
+
+run "passes_authority_overlap_keys_to_the_api_only_when_set" {
+  command = plan
+
+  variables {
+    runtime = merge(var.runtime, {
+      authority_overlap_keys = {
+        "authority-key-0" = {
+          kty = "OKP"
+          crv = "Ed25519"
+          x   = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+        }
+      }
+    })
+  }
+
+  assert {
+    condition = jsondecode(aws_lambda_function.api.environment[0].variables["AUTHORITY_OVERLAP_KEYS_JSON"]) == {
+      "authority-key-0" = {
+        crv = "Ed25519"
+        kty = "OKP"
+        x   = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      }
+    }
+    error_message = "The API must publish the configured overlap public keys."
+  }
 }

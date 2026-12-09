@@ -308,7 +308,7 @@ variable "discovery_interval_minutes" {
 }
 
 variable "handler_contract" {
-  description = "External coordinates required by the Governor and interceptor handlers."
+  description = "External coordinates required by the Governor and interceptor handlers. Without authority_keys, a governed install reads the control plane's authority public keys from <api_url>/.well-known/hypershell-authority-keys.json during plan and stops if api_url is not an https:// URL or the document is unreachable or malformed; apply again after the control plane changes its keys. Set authority_keys to that JSON document for an install that cannot reach the control plane."
   type = object({
     backend_id       = optional(string)
     backend_identity = optional(string)

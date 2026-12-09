@@ -100,6 +100,8 @@ governor_renewal_interval_minutes = GOVERNOR_RENEWAL_INTERVAL_MINUTES
 handler_contract = {
   backend_id       = "BACKEND_ID"
   backend_identity = "BACKEND_IDENTITY"
+  # Optional. Omit to read the keys from the control plane during plan; apply again after its keys change.
+  # Set the JSON key document here only for an install that cannot reach the control plane.
   authority_keys   = "AUTHORITY_KEYS"
   api_url          = "HTTPS_API_URL"
 }

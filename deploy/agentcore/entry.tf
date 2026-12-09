@@ -271,7 +271,7 @@ resource "aws_lambda_function" "admission" {
   environment {
     variables = {
       HYPERSHELL_INTERCEPTOR_MODE = "admission"
-      HYPERSHELL_AUTHORITY_KEYS   = var.handler_contract.authority_keys
+      HYPERSHELL_AUTHORITY_KEYS   = local.authority_keys
       HYPERSHELL_AUTHORITY_TABLE  = aws_dynamodb_table.authority[0].name
       HYPERSHELL_BACKEND_ID       = var.handler_contract.backend_id
       HYPERSHELL_GRANT_TABLE      = aws_dynamodb_table.grants[0].name

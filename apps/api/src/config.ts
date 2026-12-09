@@ -13,6 +13,7 @@ export interface ServerConfig {
   publicOrigin?: string;
   authoritySigningPrivateKeyFile: string;
   authoritySigningKeyId: string;
+  authorityOverlapKeys?: Readonly<Record<string, unknown>>;
   authorityFreshnessValidForSeconds: number;
   authorityAdmissionBearerDigest: Buffer;
   githubOidcIssuer: string;
@@ -275,6 +276,22 @@ function portalClients(environment: Environment): readonly PortalClientConfig[] 
   return clients;
 }
 
+// Entries are checked as Ed25519 public keys when the API loads its signing key.
+function authorityOverlapKeys(environment: Environment): Record<string, unknown> | undefined {
+  const source = environment.AUTHORITY_OVERLAP_KEYS_JSON;
+  if (source === undefined || source.length === 0) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(source);
+  } catch {
+    parsed = undefined;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("AUTHORITY_OVERLAP_KEYS_JSON must be a JSON object of key IDs to public keys.");
+  }
+  return parsed as Record<string, unknown>;
+}
+
 export function readServerConfig(environment: Environment = process.env): ServerConfig {
   const digest = requiredValue(environment, "AUTHORITY_ADMISSION_BEARER_SHA256");
   if (!/^[0-9a-fA-F]{64}$/.test(digest)) {
@@ -288,6 +305,7 @@ export function readServerConfig(environment: Environment = process.env): Server
     throw new Error("PORTAL_TOKEN_AUDIENCE must differ from RUN_TOKEN_AUDIENCE.");
   }
   const configuredPublicOrigin = publicOrigin(environment);
+  const overlapKeys = authorityOverlapKeys(environment);
   return {
     database: readDatabaseConfiguration(environment, 10),
     leaseDurationSeconds: integer(environment, "GOVERNOR_LEASE_DURATION_SECONDS", {
@@ -300,6 +318,7 @@ export function readServerConfig(environment: Environment = process.env): Server
       "AUTHORITY_SIGNING_PRIVATE_KEY_FILE",
     ),
     authoritySigningKeyId: requiredValue(environment, "AUTHORITY_SIGNING_KEY_ID"),
+    ...(overlapKeys === undefined ? {} : { authorityOverlapKeys: overlapKeys }),
     authorityFreshnessValidForSeconds: integer(
       environment,
       "AUTHORITY_FRESHNESS_VALID_FOR_SECONDS",

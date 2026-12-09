@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createPublicKey, generateKeyPairSync, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -243,6 +243,21 @@ test("admits a Run from matching CI identity and publishes verifiable run-token 
   assert.equal(verified.payload.run, admitted.run.metadata.id);
   assert.equal(verified.payload.envelope, roleRef);
   assert.ok((verified.payload.exp as number) - (verified.payload.iat as number) <= 300);
+});
+
+test("publishes the FlowGrant authority key in the Governor's exact map shape", async () => {
+  const expected = createPublicKey(readFileSync(authorityKeyFile)).export({ format: "jwk" });
+
+  const response = await fetch(`${baseUrl}/.well-known/hypershell-authority-keys.json`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "public, max-age=300");
+  assert.deepEqual(await response.json(), {
+    [authorityKeyId]: {
+      kty: "OKP",
+      crv: "Ed25519",
+      x: expected.x,
+    },
+  });
 });
 
 test("derives discovery and the run-token issuer from the request by default", async () => {

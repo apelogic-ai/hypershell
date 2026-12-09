@@ -238,7 +238,9 @@ resource "aws_lambda_function" "api" {
   }
 
   environment {
-    variables = merge(local.database_environment, local.public_origin_environment, {
+    variables = merge(local.database_environment, local.public_origin_environment, length(var.runtime.authority_overlap_keys) == 0 ? {} : {
+      AUTHORITY_OVERLAP_KEYS_JSON = jsonencode(var.runtime.authority_overlap_keys)
+      }, {
       AWS_LWA_ASYNC_INIT                       = "true"
       AUTHORITY_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.authority_secret_arn
       RUN_TOKEN_SIGNING_PRIVATE_KEY_SECRET_ARN = var.signing_secrets.run_token_secret_arn

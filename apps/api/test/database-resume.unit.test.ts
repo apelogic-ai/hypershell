@@ -134,3 +134,59 @@ test("requests wait for startup migration, get a retryable 503 while it fails, a
     assert.ok(queries > 0);
   });
 });
+
+function overlapKey(): { kty: "OKP"; crv: "Ed25519"; x: string } {
+  const jwk = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" });
+  return { kty: "OKP", crv: "Ed25519", x: jwk.x as string };
+}
+
+test("authority public keys, current and overlap, are served from memory while the database is unavailable", async () => {
+  const databaseReady = async () => {
+    throw databaseResuming();
+  };
+  const client = {
+    async send() {
+      throw new Error("the key document must not read the database");
+    },
+  } as unknown as RDSDataClient;
+  const previous = overlapKey();
+
+  await withApplication(
+    { dataApiClient: client, databaseReady, authorityOverlapKeys: { "authority-key-0": previous } },
+    async (origin) => {
+      const response = await fetch(`${origin}/.well-known/hypershell-authority-keys.json`);
+
+      assert.equal(response.status, 200);
+      const keys = await response.json();
+      assert.deepEqual(Object.keys(keys).sort(), ["authority-key-0", "authority-key-1"]);
+      assert.deepEqual(keys["authority-key-0"], previous);
+      assert.deepEqual(Object.keys(keys["authority-key-1"]).sort(), ["crv", "kty", "x"]);
+      assert.equal(Buffer.from(keys["authority-key-1"].x, "base64url").length, 32);
+    },
+  );
+});
+
+test("startup refuses overlap keys that are not distinct Ed25519 public keys", async () => {
+  const valid = overlapKey();
+  const privateJwk = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
+  const ecJwk = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({
+    format: "jwk",
+  });
+  for (const authorityOverlapKeys of [
+    { "authority-key-1": valid },
+    { "": valid },
+    { "authority-key-0": privateJwk },
+    { "authority-key-0": ecJwk },
+    { "authority-key-0": { ...valid, crv: "X25519" } },
+    { "authority-key-0": { ...valid, alg: "ES256" } },
+    { "authority-key-0": { ...valid, x: "c2hvcnQ" } },
+    { "authority-key-0": { ...valid, x: `${valid.x}=` } },
+    { "authority-key-0": null },
+    { "authority-key-0": [valid] },
+  ]) {
+    await assert.rejects(
+      withApplication({ authorityOverlapKeys }, async () => {}),
+      /AUTHORITY_OVERLAP_KEYS_JSON must contain distinct Ed25519 public keys/,
+    );
+  }
+});
