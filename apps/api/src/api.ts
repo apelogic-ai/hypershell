@@ -281,6 +281,12 @@ interface DiscoveryRow {
   inventory_reported_at: Date | null;
 }
 
+interface ConnectionStatusAttemptRow {
+  backend_id: string;
+  request_digest: Buffer;
+  response: ConnectionResource;
+}
+
 // How many recent inventory reports a backend's scan history keeps.
 const INVENTORY_REPORTS_KEPT = 20;
 
@@ -753,6 +759,35 @@ function backendCapabilities(
     value === undefined ? undefined : requiredString(value, field);
   const driverVersion = optionalString(driver?.version, "driver version");
   const driverInterfaceVersion = optionalString(driver?.interfaceVersion, "driver interfaceVersion");
+  const connectionKinds = capabilities.connectionKinds === undefined
+    ? undefined
+    : (() => {
+      if (!Array.isArray(capabilities.connectionKinds)) {
+        throw new ApiError(400, "INVALID_REQUEST", "The connectionKinds field must be an array.");
+      }
+      return capabilities.connectionKinds.map((value) => {
+        if (typeof value === "string") return requiredString(value, "connection kind");
+        const kind = record(value);
+        if (kind === undefined) {
+          throw new ApiError(400, "INVALID_REQUEST", "Each connection kind must be a name or an object.");
+        }
+        const modes = kind.modes === undefined ? undefined : stringArray(kind.modes, "connection kind modes");
+        const secretFields = kind.secretFields === undefined
+          ? undefined
+          : stringArray(kind.secretFields, "connection kind secretFields");
+        if (modes !== undefined && new Set(modes).size !== modes.length) {
+          throw new ApiError(400, "INVALID_REQUEST", "Connection kind modes must be unique.");
+        }
+        if (secretFields !== undefined && new Set(secretFields).size !== secretFields.length) {
+          throw new ApiError(400, "INVALID_REQUEST", "Connection kind secretFields must be unique.");
+        }
+        return {
+          kind: requiredString(kind.kind, "connection kind"),
+          ...(modes === undefined ? {} : { modes }),
+          ...(secretFields === undefined ? {} : { secretFields }),
+        };
+      });
+    })();
 
   return {
     supportedFeatures,
@@ -764,6 +799,7 @@ function backendCapabilities(
       kind: requiredString(gateway.kind, "modelGateway kind"),
       spendLevel,
     },
+    ...(connectionKinds === undefined ? {} : { connectionKinds }),
     ...(driver === undefined ? {} : {
       driver: {
         kind: requiredString(driver.kind, "driver kind"),
@@ -772,6 +808,51 @@ function backendCapabilities(
       },
     }),
   };
+}
+
+function backendEncryptionKeys(request: RegistrationRequest): NonNullable<BackendResource["spec"]["encryptionKeys"]> | undefined {
+  if (request.backendEncryptionKeys === undefined) return undefined;
+  if (!Array.isArray(request.backendEncryptionKeys)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The backendEncryptionKeys field must be an array.");
+  }
+  const keys = request.backendEncryptionKeys.flatMap((value) => {
+    const key = record(value);
+    if (key === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "Each backend encryption key must be an object.");
+    }
+    const algorithm = requiredString(key.algorithm, "backend encryption algorithm");
+    if (algorithm !== "RSA-OAEP-256") return [];
+    const jwk = record(key.publicKeyJwk);
+    if (jwk === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The backend public key must be a JWK object.");
+    }
+    if (["d", "p", "q", "dp", "dq", "qi", "oth"].some((field) => jwk[field] !== undefined)) {
+      throw new ApiError(400, "INVALID_REQUEST", "The backend public key must not contain private key material.");
+    }
+    if (jwk.kty !== "RSA") {
+      throw new ApiError(400, "INVALID_REQUEST", "The backend public key must be RSA.");
+    }
+    const publicKeyJwk = {
+      kty: "RSA" as const,
+      n: requiredString(jwk.n, "backend public key modulus"),
+      e: requiredString(jwk.e, "backend public key exponent"),
+    };
+    try {
+      const publicKey = createPublicKey({ key: publicKeyJwk, format: "jwk" });
+      if (publicKey.asymmetricKeyType !== "rsa") throw new Error("not RSA");
+    } catch {
+      throw new ApiError(400, "INVALID_REQUEST", "The backend public key is not valid.");
+    }
+    return [{
+      keyId: requiredString(key.keyId, "backend encryption keyId"),
+      algorithm: "RSA-OAEP-256" as const,
+      publicKeyJwk,
+    }];
+  });
+  if (new Set(keys.map((key) => key.keyId)).size !== keys.length) {
+    throw new ApiError(400, "INVALID_REQUEST", "Backend encryption key identities must be unique.");
+  }
+  return keys;
 }
 
 // What a Governor reports about itself with a heartbeat: optional short plain-text values. Fields added later
@@ -797,6 +878,7 @@ export function buildBackendResource(
   input: BackendResourceInput,
 ): BackendResource {
   const timestamp = input.now.toISOString();
+  const encryptionKeys = backendEncryptionKeys(request);
   return {
     apiVersion: "v0",
     kind: "Backend",
@@ -810,6 +892,7 @@ export function buildBackendResource(
     spec: {
       displayName: input.backendId,
       capabilities: backendCapabilities(request),
+      ...(encryptionKeys === undefined ? {} : { encryptionKeys }),
     },
     status: {
       observedGeneration: input.generation,
@@ -1339,6 +1422,7 @@ export interface ConnectionCreate {
   connectionKind: string;
   name: string;
   displayName?: string;
+  encryptedValue?: components["schemas"]["ConnectionCreateRequest"]["encryptedValue"];
   authorization: { mode: string; subjectRef?: string; requestedScopes?: string[] };
 }
 
@@ -1348,7 +1432,7 @@ export interface ConnectionCreate {
 export function connectionCreateRequest(value: unknown): ConnectionCreate {
   const input = record(value);
   if (input === undefined) throw new ApiError(400, "INVALID_REQUEST", "The connection request must be a JSON object.");
-  exactProperties(input, ["backendId", "connectionKind", "name", "displayName", "authorization"], "connection request");
+  exactProperties(input, ["backendId", "connectionKind", "name", "displayName", "authorization", "encryptedValue"], "connection request");
   const name = requiredString(input.name, "name");
   if (!CONNECTION_SLUG.test(name)) {
     throw new ApiError(400, "INVALID_REQUEST", "The name must be 1 to 32 lower-case letters, digits and dashes.");
@@ -1379,11 +1463,30 @@ export function connectionCreateRequest(value: unknown): ConnectionCreate {
   if (displayName !== undefined && displayName.length > 128) {
     throw new ApiError(400, "INVALID_REQUEST", "The displayName field is longer than 128 characters.");
   }
+  const encryptedValue = input.encryptedValue === undefined
+    ? undefined
+    : (() => {
+      const encrypted = record(input.encryptedValue);
+      if (encrypted === undefined) {
+        throw new ApiError(400, "INVALID_REQUEST", "The encryptedValue field must be an object.");
+      }
+      exactProperties(encrypted, ["format", "keyId", "algorithm", "ciphertext"], "encrypted value");
+      if (encrypted.format !== "encrypted" || encrypted.algorithm !== "RSA-OAEP-256") {
+        throw new ApiError(400, "INVALID_REQUEST", "The encrypted value format or algorithm is not supported.");
+      }
+      return {
+        format: "encrypted" as const,
+        keyId: requiredString(encrypted.keyId, "encrypted value keyId"),
+        algorithm: "RSA-OAEP-256" as const,
+        ciphertext: requiredString(encrypted.ciphertext, "encrypted value ciphertext"),
+      };
+    })();
   return {
     backendId: requiredString(input.backendId, "backendId"),
     connectionKind,
     name,
     ...(displayName === undefined ? {} : { displayName }),
+    ...(encryptedValue === undefined ? {} : { encryptedValue }),
     authorization: {
       mode,
       ...(subjectRef === undefined ? {} : { subjectRef }),
@@ -1708,11 +1811,27 @@ class PortalStore {
     return this.sql.begin(async (transaction) => {
       await this.requireTenantOwner(transaction, identity);
       const input = connectionCreateRequest(value);
-      const backends = await transaction<Array<{ backend_id: string }>>`
-        SELECT backend_id FROM backend_registrations
+      const backends = await transaction<Array<{ backend_id: string; backend_resource: BackendResource }>>`
+        SELECT backend_id, backend_resource FROM backend_registrations
         WHERE backend_id = ${input.backendId} AND tenant_id = ${identity.tenantId}
       `;
       if (backends.length === 0) throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      const backend = backends[0]!;
+      if (input.encryptedValue !== undefined) {
+        const key = backend.backend_resource.spec?.encryptionKeys?.find((candidate) =>
+          candidate.keyId === input.encryptedValue!.keyId && candidate.algorithm === input.encryptedValue!.algorithm
+        );
+        if (key === undefined) {
+          throw new ApiError(400, "INVALID_REQUEST", "The encrypted value does not use a current key of the selected backend.");
+        }
+        const declaredKind = backend.backend_resource.spec?.capabilities?.connectionKinds?.find((candidate) =>
+          typeof candidate === "string" ? candidate === input.connectionKind : candidate.kind === input.connectionKind
+        );
+        if (declaredKind === undefined ||
+          (typeof declaredKind !== "string" && declaredKind.modes !== undefined && !declaredKind.modes.includes(input.authorization.mode))) {
+          throw new ApiError(400, "INVALID_REQUEST", "The selected backend does not support this connection system and authorization mode.");
+        }
+      }
       const subjectRef = input.authorization.subjectRef;
       if (subjectRef !== undefined) {
         const users = UUID.test(subjectRef)
@@ -1743,10 +1862,10 @@ class PortalStore {
       };
       const inserted = await transaction<Array<{ connection_id: string }>>`
         INSERT INTO connections (
-          connection_id, tenant_id, backend_id, connection_kind, name, document, created_at, updated_at
+          connection_id, tenant_id, backend_id, connection_kind, name, document, encrypted_value, created_at, updated_at
         ) VALUES (
           ${connectionId}, ${identity.tenantId}, ${input.backendId}, ${input.connectionKind}, ${input.name},
-          ${transaction.json(document)}, ${now}, ${now}
+          ${transaction.json(document)}, ${input.encryptedValue === undefined ? null : transaction.json(input.encryptedValue)}, ${now}, ${now}
         )
         ON CONFLICT (tenant_id, connection_kind, name) DO NOTHING
         RETURNING connection_id
@@ -1775,6 +1894,115 @@ class PortalStore {
     return this.sql.begin(async (transaction) => {
       const { document } = await this.tenantConnection(transaction, identity.tenantId, connectionId);
       await this.audit(transaction, identity, "connections.read", connectionId);
+      return document;
+    });
+  }
+
+  async readConnectionForGovernor(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    connectionId: string,
+  ): Promise<ConnectionResource> {
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      const rows = await transaction<Array<{ backend_id: string; document: ConnectionResource }>>`
+        SELECT backend_id, document FROM connections
+        WHERE connection_id = ${connectionId}
+      `;
+      const row = rows[0];
+      if (row === undefined || row.backend_id !== backend.backend_id) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      return row.document;
+    });
+  }
+
+  async readEncryptedConnectionValue(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    connectionId: string,
+  ): Promise<components["schemas"]["EncryptedConnectionValue"]> {
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      const rows = await transaction<Array<{
+        backend_id: string;
+        encrypted_value: components["schemas"]["EncryptedConnectionValue"]["encryptedValue"] | null;
+      }>>`
+        SELECT backend_id, encrypted_value FROM connections
+        WHERE connection_id = ${connectionId}
+      `;
+      const row = rows[0];
+      if (row === undefined || row.backend_id !== backend.backend_id || row.encrypted_value === null) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      return { connectionId, encryptedValue: row.encrypted_value };
+    });
+  }
+
+  async updateConnectionStatus(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    connectionId: string,
+    value: unknown,
+  ): Promise<ConnectionResource> {
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      const update = validateConnectionStatusUpdate(value);
+      const digest = hashSecret(canonicalJson({ connectionId, update }));
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${update.updateId}, 0))`;
+      const attempts = await transaction<ConnectionStatusAttemptRow[]>`
+        SELECT backend_id, request_digest, response
+        FROM connection_status_updates
+        WHERE update_id = ${update.updateId}
+        FOR UPDATE
+      `;
+      const attempt = attempts[0];
+      if (attempt !== undefined) {
+        if (attempt.backend_id === backend.backend_id && equalDigest(attempt.request_digest, digest)) {
+          return attempt.response;
+        }
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The update identity was used for different status data.");
+      }
+      const rows = await transaction<Array<{ backend_id: string; document: ConnectionResource }>>`
+        SELECT backend_id, document FROM connections
+        WHERE connection_id = ${connectionId}
+        FOR UPDATE
+      `;
+      const row = rows[0];
+      if (row === undefined || row.backend_id !== backend.backend_id) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (row.document.metadata.resourceVersion !== update.resourceVersion) {
+        throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The resource version is stale.");
+      }
+      const now = new Date();
+      const document: ConnectionResource = {
+        ...row.document,
+        metadata: {
+          ...row.document.metadata,
+          resourceVersion: randomUUID(),
+          updatedAt: now.toISOString(),
+        },
+        status: update.status,
+      };
+      const terminal = ["Active", "Failed", "Revoked"].includes(update.status.phase);
+      await transaction`
+        UPDATE connections
+        SET document = ${transaction.json(document)},
+            encrypted_value = CASE WHEN ${terminal} THEN null ELSE encrypted_value END,
+            updated_at = ${now}
+        WHERE connection_id = ${connectionId}
+      `;
+      await transaction`
+        INSERT INTO connection_status_updates (
+          update_id, connection_id, backend_id, request_digest, response
+        ) VALUES (
+          ${update.updateId}, ${connectionId}, ${backend.backend_id}, ${digest}, ${transaction.json(document)}
+        )
+      `;
       return document;
     });
   }
@@ -2154,10 +2382,15 @@ class PortalStore {
         FROM authority_resources
         WHERE kind = 'ApprovalRecord' AND backend_id = ${backend.backend_id}
       `;
+      const connections = await transaction<Array<{ document: ConnectionResource }>>`
+        SELECT document FROM connections
+        WHERE backend_id = ${backend.backend_id}
+      `;
       for (const approval of approvals) validateStoredAuthority(approval);
-      const resources: Array<DiscoveryRequest | AuthorityResource> = [
+      const resources: Array<DiscoveryRequest | AuthorityResource | ConnectionResource> = [
         ...discovery.map((row) => row.resource),
         ...approvals.map((row) => row.document),
+        ...connections.map((row) => row.document),
       ];
       resources.sort((left, right) =>
         compareResourceCursor(resourceCursor(left), resourceCursor(right))
@@ -2695,7 +2928,7 @@ const GOVERNOR_FIXED_ROUTES = new Set([
   "/authority/flow-grants",
 ]);
 const GOVERNOR_RUN_ROUTE = /^\/runs\/[^/]+\/(hold|events)$/;
-const GOVERNOR_RESOURCE_ROUTE = /^\/resources\/([^/]+)\/[^/]+(\/status)?$/;
+const GOVERNOR_RESOURCE_ROUTE = /^\/resources\/([^/]+)\/[^/]+(\/(?:status|encrypted-value))?$/;
 const RESOURCE_KIND = /^[A-Z][A-Za-z]{0,63}$/;
 
 // The route as a template: identifiers become placeholders and nothing from an unrecognised path
@@ -2793,6 +3026,54 @@ function validateStatusUpdate(value: unknown): {
     updateId: requiredString(input.updateId, "updateId"),
     resourceVersion: requiredString(input.resourceVersion, "resourceVersion"),
     status,
+  };
+}
+
+function validateConnectionStatusUpdate(value: unknown): {
+  updateId: string;
+  resourceVersion: string;
+  status: ConnectionResource["status"] & { phase: string };
+} {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The status update must be a JSON object.");
+  }
+  exactProperties(input, ["updateId", "resourceVersion", "status"], "connection status update");
+  const status = record(input.status);
+  if (status === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The status field must be an object.");
+  }
+  exactProperties(
+    status,
+    ["observedGeneration", "conditions", "phase", "credentialProviderRef", "targetRef"],
+    "connection status",
+  );
+  const common = validateStatusUpdate({
+    updateId: input.updateId,
+    resourceVersion: input.resourceVersion,
+    status: {
+      observedGeneration: status.observedGeneration,
+      conditions: status.conditions,
+    },
+  });
+  const phase = requiredString(status.phase, "connection status phase");
+  const credentialProviderRef = status.credentialProviderRef === undefined
+    ? undefined
+    : requiredString(status.credentialProviderRef, "credentialProviderRef");
+  const targetRef = status.targetRef === undefined ? undefined : requiredString(status.targetRef, "targetRef");
+  if (phase === "Active" && (credentialProviderRef === undefined || targetRef === undefined)) {
+    throw new ApiError(400, "INVALID_REQUEST", "An active connection must name its provisioned provider and target.");
+  }
+  return {
+    updateId: common.updateId,
+    resourceVersion: common.resourceVersion,
+    status: {
+      observedGeneration: common.status.observedGeneration as number,
+      conditions: common.status.conditions as ConnectionResource["status"]["conditions"],
+      phase,
+      ...(credentialProviderRef === undefined ? {} : { credentialProviderRef }),
+      ...(targetRef === undefined ? {} : { targetRef }),
+    },
   };
 }
 
@@ -3955,6 +4236,25 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         return;
       }
 
+      const encryptedConnectionMatch = url.pathname.match(
+        /^\/api\/v1\/governor\/resources\/([^/]+)\/([^/]+)\/encrypted-value$/,
+      );
+      if (request.method === "GET" && encryptedConnectionMatch !== null) {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        if (decodeURIComponent(encryptedConnectionMatch[1]!) !== "Connection") {
+          throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+        }
+        const identity = governorRequestIdentity(request);
+        const encrypted = await portal.readEncryptedConnectionValue(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          decodeURIComponent(encryptedConnectionMatch[2]!),
+        );
+        sendJson(response, 200, encrypted, { "cache-control": "no-store" });
+        return;
+      }
+
       const statusMatch = url.pathname.match(
         /^\/api\/v1\/governor\/resources\/([^/]+)\/([^/]+)\/status$/,
       );
@@ -3971,6 +4271,17 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
             await readJson(request),
           );
           sendJson(response, 200, result);
+          return;
+        }
+        if (kindName === "Connection") {
+          const result = await portal.updateConnectionStatus(
+            identity.token,
+            identity.sessionId,
+            identity.leaseGeneration,
+            decodeURIComponent(statusMatch[2]!),
+            await readJson(request),
+          );
+          sendJson(response, 200, result, { "cache-control": "no-store" });
           return;
         }
         const kind = authorityKind(kindName);
@@ -4012,6 +4323,16 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
             decodeURIComponent(match[2]!),
           );
           sendJson(response, 200, resource);
+          return;
+        }
+        if (kindName === "Connection") {
+          const resource = await portal.readConnectionForGovernor(
+            identity.token,
+            identity.sessionId,
+            identity.leaseGeneration,
+            decodeURIComponent(match[2]!),
+          );
+          sendJson(response, 200, resource, { "cache-control": "no-store" });
           return;
         }
         const kind = authorityKind(kindName);
@@ -4073,6 +4394,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/008_governor_reports.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/009_inventory_reports.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/010_connections.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/011_connection_provisioning.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

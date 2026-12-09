@@ -84,6 +84,16 @@
               "description": "Whether the system confirmed the scopes; false means the scope is unknown or only declared."
             }
           }
+        },
+        "credentialProviderRef": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Opaque backend reference to the provisioned credential provider; never credential material."
+        },
+        "targetRef": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Opaque backend reference to the provisioned target."
         }
       }
     }

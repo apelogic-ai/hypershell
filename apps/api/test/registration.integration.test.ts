@@ -219,7 +219,7 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE held_run_decisions, held_runs, portal_read_audit, inventory_reports, agent_connections, connections, backend_inventories, discovery_status_updates,
+    TRUNCATE held_run_decisions, held_runs, portal_read_audit, inventory_reports, agent_connections, connection_status_updates, connections, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts, runs,
              authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts, governor_credentials,
@@ -234,7 +234,7 @@ after(async () => {
 });
 
 test("registers a backend and reads it as fully observed", async () => {
-  const { credential, enrollmentToken, response } = await registerBackend();
+  const { credential, enrollmentToken, request, response } = await registerBackend();
   const result = await readBackend(credential, response);
 
   assert.equal(result.status, 200);
@@ -242,6 +242,8 @@ test("registers a backend and reads it as fully observed", async () => {
   assert.equal(backend.metadata.id, response.backendId);
   assert.equal(backend.metadata.generation, backend.status.observedGeneration);
   assert.deepEqual(backend, response.backend);
+  assert.deepEqual(backend.spec.encryptionKeys, request.backendEncryptionKeys);
+  assert.deepEqual(backend.spec.capabilities.connectionKinds, request.capabilities?.connectionKinds);
 
   const enrollmentRows = await sql<{ document: string }[]>`
     SELECT row_to_json(record)::text AS document FROM enrollment_tokens AS record

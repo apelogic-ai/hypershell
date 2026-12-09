@@ -90,22 +90,27 @@ test("a connection's status keeps the identity its system verified apart from wh
   }), true, JSON.stringify(validate.errors));
 });
 
-test("no connection shape carries a secret value; the credential is only an opaque backend reference", async () => {
+test("the public connection resource never carries submitted encrypted material", async () => {
   const connection = await readJson("connection.schema.json");
   const names = [
     ...propertyNames(connection),
-    ...propertyNames(schemas.ConnectionCreateRequest),
     ...propertyNames(schemas.ConnectionList),
   ];
   assert.deepEqual(names.filter((name) => SECRET_WORDS.test(name)), []);
+  assert.equal(names.includes("encryptedValue"), false);
   assert.match(connection.properties.spec.properties.credentialRef.description, /never a credential value/u);
 });
 
-test("creating a connection takes only its system, name, backend and authorization, and refuses anything else", async () => {
+test("creating a connection may carry only a strict browser-encrypted value", async () => {
   const request = schemas.ConnectionCreateRequest;
   assert.equal(request.additionalProperties, false, "strict, so a secret can't ride along");
   assert.deepEqual([...request.required].sort(), ["authorization", "backendId", "connectionKind", "name"]);
   assert.equal(request.properties.credentialRef, undefined, "the Governor, not the caller, sets the credential reference");
+  const encrypted = request.properties.encryptedValue;
+  assert.equal(encrypted.additionalProperties, false);
+  assert.deepEqual([...encrypted.required].sort(), ["algorithm", "ciphertext", "format", "keyId"]);
+  assert.deepEqual(encrypted.properties.format, { type: "string", const: "encrypted" });
+  assert.deepEqual(encrypted.properties.algorithm, { type: "string", const: "RSA-OAEP-256" });
   assert.equal(request.properties.name.pattern, SLUG_PATTERN);
   assert.equal(request.properties.connectionKind.pattern, request.properties.name.pattern,
     "systems and connection names use the same slug shape");
@@ -114,9 +119,17 @@ test("creating a connection takes only its system, name, backend and authorizati
   const validate = ajv.compile({ ...request, $defs: undefined });
   const body = { backendId: "b1", connectionKind: "jira", name: "triage", authorization: { mode: "service" } };
   assert.equal(validate(body), true, JSON.stringify(validate.errors));
-  for (const field of ["secret", "apiToken", "value", "credentialRef"]) {
+  const withEncryptedValue = {
+    ...body,
+    encryptedValue: {
+      format: "encrypted", keyId: "key-1", algorithm: "RSA-OAEP-256", ciphertext: "opaque-ciphertext",
+    },
+  };
+  assert.equal(validate(withEncryptedValue), true, JSON.stringify(validate.errors));
+  for (const field of ["secret", "apiToken", "value", "credentialRef", "clientSecret"]) {
     assert.equal(validate({ ...body, [field]: "x" }), false, `${field} is refused`);
   }
+  assert.equal(validate({ ...withEncryptedValue, encryptedValue: { ...withEncryptedValue.encryptedValue, plaintext: "x" } }), false);
   for (const connectionKind of ["", "Jira", "jira cloud", "-jira", "jira-", "x".repeat(33)]) {
     assert.equal(validate({ ...body, connectionKind }), false, `system ${JSON.stringify(connectionKind)} is refused`);
   }
@@ -124,6 +137,25 @@ test("creating a connection takes only its system, name, backend and authorizati
     "a service connection never names a user");
   assert.equal(validate({ ...body, authorization: { mode: "delegated" } }), false, "a delegated one always does");
   assert.equal(validate({ ...body, authorization: { mode: "delegated", subjectRef: "user-1" } }), true);
+});
+
+test("a Governor fetches encrypted material separately and reports an idempotent provisioning result", () => {
+  const encryptedPath = "/api/v1/governor/resources/{kind}/{resource_id}/encrypted-value";
+  const fetchEncrypted = openApi.paths[encryptedPath].get;
+  assert.deepEqual(fetchEncrypted.security, [{
+    GovernorCredential: [], GovernorSession: [], GovernorLeaseGeneration: [],
+  }]);
+  assert.equal(fetchEncrypted.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/EncryptedConnectionValue");
+  assert.match(fetchEncrypted.responses["200"].headers["Cache-Control"].$ref, /CacheControl/u);
+
+  const result = openApi.paths["/api/v1/governor/resources/{kind}/{resource_id}/status"].put;
+  assert.match(result.description, /idempotent/u);
+  const update = schemas.ConnectionStatusUpdate;
+  assert.equal(update.additionalProperties, false);
+  assert.deepEqual([...update.required].sort(), ["resourceVersion", "status", "updateId"]);
+  assert.ok(update.properties.status.properties.credentialProviderRef);
+  assert.ok(update.properties.status.properties.targetRef);
 });
 
 test("tenant owners create, list and read connections, and bind them to agents by id", () => {

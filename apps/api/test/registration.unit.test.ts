@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { test } from "node:test";
 
 import {
@@ -10,6 +10,8 @@ import {
   verifySecret,
   type RegistrationRequest,
 } from "../src/api.ts";
+
+const publicKeyJwk = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ format: "jwk" });
 
 const request: RegistrationRequest = {
   instanceId: "instance-1",
@@ -32,7 +34,11 @@ const request: RegistrationRequest = {
       kind: "runtime-gateway",
       spendLevel: "observed",
     },
+    connectionKinds: [{ kind: "jira", modes: ["service"], secretFields: ["client_id", "client_secret"] }],
   },
+  backendEncryptionKeys: [{
+    keyId: "provisioning-key", algorithm: "RSA-OAEP-256", publicKeyJwk: publicKeyJwk as Record<string, never>,
+  }],
 };
 
 test("selectVersion chooses the server's preferred common version", () => {
@@ -89,4 +95,22 @@ test("buildBackendResource records registration as observed", () => {
   assert.equal(backend.status.observedGeneration, 1);
   assert.deepEqual(backend.spec.capabilities.supportedFeatures, ["registration"]);
   assert.equal(backend.spec.capabilities.modelGateway.spendLevel, "observed");
+  assert.deepEqual(backend.spec.capabilities.connectionKinds, request.capabilities?.connectionKinds);
+  assert.deepEqual(backend.spec.encryptionKeys, request.backendEncryptionKeys);
+});
+
+test("buildBackendResource refuses private or malformed backend encryption keys", () => {
+  assert.throws(() => buildBackendResource({
+    ...request,
+    backendEncryptionKeys: [{
+      keyId: "private-key",
+      algorithm: "RSA-OAEP-256",
+      publicKeyJwk: { ...publicKeyJwk, d: "private" } as unknown as Record<string, never>,
+    }],
+  }, {
+    backendId: "backend-1",
+    resourceVersion: "resource-version-1",
+    generation: 1,
+    now: new Date("2026-11-29T09:00:00Z"),
+  }), /public key/i);
 });

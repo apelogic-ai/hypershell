@@ -676,6 +676,37 @@
         }
       }
     },
+    "/api/v1/governor/resources/{kind}/{resource_id}/encrypted-value": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "Fetch one connection's browser-encrypted provisioning value",
+        "description": "Only the authenticated connection backend may fetch the opaque ciphertext. It is never returned through portal or resource-list operations and is removed after a terminal provisioning result.",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/Kind" },
+          { "$ref": "#/components/parameters/ResourceId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The connection identity and its opaque encrypted value.",
+            "headers": { "Cache-Control": { "$ref": "#/components/headers/CacheControl" } },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/EncryptedConnectionValue" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/governor/watch": {
       "get": {
         "x-hypershell-stability": "internal",
@@ -753,7 +784,7 @@
       "put": {
         "x-hypershell-stability": "internal",
         "summary": "Replace a resource's observed status",
-        "description": "Accepts the common status shape for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection.",
+        "description": "Accepts an idempotent status update for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection. Connection producers use ConnectionStatusUpdate; a terminal Connection update removes its submitted ciphertext.",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
           { "$ref": "#/components/parameters/Kind" },
@@ -1587,6 +1618,18 @@
             "description": "Unique among the tenant's connections to the same system, and never changes."
           },
           "displayName": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "encryptedValue": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Strict because the browser-encrypted envelope must not admit a plaintext credential field. Omitted by clients that create connection metadata before collecting a credential.",
+            "required": ["format", "keyId", "algorithm", "ciphertext"],
+            "properties": {
+              "format": { "type": "string", "const": "encrypted" },
+              "keyId": { "type": "string", "minLength": 1 },
+              "algorithm": { "type": "string", "const": "RSA-OAEP-256" },
+              "ciphertext": { "type": "string", "minLength": 1 }
+            }
+          },
           "authorization": {
             "type": "object",
             "additionalProperties": false,
@@ -1615,6 +1658,39 @@
         "required": ["items"],
         "properties": {
           "items": { "type": "array", "items": { "$ref": "#/components/schemas/Connection" } }
+        }
+      },
+      "EncryptedConnectionValue": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because this private delivery contains only its connection identity and opaque encrypted value.",
+        "required": ["connectionId", "encryptedValue"],
+        "properties": {
+          "connectionId": { "type": "string", "minLength": 1 },
+          "encryptedValue": { "$ref": "#/components/schemas/ConnectionCreateRequest/properties/encryptedValue" }
+        }
+      },
+      "ConnectionStatusUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because the provisioning result may change the connection's usable backend resources.",
+        "required": ["updateId", "resourceVersion", "status"],
+        "properties": {
+          "updateId": { "type": "string", "minLength": 1 },
+          "resourceVersion": { "type": "string", "minLength": 1 },
+          "status": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Strict because only plain provisioning status and opaque backend references may be reported.",
+            "required": ["observedGeneration", "conditions", "phase"],
+            "properties": {
+              "observedGeneration": { "type": "integer", "minimum": 0 },
+              "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
+              "phase": { "type": "string", "minLength": 1 },
+              "credentialProviderRef": { "type": "string", "minLength": 1 },
+              "targetRef": { "type": "string", "minLength": 1 }
+            }
+          }
         }
       },
       "DiscoveryRequest": { "$ref": "./discovery-request.schema.json" },

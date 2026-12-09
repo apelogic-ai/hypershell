@@ -25,6 +25,8 @@ writeFileSync(
   { mode: 0o600 },
 );
 const providerKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const provisioningKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const provisioningPublicJwk = await exportJWK(provisioningKey.publicKey);
 
 const run = randomUUID().slice(0, 8);
 const tenants = { one: `connections-one-${run}`, two: `connections-two-${run}` };
@@ -145,6 +147,59 @@ async function insertBackend(tenantId: string, agentIds: string[]): Promise<stri
   return backendId;
 }
 
+async function insertProvisioningBackend(tenantId: string): Promise<{
+  backendId: string;
+  credential: string;
+  headers: Record<string, string>;
+}> {
+  const backendId = randomUUID();
+  const sessionId = randomUUID();
+  const credentialId = `gov_${randomUUID()}`;
+  const credentialSecret = randomUUID();
+  const now = new Date();
+  const resource = {
+    apiVersion: "v0",
+    kind: "Backend",
+    metadata: {
+      id: backendId, generation: 1, resourceVersion: "1", createdAt: now.toISOString(), updatedAt: now.toISOString(),
+    },
+    spec: {
+      displayName: backendId,
+      encryptionKeys: [{
+        keyId: "provisioning-key", algorithm: "RSA-OAEP-256", publicKeyJwk: provisioningPublicJwk,
+      }],
+      capabilities: {
+        supportedFeatures: ["connections"],
+        connectionKinds: [{ kind: "jira", modes: ["service"], secretFields: ["client_id", "client_secret"] }],
+        runtimeContainment: { description: "Test isolation.", controls: [] },
+        modelGateway: { kind: "test", spendLevel: "none" },
+      },
+    },
+    status: { observedGeneration: 1, conditions: [] },
+  };
+  await sql`
+    INSERT INTO backend_registrations (
+      backend_id, tenant_id, instance_id, lease_generation, active_session_id,
+      resource_version, backend_resource, created_at, updated_at
+    ) VALUES (
+      ${backendId}, ${tenantId}, ${randomUUID()}, 1, ${sessionId}, '1', ${sql.json(resource)}, ${now}, ${now}
+    )
+  `;
+  await sql`
+    INSERT INTO governor_credentials (credential_id, secret_digest, backend_id, expires_at)
+    VALUES (${credentialId}, ${hashSecret(credentialSecret)}, ${backendId}, null)
+  `;
+  return {
+    backendId,
+    credential: `${credentialId}.${credentialSecret}`,
+    headers: {
+      "x-request-id": randomUUID(),
+      "x-governor-session": sessionId,
+      "x-governor-lease-generation": "1",
+    },
+  };
+}
+
 function call(token: string, method: string, path: string, body?: unknown): Promise<Response> {
   return fetch(`${baseUrl}${path}`, {
     method,
@@ -233,6 +288,12 @@ test("creating a connection refuses a credential value, wrong authorization, bad
     [{ ...body, connectionKind: "jira cloud" }, 400],
     [{ ...body, connectionKind: "jira-" }, 400],
     [{ ...body, connectionKind: "" }, 400],
+    [{ ...body, encryptedValue: {
+      format: "encrypted", keyId: "unknown-key", algorithm: "RSA-OAEP-256", ciphertext: "opaque",
+    } }, 400],
+    [{ ...body, encryptedValue: {
+      format: "encrypted", keyId: "key", algorithm: "RSA-OAEP-256", ciphertext: "opaque", plaintext: "x",
+    } }, 400],
     [{ ...body, backendId: foreignBackend }, 404],
     [{ ...body, backendId: "missing-backend" }, 404],
     ["not an object", 400],
@@ -246,6 +307,115 @@ test("creating a connection refuses a credential value, wrong authorization, bad
   const malformedNotOwner = await call(member.token, "POST", "/api/v1/connections", "not an object");
   assert.equal(malformedNotOwner.status, 403, "ownership is checked before the request body");
   assert.equal(await storedConnections(tenants.two), before, "a refused request stores nothing");
+});
+
+test("encrypted connection material is private to its backend and cleared after an idempotent terminal result", async () => {
+  const { owner } = await tenantPeople(tenants.one);
+  const backend = await insertProvisioningBackend(tenants.one);
+  const otherBackend = await insertProvisioningBackend(tenants.two);
+  const encryptedValue = {
+    format: "encrypted",
+    keyId: "provisioning-key",
+    algorithm: "RSA-OAEP-256",
+    ciphertext: "browser-produced-ciphertext",
+  };
+  const connection = await create(owner.token, {
+    backendId: backend.backendId,
+    connectionKind: "jira",
+    name: `provision-${run}`,
+    authorization: { mode: "service" },
+    encryptedValue,
+  });
+  assert.equal(JSON.stringify(connection).includes(encryptedValue.ciphertext), false);
+
+  const unsupported = await call(owner.token, "POST", "/api/v1/connections", {
+    backendId: backend.backendId,
+    connectionKind: "unsupported",
+    name: `unsupported-${run}`,
+    authorization: { mode: "service" },
+    encryptedValue,
+  });
+  assert.equal(unsupported.status, 400, "the backend must advertise the selected system");
+
+  const stored = await sql<{ encrypted_value: typeof encryptedValue }[]>`
+    SELECT encrypted_value FROM connections WHERE connection_id = ${connection.metadata.id}
+  `;
+  assert.deepEqual(stored[0]?.encrypted_value, encryptedValue);
+  const portalRead = await call(owner.token, "GET", `/api/v1/connections/${connection.metadata.id}`);
+  assert.equal((await portalRead.text()).includes(encryptedValue.ciphertext), false);
+
+  const governorCall = (backendIdentity: typeof backend, method: string, path: string, body?: unknown) => fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${backendIdentity.credential}`,
+      ...backendIdentity.headers,
+      "x-request-id": randomUUID(),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const listed = await governorCall(backend, "GET", "/api/v1/governor/resources?limit=100");
+  assert.equal(listed.status, 200);
+  const listedText = await listed.text();
+  assert.equal(listedText.includes(connection.metadata.id), true);
+  assert.equal(listedText.includes(encryptedValue.ciphertext), false, "resource snapshots never carry encrypted material");
+
+  const encryptedPath = `/api/v1/governor/resources/Connection/${connection.metadata.id}/encrypted-value`;
+  const fetched = await governorCall(backend, "GET", encryptedPath);
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await fetched.json(), { connectionId: connection.metadata.id, encryptedValue });
+  assert.equal((await governorCall(otherBackend, "GET", encryptedPath)).status, 404, "another backend cannot read it");
+
+  const running = {
+    updateId: randomUUID(),
+    resourceVersion: "1",
+    status: { observedGeneration: 1, conditions: [], phase: "Provisioning" },
+  };
+  const statusPath = `/api/v1/governor/resources/Connection/${connection.metadata.id}/status`;
+  assert.equal((await governorCall({ ...backend, credential: `gov_${randomUUID()}.unknown` }, "PUT", statusPath,
+    "not an object")).status, 401, "Governor authentication precedes body validation");
+  assert.equal((await governorCall(otherBackend, "PUT", statusPath, running)).status, 404,
+    "another backend cannot report its result");
+  assert.equal((await governorCall(backend, "PUT", statusPath, {
+    ...running, updateId: randomUUID(), resourceVersion: "stale",
+  })).status, 409);
+  assert.equal((await governorCall(backend, "PUT", statusPath, {
+    ...running, updateId: randomUUID(), status: { ...running.status, phase: "Active" },
+  })).status, 400, "an active result names both provisioned resources");
+
+  const runningResult = await governorCall(backend, "PUT", statusPath, running);
+  assert.equal(runningResult.status, 200, await runningResult.clone().text());
+  const runningConnection = await runningResult.json() as Connection & { metadata: { id: string; resourceVersion: string } };
+  assert.notEqual(runningConnection.metadata.resourceVersion, "1");
+  assert.equal((await governorCall(backend, "GET", encryptedPath)).status, 200, "non-terminal updates keep the ciphertext");
+
+  const terminal = {
+    updateId: randomUUID(),
+    resourceVersion: runningConnection.metadata.resourceVersion,
+    status: {
+      observedGeneration: 1,
+      conditions: [],
+      phase: "Active",
+      credentialProviderRef: "provider/opaque",
+      targetRef: "target/opaque",
+    },
+  };
+  const terminalResult = await governorCall(backend, "PUT", statusPath, terminal);
+  assert.equal(terminalResult.status, 200, await terminalResult.clone().text());
+  const terminalBody = await terminalResult.json();
+  const replay = await governorCall(backend, "PUT", statusPath, terminal);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), terminalBody, "the same terminal result is replayed after ciphertext clearing");
+  const conflict = await governorCall(backend, "PUT", statusPath, {
+      ...terminal, status: { ...terminal.status, phase: "Failed" },
+    });
+  assert.equal(conflict.status, 409);
+  assert.equal((await governorCall(backend, "GET", encryptedPath)).status, 404, "terminal status clears the ciphertext");
+  const cleared = await sql<{ encrypted_value: unknown }[]>`
+    SELECT encrypted_value FROM connections WHERE connection_id = ${connection.metadata.id}
+  `;
+  assert.equal(cleared[0]?.encrypted_value, null);
 });
 
 test("an agent uses exactly the connections bound to it: no default, never another agent's", async () => {

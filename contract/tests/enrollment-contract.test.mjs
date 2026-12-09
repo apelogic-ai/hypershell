@@ -112,3 +112,14 @@ test("a backend's capabilities may name the driver its Governor runs, as registr
   assert.deepEqual(Object.keys(driver.properties), ["kind", "version", "interfaceVersion"]);
   assert.equal(driver.properties.kind.enum, undefined, "kind is an open value set");
 });
+
+test("a backend publishes only its durable public encryption keys and connection kinds", async () => {
+  const backend = JSON.parse(await readFile(new URL("../governor/v0/backend.schema.json", import.meta.url), "utf8"));
+  const spec = backend.properties.spec;
+  const keys = spec.properties.encryptionKeys;
+  assert.equal(keys.type, "array");
+  assert.deepEqual([...keys.items.required].sort(), ["algorithm", "keyId", "publicKeyJwk"]);
+  assert.deepEqual(keys.items.properties.algorithm, { type: "string", const: "RSA-OAEP-256" });
+  assert.deepEqual(Object.keys(keys.items.properties.publicKeyJwk.properties).sort(), ["e", "kty", "n"]);
+  assert.ok(spec.properties.capabilities.properties.connectionKinds);
+});

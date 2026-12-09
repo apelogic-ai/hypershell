@@ -15,7 +15,9 @@ const OPENAPI_TYPES: &[&str] = &[
     "AuthorityReference",
     "AuthorityRenewRequest",
     "AuthorityRenewResponse",
+    "ConnectionStatusUpdate",
     "EncryptedCredential",
+    "EncryptedConnectionValue",
     "ProtocolError",
     "ResourceList",
     "RegistrationRequest",
@@ -106,6 +108,12 @@ fn string_conversion_schemas(contract_directory: &Path) -> Result<Vec<Value>, Bo
 fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>> {
     let openapi: Value = read_json(&contract_directory.join("openapi.json"))?;
     let backend: Value = read_json(&contract_directory.join("backend.schema.json"))?;
+    let mut connection: Value = read_json(&contract_directory.join("connection.schema.json"))?;
+    connection
+        .pointer_mut("/properties/spec/properties/authorization")
+        .and_then(Value::as_object_mut)
+        .ok_or("connection authorization schema is missing")?
+        .remove("allOf");
     let mut agent_inventory: Value =
         read_json(&contract_directory.join("agent-inventory.schema.json"))?;
     let mut discovery_request: Value =
@@ -129,6 +137,16 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
                 .clone(),
         );
     }
+    let encrypted_connection_value = components
+        .get("ConnectionCreateRequest")
+        .and_then(|value| value.pointer("/properties/encryptedValue"))
+        .ok_or("connection encrypted value schema is missing")?
+        .clone();
+    definitions
+        .get_mut("EncryptedConnectionValue")
+        .and_then(|value| value.pointer_mut("/properties/encryptedValue"))
+        .ok_or("encrypted connection delivery schema is missing")?
+        .clone_from(&encrypted_connection_value);
 
     let common_definitions = common
         .get("$defs")
@@ -158,6 +176,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     run_event_object.remove("$defs");
     run_event_object.remove("allOf");
     definitions.insert("Backend".to_owned(), backend);
+    definitions.insert("Connection".to_owned(), connection);
     definitions.insert("RunEvent".to_owned(), run_event);
     let inventory_definitions = agent_inventory
         .as_object_mut()
