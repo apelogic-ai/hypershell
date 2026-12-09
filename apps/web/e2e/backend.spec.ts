@@ -15,15 +15,15 @@ const rowTexts = async (table: Locator) =>
 
 async function expectReadOnly(page: Page) {
   await expect(page.locator("main").getByRole("textbox")).toHaveCount(0);
-  // The only action is Scan now; the gateway toggles only show what's listed.
+  // Scan is the only backend mutation; the rest only reveal, filter or move what was reported.
   const buttons = page.locator("main").getByRole("button");
   await expect(buttons.filter({ hasText: "Scan now" })).toHaveCount(1);
-  for (const label of await buttons.evaluateAll((items) => items.map((item) => item.textContent?.trim() || item.getAttribute("aria-label")))) {
-    expect(label).toMatch(/^(Scan now|(Show|Hide) the targets of .+)$/u);
+  for (const label of await buttons.evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") || item.textContent?.trim()))) {
+    expect(label).toMatch(/^(Scan now|(Show|Hide) the targets of .+|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Entry gateway|Agent|Tool gateway|Tool target|Missing entry gateway) .+)$/u);
   }
 }
 
-test("the backend opens on its Map: gateways, agents and tool targets as cards with their status", async ({ page }) => {
+test("the backend opens on an interactive factual map", async ({ page }) => {
   await page.goto(PRODUCTION);
   // The kind and the profile its Governor reports, beside the name.
   const heading = page.getByRole("heading", { name: "Production", level: 1 });
@@ -34,22 +34,124 @@ test("the backend opens on its Map: gateways, agents and tool targets as cards w
   await expect(tabs.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "Callers" })).toHaveCount(0);
 
-  const gateways = page.getByRole("region", { name: "Gateways" });
-  await expect(gateways.getByRole("listitem")).toHaveCount(3);
-  const agents = page.getByRole("region", { name: "Agents" });
-  await expect(agents.getByRole("listitem")).toHaveCount(2);
-  await expect(agents.getByRole("link", { name: "Customer support agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
-  const targets = page.getByRole("region", { name: "Tool targets" });
-  await expect(targets.getByRole("listitem")).toHaveCount(4);
-  // Only triage-entry runs an approved interceptor; support-entry and ticket-tools report none.
-  for (const name of ["support-runtime", "tickets", "knowledge-search"]) {
-    await expect(targets.getByRole("listitem").filter({ hasText: name })).toContainText("Unchecked");
+  const canvas = page.getByTestId("backend-map-canvas");
+  await expect(page.getByRole("application", { name: "Backend relationship map" })).toBeVisible();
+  await expect(canvas).toContainText("Entry gateways2");
+  await expect(canvas).toContainText("Agents2");
+  await expect(canvas).toContainText("Tool gateways1");
+  await expect(canvas).toContainText("Tool targets2");
+  await expect(canvas.locator(".react-flow__node")).toHaveCount(7);
+  await expect(canvas.locator(".react-flow__edge")).toHaveCount(4);
+  await expect(canvas.locator(".react-flow__edge.map-edge-animated")).toHaveCount(3);
+  await expect(canvas.locator(".react-flow__edge:not(.map-edge-animated) path.react-flow__edge-path")).toHaveCSS("stroke", "rgb(73, 95, 65)");
+  await expect(canvas.locator(".react-flow__edge.map-edge-animated path.react-flow__edge-path").first()).toHaveCSS("stroke-dasharray", "8px, 6px");
+  // Runtime targets are represented as Entry gateway → Agent edges, not duplicated as tool targets.
+  await expect(canvas.getByRole("button", { name: /support-runtime|triage-runtime/u })).toHaveCount(0);
+
+  const semanticNodes = await Promise.all([
+    canvas.getByRole("button", { name: "Entry gateway support-entry" }).boundingBox(),
+    canvas.getByRole("button", { name: "Agent Customer support agent" }).boundingBox(),
+    canvas.getByRole("button", { name: "Tool gateway ticket-tools" }).boundingBox(),
+    canvas.getByRole("button", { name: "Tool target tickets" }).boundingBox(),
+  ]);
+  const semanticCenters = semanticNodes.map((box) => box!.x + box!.width / 2);
+  expect(semanticCenters).toEqual([...semanticCenters].sort((left, right) => left - right));
+  const canvasBox = (await canvas.boundingBox())!;
+  const graphTopGap = async () => {
+    const box = (await canvas.boundingBox())!;
+    const nodeBoxes = await Promise.all((await canvas.locator(".react-flow__node").all()).map((node) => node.boundingBox()));
+    return Math.min(...nodeBoxes.map((node) => node!.y)) - box.y;
+  };
+  expect(semanticCenters.at(-1)! - semanticCenters[0]!).toBeGreaterThan(canvasBox.width * 0.65);
+  await expect.poll(graphTopGap).toBeLessThan(70);
+  const initialViewport = page.viewportSize()!;
+  expect(initialViewport.height - canvasBox.y - canvasBox.height).toBeGreaterThanOrEqual(16);
+  expect(initialViewport.height - canvasBox.y - canvasBox.height).toBeLessThanOrEqual(32);
+  await page.setViewportSize({ ...initialViewport, height: initialViewport.height + 500 });
+  await expect.poll(async () => (await canvas.boundingBox())!.height).toBeGreaterThan(canvasBox.height + 480);
+  await expect.poll(graphTopGap).toBeLessThan(70);
+  await page.setViewportSize(initialViewport);
+  for (const box of semanticNodes) {
+    expect(box!.height).toBeLessThan(70);
+    expect(box!.x).toBeGreaterThanOrEqual(canvasBox.x + 12);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(canvasBox.x + canvasBox.width - 12);
   }
-  await expect(targets.getByRole("listitem").filter({ hasText: "triage-runtime" })).toContainText(/(?<!Un)checked/iu);
-  // A count shows only for the target whose tool definitions are inline.
-  await expect(targets.getByRole("listitem").filter({ hasText: "tickets" })).toContainText("behind ticket-tools · 5 tools");
-  await expect(targets.getByRole("listitem").filter({ hasText: "knowledge-search" })).not.toContainText(/\d+ tools?/u);
+  for (const label of ["Customer support agent", "Token sign-in · 1 target · no interceptor"]) {
+    const text = canvas.getByText(label, { exact: true });
+    expect(await text.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
+  const mapControls = canvas.getByRole("group", { name: "Map controls" });
+  await expect(mapControls.getByRole("button", { name: "Zoom out" })).toBeVisible();
+  await expect(mapControls.getByText(/%$/u)).toHaveText(/\d+%/u);
+  await expect(mapControls.getByRole("button", { name: "Zoom in" })).toBeVisible();
+  await expect(mapControls.getByRole("button", { name: "Reset layout" })).toBeVisible();
+  await expect(canvas.locator(".react-flow__controls")).toHaveCount(0);
+
+  const movableAgent = canvas.getByRole("button", { name: "Agent Ticket triage agent" });
+  const originalAgentBox = (await movableAgent.boundingBox())!;
+  const dragStart = { x: originalAgentBox.x + originalAgentBox.width / 2, y: originalAgentBox.y + originalAgentBox.height / 2 };
+  await page.mouse.move(dragStart.x, dragStart.y);
+  await page.mouse.down();
+  await page.mouse.move(dragStart.x + 50, dragStart.y + 25, { steps: 5 });
+  await page.mouse.up();
+  expect(Math.abs((await movableAgent.boundingBox())!.x - originalAgentBox.x)).toBeGreaterThan(20);
+  await mapControls.getByRole("button", { name: "Reset layout" }).click();
+  await expect.poll(graphTopGap).toBeLessThan(70);
+
+  const before = (await canvas.boundingBox())!;
+  await canvas.getByRole("button", { name: "Agent Customer support agent" }).click();
+  const panel = page.getByRole("complementary", { name: "Customer support agent details" });
+  await expect(panel).toContainText("The resource policy admits callers outside the governed entry path.");
+  await expect(panel.getByRole("link", { name: "Open agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
+  const after = (await canvas.boundingBox())!;
+  const panelBox = (await panel.boundingBox())!;
+  expect(after.width).toBeLessThan(before.width);
+  expect(after.x + after.width).toBeLessThanOrEqual(panelBox.x);
+
+  await page.getByRole("button", { name: "Gaps only" }).click();
+  await expect(canvas.getByRole("button", { name: "Agent Ticket triage agent" })).toHaveAttribute("data-dimmed", "true");
+  await expect(canvas.getByRole("button", { name: "Agent Customer support agent" })).toHaveAttribute("data-dimmed", "false");
+
+  const viewport = canvas.locator(".react-flow__viewport");
+  const beforeZoom = await viewport.getAttribute("style");
+  await mapControls.getByRole("button", { name: "Zoom in" }).click();
+  await expect(viewport).not.toHaveAttribute("style", beforeZoom ?? "");
+  await mapControls.getByRole("button", { name: "Reset layout" }).click();
+  await panel.getByRole("button", { name: "Close" }).click();
+  await expect(panel).toHaveCount(0);
   await expectReadOnly(page);
+});
+
+test.describe("in a tall window", () => {
+  test.use({ viewport: { width: 1280, height: 1300 } });
+
+  test("the map starts under its column headers on load and after Reset", async ({ page }) => {
+    await page.goto(PRODUCTION);
+    const canvas = page.getByTestId("backend-map-canvas");
+    await expect(canvas.locator(".react-flow__node")).toHaveCount(7);
+    const graphTopGap = async () => {
+      const box = (await canvas.boundingBox())!;
+      const nodeBoxes = await Promise.all((await canvas.locator(".react-flow__node").all()).map((node) => node.boundingBox()));
+      return Math.min(...nodeBoxes.map((node) => node!.y)) - box.y;
+    };
+    expect((await canvas.boundingBox())!.height).toBeGreaterThan(900);
+    await expect.poll(graphTopGap).toBeLessThan(70);
+    await page.getByRole("group", { name: "Map controls" }).getByRole("button", { name: "Zoom out" }).click();
+    await page.getByRole("button", { name: "Reset layout" }).click();
+    await expect.poll(graphTopGap).toBeLessThan(70);
+    await expect.poll(graphTopGap).toBeGreaterThan(30);
+  });
+});
+
+test.describe("with a dark operating-system appearance", () => {
+  test.use({ colorScheme: "dark" });
+
+  test("the map keeps the application's light canvas", async ({ page }) => {
+    await page.goto(PRODUCTION);
+    const canvas = page.getByTestId("backend-map-canvas");
+    await expect(canvas).toHaveCSS("background-color", "rgb(247, 251, 241)");
+    await expect(canvas.locator(".react-flow")).toHaveClass(/\blight\b/u);
+  });
 });
 
 test("the Findings tab lists each finding with a plain title, its resource and its topic", async ({ page }) => {
@@ -167,9 +269,19 @@ test("a backend that has not reported yet says so, and one outside the organizat
 test.describe("at phone width", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("the Map's columns stack without making the page scroll sideways", async ({ page }) => {
+  test("the Map falls back to card columns without making the page scroll sideways", async ({ page }) => {
     await page.goto(PRODUCTION);
-    await expect(page.getByRole("region", { name: "Tool targets" }).getByRole("listitem")).toHaveCount(4);
+    await expect(page.getByTestId("backend-map-canvas")).toBeHidden();
+    const mobile = page.getByTestId("backend-map-mobile");
+    await expect(mobile.getByRole("region", { name: "Entry gateways" }).getByRole("button")).toHaveCount(2);
+    await expect(mobile.getByRole("region", { name: "Agents" }).getByRole("button")).toHaveCount(2);
+    await expect(mobile.getByRole("region", { name: "Tool gateways" }).getByRole("button")).toHaveCount(1);
+    await expect(mobile.getByRole("region", { name: "Tool targets" }).getByRole("button")).toHaveCount(2);
+    for (const card of await mobile.getByRole("button").all()) {
+      expect((await card.boundingBox())!.height).toBeLessThan(90);
+    }
+    await mobile.getByRole("button", { name: "Agent Customer support agent" }).click();
+    await expect(page.getByRole("complementary", { name: "Customer support agent details" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 

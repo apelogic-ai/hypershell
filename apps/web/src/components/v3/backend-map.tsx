@@ -1,97 +1,460 @@
-import Link from "next/link";
+"use client";
 
 import {
-  cardTone,
-  coverageChip,
-  gatewayConfiguration,
-  gatewayRole,
-  statusChip,
-  targetCheckChip,
-  targetToolsText,
-  targetTypeText,
-  type BackendInventoryView,
-  type Chip,
-} from "@/lib/backend-detail.ts";
+  Background,
+  BackgroundVariant,
+  Handle,
+  MarkerType,
+  Panel,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useNodesState,
+  useReactFlow,
+  useViewport,
+  type Edge,
+  type Node,
+  type NodeProps,
+} from "@xyflow/react";
+import ELK from "elkjs/lib/elk.bundled.js";
+import { Minus, Plus, RotateCcw, X } from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { cardTone, type BackendInventoryView } from "@/lib/backend-detail.ts";
+
+import {
+  buildBackendMapModel,
+  connectedNodeIds,
+  type BackendMapEdge,
+  type BackendMapModel,
+  type BackendMapNode,
+  type MapColumnId,
+  type MapEdgeTone,
+  type MapNodeKind,
+} from "./backend-map-model";
 import { ToneChip } from "./tone-chip";
 
-interface MapNode { key: string; title: string; href?: string; sub: string; chips: Chip[] }
-
+const elk = new ELK();
+const NODE_WIDTH = 292;
+const NODE_HEIGHT = 62;
+const COLUMN_GAP = 44;
+const COLUMN_LEFT = 24;
+const COLUMN_TOP = 16;
+const ROW_GAP = 28;
+const FIT_PADDING = "3%";
+const COLUMN_INDEX: Record<MapColumnId, number> = {
+  "entry-gateways": 0,
+  agents: 1,
+  "tool-gateways": 2,
+  "tool-targets": 3,
+};
 const BORDERS = { bad: "border-foreground", warn: "border-tangerine", plain: "border-good" } as const;
+const LETTERS: Record<MapNodeKind, string> = {
+  "entry-gateway": "E",
+  agent: "A",
+  "tool-gateway": "G",
+  "tool-target": "T",
+  "missing-entry": "!",
+};
+const KINDS: Record<MapNodeKind, string> = {
+  "entry-gateway": "Entry gateway",
+  agent: "Agent",
+  "tool-gateway": "Tool gateway",
+  "tool-target": "Tool target",
+  "missing-entry": "Missing entry gateway",
+};
 
-function MapColumn({ label, nodes }: { label: string; nodes: MapNode[] }) {
+interface MapNodeData extends Record<string, unknown> {
+  item: BackendMapNode;
+  dimmed: boolean;
+  selected: boolean;
+  onFocus: (id: string | undefined) => void;
+}
+
+type FlowNode = Node<MapNodeData, "map">;
+
+function NodeCard({ item, selected, dimmed, onFocus, showHandles = true, showChips = false }: MapNodeData & { showHandles?: boolean; showChips?: boolean }) {
+  const tone = cardTone(item.chips);
+  const chip = item.kind === "agent"
+    ? "bg-hunter text-white"
+    : item.kind === "tool-target"
+      ? "border border-muted-foreground bg-white text-foreground"
+      : item.kind === "missing-entry"
+        ? "bg-foreground text-background"
+        : "bg-olive text-foreground";
+  return (
+    <button
+      type="button"
+      aria-label={`${KINDS[item.kind]} ${item.title}`}
+      aria-pressed={selected}
+      data-dimmed={String(dimmed)}
+      data-tone={tone}
+      onFocus={() => onFocus(item.id)}
+      onBlur={() => onFocus(undefined)}
+      className={`flex h-full w-full items-center gap-2 rounded-[10px] border bg-card px-2.5 text-left shadow-sm transition-[opacity,box-shadow] ${BORDERS[tone]} ${item.kind === "missing-entry" ? "border-dashed" : ""} ${selected ? "ring-2 ring-tangerine ring-offset-2" : ""} ${dimmed ? "opacity-30" : "opacity-100"}`}
+    >
+      <span className={`flex size-6 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-bold ${chip}`}>{LETTERS[item.kind]}</span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate font-mono text-[11px] font-semibold">{item.title}</span>
+        <span className="truncate text-[10px] text-muted-foreground">{item.sub}</span>
+        {showChips ? <span className="mt-1 flex flex-wrap gap-1">{item.chips.map((badge) => <ToneChip key={badge.label} chip={badge} />)}</span> : null}
+      </span>
+      {showHandles ? <>
+        <Handle type="target" position={Position.Left} className="!pointer-events-none !size-0 !border-0 !bg-transparent" />
+        <Handle type="source" position={Position.Right} className="!pointer-events-none !size-0 !border-0 !bg-transparent" />
+      </> : null}
+    </button>
+  );
+}
+
+function FlowNodeCard({ data }: NodeProps<FlowNode>) {
+  return <NodeCard {...data} />;
+}
+
+const nodeTypes = { map: FlowNodeCard };
+
+function fallbackNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"]): FlowNode[] {
+  const rows = new Map<MapColumnId, number>();
+  return model.nodes.map((item) => {
+    const row = rows.get(item.column) ?? 0;
+    rows.set(item.column, row + 1);
+    return {
+      id: item.id,
+      type: "map",
+      position: {
+        x: COLUMN_LEFT + COLUMN_INDEX[item.column] * (NODE_WIDTH + COLUMN_GAP),
+        y: COLUMN_TOP + row * (NODE_HEIGHT + ROW_GAP),
+      },
+      data: { item, dimmed: false, selected: false, onFocus },
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      ariaLabel: `${KINDS[item.kind]} ${item.title}`,
+    };
+  });
+}
+
+async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"]): Promise<FlowNode[]> {
+  const laidOut = await elk.layout({
+    id: "backend-map",
+    layoutOptions: {
+      "elk.algorithm": "layered",
+      "elk.direction": "RIGHT",
+      "elk.partitioning.activate": "true",
+      "elk.spacing.nodeNode": "28",
+      "elk.layered.spacing.nodeNodeBetweenLayers": "44",
+      "elk.padding": `[top=${COLUMN_TOP},left=${COLUMN_LEFT},bottom=30,right=${COLUMN_LEFT}]`,
+    },
+    children: model.nodes.map((item) => ({
+      id: item.id,
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      layoutOptions: { "elk.partitioning.partition": String(COLUMN_INDEX[item.column]) },
+    })),
+    edges: model.edges.map((edge) => ({ id: edge.id, sources: [edge.source], targets: [edge.target] })),
+  });
+  const rowById = new Map<string, number>();
+  for (const column of model.columns) {
+    const ordered = [...column.nodeIds].sort((left, right) => {
+      const leftY = laidOut.children?.find((candidate) => candidate.id === left)?.y ?? 0;
+      const rightY = laidOut.children?.find((candidate) => candidate.id === right)?.y ?? 0;
+      return leftY - rightY;
+    });
+    ordered.forEach((id, row) => rowById.set(id, row));
+  }
+  return model.nodes.map((item) => {
+    return {
+      id: item.id,
+      type: "map",
+      position: {
+        x: COLUMN_LEFT + COLUMN_INDEX[item.column] * (NODE_WIDTH + COLUMN_GAP),
+        y: COLUMN_TOP + (rowById.get(item.id) ?? 0) * (NODE_HEIGHT + ROW_GAP),
+      },
+      data: { item, dimmed: false, selected: false, onFocus },
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      ariaLabel: `${KINDS[item.kind]} ${item.title}`,
+    };
+  });
+}
+
+function flowEdges(edges: readonly BackendMapEdge[], active: ReadonlySet<string> | undefined, gapsOnly: boolean): Edge[] {
+  const colors: Record<MapEdgeTone, string> = { checked: "#495f41", unchecked: "#ed8332", bypass: "#000000" };
+  return edges.map((edge) => {
+    const emphasized = active === undefined || (active.has(edge.source) && active.has(edge.target));
+    const dimmed = !emphasized || (gapsOnly && edge.tone === "checked");
+    const dashed = edge.tone !== "checked";
+    return {
+      ...edge,
+      className: dashed ? "map-edge-animated" : "",
+      markerEnd: { type: MarkerType.ArrowClosed, color: colors[edge.tone], width: 16, height: 16 },
+      style: {
+        stroke: colors[edge.tone],
+        strokeWidth: emphasized ? 2.5 : 2,
+        strokeDasharray: dashed ? "8 6" : undefined,
+        opacity: dimmed ? 0.12 : 1,
+      },
+    };
+  });
+}
+
+function MapLegend() {
+  return (
+    <div aria-label="Path legend" className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
+      <span className="flex items-center gap-1.5"><span className="h-0 w-8 border-t-2 border-hunter" />Checked by HyperShell</span>
+      <span className="flex items-center gap-1.5"><span className="map-legend-dash h-0 w-8 border-t-2 border-dashed border-tangerine" />Not checked</span>
+      <span className="flex items-center gap-1.5"><span className="map-legend-dash h-0 w-8 border-t-2 border-dashed border-foreground" />Bypasses admission</span>
+    </div>
+  );
+}
+
+function ColumnLabels({ model }: { model: BackendMapModel }) {
+  return (
+    <div className="grid grid-cols-4 gap-3 border-b border-good bg-map-column/95 px-4 py-2">
+      {model.columns.map((column) => (
+        <span key={column.id} className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-[.05em] text-hunter">
+          {column.label}<span className="font-mono font-normal text-muted-foreground">{column.nodeIds.length}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function MapControls({ onReset }: { onReset: () => void }) {
+  const { zoomIn, zoomOut } = useReactFlow();
+  const { zoom } = useViewport();
+  return (
+    <Panel position="bottom-left" className="!m-3">
+      <div role="group" aria-label="Map controls" className="flex items-center overflow-hidden rounded-control border border-hunter bg-card shadow-sm">
+        <Button type="button" variant="ghost" size="icon-sm" aria-label="Zoom out" onClick={() => void zoomOut({ duration: 150 })} className="rounded-none">
+          <Minus aria-hidden />
+        </Button>
+        <span className="w-12 border-x border-good text-center font-mono text-[11px] tabular-nums text-hunter">{Math.round(zoom * 100)}%</span>
+        <Button type="button" variant="ghost" size="icon-sm" aria-label="Zoom in" onClick={() => void zoomIn({ duration: 150 })} className="rounded-none">
+          <Plus aria-hidden />
+        </Button>
+        <Button type="button" variant="ghost" size="sm" aria-label="Reset layout" onClick={onReset} className="rounded-none border-l border-good">
+          <RotateCcw aria-hidden className="size-3.5" />Reset
+        </Button>
+      </div>
+    </Panel>
+  );
+}
+
+function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover }: {
+  model: BackendMapModel;
+  selected: string | undefined;
+  hovered: string | undefined;
+  filter: "all" | "gaps";
+  onSelect: (id: string | undefined) => void;
+  onHover: (id: string | undefined) => void;
+}) {
+  const { fitView, getViewport, setViewport } = useReactFlow();
+  const initial = useMemo(() => fallbackNodes(model, onHover), [model, onHover]);
+  const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(initial);
+  const [layout, setLayout] = useState<FlowNode[]>(initial);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const rowCount = Math.max(1, ...model.columns.map((column) => column.nodeIds.length));
+  const minimumCanvasHeight = Math.max(220, COLUMN_TOP + rowCount * NODE_HEIGHT + (rowCount - 1) * ROW_GAP + 90);
+  const [canvasHeight, setCanvasHeight] = useState(minimumCanvasHeight);
+
+  useEffect(() => {
+    const resize = () => {
+      const top = canvasRef.current?.getBoundingClientRect().top;
+      if (top === undefined) return;
+      setCanvasHeight(Math.max(minimumCanvasHeight, Math.floor(window.innerHeight - top - 24)));
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [minimumCanvasHeight]);
+
+  const fitToTop = useCallback(async (next: FlowNode[]) => {
+    await fitView({ padding: FIT_PADDING, maxZoom: 1, duration: 0 });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const viewport = getViewport();
+    const firstY = Math.min(...next.map((node) => node.position.y));
+    await setViewport({ ...viewport, y: 14 - firstY * viewport.zoom }, { duration: 0 });
+  }, [fitView, getViewport, setViewport]);
+
+  useEffect(() => {
+    let current = true;
+    const fallback = fallbackNodes(model, onHover);
+    setNodes(fallback);
+    setLayout(fallback);
+    void elkNodes(model, onHover).then((next) => {
+      if (!current) return;
+      setNodes(next);
+      setLayout(next);
+      requestAnimationFrame(() => requestAnimationFrame(() => void fitToTop(next)));
+    });
+    return () => { current = false; };
+  }, [fitToTop, model, onHover, setNodes]);
+
+  const activeId = hovered ?? selected;
+  const active = activeId === undefined ? undefined : connectedNodeIds(activeId, model.edges);
+  const displayNodes = nodes.map((node) => ({
+    ...node,
+    data: {
+      ...node.data,
+      selected: node.id === selected,
+      dimmed: (active !== undefined && !active.has(node.id)) || (filter === "gaps" && !node.data.item.gap),
+    },
+  }));
+  const reset = useCallback(() => {
+    setNodes(layout);
+    requestAnimationFrame(() => requestAnimationFrame(() => void fitToTop(layout)));
+  }, [fitToTop, layout, setNodes]);
+
+  return (
+    <div ref={canvasRef} data-testid="backend-map-canvas" style={{ height: canvasHeight }} className="flex min-w-0 flex-col overflow-hidden rounded-card border border-good bg-[#f7fbf1]">
+      <ColumnLabels model={model} />
+      <div className="min-h-0 flex-1">
+        <ReactFlow<FlowNode>
+          aria-label="Backend relationship map"
+          forceColorMode="light"
+          nodes={displayNodes}
+          edges={flowEdges(model.edges, active, filter === "gaps")}
+          nodeTypes={nodeTypes}
+          onNodesChange={onNodesChange}
+          onNodeClick={(_, node) => onSelect(node.id)}
+          onNodeMouseEnter={(_, node) => onHover(node.id)}
+          onNodeMouseLeave={() => onHover(undefined)}
+          onPaneClick={() => onSelect(undefined)}
+          minZoom={0.45}
+          maxZoom={1.5}
+          nodesConnectable={false}
+          elementsSelectable
+        >
+          <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#c5d5ad" />
+          <MapControls onReset={reset} />
+        </ReactFlow>
+      </div>
+    </div>
+  );
+}
+
+function MobileColumn({ label, nodes, selected, active, gapsOnly, onSelect }: {
+  label: string;
+  nodes: BackendMapNode[];
+  selected: string | undefined;
+  active: ReadonlySet<string> | undefined;
+  gapsOnly: boolean;
+  onSelect: (id: string) => void;
+}) {
   return (
     <section aria-label={label} className="flex flex-col gap-2.5 rounded-card border border-good bg-map-column p-3">
       <h3 className="m-0 flex items-center justify-between text-xs font-bold uppercase tracking-[.05em] text-hunter">
-        {label}
-        <span className="font-mono text-xs font-normal text-muted-foreground">{nodes.length}</span>
+        {label}<span className="font-mono text-xs font-normal text-muted-foreground">{nodes.length}</span>
       </h3>
-      {nodes.length === 0 ? (
-        <p className="m-0 text-xs text-muted-foreground">None reported.</p>
-      ) : (
+      {nodes.length === 0 ? <p className="m-0 text-xs text-muted-foreground">None reported.</p> : (
         <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
-          {nodes.map((node) => {
-            const tone = cardTone(node.chips);
-            return (
-              <li key={node.key} data-tone={tone} className={`flex flex-col gap-1.5 rounded-[8px] border bg-card px-3 py-2.5 ${BORDERS[tone]}`}>
-                {node.href === undefined
-                  ? <span className="font-mono text-[13px] font-semibold [overflow-wrap:anywhere]">{node.title}</span>
-                  : (
-                    <Link
-                      href={node.href}
-                      className="self-start font-mono text-[13px] font-semibold text-foreground underline decoration-link-underline underline-offset-[3px] [overflow-wrap:anywhere] hover:bg-link-hover hover:decoration-tangerine"
-                    >
-                      {node.title}
-                    </Link>
-                  )}
-                <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{node.sub}</span>
-                <span className="flex flex-wrap gap-1.5">
-                  {node.chips.map((chip) => <ToneChip key={chip.label} chip={chip} />)}
-                </span>
-              </li>
-            );
-          })}
+          {nodes.map((node) => (
+            <li key={node.id} className="min-h-[78px]" onClick={() => onSelect(node.id)}>
+              <NodeCard
+                item={node}
+                selected={selected === node.id}
+                dimmed={(active !== undefined && !active.has(node.id)) || (gapsOnly && !node.gap)}
+                onFocus={() => {}}
+                showHandles={false}
+                showChips
+              />
+            </li>
+          ))}
         </ul>
       )}
     </section>
   );
 }
 
-// The prototype's Map: gateways, agents and tool targets as cards with their status. Callers, agent owners and
-// envelopes aren't reported yet, so the Callers column and those details are left out.
-export function BackendMap({ view }: { view: BackendInventoryView }) {
-  const { inventory } = view;
-  const gateways: MapNode[] = inventory.gateways.map((gateway) => ({
-    key: gateway.gatewayArn,
-    title: gateway.name,
-    sub: `${gatewayRole(gateway)} · ${gatewayConfiguration(gateway)}`,
-    chips: [statusChip(gateway.status)],
-  }));
-  const agents: MapNode[] = inventory.runtimes.map((runtime) => {
-    const gaps = runtime.governanceGaps?.length ?? 0;
-    return {
-      key: runtime.agentRuntimeArn,
-      title: runtime.agentRuntimeName ?? runtime.agentRuntimeId,
-      href: `/agents/${encodeURIComponent(runtime.agentRuntimeId)}`,
-      sub: runtime.agentRuntimeId,
-      chips: [
-        coverageChip(runtime.governanceState),
-        ...(gaps === 0 ? [] : [{ label: `${gaps} gap${gaps === 1 ? "" : "s"}`, tone: "bad" } as Chip]),
-      ],
-    };
-  });
-  const targets: MapNode[] = inventory.gateways.flatMap((gateway) => gateway.targets.map((target) => ({
-    key: `${gateway.gatewayArn}/${target.targetId}`,
-    title: target.name,
-    sub: [targetTypeText(target.targetType), `behind ${gateway.name}`, targetToolsText(target)]
-      .filter((part) => part !== undefined).join(" · "),
-    chips: [targetCheckChip(inventory, gateway)].filter((chip) => chip !== undefined),
-  })));
+function DetailPanel({ backendId, node, onClose }: { backendId: string; node: BackendMapNode; onClose: () => void }) {
   return (
-    <div className="grid grid-cols-[repeat(auto-fit,minmax(210px,1fr))] items-start gap-3">
-      <MapColumn label="Gateways" nodes={gateways} />
-      <MapColumn label="Agents" nodes={agents} />
-      <MapColumn label="Tool targets" nodes={targets} />
+    <aside aria-label={`${node.title} details`} className="flex min-w-0 flex-col gap-3 rounded-card border border-border bg-card p-4 shadow-lg">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="m-0 text-[11px] font-bold uppercase tracking-[.06em] text-hunter">{KINDS[node.kind]}</p>
+          <h3 className="m-0 font-mono text-sm font-semibold [overflow-wrap:anywhere]">{node.title}</h3>
+        </div>
+        <Button type="button" variant="outline" size="icon" aria-label="Close" onClick={onClose}><X aria-hidden /></Button>
+      </div>
+      <div className="flex flex-wrap gap-1.5">{node.chips.map((chip) => <ToneChip key={chip.label} chip={chip} />)}</div>
+      <dl className="m-0">
+        {node.facts.map((fact) => (
+          <div key={fact.label} className="flex justify-between gap-3 border-t border-row-line py-2 text-xs">
+            <dt className="text-muted-foreground">{fact.label}</dt><dd className="m-0 text-right [overflow-wrap:anywhere]">{fact.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="flex flex-col gap-2">
+        <h4 className="m-0 text-xs font-bold text-hunter">Gaps</h4>
+        {node.gaps.length === 0
+          ? <p className="m-0 text-xs text-muted-foreground">No gaps reported.</p>
+          : <ul className="m-0 flex flex-col gap-1.5 pl-4 text-xs">{node.gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>}
+      </div>
+      <div className="mt-auto flex flex-wrap gap-2 pt-1">
+        {node.href === undefined ? null : <Button asChild><Link href={node.href}>Open agent</Link></Button>}
+        {node.gaps.length === 0 ? null : <Button asChild variant="outline"><Link href={`/backends/${encodeURIComponent(backendId)}?tab=findings`}>View findings</Link></Button>}
+      </div>
+    </aside>
+  );
+}
+
+export function BackendMap({ view }: { view: BackendInventoryView }) {
+  const model = useMemo(() => buildBackendMapModel(view), [view]);
+  const [filter, setFilter] = useState<"all" | "gaps">("all");
+  const [selected, setSelected] = useState<string>();
+  const [hovered, setHovered] = useState<string>();
+  const selectedNode = selected === undefined ? undefined : model.nodeById[selected];
+  const activeId = hovered ?? selected;
+  const active = activeId === undefined ? undefined : connectedNodeIds(activeId, model.edges);
+  const onHover = useCallback((id: string | undefined) => setHovered(id), []);
+
+  if (model.nodes.length === 0) return <p className="notice">Nothing discovered yet. The first scan may still be running.</p>;
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div aria-label="Map filter" className="flex rounded-control border border-border bg-card p-0.5">
+          {(["all", "gaps"] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+              className={`h-8 rounded-[6px] px-3 text-xs font-semibold ${filter === value ? "bg-hunter text-white" : "text-hunter hover:bg-hover-hunter"}`}
+            >
+              {value === "all" ? "All paths" : "Gaps only"}
+            </button>
+          ))}
+        </div>
+        <MapLegend />
+      </div>
+      <div
+        data-testid="backend-map-desktop"
+        data-panel-open={String(selectedNode !== undefined)}
+        data-map-filter={filter}
+        className={`grid min-w-0 gap-3 ${selectedNode === undefined ? "md:grid-cols-1" : "md:grid-cols-[minmax(0,1fr)_280px]"}`}
+      >
+        <div data-testid="backend-map-mobile" className="grid grid-cols-1 items-start gap-3 md:hidden">
+          {model.columns.map((column) => (
+            <MobileColumn
+              key={column.id}
+              label={column.label}
+              nodes={column.nodeIds.map((id) => model.nodeById[id]!)}
+              selected={selected}
+              active={active}
+              gapsOnly={filter === "gaps"}
+              onSelect={setSelected}
+            />
+          ))}
+        </div>
+        <div className="hidden min-w-0 md:block">
+          <ReactFlowProvider>
+            <BackendMapCanvas model={model} selected={selected} hovered={hovered} filter={filter} onSelect={setSelected} onHover={onHover} />
+          </ReactFlowProvider>
+        </div>
+        {selectedNode === undefined ? null : <DetailPanel backendId={view.backendId} node={selectedNode} onClose={() => setSelected(undefined)} />}
+      </div>
     </div>
   );
 }
