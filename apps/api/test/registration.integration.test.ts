@@ -26,6 +26,7 @@ const { publicKey, privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
 });
 const publicKeyJwk = publicKey.export({ format: "jwk" });
+const rotatedPublicKeyJwk = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ format: "jwk" });
 const authorityKeyDirectory = mkdtempSync(join(tmpdir(), "hypershell-registration-authority-"));
 const authorityPrivateKeyFile = join(authorityKeyDirectory, "signing-key.pem");
 const runTokenKeyFile = join(authorityKeyDirectory, "run-token-key.pem");
@@ -542,6 +543,31 @@ test("a later registration fences the prior session", async () => {
   assert.equal(oldRead.status, 409);
   const currentRead = await readBackend(first.credential, nextResponse);
   assert.equal(currentRead.status, 200);
+});
+
+test("identical backend specs keep their generation while an encryption-key rotation advances it", async () => {
+  const first = await registerBackend();
+  const identical = registrationRequest({ leaseGeneration: "2" });
+  const identicalResult = await register(first.credential, identical);
+  assert.equal(identicalResult.status, 200);
+  const identicalResponse = (await identicalResult.json()) as RegistrationResponse;
+  assert.equal(identicalResponse.backend?.metadata.generation, first.response.backend?.metadata.generation);
+  assert.equal(identicalResponse.backend?.status.observedGeneration, identicalResponse.backend?.metadata.generation);
+
+  const rotated = registrationRequest({
+    leaseGeneration: "3",
+    backendEncryptionKeys: [{
+      keyId: "rotated-key",
+      algorithm: "RSA-OAEP-256",
+      publicKeyJwk: rotatedPublicKeyJwk as Record<string, never>,
+    }],
+  });
+  const rotatedResult = await register(first.credential, rotated);
+  assert.equal(rotatedResult.status, 200);
+  const rotatedResponse = (await rotatedResult.json()) as RegistrationResponse;
+  assert.equal(rotatedResponse.backend?.metadata.generation, (identicalResponse.backend?.metadata.generation ?? 0) + 1);
+  assert.equal(rotatedResponse.backend?.status.observedGeneration, rotatedResponse.backend?.metadata.generation);
+  assert.deepEqual(rotatedResponse.backend?.spec.encryptionKeys, rotated.backendEncryptionKeys);
 });
 
 test("a later registration fences replay of the enrollment response", async () => {

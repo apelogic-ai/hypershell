@@ -878,7 +878,6 @@ export function buildBackendResource(
   input: BackendResourceInput,
 ): BackendResource {
   const timestamp = input.now.toISOString();
-  const encryptionKeys = backendEncryptionKeys(request);
   return {
     apiVersion: "v0",
     kind: "Backend",
@@ -889,15 +888,20 @@ export function buildBackendResource(
       createdAt: input.createdAt ?? timestamp,
       updatedAt: timestamp,
     },
-    spec: {
-      displayName: input.backendId,
-      capabilities: backendCapabilities(request),
-      ...(encryptionKeys === undefined ? {} : { encryptionKeys }),
-    },
+    spec: backendSpec(request, input.backendId),
     status: {
       observedGeneration: input.generation,
       conditions: [],
     },
+  };
+}
+
+function backendSpec(request: RegistrationRequest, backendId: string): BackendResource["spec"] {
+  const encryptionKeys = backendEncryptionKeys(request);
+  return {
+    displayName: backendId,
+    capabilities: backendCapabilities(request),
+    ...(encryptionKeys === undefined ? {} : { encryptionKeys }),
   };
 }
 
@@ -1190,9 +1194,9 @@ async function registerWithCredential(
     config.supportedResourceApiVersions ?? ["v0"],
     request.supportedResourceApiVersions,
   );
-  const capabilities = backendCapabilities(request);
+  const spec = backendSpec(request, current.backend_id);
   const generation =
-    canonicalJson(current.backend_resource.spec.capabilities) === canonicalJson(capabilities)
+    canonicalJson(current.backend_resource.spec) === canonicalJson(spec)
       ? current.backend_resource.metadata.generation
       : current.backend_resource.metadata.generation + 1;
   const sessionId = randomUUID();

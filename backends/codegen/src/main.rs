@@ -109,6 +109,8 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     let openapi: Value = read_json(&contract_directory.join("openapi.json"))?;
     let backend: Value = read_json(&contract_directory.join("backend.schema.json"))?;
     let mut connection: Value = read_json(&contract_directory.join("connection.schema.json"))?;
+    // Typify cannot represent if/then requirements. The API validates the
+    // Active-phase pair before this resource reaches a Rust consumer.
     connection
         .pointer_mut("/properties/spec/properties/authorization")
         .and_then(Value::as_object_mut)
@@ -126,6 +128,11 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
             .ok_or_else(|| format!("connection slug schema {pointer} is missing"))?
             .remove("pattern");
     }
+    connection
+        .pointer_mut("/properties/status")
+        .and_then(Value::as_object_mut)
+        .ok_or("connection status schema is missing")?
+        .remove("allOf");
     let mut agent_inventory: Value =
         read_json(&contract_directory.join("agent-inventory.schema.json"))?;
     let mut discovery_request: Value =
@@ -141,13 +148,20 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .ok_or("OpenAPI components.schemas is missing")?;
     let mut definitions = Map::new();
     for name in OPENAPI_TYPES {
-        definitions.insert(
-            (*name).to_owned(),
-            components
-                .get(*name)
-                .ok_or_else(|| format!("OpenAPI schema {name} is missing"))?
-                .clone(),
-        );
+        let mut schema = components
+            .get(*name)
+            .ok_or_else(|| format!("OpenAPI schema {name} is missing"))?
+            .clone();
+        if *name == "ConnectionStatusUpdate" {
+            // The API validates this conditional pair; typify does not support
+            // if/then schemas, while both fields remain available to producers.
+            schema
+                .pointer_mut("/properties/status")
+                .and_then(Value::as_object_mut)
+                .ok_or("connection status update schema is missing")?
+                .remove("allOf");
+        }
+        definitions.insert((*name).to_owned(), schema);
     }
     let encrypted_connection_value = components
         .get("ConnectionCreateRequest")

@@ -1204,7 +1204,7 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": components["schemas"]["StatusUpdate"];
+                    "application/json": components["schemas"]["StatusUpdate"] | components["schemas"]["ConnectionStatusUpdate"];
                 };
             };
             responses: {
@@ -2165,7 +2165,7 @@ export interface components {
                 phase: string;
                 credentialProviderRef?: string;
                 targetRef?: string;
-            };
+            } & unknown;
         };
         DiscoveryRequest: components["schemas"]["discovery-request.schema"];
         BackendContractError: components["schemas"]["error.schema"];
@@ -3003,7 +3003,7 @@ export interface components {
                 credentialProviderRef?: string;
                 /** @description Opaque backend reference to the provisioned target. */
                 targetRef?: string;
-            };
+            } & unknown;
         };
         resourceStatus: {
             observedGeneration: number;

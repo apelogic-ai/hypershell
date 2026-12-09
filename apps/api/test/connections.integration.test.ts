@@ -8,7 +8,7 @@ import { after, before, test } from "node:test";
 
 import { createLocalJWKSet, decodeJwt, exportJWK, SignJWT } from "jose";
 
-import { createApiApplication, hashSecret, type ApiApplication } from "../src/api.ts";
+import { createApiApplication, hashSecret, type ApiApplication, type BackendResource } from "../src/api.ts";
 import type { IdentityProvider } from "../src/identity.ts";
 import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
 
@@ -27,6 +27,9 @@ writeFileSync(
 const providerKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const provisioningKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const provisioningPublicJwk = await exportJWK(provisioningKey.publicKey);
+const rotatedProvisioningPublicJwk = await exportJWK(
+  generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey,
+);
 
 const run = randomUUID().slice(0, 8);
 const tenants = { one: `connections-one-${run}`, two: `connections-two-${run}` };
@@ -416,6 +419,50 @@ test("encrypted connection material is private to its backend and cleared after 
     SELECT encrypted_value FROM connections WHERE connection_id = ${connection.metadata.id}
   `;
   assert.equal(cleared[0]?.encrypted_value, null);
+});
+
+test("new connection submissions refuse an encryption key removed by backend rotation", async () => {
+  const { owner } = await tenantPeople(tenants.one);
+  const backend = await insertProvisioningBackend(tenants.one);
+  const request = (name: string, keyId: string) => ({
+    backendId: backend.backendId,
+    connectionKind: "jira",
+    name,
+    authorization: { mode: "service" },
+    encryptedValue: {
+      format: "encrypted", keyId, algorithm: "RSA-OAEP-256", ciphertext: "opaque-ciphertext",
+    },
+  });
+  assert.equal((await call(owner.token, "POST", "/api/v1/connections", request(`before-rotation-${run}`, "provisioning-key"))).status, 201);
+
+  const rows = await sql<{ backend_resource: BackendResource }[]>`
+    SELECT backend_resource FROM backend_registrations WHERE backend_id = ${backend.backendId}
+  `;
+  const rotated = structuredClone(rows[0]!.backend_resource);
+  rotated.metadata.generation += 1;
+  rotated.status.observedGeneration = rotated.metadata.generation;
+  rotated.spec.encryptionKeys = [{
+    keyId: "rotated-key",
+    algorithm: "RSA-OAEP-256",
+    publicKeyJwk: rotatedProvisioningPublicJwk as { kty: "RSA"; n: string; e: string },
+  }];
+  await sql`
+    UPDATE backend_registrations SET backend_resource = ${sql.json(rotated)} WHERE backend_id = ${backend.backendId}
+  `;
+
+  const removed = await call(
+    owner.token,
+    "POST",
+    "/api/v1/connections",
+    request(`removed-key-${run}`, "provisioning-key"),
+  );
+  assert.equal(removed.status, 400, "the removed key cannot encrypt a new submission");
+  assert.equal((await call(
+    owner.token,
+    "POST",
+    "/api/v1/connections",
+    request(`rotated-key-${run}`, "rotated-key"),
+  )).status, 201, "the current key is accepted");
 });
 
 test("an agent uses exactly the connections bound to it: no default, never another agent's", async () => {

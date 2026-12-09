@@ -86,8 +86,14 @@ test("a connection's status keeps the identity its system verified apart from wh
       ...example.status,
       phase: "Active",
       verifiedIdentity: { subject: "svc-triage@example.test", verifiedAt: "2026-12-08T20:00:00Z", scopeVerified: false },
+      credentialProviderRef: "provider/opaque",
+      targetRef: "target/opaque",
     },
   }), true, JSON.stringify(validate.errors));
+  assert.equal(validate({
+    ...example,
+    status: { ...example.status, phase: "Active" },
+  }), false, "an active connection names both provisioned backend resources");
 });
 
 test("the public connection resource never carries submitted encrypted material", async () => {
@@ -151,11 +157,20 @@ test("a Governor fetches encrypted material separately and reports an idempotent
 
   const result = openApi.paths["/api/v1/governor/resources/{kind}/{resource_id}/status"].put;
   assert.match(result.description, /idempotent/u);
+  assert.deepEqual(
+    result.requestBody.content["application/json"].schema.anyOf.map((schema) => schema.$ref),
+    ["#/components/schemas/StatusUpdate", "#/components/schemas/ConnectionStatusUpdate"],
+    "the shared status operation includes the connection provisioning result",
+  );
   const update = schemas.ConnectionStatusUpdate;
   assert.equal(update.additionalProperties, false);
   assert.deepEqual([...update.required].sort(), ["resourceVersion", "status", "updateId"]);
   assert.ok(update.properties.status.properties.credentialProviderRef);
   assert.ok(update.properties.status.properties.targetRef);
+  assert.deepEqual(update.properties.status.allOf, [{
+    if: { properties: { phase: { const: "Active" } }, required: ["phase"] },
+    then: { required: ["credentialProviderRef", "targetRef"] },
+  }]);
 });
 
 test("tenant owners create, list and read connections, and bind them to agents by id", () => {

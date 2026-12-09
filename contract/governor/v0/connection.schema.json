@@ -95,7 +95,13 @@
           "minLength": 1,
           "description": "Opaque backend reference to the provisioned target."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "phase": { "const": "Active" } }, "required": ["phase"] },
+          "then": { "required": ["credentialProviderRef", "targetRef"] }
+        }
+      ]
     }
   }
 }

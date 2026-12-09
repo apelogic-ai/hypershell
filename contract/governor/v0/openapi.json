@@ -801,7 +801,12 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/StatusUpdate" }
+              "schema": {
+                "anyOf": [
+                  { "$ref": "#/components/schemas/StatusUpdate" },
+                  { "$ref": "#/components/schemas/ConnectionStatusUpdate" }
+                ]
+              }
             }
           }
         },
@@ -1689,7 +1694,13 @@
               "phase": { "type": "string", "minLength": 1 },
               "credentialProviderRef": { "type": "string", "minLength": 1 },
               "targetRef": { "type": "string", "minLength": 1 }
-            }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "phase": { "const": "Active" } }, "required": ["phase"] },
+                "then": { "required": ["credentialProviderRef", "targetRef"] }
+              }
+            ]
           }
         }
       },
