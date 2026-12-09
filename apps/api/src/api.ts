@@ -85,6 +85,7 @@ export interface ApiConfig {
   publicOrigin?: string;
   authoritySigningPrivateKeyFile: string;
   authoritySigningKeyId: string;
+  authorityOverlapKeys?: Readonly<Record<string, unknown>>;
   authorityFreshnessValidForSeconds: number;
   authorityAdmissionBearerDigest: Buffer;
   githubOidcIssuer?: string;
@@ -207,6 +208,7 @@ type AuthorityResource =
 interface AuthorityRuntime {
   privateKey: KeyObject;
   publicKeyPem: string;
+  publicKeys: Record<string, { kty: "OKP"; crv: "Ed25519"; x: string }>;
 }
 
 interface RunTokenRuntime {
@@ -632,9 +634,31 @@ function loadAuthorityRuntime(config: ApiConfig): AuthorityRuntime {
     throw new Error("AUTHORITY_SIGNING_PRIVATE_KEY_FILE must contain an Ed25519 private key.");
   }
   const publicKey = createPublicKey(privateKey);
+  const publicJwk = publicKey.export({ format: "jwk" });
+  if (publicJwk.kty !== "OKP" || publicJwk.crv !== "Ed25519" || typeof publicJwk.x !== "string") {
+    throw new Error("AUTHORITY_SIGNING_PRIVATE_KEY_FILE must contain an Ed25519 private key.");
+  }
+  const publicKeys: Record<string, { kty: "OKP"; crv: "Ed25519"; x: string }> = {
+    [config.authoritySigningKeyId]: { kty: "OKP", crv: "Ed25519", x: publicJwk.x },
+  };
+  for (const [keyId, value] of Object.entries(config.authorityOverlapKeys ?? {})) {
+    if (
+      keyId === "" || keyId === config.authoritySigningKeyId || value === null ||
+      typeof value !== "object" || Array.isArray(value)
+    ) throw new Error("AUTHORITY_OVERLAP_KEYS_JSON must contain distinct Ed25519 public keys.");
+    const jwk = value as Record<string, unknown>;
+    const x = jwk.x;
+    if (
+      Object.keys(jwk).sort().join(",") !== "crv,kty,x" || jwk.kty !== "OKP" ||
+      jwk.crv !== "Ed25519" || typeof x !== "string" ||
+      Buffer.from(x, "base64url").length !== 32 || Buffer.from(x, "base64url").toString("base64url") !== x
+    ) throw new Error("AUTHORITY_OVERLAP_KEYS_JSON must contain distinct Ed25519 public keys.");
+    publicKeys[keyId] = { kty: "OKP", crv: "Ed25519", x };
+  }
   return {
     privateKey,
     publicKeyPem: publicKey.export({ format: "pem", type: "spki" }).toString(),
+    publicKeys,
   };
 }
 
@@ -3869,6 +3893,15 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
       }
       if (request.method === "GET" && url.pathname === "/jwks.json") {
         sendJson(response, 200, { keys: [runTokenRuntime.publicJwk] }, {
+          "cache-control": "public, max-age=300",
+        });
+        return;
+      }
+      if (
+        request.method === "GET" &&
+        url.pathname === "/.well-known/hypershell-authority-keys.json"
+      ) {
+        sendJson(response, 200, authorityRuntime.publicKeys, {
           "cache-control": "public, max-age=300",
         });
         return;

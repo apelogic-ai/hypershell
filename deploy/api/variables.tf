@@ -220,6 +220,12 @@ variable "runtime" {
     portal_token_audience             = string
     portal_token_valid_seconds        = number
     public_origin                     = optional(string)
+    # Earlier authority public keys still published for resources signed before a rotation, by key ID.
+    authority_overlap_keys = optional(map(object({
+      kty = string
+      crv = string
+      x   = string
+    })), {})
   })
 
   validation {

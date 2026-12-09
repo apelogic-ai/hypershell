@@ -77,10 +77,30 @@ bearer setting contains the 64-character hexadecimal SHA-256 digest of the
 interim opaque admission bearer, not the bearer itself. This authentication
 boundary does not assign roles or rewrite the principal inside a flow grant.
 
-To rotate the signing key, replace the file and key ID together and restart the
-API. Newly admitted resources and freshness envelopes use the new key ID;
-existing immutable resources retain their original key ID and public
-verification material.
+`GET /.well-known/hypershell-authority-keys.json` publishes the public keys
+that verify signed authority, as a JSON object of key ID to Ed25519 public JWK
+(`kty`, `crv` and `x` only). This is the key set a Governor consumes. It holds
+the current key, derived from the signing file, and every key in the optional
+`AUTHORITY_OVERLAP_KEYS_JSON`, an object of the same shape. The document is
+built at startup and served without reading the database. `/jwks.json` is a
+different document: it holds the ES256 run-token key and never verifies
+authority.
+
+To rotate the signing key:
+
+1. Add the current key's entry from the published document to
+   `AUTHORITY_OVERLAP_KEYS_JSON`, replace the file and key ID together, and
+   restart the API. Startup refuses an overlap entry that is not an Ed25519
+   public key or that reuses the current key ID.
+2. Apply each backend again so it reads the new document. A backend reads the
+   keys only when it is installed or applied; until then it refuses authority
+   signed with the new key.
+3. Remove an overlap key once the resources it signed have expired, and apply
+   the backends again.
+
+Newly admitted resources and freshness envelopes use the new key ID; existing
+immutable resources retain their original key ID and public verification
+material.
 
 Start the API:
 

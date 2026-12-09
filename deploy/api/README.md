@@ -33,6 +33,13 @@ secrets must each contain a PEM PKCS#8 private key as their complete string
 value: Ed25519 for signed authority and P-256 for run tokens. Lambda receives
 only secret ARNs and reads the values during startup.
 
+The API publishes the authority public keys at
+`/.well-known/hypershell-authority-keys.json`. When the authority signing key is
+rotated, list the previous public keys in `runtime.authority_overlap_keys` (key
+ID to `kty`, `crv` and `x`) so they stay published while resources they signed
+are still valid, then apply each backend again; `apps/api/README.md` gives the
+steps.
+
 Set `log_retention_days` to bound both Lambda log groups. Its default of zero
 preserves the existing indefinite retention behavior.
 

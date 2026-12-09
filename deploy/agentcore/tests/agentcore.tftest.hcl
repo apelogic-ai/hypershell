@@ -1355,6 +1355,236 @@ run "plans_only_registration_and_discovery_resources" {
   }
 }
 
+mock_provider "http" {}
+
+run "uses_explicit_authority_keys_without_reading_the_control_plane" {
+  command = plan
+
+  assert {
+    condition = (
+      length(data.http.authority_keys) == 0 &&
+      aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == "fixture-authority-keys" &&
+      aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == "fixture-authority-keys" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"] == "fixture-authority-keys"
+    )
+    error_message = "Explicit authority keys must be used as given, without a request to the control plane."
+  }
+}
+
+run "reads_published_authority_keys_by_default" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid/"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 200
+      response_body = "{\n  \"authority-key-1\": {\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"},\n  \"authority-key-0\": {\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\"}\n}"
+    }
+  }
+
+  assert {
+    condition     = data.http.authority_keys[0].url == "https://api.example.invalid/.well-known/hypershell-authority-keys.json"
+    error_message = "The keys must be read from the control plane's published key document."
+  }
+
+  assert {
+    condition = alltrue([
+      for keys in [
+        aws_lambda_function.interceptor[0].environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"],
+        aws_lambda_function.admission[0].environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"],
+        aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_AUTHORITY_KEYS"],
+        ] : jsondecode(keys) == {
+        "authority-key-0" = { crv = "Ed25519", kty = "OKP", x = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8" }
+        "authority-key-1" = { crv = "Ed25519", kty = "OKP", x = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" }
+      }
+    ])
+    error_message = "Every authority verifier must receive the current and overlap keys the control plane published."
+  }
+}
+
+run "does_not_read_authority_keys_for_discovery_only" {
+  command = plan
+
+  variables {
+    discovery_only = true
+    handler_contract = {
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+  }
+
+  assert {
+    condition     = length(data.http.authority_keys) == 0
+    error_message = "A discovery-only install verifies no authority and must not read the keys."
+  }
+}
+
+run "refuses_an_unavailable_authority_key_document" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 503
+      response_body = "{\"authority-key-1\": {\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}"
+    }
+  }
+
+  expect_failures = [data.http.authority_keys[0]]
+}
+
+run "refuses_an_empty_authority_key_document" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 200
+      response_body = "{}"
+    }
+  }
+
+  expect_failures = [data.http.authority_keys[0]]
+}
+
+run "refuses_an_authority_key_document_that_is_not_json" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 200
+      response_body = "<html></html>"
+    }
+  }
+
+  expect_failures = [data.http.authority_keys[0]]
+}
+
+run "refuses_a_run_token_key_set_as_authority_keys" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"keys\": [{\"kty\": \"EC\", \"crv\": \"P-256\", \"kid\": \"run-token-key-1\"}]}"
+    }
+  }
+
+  expect_failures = [data.http.authority_keys[0]]
+}
+
+run "refuses_an_authority_key_of_another_algorithm" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"authority-key-1\": {\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}"
+    }
+  }
+
+  expect_failures = [data.http.authority_keys[0]]
+}
+
+run "refuses_an_authority_key_with_extra_members" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"authority-key-1\": {\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\", \"d\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}"
+    }
+  }
+
+  expect_failures = [data.http.authority_keys[0]]
+}
+
+run "refuses_a_malformed_authority_public_key" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"authority-key-1\": {\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"c2hvcnQ\"}}"
+    }
+  }
+
+  expect_failures = [data.http.authority_keys[0]]
+}
+
 run "wires_held_authority" {
   command = plan
 

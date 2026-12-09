@@ -41,6 +41,36 @@
         }
       }
     },
+    "/.well-known/hypershell-authority-keys.json": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "Read the authority public keys",
+        "description": "Returns the Ed25519 public keys that verify signed authority resources, keyed by signature key ID: the current signing key and any earlier keys still kept for resources signed before a rotation. A Governor uses this document as its authority key set.",
+        "responses": {
+          "200": {
+            "description": "The current and overlap authority public keys are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "description": "Strict because a Governor refuses a key with any other member.",
+                    "additionalProperties": false,
+                    "required": ["kty", "crv", "x"],
+                    "properties": {
+                      "kty": { "type": "string", "const": "OKP" },
+                      "crv": { "type": "string", "const": "Ed25519" },
+                      "x": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/token": {
       "post": {
         "x-hypershell-stability": "internal",

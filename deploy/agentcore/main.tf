@@ -51,9 +51,38 @@ locals {
     governor_renewal_log_group = coalesce(var.names.governor_renewal_log_group, "/aws/lambda/${var.name_prefix}-governor-renewal")
     governor_renewal_schedule  = coalesce(var.names.governor_renewal_schedule, "${var.name_prefix}-governor-renewal")
   })
-  backend_identity                = coalesce(var.handler_contract.backend_identity, "aws-${data.aws_caller_identity.current.account_id}-${var.aws_region}")
+  backend_identity   = coalesce(var.handler_contract.backend_identity, "aws-${data.aws_caller_identity.current.account_id}-${var.aws_region}")
+  authority_keys_url = "${trimsuffix(var.handler_contract.api_url, "/")}/.well-known/hypershell-authority-keys.json"
+  authority_keys = var.discovery_only ? null : (
+    var.handler_contract.authority_keys != null
+    ? var.handler_contract.authority_keys
+    : jsonencode(jsondecode(data.http.authority_keys[0].response_body))
+  )
   governor_credential_secret_arn  = coalesce(var.governor_credential_secret.secret_arn, one(data.aws_secretsmanager_secret.governor_credential[*].arn))
   governor_credential_kms_key_arn = try(coalesce(var.governor_credential_secret.kms_key_arn, one(data.aws_kms_key.governor_credential[*].arn)), null)
+}
+
+# Without explicit keys, a governed install reads the control plane's published authority public keys at plan time.
+# A key change at the control plane reaches the backend only when this module is applied again.
+data "http" "authority_keys" {
+  count = var.discovery_only || var.handler_contract.authority_keys != null ? 0 : 1
+
+  url             = local.authority_keys_url
+  request_headers = { Accept = "application/json" }
+
+  lifecycle {
+    postcondition {
+      condition = self.status_code == 200 && try(
+        length(jsondecode(self.response_body)) > 0 &&
+        alltrue([
+          for key_id, key in jsondecode(self.response_body) :
+          key_id != "" && keys(key) == ["crv", "kty", "x"] && key.kty == "OKP" && key.crv == "Ed25519" && can(regex("^[A-Za-z0-9_-]{43}$", key.x))
+        ]),
+        false
+      )
+      error_message = "The control plane did not return its authority public keys from ${local.authority_keys_url} (HTTP ${self.status_code}). The response must be a non-empty JSON object of key IDs to Ed25519 public keys. Check handler_contract.api_url, or set handler_contract.authority_keys for an install that cannot reach the control plane."
+    }
+  }
 }
 
 resource "aws_cloudwatch_log_group" "interceptor" {
@@ -122,7 +151,7 @@ resource "aws_lambda_function" "interceptor" {
     variables = {
       HYPERSHELL_INTERCEPTOR_MODE   = "tool"
       HYPERSHELL_BACKEND_ID         = var.handler_contract.backend_id
-      HYPERSHELL_AUTHORITY_KEYS     = var.handler_contract.authority_keys
+      HYPERSHELL_AUTHORITY_KEYS     = local.authority_keys
       HYPERSHELL_AUTHORITY_TABLE    = aws_dynamodb_table.authority[0].name
       HYPERSHELL_RUN_TOKEN_AUDIENCE = var.run_token_authorizer.tool_gateway_audience
       HYPERSHELL_RUN_TOKEN_ISSUER   = local.run_token_issuer
@@ -216,7 +245,7 @@ resource "aws_lambda_function" "governor_renewal" {
       }, var.governor_package == null ? {} : {
       HYPERSHELL_GOVERNOR_VERSION = var.governor_package.version
       }, var.discovery_only ? {} : {
-      HYPERSHELL_AUTHORITY_KEYS                   = var.handler_contract.authority_keys
+      HYPERSHELL_AUTHORITY_KEYS                   = local.authority_keys
       HYPERSHELL_AUTHORITY_TABLE                  = aws_dynamodb_table.authority[0].name
       HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
       HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name

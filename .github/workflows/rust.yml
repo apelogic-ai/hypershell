@@ -114,15 +114,6 @@ jobs:
           portal_client_secret="$(openssl rand -hex 32)"
           portal_client_digest="$(printf '%s' "${portal_client_secret}" | sha256sum | cut -d ' ' -f 1)"
           unset portal_client_secret
-          authority_public_keys_json="$(
-            AUTHORITY_KEY_FILE="${authority_key_file}" node --input-type=module -e '
-              import { createPrivateKey, createPublicKey } from "node:crypto";
-              import { readFileSync } from "node:fs";
-              const privateKey = createPrivateKey(readFileSync(process.env.AUTHORITY_KEY_FILE));
-              const publicKey = createPublicKey(privateKey).export({ format: "jwk" });
-              process.stdout.write(JSON.stringify({ "ci-authority-key": publicKey }));
-            '
-          )"
           export AUTHORITY_SIGNING_PRIVATE_KEY_FILE="${authority_key_file}"
           export AUTHORITY_SIGNING_KEY_ID="ci-authority-key"
           export AUTHORITY_FRESHNESS_VALID_FOR_SECONDS=60
@@ -162,6 +153,9 @@ jobs:
             cat "${RUNNER_TEMP}/api.log"
             exit 1
           fi
+
+          # The Governor verifies with exactly the key document the API publishes.
+          authority_public_keys_json="$(curl --fail --silent --show-error http://127.0.0.1:3000/.well-known/hypershell-authority-keys.json)"
 
           HYPERSHELL_API_BASE_URL=http://127.0.0.1:3000 \
           HYPERSHELL_ENROLLMENT_TOKEN="${agentcore_enrollment_token}" \
