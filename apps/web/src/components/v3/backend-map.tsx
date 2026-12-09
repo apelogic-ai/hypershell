@@ -41,7 +41,9 @@ const NODE_WIDTH = 292;
 const NODE_HEIGHT = 62;
 const COLUMN_GAP = 44;
 const COLUMN_LEFT = 24;
-const COLUMN_TOP = 54;
+const COLUMN_TOP = 16;
+const ROW_GAP = 28;
+const FIT_PADDING = "3%";
 const COLUMN_INDEX: Record<MapColumnId, number> = {
   "entry-gateways": 0,
   agents: 1,
@@ -123,7 +125,7 @@ function fallbackNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"]):
       type: "map",
       position: {
         x: COLUMN_LEFT + COLUMN_INDEX[item.column] * (NODE_WIDTH + COLUMN_GAP),
-        y: COLUMN_TOP + row * (NODE_HEIGHT + 28),
+        y: COLUMN_TOP + row * (NODE_HEIGHT + ROW_GAP),
       },
       data: { item, dimmed: false, selected: false, onFocus },
       width: NODE_WIDTH,
@@ -152,14 +154,22 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
     })),
     edges: model.edges.map((edge) => ({ id: edge.id, sources: [edge.source], targets: [edge.target] })),
   });
+  const rowById = new Map<string, number>();
+  for (const column of model.columns) {
+    const ordered = [...column.nodeIds].sort((left, right) => {
+      const leftY = laidOut.children?.find((candidate) => candidate.id === left)?.y ?? 0;
+      const rightY = laidOut.children?.find((candidate) => candidate.id === right)?.y ?? 0;
+      return leftY - rightY;
+    });
+    ordered.forEach((id, row) => rowById.set(id, row));
+  }
   return model.nodes.map((item) => {
-    const node = laidOut.children?.find((candidate) => candidate.id === item.id);
     return {
       id: item.id,
       type: "map",
       position: {
         x: COLUMN_LEFT + COLUMN_INDEX[item.column] * (NODE_WIDTH + COLUMN_GAP),
-        y: node?.y ?? COLUMN_TOP,
+        y: COLUMN_TOP + (rowById.get(item.id) ?? 0) * (NODE_HEIGHT + ROW_GAP),
       },
       data: { item, dimmed: false, selected: false, onFocus },
       width: NODE_WIDTH,
@@ -240,10 +250,19 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
   onSelect: (id: string | undefined) => void;
   onHover: (id: string | undefined) => void;
 }) {
-  const { fitView } = useReactFlow();
+  const { fitView, getViewport, setViewport } = useReactFlow();
   const initial = useMemo(() => fallbackNodes(model, onHover), [model, onHover]);
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(initial);
   const [layout, setLayout] = useState<FlowNode[]>(initial);
+  const rowCount = Math.max(1, ...model.columns.map((column) => column.nodeIds.length));
+  const flowHeight = Math.max(180, COLUMN_TOP + rowCount * NODE_HEIGHT + (rowCount - 1) * ROW_GAP + 52);
+
+  const fitToTop = useCallback(async (next: FlowNode[]) => {
+    await fitView({ padding: FIT_PADDING, maxZoom: 1, duration: 0 });
+    const viewport = getViewport();
+    const firstY = Math.min(...next.map((node) => node.position.y));
+    await setViewport({ ...viewport, y: 14 - firstY * viewport.zoom }, { duration: 0 });
+  }, [fitView, getViewport, setViewport]);
 
   useEffect(() => {
     let current = true;
@@ -254,10 +273,10 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
       if (!current) return;
       setNodes(next);
       setLayout(next);
-      requestAnimationFrame(() => void fitView({ padding: 0.06, maxZoom: 1, duration: 250 }));
+      requestAnimationFrame(() => requestAnimationFrame(() => void fitToTop(next)));
     });
     return () => { current = false; };
-  }, [fitView, model, onHover, setNodes]);
+  }, [fitToTop, model, onHover, setNodes]);
 
   const activeId = hovered ?? selected;
   const active = activeId === undefined ? undefined : connectedNodeIds(activeId, model.edges);
@@ -271,13 +290,13 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
   }));
   const reset = useCallback(() => {
     setNodes(layout);
-    requestAnimationFrame(() => void fitView({ padding: 0.06, maxZoom: 1, duration: 250 }));
-  }, [fitView, layout, setNodes]);
+    requestAnimationFrame(() => requestAnimationFrame(() => void fitToTop(layout)));
+  }, [fitToTop, layout, setNodes]);
 
   return (
-    <div data-testid="backend-map-canvas" className="h-[560px] min-w-0 overflow-hidden rounded-card border border-good bg-[#f7fbf1]">
+    <div data-testid="backend-map-canvas" className="min-w-0 overflow-hidden rounded-card border border-good bg-[#f7fbf1]">
       <ColumnLabels model={model} />
-      <div className="h-[516px]">
+      <div style={{ height: flowHeight }}>
         <ReactFlow<FlowNode>
           aria-label="Backend relationship map"
           nodes={displayNodes}
@@ -293,7 +312,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
           nodesConnectable={false}
           elementsSelectable
           fitView
-          fitViewOptions={{ padding: 0.06, maxZoom: 1 }}
+          fitViewOptions={{ padding: FIT_PADDING, maxZoom: 1 }}
           proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#c5d5ad" />

@@ -58,7 +58,14 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   expect(semanticCenters).toEqual([...semanticCenters].sort((left, right) => left - right));
   const canvasBox = (await canvas.boundingBox())!;
   expect(semanticCenters.at(-1)! - semanticCenters[0]!).toBeGreaterThan(canvasBox.width * 0.65);
-  for (const box of semanticNodes) expect(box!.height).toBeLessThan(70);
+  expect(canvasBox.height).toBeLessThan(400);
+  const graphTop = Math.min(...semanticNodes.map((box) => box!.y));
+  expect(graphTop - canvasBox.y).toBeLessThan(90);
+  for (const box of semanticNodes) {
+    expect(box!.height).toBeLessThan(70);
+    expect(box!.x).toBeGreaterThanOrEqual(canvasBox.x + 12);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(canvasBox.x + canvasBox.width - 12);
+  }
   for (const label of ["Customer support agent", "Token sign-in · 1 target · no interceptor"]) {
     const text = canvas.getByText(label, { exact: true });
     expect(await text.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
