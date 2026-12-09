@@ -1,8 +1,12 @@
 {
   "maxPlaintextBytes": 16384,
+  "freshnessSeconds": 1200,
+  "clockToleranceSeconds": 120,
   "suites": {
     "RSA-OAEP-256+A256GCM": {
-      "recipientAlgorithms": ["RSA-OAEP-256"],
+      "recipientAlgorithms": [
+        "RSA-OAEP-256"
+      ],
       "dataKeyBytes": 32,
       "nonceBytes": 12,
       "tagBytes": 16

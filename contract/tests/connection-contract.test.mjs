@@ -120,7 +120,7 @@ test("creating a connection may carry only a strict browser-encrypted value", as
   assert.equal(request.properties.credentialRef, undefined, "the Governor, not the caller, sets the credential reference");
   const encrypted = request.properties.encryptedValue;
   assert.equal(encrypted.additionalProperties, false);
-  assert.deepEqual([...encrypted.required].sort(), ["ciphertext", "format", "nonce", "recipients", "suite", "version"]);
+  assert.deepEqual([...encrypted.required].sort(), ["ciphertext", "format", "issuedAt", "nonce", "recipients", "suite", "version"]);
   assert.deepEqual(encrypted.properties.format, { type: "string", const: "encrypted" });
   assert.deepEqual(encrypted.properties.version, { type: "integer", const: 2 });
   assert.equal(encrypted.properties.suite.const, undefined, "the suite is a named value, not a constant");
@@ -147,6 +147,10 @@ test("creating a connection may carry only a strict browser-encrypted value", as
   for (const change of [
     (value) => { value.version = 1; },
     (value) => { delete value.suite; },
+    (value) => { delete value.issuedAt; },
+    (value) => { value.issuedAt = "1796850000"; },
+    (value) => { value.issuedAt = 1796850000.5; },
+    (value) => { value.issuedAt = -1; },
     (value) => { value.recipients = []; },
     (value) => { value.recipients[0].privateKey = "x"; },
     (value) => { value.nonce = "not base64url!"; },
@@ -172,6 +176,10 @@ test("creating a connection may carry only a strict browser-encrypted value", as
 test("the size limit is one contract number, and the schema's ciphertext limit follows from it", () => {
   const suite = limits.suites["RSA-OAEP-256+A256GCM"];
   assert.equal(limits.maxPlaintextBytes, 16384);
+  // A value waits at most one five-minute renewal before its backend sees it; the window covers three of them
+  // and more. The tolerance is how far a device's clock may run ahead.
+  assert.equal(limits.freshnessSeconds, 1200);
+  assert.equal(limits.clockToleranceSeconds, 120);
   assert.deepEqual(suite, { recipientAlgorithms: ["RSA-OAEP-256"], dataKeyBytes: 32, nonceBytes: 12, tagBytes: 16 });
   const encodedLength = (bytes) => Math.ceil((bytes * 4) / 3);
   assert.equal(
@@ -185,7 +193,12 @@ test("the shared vector decrypts to its plaintext only with its own binding, and
   const decode = (value) => Buffer.from(value, "base64url");
   const [recipient] = vector.encryptedValue.recipients;
   assert.equal(vector.authenticatedData, canonicalize(vector.binding));
-  assert.deepEqual(Object.keys(vector.binding).sort(), ["backendId", "connectionKind", "keyIds", "name", "suite"]);
+  assert.deepEqual(
+    Object.keys(vector.binding).sort(),
+    ["backendId", "connectionKind", "issuedAt", "keyIds", "mode", "name", "suite", "version"],
+  );
+  assert.equal(vector.binding.version, vector.encryptedValue.version);
+  assert.equal(vector.binding.issuedAt, vector.encryptedValue.issuedAt);
   assert.deepEqual(vector.binding.keyIds, vector.encryptedValue.recipients.map((entry) => entry.keyId));
   assert.equal(vector.binding.suite, vector.encryptedValue.suite);
 
@@ -207,13 +220,17 @@ test("the shared vector decrypts to its plaintext only with its own binding, and
   assert.equal(open(vector.authenticatedData), vector.plaintext);
   assert.ok(Buffer.byteLength(vector.plaintext) <= limits.maxPlaintextBytes);
 
-  // Another backend, another system, another name, another key name or another suite: the tag does not verify.
+  // Another backend, system, name, mode, key name, suite or format version, or another time of encryption: the
+  // tag does not verify. So a value cannot be moved to another slot, and its issuedAt cannot be made newer.
   for (const [member, other] of [
     ["backendId", "backend-other"],
     ["connectionKind", "other-system"],
     ["name", "other-connection"],
+    ["mode", "delegated"],
     ["keyIds", ["other-key"]],
     ["suite", "A-LATER-SUITE"],
+    ["version", 3],
+    ["issuedAt", vector.binding.issuedAt + 1],
   ]) {
     assert.throws(() => open(canonicalize({ ...vector.binding, [member]: other })), `${member} is bound`);
   }

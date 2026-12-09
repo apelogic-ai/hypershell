@@ -847,6 +847,8 @@ const CONNECTION_KEY_ALGORITHMS = new Set(["RSA-OAEP-256"]);
 // The contract's limits and suite parameters for an encrypted connection value. The Governor reads the same file.
 const CONNECTION_VALUE: {
   maxPlaintextBytes: number;
+  freshnessSeconds: number;
+  clockToleranceSeconds: number;
   suites: Record<string, { recipientAlgorithms: string[]; dataKeyBytes: number; nonceBytes: number; tagBytes: number }>;
 } = JSON.parse(readFileSync(new URL("connection-value.json", contractDirectory), "utf8"));
 const CONNECTION_VALUE_SUITES = new Set(Object.keys(CONNECTION_VALUE.suites));
@@ -863,14 +865,27 @@ function base64urlBytes(value: unknown): Buffer | undefined {
 // The shape of a submitted value, before it is matched to a backend: version 2 of the envelope, a suite this
 // control plane knows, one recipient entry per algorithm the suite names, and sizes within the contract's limits.
 // The value cannot be read here; what is checked is that nothing but a well-formed envelope is stored.
-function encryptedConnectionValue(encrypted: Record<string, unknown>): EncryptedConnectionValue {
+function encryptedConnectionValue(encrypted: Record<string, unknown>, now: Date = new Date()): EncryptedConnectionValue {
   const refuse = (reason: string): never => { throw new ApiError(400, "INVALID_REQUEST", reason); };
   if (encrypted.version === undefined) {
     refuse("The encrypted value uses the first format, which is no longer accepted. Submit a version 2 value.");
   }
-  exactProperties(encrypted, ["format", "version", "suite", "recipients", "nonce", "ciphertext"], "encrypted value");
+  exactProperties(encrypted, ["format", "version", "suite", "issuedAt", "recipients", "nonce", "ciphertext"], "encrypted value");
   if (encrypted.format !== "encrypted" || encrypted.version !== 2) {
     refuse("The encrypted value format or version is not supported.");
+  }
+  // The time is the submitting device's own. An obviously stale or future value is refused here so the user
+  // hears at once; the backend's check on its own clock, before it uses the value, is the one that counts.
+  const issuedAt = encrypted.issuedAt;
+  if (typeof issuedAt !== "number" || !Number.isSafeInteger(issuedAt) || issuedAt < 0) {
+    return refuse("The encrypted value must say when it was encrypted, in whole seconds.");
+  }
+  const age = Math.floor(now.getTime() / 1_000) - issuedAt;
+  if (age > CONNECTION_VALUE.freshnessSeconds + CONNECTION_VALUE.clockToleranceSeconds) {
+    return refuse("The submitted value has expired. Enter it again; if it keeps expiring, check this device's clock.");
+  }
+  if (age < -CONNECTION_VALUE.clockToleranceSeconds) {
+    return refuse("The submitted value is dated in the future. Check this device's clock and enter it again.");
   }
   const suiteName = requiredString(encrypted.suite, "encrypted value suite");
   const suite = CONNECTION_VALUE.suites[suiteName];
@@ -908,6 +923,7 @@ function encryptedConnectionValue(encrypted: Record<string, unknown>): Encrypted
     format: "encrypted",
     version: 2,
     suite: suiteName,
+    issuedAt,
     recipients,
     nonce: encrypted.nonce as string,
     ciphertext: encrypted.ciphertext as string,
@@ -921,6 +937,7 @@ function valueMatchesBackendKeys(value: EncryptedConnectionValue, keys: Encrypti
     const key = keys.find((candidate) => candidate.keyId === recipient.keyId && candidate.algorithm === recipient.algorithm);
     return key !== undefined &&
       (key.suites ?? []).includes(value.suite) &&
+      typeof key.publicKeyJwk.n === "string" &&
       Buffer.from(recipient.encapsulation, "base64url").length === Buffer.from(key.publicKeyJwk.n, "base64url").length;
   });
 }

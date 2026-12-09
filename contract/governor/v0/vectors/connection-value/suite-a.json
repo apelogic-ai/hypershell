@@ -13,29 +13,33 @@
     }
   },
   "binding": {
+    "version": 2,
     "suite": "RSA-OAEP-256+A256GCM",
     "keyIds": [
       "test-only-key"
     ],
     "backendId": "backend-vector",
     "connectionKind": "example-system",
-    "name": "example-connection"
+    "name": "example-connection",
+    "mode": "service",
+    "issuedAt": 1796850000
   },
-  "authenticatedData": "{\"backendId\":\"backend-vector\",\"connectionKind\":\"example-system\",\"keyIds\":[\"test-only-key\"],\"name\":\"example-connection\",\"suite\":\"RSA-OAEP-256+A256GCM\"}",
+  "authenticatedData": "{\"backendId\":\"backend-vector\",\"connectionKind\":\"example-system\",\"issuedAt\":1796850000,\"keyIds\":[\"test-only-key\"],\"mode\":\"service\",\"name\":\"example-connection\",\"suite\":\"RSA-OAEP-256+A256GCM\",\"version\":2}",
   "dataKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
   "plaintext": "{\"clientId\":\"example-client-id\",\"clientSecret\":\"example-client-secret\"}",
   "encryptedValue": {
     "format": "encrypted",
     "version": 2,
     "suite": "RSA-OAEP-256+A256GCM",
+    "issuedAt": 1796850000,
     "recipients": [
       {
         "keyId": "test-only-key",
         "algorithm": "RSA-OAEP-256",
-        "encapsulation": "fjmmJAAokwG6sbA8zd5DXCRannTrHmh1CSuRo7ownRdxNuaGTecDdgO-UAXtRSjvhGas8UO9fdJ2vLbVsGox1a21C4WA4Za5Iu_ELAcCvPpR7CntVlrIFwoVp-zn7C2QCpZaxFXWR_gfymXBnM7vutqG600wwXDpkweGfwVolvwed4fVsmtMH1A5ewa7gzPgO03MVSetb4aD9knF7WZbuPIpai177gah17QNiBVyO1v-64GoX4T5Pc3cIuots5f0lfKyt6_lZOT4y-GHBKthVxc4PNgmXsGCMI_bjNTLONkj4Op8yAzqw3vyH1un3EI1HUavCDnbfqQ8saLpS2v0MA"
+        "encapsulation": "JnxGY3rxSRbrjknJzov9tJNz4KJGOPvaUbwyje_l4_E9mVeYkW4wbfSlLkABH0ZJwXYhQtvK6hEddCZ6DSox4JPZajy7pIBYlAElO3S8FKutTzucFMHArbKs6QXOzFmNhDblvGbZcl5vKZUdDaZBLtPEMrfnsL5gx-cLkBE3BHXJAL3X5GkIVMcS0n9QQUBLyTCGqJ36GhLL0novqJXjilu7tG8M5Q2q2jNcjyxoI3tHQ-0lUsxfefPamlKJo3OnYQCo9bRhJvNYVt70tKr42_JFU4584jWAjFzw88Iv4O5dj2qQBs8dfZE3h56Bzs9RmBs2G9JmSJ97K09gqC1aag"
       }
     ],
     "nonce": "oKGio6Slpqeoqaqr",
-    "ciphertext": "nTofQSyubMsrAaXpJR-4vx3cNXW_1C4F-WBSqxbPVy3wFSuWykwnbjr_dq19WLnbImMnJRK8f1MiMmI7ygSow9Hf9wpEh5mcS0_M5xSrIxKmTy7AqcHP"
+    "ciphertext": "nTofQSyubMsrAaXpJR-4vx3cNXW_1C4F-WBSqxbPVy3wFSuWykwnbjr_dq19WLnbImMnJRK8f1MiMmI7ygSow9Hf9wpEh5lAXJYZFAAU9EDzm9khbZNz"
   }
 }

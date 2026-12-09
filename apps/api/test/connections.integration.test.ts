@@ -36,13 +36,15 @@ const rotatedProvisioningPublicJwk = await exportJWK(
 const SUITE = "RSA-OAEP-256+A256GCM";
 const valueLimits = JSON.parse(readFileSync(
   new URL("../../../contract/governor/v0/connection-value.json", import.meta.url), "utf8",
-)) as { maxPlaintextBytes: number };
+)) as { maxPlaintextBytes: number; freshnessSeconds: number; clockToleranceSeconds: number };
+const nowSeconds = () => Math.floor(Date.now() / 1_000);
 const randomText = (bytes: number) => randomBytes(bytes).toString("base64url");
 function envelope(keyId: string, plaintextBytes = 64) {
   return {
     format: "encrypted",
     version: 2,
     suite: SUITE,
+    issuedAt: nowSeconds(),
     recipients: [{ keyId, algorithm: "RSA-OAEP-256", encapsulation: randomText(256) }],
     nonce: randomText(12),
     ciphertext: randomText(plaintextBytes + 16),
@@ -462,6 +464,11 @@ test("a submitted value is stored only as a well-formed version 2 envelope for a
     ["a ciphertext with no value", { ...good(), ciphertext: randomText(16) }],
     ["a value over the size limit", envelope("provisioning-key", valueLimits.maxPlaintextBytes + 1)],
     ["a plaintext field beside the envelope", { ...good(), value: "secret" }],
+    ["no time of encryption", { ...good(), issuedAt: undefined }],
+    ["a time that is not whole seconds", { ...good(), issuedAt: nowSeconds() + 0.5 }],
+    ["a time given as text", { ...good(), issuedAt: String(nowSeconds()) }],
+    ["a value older than the freshness window", { ...good(), issuedAt: nowSeconds() - valueLimits.freshnessSeconds - valueLimits.clockToleranceSeconds - 30 }],
+    ["a value dated in the future", { ...good(), issuedAt: nowSeconds() + valueLimits.clockToleranceSeconds + 30 }],
     ["not an object", "ciphertext"],
   ];
   for (const [what, encryptedValue] of refusals) {
@@ -489,10 +496,17 @@ test("a submitted value is stored only as a well-formed version 2 envelope for a
   await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(rows[0]!.backend_resource)} WHERE backend_id = ${backend.backendId}`;
   assert.equal(await stored(), before);
 
+  // A device clock a little slow or fast is tolerated; the backend's own check decides later.
+  assert.equal((await submit({ ...good(), issuedAt: nowSeconds() - valueLimits.freshnessSeconds + 30 })).status, 201);
+  assert.equal((await submit({ ...good(), issuedAt: nowSeconds() + valueLimits.clockToleranceSeconds - 30 })).status, 201);
+  assert.equal(await stored(), before + 2);
+  const expired = await submit({ ...good(), issuedAt: nowSeconds() - 86_400 });
+  assert.match(((await expired.json()) as { reason: string }).reason, /expired\. Enter it again/u);
+
   // The largest value the contract allows is accepted, and so is an ordinary one.
   assert.equal((await submit(envelope("provisioning-key", valueLimits.maxPlaintextBytes))).status, 201);
   assert.equal((await submit(good())).status, 201);
-  assert.equal(await stored(), before + 2);
+  assert.equal(await stored(), before + 4);
 });
 
 test("new connection submissions refuse an encryption key removed by backend rotation", async () => {

@@ -930,15 +930,18 @@ pub struct EncryptedConnectionValue {
     #[serde(rename = "encryptedValue")]
     pub encrypted_value: EncryptedConnectionValueEncryptedValue,
 }
-#[doc = "Strict because the browser-encrypted envelope must not admit a plaintext credential field. Version 2: a random data key encrypts the value, and each recipient entry protects that data key for one of the backend's published keys. The value is bound to its suite, key names, backend, connection kind and connection name through the authenticated data (their RFC 8785 canonical JSON, members suite, keyIds, backendId, connectionKind and name), so it decrypts only for that backend and that connection slot. The limits and suite parameters are in connection-value.json. Omitted by clients that create connection metadata before collecting a credential."]
+#[doc = "Strict because the browser-encrypted envelope must not admit a plaintext credential field. Version 2: a random data key encrypts the value, and each recipient entry protects that data key for one of the backend's published keys. The value is bound through the authenticated data, which is the RFC 8785 canonical JSON of an object with the members version, suite, keyIds (the recipients' key names in order), backendId, connectionKind, name, mode (the connection's authorization mode) and issuedAt. It therefore decrypts only for that backend, that connection slot and that mode, and only while it is fresh. The limits, the freshness window and the suite parameters are in connection-value.json. Omitted by clients that create connection metadata before collecting a credential."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct EncryptedConnectionValueEncryptedValue {
     #[doc = "The encrypted value with its authentication tag appended, base64url without padding. The length limit follows from maxPlaintextBytes in connection-value.json."]
     pub ciphertext: EncryptedConnectionValueEncryptedValueCiphertext,
     pub format: ::std::string::String,
+    #[doc = "When the value was encrypted, in whole seconds since the Unix epoch, from the clock of the device that encrypted it. It is part of the authenticated data, so it cannot be changed afterwards. A value is refused once it is older than freshnessSeconds, or dated further ahead than clockToleranceSeconds; the backend applies this on its own clock before it uses the value."]
+    #[serde(rename = "issuedAt")]
+    pub issued_at: u64,
     #[doc = "The value cipher's nonce, base64url without padding."]
-    pub nonce: EncryptedConnectionValueEncryptedValueNonce,
+    pub nonce: ::std::string::String,
     pub recipients: ::std::vec::Vec<EncryptedConnectionValueEncryptedValueRecipientsItem>,
     #[doc = "The encryption suite, an open name. The known suite is RSA-OAEP-256+A256GCM: one recipient whose key wraps a random 32-byte data key with RSA-OAEP-256, and the value encrypted with AES-256-GCM under that data key. A value is refused unless the selected backend publishes a key that lists its suite."]
     pub suite: std::string::String,
@@ -967,10 +970,8 @@ impl ::std::str::FromStr for EncryptedConnectionValueEncryptedValueCiphertext {
         if value.chars().count() > 21867usize {
             return Err("longer than 21867 characters".into());
         }
-        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
-            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[A-Za-z0-9_-]+$").unwrap());
-        if PATTERN.find(value).is_none() {
-            return Err("doesn't match pattern \"^[A-Za-z0-9_-]+$\"".into());
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
         }
         Ok(Self(value.to_string()))
     }
@@ -1003,60 +1004,6 @@ impl<'de> ::serde::Deserialize<'de> for EncryptedConnectionValueEncryptedValueCi
             })
     }
 }
-#[doc = "The value cipher's nonce, base64url without padding."]
-#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[serde(transparent)]
-pub struct EncryptedConnectionValueEncryptedValueNonce(::std::string::String);
-impl ::std::ops::Deref for EncryptedConnectionValueEncryptedValueNonce {
-    type Target = ::std::string::String;
-    fn deref(&self) -> &::std::string::String {
-        &self.0
-    }
-}
-impl ::std::convert::From<EncryptedConnectionValueEncryptedValueNonce> for ::std::string::String {
-    fn from(value: EncryptedConnectionValueEncryptedValueNonce) -> Self {
-        value.0
-    }
-}
-impl ::std::str::FromStr for EncryptedConnectionValueEncryptedValueNonce {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
-            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[A-Za-z0-9_-]+$").unwrap());
-        if PATTERN.find(value).is_none() {
-            return Err("doesn't match pattern \"^[A-Za-z0-9_-]+$\"".into());
-        }
-        Ok(Self(value.to_string()))
-    }
-}
-impl ::std::convert::TryFrom<&str> for EncryptedConnectionValueEncryptedValueNonce {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String>
-    for EncryptedConnectionValueEncryptedValueNonce
-{
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl<'de> ::serde::Deserialize<'de> for EncryptedConnectionValueEncryptedValueNonce {
-    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-    where
-        D: ::serde::Deserializer<'de>,
-    {
-        ::std::string::String::deserialize(deserializer)?
-            .parse()
-            .map_err(|e: self::error::ConversionError| {
-                <D::Error as ::serde::de::Error>::custom(e.to_string())
-            })
-    }
-}
 #[doc = "Strict because a recipient entry carries only the protected data key for one published key."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -1064,69 +1011,9 @@ pub struct EncryptedConnectionValueEncryptedValueRecipientsItem {
     #[doc = "The published key's algorithm, such as RSA-OAEP-256."]
     pub algorithm: std::string::String,
     #[doc = "The data key protected for this key, base64url without padding."]
-    pub encapsulation: EncryptedConnectionValueEncryptedValueRecipientsItemEncapsulation,
+    pub encapsulation: ::std::string::String,
     #[serde(rename = "keyId")]
     pub key_id: std::string::String,
-}
-#[doc = "The data key protected for this key, base64url without padding."]
-#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[serde(transparent)]
-pub struct EncryptedConnectionValueEncryptedValueRecipientsItemEncapsulation(::std::string::String);
-impl ::std::ops::Deref for EncryptedConnectionValueEncryptedValueRecipientsItemEncapsulation {
-    type Target = ::std::string::String;
-    fn deref(&self) -> &::std::string::String {
-        &self.0
-    }
-}
-impl ::std::convert::From<EncryptedConnectionValueEncryptedValueRecipientsItemEncapsulation>
-    for ::std::string::String
-{
-    fn from(value: EncryptedConnectionValueEncryptedValueRecipientsItemEncapsulation) -> Self {
-        value.0
-    }
-}
-impl ::std::str::FromStr for EncryptedConnectionValueEncryptedValueRecipientsItemEncapsulation {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
-            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[A-Za-z0-9_-]+$").unwrap());
-        if PATTERN.find(value).is_none() {
-            return Err("doesn't match pattern \"^[A-Za-z0-9_-]+$\"".into());
-        }
-        Ok(Self(value.to_string()))
-    }
-}
-impl ::std::convert::TryFrom<&str>
-    for EncryptedConnectionValueEncryptedValueRecipientsItemEncapsulation
-{
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String>
-    for EncryptedConnectionValueEncryptedValueRecipientsItemEncapsulation
-{
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl<'de> ::serde::Deserialize<'de>
-    for EncryptedConnectionValueEncryptedValueRecipientsItemEncapsulation
-{
-    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-    where
-        D: ::serde::Deserializer<'de>,
-    {
-        ::std::string::String::deserialize(deserializer)?
-            .parse()
-            .map_err(|e: self::error::ConversionError| {
-                <D::Error as ::serde::de::Error>::custom(e.to_string())
-            })
-    }
 }
 #[doc = "`EncryptedCredential`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
