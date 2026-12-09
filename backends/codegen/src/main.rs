@@ -15,7 +15,9 @@ const OPENAPI_TYPES: &[&str] = &[
     "AuthorityReference",
     "AuthorityRenewRequest",
     "AuthorityRenewResponse",
+    "ConnectionStatusUpdate",
     "EncryptedCredential",
+    "EncryptedConnectionValue",
     "ProtocolError",
     "ResourceList",
     "RegistrationRequest",
@@ -106,6 +108,31 @@ fn string_conversion_schemas(contract_directory: &Path) -> Result<Vec<Value>, Bo
 fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>> {
     let openapi: Value = read_json(&contract_directory.join("openapi.json"))?;
     let backend: Value = read_json(&contract_directory.join("backend.schema.json"))?;
+    let mut connection: Value = read_json(&contract_directory.join("connection.schema.json"))?;
+    // Typify cannot represent if/then requirements. The API validates the
+    // Active-phase pair before this resource reaches a Rust consumer.
+    connection
+        .pointer_mut("/properties/spec/properties/authorization")
+        .and_then(Value::as_object_mut)
+        .ok_or("connection authorization schema is missing")?
+        .remove("allOf");
+    // The control plane enforces connection slugs. Keeping their patterns in the
+    // Rust model would make typify generate a regex dependency for plain strings.
+    for pointer in [
+        "/properties/spec/properties/connectionKind",
+        "/properties/spec/properties/name",
+    ] {
+        connection
+            .pointer_mut(pointer)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| format!("connection slug schema {pointer} is missing"))?
+            .remove("pattern");
+    }
+    connection
+        .pointer_mut("/properties/status")
+        .and_then(Value::as_object_mut)
+        .ok_or("connection status schema is missing")?
+        .remove("allOf");
     let mut agent_inventory: Value =
         read_json(&contract_directory.join("agent-inventory.schema.json"))?;
     let mut discovery_request: Value =
@@ -121,14 +148,31 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .ok_or("OpenAPI components.schemas is missing")?;
     let mut definitions = Map::new();
     for name in OPENAPI_TYPES {
-        definitions.insert(
-            (*name).to_owned(),
-            components
-                .get(*name)
-                .ok_or_else(|| format!("OpenAPI schema {name} is missing"))?
-                .clone(),
-        );
+        let mut schema = components
+            .get(*name)
+            .ok_or_else(|| format!("OpenAPI schema {name} is missing"))?
+            .clone();
+        if *name == "ConnectionStatusUpdate" {
+            // The API validates this conditional pair; typify does not support
+            // if/then schemas, while both fields remain available to producers.
+            schema
+                .pointer_mut("/properties/status")
+                .and_then(Value::as_object_mut)
+                .ok_or("connection status update schema is missing")?
+                .remove("allOf");
+        }
+        definitions.insert((*name).to_owned(), schema);
     }
+    let encrypted_connection_value = components
+        .get("ConnectionCreateRequest")
+        .and_then(|value| value.pointer("/properties/encryptedValue"))
+        .ok_or("connection encrypted value schema is missing")?
+        .clone();
+    definitions
+        .get_mut("EncryptedConnectionValue")
+        .and_then(|value| value.pointer_mut("/properties/encryptedValue"))
+        .ok_or("encrypted connection delivery schema is missing")?
+        .clone_from(&encrypted_connection_value);
 
     let common_definitions = common
         .get("$defs")
@@ -158,6 +202,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     run_event_object.remove("$defs");
     run_event_object.remove("allOf");
     definitions.insert("Backend".to_owned(), backend);
+    definitions.insert("Connection".to_owned(), connection);
     definitions.insert("RunEvent".to_owned(), run_event);
     let inventory_definitions = agent_inventory
         .as_object_mut()

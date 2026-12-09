@@ -1048,6 +1048,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/governor/resources/{kind}/{resource_id}/encrypted-value": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch one connection's browser-encrypted provisioning value
+         * @description Only the authenticated connection backend may fetch the opaque ciphertext. It is never returned through portal or resource-list operations and is removed after a terminal provisioning result.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    "X-Request-Id": components["parameters"]["XRequestId"];
+                };
+                path: {
+                    kind: components["parameters"]["Kind"];
+                    resource_id: components["parameters"]["ResourceId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The connection identity and its opaque encrypted value. */
+                200: {
+                    headers: {
+                        "Cache-Control": components["headers"]["CacheControl"];
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EncryptedConnectionValue"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/governor/watch": {
         parameters: {
             query?: never;
@@ -1142,7 +1188,7 @@ export interface paths {
         get?: never;
         /**
          * Replace a resource's observed status
-         * @description Accepts the common status shape for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection.
+         * @description Accepts an idempotent status update for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection. Connection producers use ConnectionStatusUpdate; a terminal Connection update removes its submitted ciphertext.
          */
         put: {
             parameters: {
@@ -1158,7 +1204,7 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": components["schemas"]["StatusUpdate"];
+                    "application/json": components["schemas"]["StatusUpdate"] | components["schemas"]["ConnectionStatusUpdate"];
                 };
             };
             responses: {
@@ -2083,6 +2129,15 @@ export interface components {
             /** @description Unique among the tenant's connections to the same system, and never changes. */
             name: string;
             displayName?: string;
+            /** @description Strict because the browser-encrypted envelope must not admit a plaintext credential field. Omitted by clients that create connection metadata before collecting a credential. */
+            encryptedValue?: {
+                /** @constant */
+                format: "encrypted";
+                keyId: string;
+                /** @constant */
+                algorithm: "RSA-OAEP-256";
+                ciphertext: string;
+            };
             /** @description Strict because unknown authorization fields could change delegated access. */
             authorization: {
                 /** @description service or delegated, as on the Connection. */
@@ -2093,6 +2148,24 @@ export interface components {
         };
         ConnectionList: {
             items: components["schemas"]["connection.schema"][];
+        };
+        /** @description Strict because this private delivery contains only its connection identity and opaque encrypted value. */
+        EncryptedConnectionValue: {
+            connectionId: string;
+            encryptedValue: components["schemas"]["ConnectionCreateRequest"]["encryptedValue"];
+        };
+        /** @description Strict because the provisioning result may change the connection's usable backend resources. */
+        ConnectionStatusUpdate: {
+            updateId: string;
+            resourceVersion: string;
+            /** @description Strict because only plain provisioning status and opaque backend references may be reported. */
+            status: {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                phase: string;
+                credentialProviderRef?: string;
+                targetRef?: string;
+            } & unknown;
         };
         DiscoveryRequest: components["schemas"]["discovery-request.schema"];
         BackendContractError: components["schemas"]["error.schema"];
@@ -2926,7 +2999,11 @@ export interface components {
                     /** @description Whether the system confirmed the scopes; false means the scope is unknown or only declared. */
                     scopeVerified: boolean;
                 };
-            };
+                /** @description Opaque backend reference to the provisioned credential provider; never credential material. */
+                credentialProviderRef?: string;
+                /** @description Opaque backend reference to the provisioned target. */
+                targetRef?: string;
+            } & unknown;
         };
         resourceStatus: {
             observedGeneration: number;
@@ -2941,6 +3018,19 @@ export interface components {
             metadata: components["schemas"]["metadata"];
             spec: {
                 displayName: string;
+                /** @description Public keys the browser may use to encrypt connection values for this backend. Private key material is never published. */
+                encryptionKeys?: {
+                    keyId: string;
+                    /** @constant */
+                    algorithm: "RSA-OAEP-256";
+                    /** @description Strict because a published JWK must not admit private key material. */
+                    publicKeyJwk: {
+                        /** @constant */
+                        kty: "RSA";
+                        n: string;
+                        e: string;
+                    };
+                }[];
                 capabilities: {
                     supportedFeatures: string[];
                     runtimeContainment: {
@@ -2965,6 +3055,13 @@ export interface components {
                         version?: string;
                         interfaceVersion?: string;
                     };
+                    /** @description The systems this backend's driver can provision and use. */
+                    connectionKinds?: (string | {
+                        kind: string;
+                        modes?: string[];
+                        /** @description Field names only; never values. */
+                        secretFields?: string[];
+                    })[];
                 };
             };
             status: components["schemas"]["resourceStatus"];

@@ -185,11 +185,21 @@ export const connections = pgTable("connections", {
   connectionKind: text("connection_kind").notNull(),
   name: text("name").notNull(),
   document: jsonb("document").notNull(),
+  encryptedValue: jsonb("encrypted_value"),
   createdAt: timestampWithTimezone("created_at").notNull(),
   updatedAt: timestampWithTimezone("updated_at").notNull(),
 }, (table) => [
   unique("connections_tenant_id_connection_kind_name_key").on(table.tenantId, table.connectionKind, table.name),
 ]);
+
+export const connectionStatusUpdates = pgTable("connection_status_updates", {
+  updateId: text("update_id").primaryKey(),
+  connectionId: text("connection_id").notNull().references(() => connections.connectionId),
+  backendId: text("backend_id").notNull().references(() => backendRegistrations.backendId),
+  requestDigest: bytea("request_digest").notNull(),
+  response: jsonb("response").notNull(),
+  createdAt: timestampWithTimezone("created_at").notNull().defaultNow(),
+});
 
 export const agentConnections = pgTable("agent_connections", {
   tenantId: text("tenant_id").notNull(),
@@ -282,6 +292,7 @@ export const apiSchema = {
   backendInventories,
   inventoryReports,
   connections,
+  connectionStatusUpdates,
   agentConnections,
   portalReadAudit,
   endUsers,

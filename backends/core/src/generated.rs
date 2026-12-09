@@ -575,10 +575,24 @@ pub struct BackendSpec {
     pub capabilities: BackendSpecCapabilities,
     #[serde(rename = "displayName")]
     pub display_name: ::std::string::String,
+    #[doc = "Public keys the browser may use to encrypt connection values for this backend. Private key material is never published."]
+    #[serde(
+        rename = "encryptionKeys",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub encryption_keys: ::std::vec::Vec<BackendSpecEncryptionKeysItem>,
 }
 #[doc = "`BackendSpecCapabilities`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct BackendSpecCapabilities {
+    #[doc = "The systems this backend's driver can provision and use."]
+    #[serde(
+        rename = "connectionKinds",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub connection_kinds: ::std::vec::Vec<BackendSpecCapabilitiesConnectionKindsItem>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub driver: ::std::option::Option<BackendSpecCapabilitiesDriver>,
     #[serde(rename = "modelGateway")]
@@ -587,6 +601,28 @@ pub struct BackendSpecCapabilities {
     pub runtime_containment: BackendSpecCapabilitiesRuntimeContainment,
     #[serde(rename = "supportedFeatures")]
     pub supported_features: ::std::vec::Vec<::std::string::String>,
+}
+#[doc = "`BackendSpecCapabilitiesConnectionKindsItem`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum BackendSpecCapabilitiesConnectionKindsItem {
+    String(std::string::String),
+    Object {
+        kind: std::string::String,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        modes: ::std::option::Option<::std::vec::Vec<std::string::String>>,
+        #[doc = "Field names only; never values."]
+        #[serde(
+            rename = "secretFields",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        secret_fields: ::std::option::Option<::std::vec::Vec<std::string::String>>,
+    },
+}
+impl ::std::convert::From<std::string::String> for BackendSpecCapabilitiesConnectionKindsItem {
+    fn from(value: std::string::String) -> Self {
+        Self::String(value)
+    }
 }
 #[doc = "The driver the Governor runs, as its registration reported it."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -622,6 +658,24 @@ pub struct BackendSpecCapabilitiesRuntimeContainmentControlsItem {
     pub kind: ::std::string::String,
     #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
     pub parameters: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Strict because only the declared public-key fields may be published."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BackendSpecEncryptionKeysItem {
+    pub algorithm: ::std::string::String,
+    #[serde(rename = "keyId")]
+    pub key_id: std::string::String,
+    #[serde(rename = "publicKeyJwk")]
+    pub public_key_jwk: BackendSpecEncryptionKeysItemPublicKeyJwk,
+}
+#[doc = "Strict because a published JWK must not admit private key material."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BackendSpecEncryptionKeysItemPublicKeyJwk {
+    pub e: std::string::String,
+    pub kty: ::std::string::String,
+    pub n: std::string::String,
 }
 #[doc = "`BudgetLease`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -665,6 +719,124 @@ pub struct Condition {
     pub status: std::string::String,
     #[serde(rename = "type")]
     pub type_: ::std::string::String,
+}
+#[doc = "`Connection`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct Connection {
+    #[serde(rename = "apiVersion")]
+    pub api_version: ::serde_json::Value,
+    pub kind: ::serde_json::Value,
+    pub metadata: Metadata,
+    pub spec: ConnectionSpec,
+    pub status: ConnectionStatus,
+}
+#[doc = "Strict because unknown connection fields could change credential use by a Governor."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionSpec {
+    pub authorization: ConnectionSpecAuthorization,
+    #[serde(rename = "backendRef")]
+    pub backend_ref: StrictObjectReference,
+    #[doc = "The system the connection reaches as a lower-case slug, such as jira, slack or github. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability."]
+    #[serde(rename = "connectionKind")]
+    pub connection_kind: ::std::string::String,
+    #[doc = "Opaque reference into the backend secret store; never a credential value."]
+    #[serde(
+        rename = "credentialRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub credential_ref: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "displayName")]
+    pub display_name: ::std::string::String,
+    #[doc = "Names this connection among the tenant's connections to the same system: unique per tenant and connectionKind, so several connections to one system stay apart. It never changes once the connection exists; agents bind to the connection by its ID."]
+    pub name: ::std::string::String,
+}
+#[doc = "Strict because unknown authorization fields could change delegated access."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionSpecAuthorization {
+    #[doc = "Known values are service, the bound agent's own credential with its own identity, which never names a user; and delegated, a user's authorization, which names that contributing user in subjectRef. Consumers must handle unknown values."]
+    pub mode: ::std::string::String,
+    #[serde(
+        rename = "requestedScopes",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub requested_scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "The contributing user a delegated connection acts for."]
+    #[serde(
+        rename = "subjectRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub subject_ref: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`ConnectionStatus`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct ConnectionStatus {
+    pub conditions: ::std::vec::Vec<Condition>,
+    #[doc = "Opaque backend reference to the provisioned credential provider; never credential material."]
+    #[serde(
+        rename = "credentialProviderRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub credential_provider_ref: ::std::option::Option<std::string::String>,
+    #[serde(rename = "observedGeneration")]
+    pub observed_generation: u64,
+    #[doc = "Known values are Unverified (no credential has been verified yet), Active and Revoked; consumers must handle unknown values."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub phase: ::std::option::Option<std::string::String>,
+    #[doc = "Opaque backend reference to the provisioned target."]
+    #[serde(
+        rename = "targetRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub target_ref: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "verifiedIdentity",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub verified_identity: ::std::option::Option<ConnectionStatusVerifiedIdentity>,
+}
+#[doc = "Strict because the provisioning result may change the connection's usable backend resources."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionStatusUpdate {
+    #[serde(rename = "resourceVersion")]
+    pub resource_version: std::string::String,
+    pub status: ConnectionStatusUpdateStatus,
+    #[serde(rename = "updateId")]
+    pub update_id: std::string::String,
+}
+#[doc = "Strict because only plain provisioning status and opaque backend references may be reported."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionStatusUpdateStatus {
+    pub conditions: ::std::vec::Vec<Condition>,
+    #[serde(
+        rename = "credentialProviderRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub credential_provider_ref: ::std::option::Option<std::string::String>,
+    #[serde(rename = "observedGeneration")]
+    pub observed_generation: u64,
+    pub phase: std::string::String,
+    #[serde(
+        rename = "targetRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub target_ref: ::std::option::Option<std::string::String>,
+}
+#[doc = "The identity the connection's system confirmed when the backend last verified its credential, kept apart from anything declared."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct ConnectionStatusVerifiedIdentity {
+    #[doc = "Whether the system confirmed the scopes; false means the scope is unknown or only declared."]
+    #[serde(rename = "scopeVerified")]
+    pub scope_verified: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Who the system says the credential belongs to."]
+    pub subject: std::string::String,
+    #[serde(rename = "verifiedAt")]
+    pub verified_at: std::string::String,
 }
 #[doc = "`DiscoveryRequest`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -720,6 +892,25 @@ pub struct DiscoveryRequestStatus {
     #[serde(rename = "observedGeneration")]
     pub observed_generation: u64,
     pub phase: DiscoveryRequestPhase,
+}
+#[doc = "Strict because this private delivery contains only its connection identity and opaque encrypted value."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct EncryptedConnectionValue {
+    #[serde(rename = "connectionId")]
+    pub connection_id: std::string::String,
+    #[serde(rename = "encryptedValue")]
+    pub encrypted_value: EncryptedConnectionValueEncryptedValue,
+}
+#[doc = "Strict because the browser-encrypted envelope must not admit a plaintext credential field. Omitted by clients that create connection metadata before collecting a credential."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct EncryptedConnectionValueEncryptedValue {
+    pub algorithm: ::std::string::String,
+    pub ciphertext: std::string::String,
+    pub format: ::std::string::String,
+    #[serde(rename = "keyId")]
+    pub key_id: std::string::String,
 }
 #[doc = "`EncryptedCredential`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]

@@ -13,6 +13,31 @@
       "required": ["displayName", "capabilities"],
       "properties": {
         "displayName": { "type": "string" },
+        "encryptionKeys": {
+          "type": "array",
+          "description": "Public keys the browser may use to encrypt connection values for this backend. Private key material is never published.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Strict because only the declared public-key fields may be published.",
+            "required": ["keyId", "algorithm", "publicKeyJwk"],
+            "properties": {
+              "keyId": { "type": "string", "minLength": 1 },
+              "algorithm": { "type": "string", "const": "RSA-OAEP-256" },
+              "publicKeyJwk": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Strict because a published JWK must not admit private key material.",
+                "required": ["kty", "n", "e"],
+                "properties": {
+                  "kty": { "type": "string", "const": "RSA" },
+                  "n": { "type": "string", "minLength": 1 },
+                  "e": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        },
         "capabilities": {
           "type": "object",
           "required": ["supportedFeatures", "runtimeContainment", "modelGateway"],
@@ -68,6 +93,29 @@
                 },
                 "version": { "type": "string", "minLength": 1 },
                 "interfaceVersion": { "type": "string", "minLength": 1 }
+              }
+            },
+            "connectionKinds": {
+              "type": "array",
+              "description": "The systems this backend's driver can provision and use.",
+              "items": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {
+                      "kind": { "type": "string", "minLength": 1 },
+                      "modes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+                      "secretFields": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "uniqueItems": true,
+                        "description": "Field names only; never values."
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
