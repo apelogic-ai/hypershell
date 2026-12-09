@@ -259,6 +259,8 @@ async function handle(request, response) {
   if (route === "GET /api/v1/backends") return send(200, backendList());
   const inventory = url.pathname.match(/^\/api\/v1\/backends\/([^/]+)\/inventory$/u);
   if (inventory && request.method === "GET") {
+    // inventory=unreadable: the report exists and cannot be read just now.
+    if (state.inventory === "unreadable") return send(503, { error: "unavailable" });
     return decodeURIComponent(inventory[1]) === production.id && state.backends !== "empty" && state.inventory !== "none"
       ? send(200, productionInventory())
       : send(404, { error: "not_found" });

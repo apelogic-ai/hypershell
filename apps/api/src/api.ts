@@ -2500,7 +2500,9 @@ class PortalStore {
       if (rows[0] === undefined) {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
       }
-      await this.audit(transaction, identity, "discovery.read", requestId);
+      // Not audited: a page waiting on a scan reads this every few seconds, and the answer is only the scan's
+      // progress. Who asked for the scan (discovery.create) and who listed a backend's scans (discovery.list,
+      // read each time the page loads or refreshes) are audited.
       return discoveryView(rows[0]);
     });
   }

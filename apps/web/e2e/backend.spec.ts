@@ -440,6 +440,14 @@ test("a scan that fails, or cannot be started, says so in plain words on the sam
   await setFixture("scanStart=accepted");
 });
 
+test("a report that cannot be read just now is not a backend that never reported", async ({ page }) => {
+  await setFixture("inventory=unreadable");
+  await page.goto(PRODUCTION);
+  await expect(page.getByText("The inventory could not be loaded. Try again shortly.")).toBeVisible();
+  await expect(page.getByTestId("last-scanned")).toHaveText("Last scan time unavailable");
+  await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled();
+});
+
 test("a backend that has not reported yet says so, and one outside the organization shows nothing", async ({ page }) => {
   await setFixture("inventory=none");
   await page.goto(PRODUCTION);
