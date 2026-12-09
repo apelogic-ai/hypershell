@@ -116,19 +116,35 @@ function whoCanCall(callers: NonNullable<InventoryRuntime["callers"]>): string {
 
 // The callers that reach the agent without passing a gateway: each listed principal that is not an entry gateway's
 // role, or one stand-in for an open or token-only agent. Open callers are never listed.
-function directCallers(runtime: InventoryRuntime): Array<{ id: string; title: string; sub: string }> {
+function directCallers(runtime: InventoryRuntime): Array<{ id: string; title: string; sub: string; fact: MapFact }> {
   switch (runtime.callers?.evaluation) {
     case "listed":
       return runtime.callers.principals
         .filter((caller) => caller.route !== "entryGateway")
-        .map((caller) => ({ id: `caller:${caller.principalArn}`, title: principalName(caller.principalArn), sub: caller.principalArn }));
-    case "open": return [{ id: "caller:any-iam-principal", title: ANY_IAM_PRINCIPAL, sub: "Not listed" }];
-    case "tokenOnly": return [{ id: "caller:any-token-holder", title: ANY_TOKEN_HOLDER, sub: "Not listed" }];
+        .map((caller) => ({
+          id: `caller:${caller.principalArn}`,
+          title: principalName(caller.principalArn),
+          sub: caller.principalArn,
+          fact: { label: "Principal", value: caller.principalArn },
+        }));
+    // A stand-in has no second line: its title is a sentence and takes the card's two lines.
+    case "open": return [{ id: "caller:any-iam-principal", title: ANY_IAM_PRINCIPAL, sub: "", fact: { label: "Named in the report", value: "No" } }];
+    case "tokenOnly": return [{ id: "caller:any-token-holder", title: ANY_TOKEN_HOLDER, sub: "", fact: { label: "Named in the report", value: "No" } }];
     default: return [];
   }
 }
 
+// Which tool gateways the agent's configuration names. A Governor that reports callers also reports these, so
+// with callers present and no gateway named, that is said plainly; an older report gets no row at all.
+function toolGatewayText(runtime: InventoryRuntime, named: string[]): string | undefined {
+  const outside = (runtime.toolGatewayArns ?? []).length - named.length;
+  const parts = [...named, ...(outside > 0 ? [outside === 1 ? "a gateway not in this report" : `${outside} gateways not in this report`] : [])];
+  if (parts.length > 0) return parts.join(", ");
+  return runtime.callers === undefined ? undefined : "None stated in its configuration";
+}
+
 function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reachedThrough: string[], toolGateways: string[]): BackendMapNode {
+  const toolGatewayRow = toolGatewayText(runtime, toolGateways);
   const governanceGaps = (runtime.governanceGaps ?? []).flatMap((gap) => gap.summary === undefined ? [] : [gap.summary]);
   const findings = findingGaps(view, new Set([
     runtime.agentRuntimeArn,
@@ -154,7 +170,7 @@ function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reac
       { label: "Coverage", value: coverage.label },
       { label: "Reached through", value: reachedThrough.join(", ") || "No entry gateway reported" },
       ...(runtime.callers === undefined ? [] : [{ label: "Who can call", value: whoCanCall(runtime.callers) }]),
-      ...(toolGateways.length === 0 ? [] : [{ label: "Calls tools through", value: toolGateways.join(", ") }]),
+      ...(toolGatewayRow === undefined ? [] : [{ label: "Calls tools through", value: toolGatewayRow }]),
     ],
     gaps,
     href: `/agents/${encodeURIComponent(runtime.agentRuntimeId)}`,
@@ -239,7 +255,7 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
         sub: caller.sub,
         chips: [{ label: "Direct", tone: "warn" } as Chip],
         gap: true,
-        facts: [{ label: "Route", value: "Calls the agent directly, without passing an entry gateway" }],
+        facts: [{ label: "Route", value: "Calls the agent directly, without passing an entry gateway" }, caller.fact],
         gaps: [],
       };
       callerNodes.set(caller.id, node);

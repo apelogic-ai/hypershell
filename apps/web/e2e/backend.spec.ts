@@ -131,12 +131,17 @@ test("the map shows who can call each agent directly and which tool gateway it u
   await expect(canvas).toContainText("Callers2");
   await expect(canvas).toContainText("Entry gateways2");
   await expect(canvas.locator(".react-flow__node")).toHaveCount(9);
-  // Four as before, two direct callers, two agent-to-tool-gateway paths.
-  await expect(canvas.locator(".react-flow__edge")).toHaveCount(8);
+  // Four as before, two direct callers, and the one agent-to-tool-gateway path a configuration states.
+  await expect(canvas.locator(".react-flow__edge")).toHaveCount(7);
   const anyone = canvas.getByRole("button", { name: "Caller Any principal this account's IAM allows" });
   const operator = canvas.getByRole("button", { name: "Caller on-call-operator" });
   await expect(anyone).toBeVisible();
   await expect(operator).toBeVisible();
+  // The stand-in's whole sentence is readable on the card: it wraps instead of being cut off.
+  const anyoneTitle = anyone.getByText("Any principal this account's IAM allows", { exact: true });
+  await expect(anyoneTitle).toBeVisible();
+  expect(await anyoneTitle.evaluate((element) =>
+    element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
   // The entry gateway's own role is the gateway's path, not a caller.
   await expect(canvas.getByRole("button", { name: /Caller triage-entry/u })).toHaveCount(0);
   // The layout settles after load (placement, then fit), so these are retried until it has.
@@ -173,6 +178,24 @@ test("the map shows who can call each agent directly and which tool gateway it u
   await expect(panel).toContainText("Calls tools through");
   await expect(panel).toContainText("ticket-tools");
   await panel.getByRole("button", { name: "Close" }).click();
+
+  // An agent whose configuration names no tool gateway says so, instead of showing nothing.
+  await canvas.getByRole("button", { name: "Agent Customer support agent" }).click();
+  const supportPanel = page.getByRole("complementary", { name: "Customer support agent details" });
+  await expect(supportPanel).toContainText("Calls tools through");
+  await expect(supportPanel).toContainText("None stated in its configuration");
+  // Each fact is one row across the panel: the label beside its value, the value on a line or two.
+  const toolRow = supportPanel.getByText("None stated in its configuration", { exact: true });
+  const toolLabel = supportPanel.getByText("Calls tools through", { exact: true });
+  const [valueBox, labelBox, panelBox] = [(await toolRow.boundingBox())!, (await toolLabel.boundingBox())!, (await supportPanel.boundingBox())!];
+  expect(valueBox.height).toBeLessThan(40);
+  expect(labelBox.height).toBeLessThan(40);
+  expect(valueBox.x + valueBox.width - labelBox.x).toBeGreaterThan(panelBox.width * 0.7);
+  await supportPanel.getByRole("button", { name: "Close" }).click();
+  await anyone.click();
+  const anyonePanel = page.getByRole("complementary", { name: "Any principal this account's IAM allows details" });
+  await expect(anyonePanel).toContainText("Named in the report");
+  await anyonePanel.getByRole("button", { name: "Close" }).click();
 
   await operator.click();
   const callerPanel = page.getByRole("complementary", { name: "on-call-operator details" });
@@ -355,6 +378,9 @@ test.describe("at phone width", () => {
     const mobile = page.getByTestId("backend-map-mobile");
     await expect(mobile.getByRole("region").first()).toHaveAccessibleName("Callers");
     await expect(mobile.getByRole("region", { name: "Callers" }).getByRole("button")).toHaveCount(2);
+    const sentence = mobile.getByText("Any principal this account's IAM allows", { exact: true });
+    expect(await sentence.evaluate((element) =>
+      element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
     for (const card of await mobile.getByRole("button").all()) {
       expect((await card.boundingBox())!.height).toBeLessThan(90);
     }
