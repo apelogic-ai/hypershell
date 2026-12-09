@@ -41,15 +41,17 @@ data "aws_kms_key" "governor_credential" {
 locals {
   # Explicit names win, so an existing install keeps every name it passed.
   names = merge(var.names, {
-    governor_function                = coalesce(var.names.governor_function, "${var.name_prefix}-governor")
-    governor_role                    = coalesce(var.names.governor_role, "${var.name_prefix}-governor")
-    governor_policy                  = coalesce(var.names.governor_policy, "${var.name_prefix}-governor")
-    governor_log_group               = coalesce(var.names.governor_log_group, "/aws/lambda/${var.name_prefix}-governor")
-    governor_renewal_function        = coalesce(var.names.governor_renewal_function, "${var.name_prefix}-governor-renewal")
-    governor_renewal_role            = coalesce(var.names.governor_renewal_role, "${var.name_prefix}-governor-renewal")
-    governor_renewal_policy          = coalesce(var.names.governor_renewal_policy, "${var.name_prefix}-governor-renewal")
-    governor_renewal_log_group       = coalesce(var.names.governor_renewal_log_group, "/aws/lambda/${var.name_prefix}-governor-renewal")
-    governor_renewal_schedule        = coalesce(var.names.governor_renewal_schedule, "${var.name_prefix}-governor-renewal")
+    governor_function          = coalesce(var.names.governor_function, "${var.name_prefix}-governor")
+    governor_role              = coalesce(var.names.governor_role, "${var.name_prefix}-governor")
+    governor_policy            = coalesce(var.names.governor_policy, "${var.name_prefix}-governor")
+    governor_log_group         = coalesce(var.names.governor_log_group, "/aws/lambda/${var.name_prefix}-governor")
+    governor_renewal_function  = coalesce(var.names.governor_renewal_function, "${var.name_prefix}-governor-renewal")
+    governor_renewal_role      = coalesce(var.names.governor_renewal_role, "${var.name_prefix}-governor-renewal")
+    governor_renewal_policy    = coalesce(var.names.governor_renewal_policy, "${var.name_prefix}-governor-renewal")
+    governor_renewal_log_group = coalesce(var.names.governor_renewal_log_group, "/aws/lambda/${var.name_prefix}-governor-renewal")
+    governor_renewal_schedule  = coalesce(var.names.governor_renewal_schedule, "${var.name_prefix}-governor-renewal")
+
+    # The connection provisioner's names.
     connection_provisioner_function  = coalesce(var.names.connection_provisioner_function, "${var.name_prefix}-connection-provisioner")
     connection_provisioner_role      = coalesce(var.names.connection_provisioner_role, "${var.name_prefix}-connection-provisioner")
     connection_provisioner_policy    = coalesce(var.names.connection_provisioner_policy, "${var.name_prefix}-connection-provisioner")

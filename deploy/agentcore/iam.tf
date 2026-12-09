@@ -130,16 +130,18 @@ locals {
     (role != "runtime" || local.create_install_runtime)
   }
 
-  governor_qualified_arn              = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.governor_function}:*"
+  governor_qualified_arn   = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.governor_function}:*"
+  governor_role_arn        = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${local.names.governor_role}"
+  entry_gateway_role_arn   = var.discovery_only ? "" : aws_iam_role.execution["entry_gateway"].arn
+  admission_function_arn   = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.admission_function}"
+  admission_alias_arn      = var.discovery_only ? "" : "${local.admission_function_arn}:${local.names.admission_alias}"
+  interceptor_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.interceptor_function}"
+  interceptor_alias_arn    = var.discovery_only ? "" : "${local.interceptor_function_arn}:${local.names.interceptor_alias}"
+  tool_function_arn        = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.tool_function}"
+  runtime_log_group_arn    = local.create_install_runtime ? "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${local.names.runtime}-*" : ""
+
+  # Renewal's permission to invoke the provisioner names the function by this ARN.
   connection_provisioner_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.connection_provisioner_function}"
-  governor_role_arn                   = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${local.names.governor_role}"
-  entry_gateway_role_arn              = var.discovery_only ? "" : aws_iam_role.execution["entry_gateway"].arn
-  admission_function_arn              = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.admission_function}"
-  admission_alias_arn                 = var.discovery_only ? "" : "${local.admission_function_arn}:${local.names.admission_alias}"
-  interceptor_function_arn            = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.interceptor_function}"
-  interceptor_alias_arn               = var.discovery_only ? "" : "${local.interceptor_function_arn}:${local.names.interceptor_alias}"
-  tool_function_arn                   = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.tool_function}"
-  runtime_log_group_arn               = local.create_install_runtime ? "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${local.names.runtime}-*" : ""
 
   governed_runtime_arns = concat(
     [for runtime in local.existing_governed_runtimes : runtime.arn],
