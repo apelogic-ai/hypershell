@@ -104,7 +104,7 @@ describe("backend map model", () => {
       .toEqual(["checked-tools", "unchecked-tools"]);
     expect(model.edges.map(({ source, target, tone }) => [source, target, tone])).toEqual([
       [gatewayArn("entry-checked"), runtimeArn("checked"), "checked"],
-      [gatewayArn("entry-bypass"), runtimeArn("bypass"), "bypass"],
+      [gatewayArn("entry-bypass"), runtimeArn("bypass"), "unchecked"],
       [gatewayArn("tools-checked"), `${gatewayArn("tools-checked")}/target/target-checked`, "checked"],
       [gatewayArn("tools-unchecked"), `${gatewayArn("tools-unchecked")}/target/target-unchecked`, "unchecked"],
     ]);
@@ -126,7 +126,7 @@ describe("backend map model", () => {
     ]);
   });
 
-  it("shows a dashed missing-entry placeholder when agents have no reported entry gateway", () => {
+  it("shows a missing-entry placeholder without inventing relationships to agents", () => {
     const missing = view();
     missing.inventory.gateways = missing.inventory.gateways.filter((gateway) =>
       gateway.targets.every((target) => target.detail?.runtimeArn === undefined));
@@ -135,13 +135,22 @@ describe("backend map model", () => {
     const placeholder = model.nodes.find((node) => node.kind === "missing-entry");
     expect(placeholder).toMatchObject({ title: "No entry gateway", gap: true });
     expect(model.columns[0]?.nodeIds).toEqual([placeholder?.id]);
-    expect(model.edges.filter((edge) => edge.source === placeholder?.id).map((edge) => edge.tone))
-      .toEqual(["bypass"]);
+    expect(model.edges.filter((edge) => edge.source === placeholder?.id)).toEqual([]);
+  });
+
+  it("styles each entry route from that gateway's check facts, not the agent's aggregate coverage", () => {
+    const routeFacts = view();
+    routeFacts.inventory.runtimes[0]!.governanceState = "ungoverned";
+    routeFacts.inventory.runtimes[1]!.governanceState = "governed";
+
+    const model = buildBackendMapModel(routeFacts);
+    expect(model.edges.find((edge) => edge.source === gatewayArn("entry-checked"))?.tone).toBe("checked");
+    expect(model.edges.find((edge) => edge.source === gatewayArn("entry-bypass"))?.tone).toBe("unchecked");
   });
 
   it("omits an edge when discovery has no fact that supports one of the required styles", () => {
     const partial = view();
-    partial.inventory.runtimes[0]!.governanceState = "future-state";
+    partial.inventory.gateways[0]!.interceptors = undefined;
     partial.inventory.gateways[2]!.interceptors = undefined;
 
     const model = buildBackendMapModel(partial);

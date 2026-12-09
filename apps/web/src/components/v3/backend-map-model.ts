@@ -59,19 +59,6 @@ const value = (input: string | undefined) => input ?? "Not reported";
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const edgeId = (source: string, target: string) => `${source}=>${target}`;
 
-function runtimeEdgeTone(runtime: InventoryRuntime): MapEdgeTone | undefined {
-  switch (runtime.governanceState) {
-    case "closed":
-    case "governed-tools":
-    case "governed":
-      return "checked";
-    case "ungoverned":
-      return "bypass";
-    default:
-      return undefined;
-  }
-}
-
 function targetEdgeTone(inventory: BackendInventoryView["inventory"], gateway: InventoryGateway): MapEdgeTone | undefined {
   const chip = targetCheckChip(inventory, gateway);
   return chip?.tone === "good" ? "checked" : chip?.tone === "warn" ? "unchecked" : undefined;
@@ -157,7 +144,7 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
         const list = reachedThrough.get(runtimeArn) ?? [];
         list.push(gateway.name);
         reachedThrough.set(runtimeArn, list);
-        const tone = runtimeEdgeTone(runtimes.get(runtimeArn)!);
+        const tone = targetEdgeTone(view.inventory, gateway);
         if (tone !== undefined) edges.push({ id: edgeId(gateway.gatewayArn, runtimeArn), source: gateway.gatewayArn, target: runtimeArn, tone });
         continue;
       }
@@ -202,11 +189,6 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       facts: [{ label: "Effect", value: "No entry gateway was reported for this backend" }],
       gaps: ["No entry gateway was reported."],
     });
-    for (const runtime of view.inventory.runtimes) {
-      if (runtimeEdgeTone(runtime) === "bypass") {
-        edges.push({ id: edgeId(id, runtime.agentRuntimeArn), source: id, target: runtime.agentRuntimeArn, tone: "bypass" });
-      }
-    }
   }
 
   for (const runtime of view.inventory.runtimes) nodes.push(runtimeNode(view, runtime, reachedThrough.get(runtime.agentRuntimeArn) ?? []));
