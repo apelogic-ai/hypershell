@@ -218,10 +218,11 @@ describe("backend detail", () => {
       registeredAt="2026-12-04T09:00:00Z"
     />);
     expect(screen.getByText("Contract").nextSibling).toHaveTextContent("governor/v0");
-    expect(screen.getByText("Connection").nextSibling).toHaveTextContent("Outbound only");
     expect(screen.getByText("Heartbeat").nextSibling).toHaveTextContent("12 s ago");
     expect(screen.getByText("Enrolled").nextSibling).toHaveTextContent("Dec 4");
-    for (const absent of ["Governor", "Profile"]) expect(screen.queryByText(absent, { exact: true })).toBeNull();
+    for (const absent of ["Governor", "Profile", "Connection"]) {
+      expect(screen.queryByText(absent, { exact: true })).toBeNull();
+    }
   });
 
   it("lists scans newest first, and says when there are none", () => {
@@ -256,19 +257,18 @@ describe("backend detail", () => {
     expect(screen.queryByText(/AgentCore|Discovery/u)).toBeNull();
   });
 
-  it("names the Governor version and profile in the Governor facts when the Governor reports them", () => {
+  it("names the Governor version without repeating the profile badge or a constant connection fact", () => {
     render(<BackendGovernorFacts
       now={Date.parse("2026-12-07T21:10:12Z")}
       apiVersion="v0"
       lastHeartbeatAt="2026-12-07T21:10:00Z"
       registeredAt="2026-12-04T09:00:00Z"
       governorVersion="v0.1.4"
-      profile="governance"
     />);
     expect(screen.getByText("Governor").nextSibling).toHaveTextContent("v0.1.4");
-    expect(screen.getByText("Profile").nextSibling).toHaveTextContent("Discovery and governance");
-    const labels = screen.getAllByText(/^(Governor|Contract|Profile|Connection|Heartbeat|Enrolled)$/u).map((label) => label.textContent);
-    expect(labels).toEqual(["Governor", "Contract", "Profile", "Connection", "Heartbeat", "Enrolled"]);
+    const labels = screen.getAllByText(/^(Governor|Contract|Heartbeat|Enrolled)$/u).map((label) => label.textContent);
+    expect(labels).toEqual(["Governor", "Contract", "Heartbeat", "Enrolled"]);
+    for (const absent of ["Profile", "Connection"]) expect(screen.queryByText(absent, { exact: true })).toBeNull();
   });
 
   it("shows how many tools a target defines, on the map and in its gateway's row, only when it was counted", async () => {

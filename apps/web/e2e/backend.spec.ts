@@ -125,8 +125,8 @@ test("the Governor tab summarizes the Governor and lists its scans, and Scan now
   const fact = (label: string) => page.getByText(label, { exact: true }).locator("+ *");
   await expect(fact("Governor")).toHaveText("v0.1.4");
   await expect(fact("Contract")).toHaveText("governor/v0");
-  await expect(fact("Profile")).toHaveText("Discovery and governance");
-  await expect(fact("Connection")).toHaveText("Outbound only");
+  await expect(page.getByText("Profile", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Connection", { exact: true })).toHaveCount(0);
   await expect(fact("Heartbeat")).toHaveText(/s ago$/u);
   const scans = page.getByRole("table", { name: "Scans" });
   // Each recent report, scheduled ones too, and the requested discovery.
