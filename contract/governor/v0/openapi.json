@@ -1656,13 +1656,38 @@
           "encryptedValue": {
             "type": "object",
             "additionalProperties": false,
-            "description": "Strict because the browser-encrypted envelope must not admit a plaintext credential field. Omitted by clients that create connection metadata before collecting a credential.",
-            "required": ["format", "keyId", "algorithm", "ciphertext"],
+            "description": "Strict because the browser-encrypted envelope must not admit a plaintext credential field. Version 2: a random data key encrypts the value, and each recipient entry protects that data key for one of the backend's published keys. The value is bound to its suite, key names, backend, connection kind and connection name through the authenticated data (their RFC 8785 canonical JSON, members suite, keyIds, backendId, connectionKind and name), so it decrypts only for that backend and that connection slot. The limits and suite parameters are in connection-value.json. Omitted by clients that create connection metadata before collecting a credential.",
+            "required": ["format", "version", "suite", "recipients", "nonce", "ciphertext"],
             "properties": {
               "format": { "type": "string", "const": "encrypted" },
-              "keyId": { "type": "string", "minLength": 1 },
-              "algorithm": { "type": "string", "const": "RSA-OAEP-256" },
-              "ciphertext": { "type": "string", "minLength": 1 }
+              "version": { "type": "integer", "const": 2 },
+              "suite": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The encryption suite, an open name. The known suite is RSA-OAEP-256+A256GCM: one recipient whose key wraps a random 32-byte data key with RSA-OAEP-256, and the value encrypted with AES-256-GCM under that data key. A value is refused unless the selected backend publishes a key that lists its suite."
+              },
+              "recipients": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Strict because a recipient entry carries only the protected data key for one published key.",
+                  "required": ["keyId", "algorithm", "encapsulation"],
+                  "properties": {
+                    "keyId": { "type": "string", "minLength": 1 },
+                    "algorithm": { "type": "string", "minLength": 1, "description": "The published key's algorithm, such as RSA-OAEP-256." },
+                    "encapsulation": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "The data key protected for this key, base64url without padding." }
+                  }
+                }
+              },
+              "nonce": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "The value cipher's nonce, base64url without padding." },
+              "ciphertext": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "maxLength": 21867,
+                "description": "The encrypted value with its authentication tag appended, base64url without padding. The length limit follows from maxPlaintextBytes in connection-value.json."
+              }
             }
           },
           "authorization": {
