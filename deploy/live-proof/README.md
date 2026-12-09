@@ -416,6 +416,7 @@ optional boundary.
 - `aws_lambda_function.tool_target`, `aws_bedrockagentcore_gateway.tools`, `aws_bedrockagentcore_gateway_target.tools`
 - `aws_iam_role.execution`, `aws_iam_role_policy.execution`, `aws_iam_role.interceptor_updater`, `aws_iam_role_policy.interceptor_updater`, `aws_iam_role_policy.governor_runtime`
 - `aws_secretsmanager_secret_policy.governor_credential_enrollment`, only when the tfvars name a hosted enrollment role
+- `aws_kms_key.connection`, the backend's key for connection values; its public half is published with each heartbeat and no role can decrypt with it yet
 - `aws_kms_key.run_token`, `aws_s3_bucket.run_token_issuer`, `aws_s3_bucket_public_access_block.run_token_issuer`, `aws_s3_bucket_policy.run_token_issuer`
 - `aws_cloudfront_origin_access_control.run_token_issuer`, `aws_cloudfront_distribution.run_token_issuer`
 - `aws_s3_object.run_token_discovery`, `aws_s3_object.run_token_jwks`
