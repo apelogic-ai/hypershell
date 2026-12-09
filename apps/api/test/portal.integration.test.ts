@@ -673,6 +673,23 @@ test("runs a tenant-scoped discovery request through Governor inventory and stat
   assert.equal(view.status, 200);
   assert.equal((await view.json() as { status: string }).status, "done");
 
+  // A waiting page repeats this read every few seconds, so it leaves no audit record; asking for the scan did.
+  for (let read = 0; read < 3; read += 1) {
+    const again = await fetch(
+      `${baseUrl}/api/v1/backends/${backend.backendId}/discovery-requests/${acceptedBody.requestId}`,
+      { headers: portalHeaders(token) },
+    );
+    assert.equal(again.status, 200);
+  }
+  const scanAudits = await sql<{ operation: string; resource_id: string | null }[]>`
+    SELECT operation, resource_id FROM portal_read_audit WHERE operation LIKE 'discovery.%' ORDER BY created_at
+  `;
+  assert.deepEqual(
+    scanAudits.filter((row) => row.resource_id === acceptedBody.requestId).map((row) => row.operation),
+    ["discovery.create"],
+  );
+  assert.equal(scanAudits.some((row) => row.operation === "discovery.read"), false);
+
   const hiddenView = await fetch(
     `${baseUrl}/api/v1/backends/${backend.backendId}/discovery-requests/${acceptedBody.requestId}`,
     { headers: portalHeaders(await tokenFor(1)) },

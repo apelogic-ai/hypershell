@@ -74,9 +74,16 @@ async function scanInProgress(session: Session, backendId: string): Promise<stri
 }
 
 // When the backend last completed a scan: the time of its latest inventory report, however it was started.
+// "never" when it has not reported; nothing when the report could not be read, which is not the same thing.
 async function lastScanned(session: Session, backendId: string) {
-  const at = await readInventory(session, backendId).then((view) => view?.reportedAt).catch(() => undefined);
-  return at === undefined ? undefined : { at, ago: relativeAge(at, Date.now()), exact: `${shortDateTime(at)} UTC` };
+  let at: string | undefined;
+  try {
+    at = (await readInventory(session, backendId))?.reportedAt;
+  } catch {
+    return undefined;
+  }
+  if (at === undefined) return "never" as const;
+  return { at, ago: relativeAge(at, Date.now()), exact: `${shortDateTime(at)} UTC` };
 }
 
 async function BackendHeader({ session, backendId, returnPath }: SectionProps) {

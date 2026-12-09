@@ -6,6 +6,10 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { SCAN_WAIT_MINUTES, scanOutcome } from "@/lib/backend-detail.ts";
+import { relativeAge } from "@/lib/format.ts";
+
+// How often the "Last scanned" words are brought up to date while the page stays open.
+const AGE_REFRESH_MS = 30_000;
 
 type Start =
   | { kind: "started"; requestId: string }
@@ -19,11 +23,12 @@ type Progress =
 // Asks for a scan and waits for it on the same page: no navigation, no tab change. While the scan is queued or
 // running the button is disabled and says so; when it ends, the page's server-rendered data is refreshed in place.
 // `activeRequestId` is a scan already in progress when the page was rendered. `lastScanned` is when the backend
-// last completed a scan, in words and exactly; the page renders it, so it is current again after each refresh.
+// last completed a scan, in words and exactly, as the page rendered it; "never" when it has not reported; left
+// out when the page could not read it. The words age on a slow timer while the page stays open.
 export function ScanNow({ backendId, activeRequestId, lastScanned, start, progress, pollMs = 3_000 }: {
   backendId: string;
   activeRequestId?: string | undefined;
-  lastScanned?: { at: string; ago: string; exact: string } | undefined;
+  lastScanned?: { at: string; ago: string; exact: string } | "never" | undefined;
   start: (backendId: string) => Promise<Start>;
   progress: (backendId: string, requestId: string) => Promise<Progress>;
   pollMs?: number;
@@ -37,6 +42,14 @@ export function ScanNow({ backendId, activeRequestId, lastScanned, start, progre
   const [refreshing, startRefresh] = useTransition();
   // Scans this button has already seen end, so a page refresh that still lists one does not restart the wait.
   const ended = useRef(new Set<string>());
+  // The server's words at first, so the first render matches the server's; then this browser's clock.
+  const scannedAt = typeof lastScanned === "object" ? lastScanned.at : undefined;
+  const [aged, setAged] = useState<{ at: string; ago: string }>();
+  useEffect(() => {
+    if (scannedAt === undefined) return;
+    const timer = setInterval(() => setAged({ at: scannedAt, ago: relativeAge(scannedAt, Date.now()) }), AGE_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [scannedAt]);
 
   useEffect(() => {
     if (activeRequestId !== undefined && !ended.current.has(activeRequestId)) setRequestId(activeRequestId);
@@ -54,13 +67,18 @@ export function ScanNow({ backendId, activeRequestId, lastScanned, start, progre
     if (requestId === undefined) return;
     let stopped = false;
     let unread = 0;
+    // One check at a time: on a slow API the next tick waits for the answer instead of asking again.
+    let checking = false;
     const startedAt = Date.now();
     const timer = setInterval(async () => {
+      if (checking) return;
       if (Date.now() - startedAt > SCAN_WAIT_MINUTES * 60_000) {
         end(requestId, "The scan has not finished yet. Its result will appear in the Governor tab's Scans.");
         return;
       }
+      checking = true;
       const result = await progress(backendId, requestId).catch((): Progress => ({ kind: "unavailable" }));
+      checking = false;
       if (stopped) return;
       if (result.kind === "sign-in") return end(requestId);
       if (result.kind === "unavailable") {
@@ -110,9 +128,12 @@ export function ScanNow({ backendId, activeRequestId, lastScanned, start, progre
         {scanning ? "Scanning…" : "Scan now"}
       </Button>
       <p className="m-0 text-xs text-muted-foreground sm:text-right" data-testid="last-scanned">
-        {lastScanned === undefined ? "Never scanned" : (
+        {lastScanned === undefined ? "Last scan time unavailable" : lastScanned === "never" ? "Never scanned" : (
           <>
-            Last scanned <time dateTime={lastScanned.at} title={lastScanned.exact}>{lastScanned.ago}</time>
+            Last scanned{" "}
+            <time dateTime={lastScanned.at} title={lastScanned.exact}>
+              {aged?.at === lastScanned.at ? aged.ago : lastScanned.ago}
+            </time>
             <span className="sr-only"> ({lastScanned.exact})</span>
           </>
         )}

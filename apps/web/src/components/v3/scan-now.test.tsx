@@ -141,8 +141,45 @@ describe("Scan now", () => {
       <ScanNow backendId="backend-1" lastScanned={{ ...lastScanned, ago: "3 s ago" }} start={vi.fn()} progress={vi.fn()} />,
     );
     expect(screen.getByTestId("last-scanned")).toHaveTextContent("Last scanned 3 s ago");
-    rerender(<ScanNow backendId="backend-1" start={vi.fn()} progress={vi.fn()} />);
+    rerender(<ScanNow backendId="backend-1" lastScanned="never" start={vi.fn()} progress={vi.fn()} />);
     expect(screen.getByTestId("last-scanned")).toHaveTextContent("Never scanned");
+    // A report that could not be read is not a backend that never reported.
+    rerender(<ScanNow backendId="backend-1" start={vi.fn()} progress={vi.fn()} />);
+    expect(screen.getByTestId("last-scanned")).toHaveTextContent("Last scan time unavailable");
+  });
+
+  it("ages the last scan's words while the page stays open", async () => {
+    vi.setSystemTime(new Date("2026-12-09T12:05:00Z"));
+    const lastScanned = { at: "2026-12-09T12:00:00Z", ago: "5 min ago", exact: "Dec 9 12:00 UTC" };
+    const { rerender } = render(
+      <ScanNow backendId="backend-1" lastScanned={lastScanned} start={vi.fn()} progress={vi.fn()} />,
+    );
+    expect(screen.getByTestId("last-scanned")).toHaveTextContent("Last scanned 5 min ago");
+    await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000); });
+    expect(screen.getByTestId("last-scanned")).toHaveTextContent("Last scanned 8 min ago");
+    // A refresh with a newer scan shows the page's words for it at once, not the aged words of the old one.
+    rerender(
+      <ScanNow
+        backendId="backend-1"
+        lastScanned={{ at: "2026-12-09T12:08:00Z", ago: "2 s ago", exact: "Dec 9 12:08 UTC" }}
+        start={vi.fn()}
+        progress={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("last-scanned")).toHaveTextContent("Last scanned 2 s ago");
+  });
+
+  it("does not start another progress check while one is still unanswered", async () => {
+    let answer: (value: { kind: "progress"; status: string }) => void = () => undefined;
+    const progress = vi.fn(() => new Promise<{ kind: "progress"; status: string }>((resolve) => { answer = resolve; }));
+    render(<ScanNow backendId="backend-1" activeRequestId="request-1" start={vi.fn()} progress={progress} pollMs={1_000} />);
+    await tick();
+    await tick();
+    await tick();
+    expect(progress).toHaveBeenCalledTimes(1);
+    await act(async () => { answer({ kind: "progress", status: "running" }); });
+    await tick();
+    expect(progress).toHaveBeenCalledTimes(2);
   });
 
   it("lets the page ask for sign-in when the session has ended", async () => {
