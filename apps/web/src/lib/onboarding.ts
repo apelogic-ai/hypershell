@@ -32,13 +32,6 @@ export interface BackendList {
   heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string; governorVersion?: string; profile?: string }>;
 }
 
-export interface DiscoveryView {
-  requestId: string;
-  status: string;
-  failureReason?: string;
-  inventoryReportedAt?: string;
-}
-
 export interface AgentRuntime {
   agentRuntimeId: string;
   agentRuntimeName?: string;
@@ -137,21 +130,6 @@ export function regionOnlySnippet(apiUrl: string, governorPackage: { version: st
 // length gives nothing away. Copy buttons always copy the real code.
 export function maskCode(code: string): string {
   return `${code.startsWith("enr_") ? "enr_" : ""}${"•".repeat(16)}`;
-}
-
-export function discoveryText(view: DiscoveryView): string {
-  switch (view.status) {
-    case "pending":
-      return "Discovery is queued.";
-    case "running":
-      return "Discovery is running.";
-    case "done":
-      return "Discovery finished.";
-    case "failed":
-      return `Discovery failed. ${view.failureReason ?? ""}`.trim();
-    default:
-      return `Discovery is ${view.status}.`;
-  }
 }
 
 export interface BackendRow {
