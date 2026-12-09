@@ -71,9 +71,15 @@ data "http" "authority_keys" {
   request_headers = { Accept = "application/json" }
 
   lifecycle {
+    # The document is the install's trust anchor, so it is read only over a verified connection.
+    precondition {
+      condition     = startswith(var.handler_contract.api_url, "https://")
+      error_message = "The authority public keys are read from the control plane only over HTTPS, and handler_contract.api_url does not start with https://. Use an https:// URL, or set handler_contract.authority_keys to the key document."
+    }
+
     postcondition {
       condition = self.status_code == 200 && try(
-        length(jsondecode(self.response_body)) > 0 &&
+        length(keys(jsondecode(self.response_body))) > 0 &&
         alltrue([
           for key_id, key in jsondecode(self.response_body) :
           key_id != "" && keys(key) == ["crv", "kty", "x"] && key.kty == "OKP" && key.crv == "Ed25519" && can(regex("^[A-Za-z0-9_-]{43}$", key.x))

@@ -1431,6 +1431,111 @@ run "does_not_read_authority_keys_for_discovery_only" {
   }
 }
 
+run "refuses_to_read_authority_keys_without_https" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "http://api.example.invalid"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"authority-key-1\": {\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}"
+    }
+  }
+
+  expect_failures = [data.http.authority_keys[0]]
+}
+
+run "refuses_to_read_authority_keys_over_another_scheme" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "file:///authority"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"authority-key-1\": {\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}"
+    }
+  }
+
+  expect_failures = [data.http.authority_keys[0]]
+}
+
+run "plans_explicit_authority_keys_with_a_plain_http_url_without_a_request" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      authority_keys   = "fixture-authority-keys"
+      api_url          = "http://api.example.invalid"
+    }
+  }
+
+  assert {
+    condition     = length(data.http.authority_keys) == 0
+    error_message = "Explicit authority keys must not cause a request, whatever the URL scheme."
+  }
+}
+
+run "plans_discovery_only_with_a_plain_http_url_without_a_request" {
+  command = plan
+
+  variables {
+    discovery_only = true
+    handler_contract = {
+      backend_identity = "example-backend-identity"
+      api_url          = "http://api.example.invalid"
+    }
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+  }
+
+  assert {
+    condition     = length(data.http.authority_keys) == 0
+    error_message = "A discovery-only install must not read the keys, whatever the URL scheme."
+  }
+}
+
+run "refuses_an_array_of_authority_keys" {
+  command = plan
+
+  variables {
+    handler_contract = {
+      backend_id       = "example-backend"
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+  }
+
+  override_data {
+    target = data.http.authority_keys[0]
+    values = {
+      status_code   = 200
+      response_body = "[{\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}]"
+    }
+  }
+
+  expect_failures = [data.http.authority_keys[0]]
+}
+
 run "refuses_an_unavailable_authority_key_document" {
   command = plan
 
