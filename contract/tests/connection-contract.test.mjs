@@ -15,6 +15,8 @@ const schemas = openApi.components.schemas;
 // The limits and suite parameters both sides read, and one worked example of an encrypted value.
 const limits = await readJson("connection-value.json");
 const vector = await readJson("vectors/connection-value/suite-a.json");
+const vector_ = vector;
+const delegatedVector = await readJson("vectors/connection-value/suite-a-delegated.json");
 const SLUG_PATTERN = "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$";
 
 async function validator(schemaName) {
@@ -188,61 +190,85 @@ test("the size limit is one contract number, and the schema's ciphertext limit f
   );
 });
 
-test("the shared vector decrypts to its plaintext only with its own binding, and re-encrypts to the same bytes", () => {
-  const suite = limits.suites[vector.encryptedValue.suite];
-  const decode = (value) => Buffer.from(value, "base64url");
-  const [recipient] = vector.encryptedValue.recipients;
-  assert.equal(vector.authenticatedData, canonicalize(vector.binding));
-  assert.deepEqual(
-    Object.keys(vector.binding).sort(),
-    ["backendId", "connectionKind", "issuedAt", "keyIds", "mode", "name", "suite", "version"],
-  );
-  assert.equal(vector.binding.version, vector.encryptedValue.version);
-  assert.equal(vector.binding.issuedAt, vector.encryptedValue.issuedAt);
-  assert.deepEqual(vector.binding.keyIds, vector.encryptedValue.recipients.map((entry) => entry.keyId));
-  assert.equal(vector.binding.suite, vector.encryptedValue.suite);
+for (const [label, vector] of [["service", vector_], ["delegated", delegatedVector]]) {
+  test(`the shared ${label} vector decrypts to its plaintext only with its own binding, and re-encrypts to the same bytes`, () => {
+    const suite = limits.suites[vector.encryptedValue.suite];
+    const decode = (value) => Buffer.from(value, "base64url");
+    const [recipient] = vector.encryptedValue.recipients;
+    assert.equal(vector.authenticatedData, canonicalize(vector.binding));
+    // The user is bound exactly when the connection is delegated, and never otherwise.
+    assert.deepEqual(
+      Object.keys(vector.binding).sort(),
+      ["backendId", "connectionKind", "issuedAt", "keyIds", "mode", "name", ...(label === "delegated" ? ["subjectRef"] : []), "suite", "version"],
+    );
+    assert.equal(vector.binding.mode, label);
+    assert.equal(vector.binding.version, vector.encryptedValue.version);
+    assert.equal(vector.binding.issuedAt, vector.encryptedValue.issuedAt);
+    assert.deepEqual(vector.binding.keyIds, vector.encryptedValue.recipients.map((entry) => entry.keyId));
+    assert.equal(vector.binding.suite, vector.encryptedValue.suite);
 
-  const privateKey = createPrivateKey(readFileSync(new URL("vectors/connection-value/test-only-private-key.pem", contract)));
-  const dataKey = privateDecrypt(
-    { key: privateKey, oaepHash: "sha256", padding: constants.RSA_PKCS1_OAEP_PADDING },
-    decode(recipient.encapsulation),
-  );
-  assert.equal(dataKey.length, suite.dataKeyBytes);
-  assert.equal(dataKey.toString("base64url"), vector.dataKey);
-  assert.equal(decode(vector.encryptedValue.nonce).length, suite.nonceBytes);
+    const privateKey = createPrivateKey(readFileSync(new URL(`vectors/connection-value/${vector.privateKeyFile}`, contract)));
+    const dataKey = privateDecrypt(
+      { key: privateKey, oaepHash: "sha256", padding: constants.RSA_PKCS1_OAEP_PADDING },
+      decode(recipient.encapsulation),
+    );
+    assert.equal(dataKey.length, suite.dataKeyBytes);
+    assert.equal(dataKey.toString("base64url"), vector.dataKey);
+    assert.equal(decode(vector.encryptedValue.nonce).length, suite.nonceBytes);
+    assert.equal(decode(recipient.encapsulation).length, decode(vector.publicKey.publicKeyJwk.n).length);
 
-  const open = (authenticatedData, ciphertext = decode(vector.encryptedValue.ciphertext)) => {
-    const decipher = createDecipheriv("aes-256-gcm", dataKey, decode(vector.encryptedValue.nonce));
-    decipher.setAAD(Buffer.from(authenticatedData, "utf8"));
-    decipher.setAuthTag(ciphertext.subarray(ciphertext.length - suite.tagBytes));
-    return Buffer.concat([decipher.update(ciphertext.subarray(0, ciphertext.length - suite.tagBytes)), decipher.final()]).toString("utf8");
-  };
-  assert.equal(open(vector.authenticatedData), vector.plaintext);
-  assert.ok(Buffer.byteLength(vector.plaintext) <= limits.maxPlaintextBytes);
+    const open = (authenticatedData, ciphertext = decode(vector.encryptedValue.ciphertext)) => {
+      const decipher = createDecipheriv("aes-256-gcm", dataKey, decode(vector.encryptedValue.nonce));
+      decipher.setAAD(Buffer.from(authenticatedData, "utf8"));
+      decipher.setAuthTag(ciphertext.subarray(ciphertext.length - suite.tagBytes));
+      return Buffer.concat([decipher.update(ciphertext.subarray(0, ciphertext.length - suite.tagBytes)), decipher.final()]).toString("utf8");
+    };
+    assert.equal(open(vector.authenticatedData), vector.plaintext);
+    assert.ok(Buffer.byteLength(vector.plaintext) <= limits.maxPlaintextBytes);
 
-  // Another backend, system, name, mode, key name, suite or format version, or another time of encryption: the
-  // tag does not verify. So a value cannot be moved to another slot, and its issuedAt cannot be made newer.
-  for (const [member, other] of [
-    ["backendId", "backend-other"],
-    ["connectionKind", "other-system"],
-    ["name", "other-connection"],
-    ["mode", "delegated"],
-    ["keyIds", ["other-key"]],
-    ["suite", "A-LATER-SUITE"],
-    ["version", 3],
-    ["issuedAt", vector.binding.issuedAt + 1],
-  ]) {
-    assert.throws(() => open(canonicalize({ ...vector.binding, [member]: other })), `${member} is bound`);
-  }
-  // One changed bit of the ciphertext is refused too.
-  const tampered = decode(vector.encryptedValue.ciphertext);
-  tampered[0] ^= 1;
-  assert.throws(() => open(vector.authenticatedData, tampered));
+    // Another backend, system, name, mode, key name, suite or format version, or another time of encryption: the
+    // tag does not verify. So a value cannot be moved to another slot, and its issuedAt cannot be made newer.
+    for (const [member, other] of [
+      ["backendId", "backend-other"],
+      ["connectionKind", "other-system"],
+      ["name", "other-connection"],
+      ["mode", label === "delegated" ? "service" : "delegated"],
+      ["keyIds", ["other-key"]],
+      ["suite", "A-LATER-SUITE"],
+      ["version", 3],
+      ["issuedAt", vector.binding.issuedAt + 1],
+    ]) {
+      assert.throws(() => open(canonicalize({ ...vector.binding, [member]: other })), `${member} is bound`);
+    }
+    if (label === "delegated") {
+      // A value one person submitted cannot be opened under another person's connection in the same slot, nor
+      // with the user left out.
+      assert.throws(() => open(canonicalize({ ...vector.binding, subjectRef: "another-user" })));
+      const { subjectRef: _subject, ...withoutSubject } = vector.binding;
+      assert.throws(() => open(canonicalize(withoutSubject)));
+    } else {
+      // A service value does not open when a user is added to its binding.
+      assert.throws(() => open(canonicalize({ ...vector.binding, subjectRef: "a-user" })));
+    }
+    // One changed bit of the ciphertext is refused too.
+    const tampered = decode(vector.encryptedValue.ciphertext);
+    tampered[0] ^= 1;
+    assert.throws(() => open(vector.authenticatedData, tampered));
 
-  const cipher = createCipheriv("aes-256-gcm", dataKey, decode(vector.encryptedValue.nonce));
-  cipher.setAAD(Buffer.from(vector.authenticatedData, "utf8"));
-  const again = Buffer.concat([cipher.update(vector.plaintext, "utf8"), cipher.final(), cipher.getAuthTag()]);
-  assert.equal(again.toString("base64url"), vector.encryptedValue.ciphertext);
+    const cipher = createCipheriv("aes-256-gcm", dataKey, decode(vector.encryptedValue.nonce));
+    cipher.setAAD(Buffer.from(vector.authenticatedData, "utf8"));
+    const again = Buffer.concat([cipher.update(vector.plaintext, "utf8"), cipher.final(), cipher.getAuthTag()]);
+    assert.equal(again.toString("base64url"), vector.encryptedValue.ciphertext);
+  });
+}
+
+test("the delegated vector's free-text members exercise canonical escaping", () => {
+  const text = delegatedVector.authenticatedData;
+  assert.ok(text.includes(String.raw`\"Zürich\"`), "a quote is escaped");
+  assert.ok(text.includes(String.raw`\\`), "a backslash is escaped");
+  assert.ok(text.includes(String.raw`\u0007`), "a control character is escaped");
+  assert.ok(text.includes("漢字") && text.includes("🔑"), "other characters stay as UTF-8");
+  assert.equal(Buffer.from(delegatedVector.publicKey.publicKeyJwk.n, "base64url").length * 8, 4096);
 });
 
 test("a Governor fetches encrypted material separately and reports an idempotent provisioning result", () => {

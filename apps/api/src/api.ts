@@ -930,6 +930,14 @@ function encryptedConnectionValue(encrypted: Record<string, unknown>, now: Date 
   };
 }
 
+// Per key algorithm: whether an encapsulation has the size that key produces. An algorithm without an entry
+// here fails closed, so a later algorithm is usable only once its own check is added.
+const ENCAPSULATION_FITS: Record<string, (key: EncryptionKeys[number], encapsulation: Buffer) => boolean> = {
+  // RSA-OAEP output is exactly as long as the key's modulus.
+  "RSA-OAEP-256": (key, encapsulation) =>
+    typeof key.publicKeyJwk.n === "string" && encapsulation.length === Buffer.from(key.publicKeyJwk.n, "base64url").length,
+};
+
 // Whether a submitted value fits the selected backend: every recipient names a current key of that backend,
 // with that key's algorithm, published for the value's suite, and an encapsulation of that key's size.
 function valueMatchesBackendKeys(value: EncryptedConnectionValue, keys: EncryptionKeys): boolean {
@@ -937,8 +945,7 @@ function valueMatchesBackendKeys(value: EncryptedConnectionValue, keys: Encrypti
     const key = keys.find((candidate) => candidate.keyId === recipient.keyId && candidate.algorithm === recipient.algorithm);
     return key !== undefined &&
       (key.suites ?? []).includes(value.suite) &&
-      typeof key.publicKeyJwk.n === "string" &&
-      Buffer.from(recipient.encapsulation, "base64url").length === Buffer.from(key.publicKeyJwk.n, "base64url").length;
+      ENCAPSULATION_FITS[key.algorithm]?.(key, Buffer.from(recipient.encapsulation, "base64url")) === true;
   });
 }
 
@@ -2043,6 +2050,11 @@ class PortalStore {
       if (backends.length === 0) throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
       const backend = backends[0]!;
       if (input.encryptedValue !== undefined) {
+        // A delegated connection's value is bound to its user, and no backend can provision a delegated
+        // connection from a submitted value yet, so none is accepted or stored for one.
+        if (input.authorization.mode !== "service") {
+          throw new ApiError(400, "INVALID_REQUEST", "A value can be submitted only for a service connection.");
+        }
         if (!valueMatchesBackendKeys(input.encryptedValue, backend.backend_resource.spec?.encryptionKeys ?? [])) {
           throw new ApiError(400, "INVALID_REQUEST", "The encrypted value does not use a current key of the selected backend for its suite.");
         }

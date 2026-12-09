@@ -12,12 +12,27 @@ use base64::{
 use hypershell_governor_core::authority::canonicalize_json;
 use serde_json::{Value, json};
 
-const VECTOR: &str =
-    include_str!("../../../contract/governor/v0/vectors/connection-value/suite-a.json");
 const LIMITS: &str = include_str!("../../../contract/governor/v0/connection-value.json");
-const PRIVATE_KEY_PEM: &str = include_str!(
-    "../../../contract/governor/v0/vectors/connection-value/test-only-private-key.pem"
-);
+// Each example with its test-only private key: a service connection, and a delegated one whose binding carries
+// the user, free text that needs canonical escaping, and a 4096-bit key.
+const VECTORS: [(&str, &str, &str); 2] = [
+    (
+        "service",
+        include_str!("../../../contract/governor/v0/vectors/connection-value/suite-a.json"),
+        include_str!(
+            "../../../contract/governor/v0/vectors/connection-value/test-only-private-key.pem"
+        ),
+    ),
+    (
+        "delegated",
+        include_str!(
+            "../../../contract/governor/v0/vectors/connection-value/suite-a-delegated.json"
+        ),
+        include_str!(
+            "../../../contract/governor/v0/vectors/connection-value/test-only-private-key-4096.pem"
+        ),
+    ),
+];
 
 fn text<'a>(value: &'a Value, pointer: &str) -> &'a str {
     value
@@ -30,10 +45,10 @@ fn decode(value: &str) -> Vec<u8> {
     URL_SAFE_NO_PAD.decode(value).expect("unpadded base64url")
 }
 
-fn unwrap_data_key(vector: &Value) -> Vec<u8> {
+fn unwrap_data_key(vector: &Value, private_key_pem: &str) -> Vec<u8> {
     let der = STANDARD
         .decode(
-            PRIVATE_KEY_PEM
+            private_key_pem
                 .lines()
                 .filter(|line| !line.starts_with("-----"))
                 .collect::<String>(),
@@ -66,73 +81,109 @@ fn open(
 }
 
 #[test]
-fn the_shared_vector_opens_only_with_its_own_binding() {
-    let vector: Value = serde_json::from_str(VECTOR).expect("vector");
+fn each_shared_vector_opens_only_with_its_own_binding() {
     let limits: Value = serde_json::from_str(LIMITS).expect("limits");
-    let suite = &limits["suites"][text(&vector, "/encryptedValue/suite")];
-    let binding = vector["binding"].clone();
-    let authenticated_data = canonicalize_json(&binding).expect("canonical binding");
-    assert_eq!(authenticated_data, text(&vector, "/authenticatedData"));
-
-    let data_key = unwrap_data_key(&vector);
-    assert_eq!(
-        data_key.len() as u64,
-        suite["dataKeyBytes"].as_u64().expect("data key size")
-    );
-    assert_eq!(URL_SAFE_NO_PAD.encode(&data_key), text(&vector, "/dataKey"));
-    let ciphertext = decode(text(&vector, "/encryptedValue/ciphertext"));
-
-    let plaintext = open(&vector, &data_key, &authenticated_data, &ciphertext)
-        .expect("the value opens with its own binding");
-    assert_eq!(plaintext, text(&vector, "/plaintext").as_bytes());
-    assert!(plaintext.len() as u64 <= limits["maxPlaintextBytes"].as_u64().expect("size limit"));
-
-    // Another backend, system, name, mode, key, suite or version, or a later time: the value does not open.
-    for (member, other) in [
-        ("backendId", json!("backend-other")),
-        ("connectionKind", json!("other-system")),
-        ("name", json!("other-connection")),
-        ("mode", json!("delegated")),
-        ("keyIds", json!(["other-key"])),
-        ("suite", json!("A-LATER-SUITE")),
-        ("version", json!(3)),
-        (
-            "issuedAt",
-            json!(binding["issuedAt"].as_u64().expect("issuedAt") + 1),
-        ),
-    ] {
-        let mut changed = binding.clone();
-        changed[member] = other;
-        let changed = canonicalize_json(&changed).expect("canonical binding");
-        assert!(
-            open(&vector, &data_key, &changed, &ciphertext).is_none(),
-            "{member} must be bound"
+    for (mode, source, private_key_pem) in VECTORS {
+        let vector: Value = serde_json::from_str(source).expect("vector");
+        let suite = &limits["suites"][text(&vector, "/encryptedValue/suite")];
+        let binding = vector["binding"].clone();
+        assert_eq!(text(&binding, "/mode"), mode);
+        // The user is bound exactly when the connection is delegated.
+        assert_eq!(binding.get("subjectRef").is_some(), mode == "delegated");
+        let authenticated_data = canonicalize_json(&binding).expect("canonical binding");
+        assert_eq!(
+            authenticated_data,
+            text(&vector, "/authenticatedData"),
+            "{mode}: both sides must produce the same canonical bytes"
         );
-    }
 
-    // One changed bit anywhere in the ciphertext, or another data key, is refused too.
-    for index in [0, ciphertext.len() / 2, ciphertext.len() - 1] {
-        let mut tampered = ciphertext.clone();
-        tampered[index] ^= 1;
-        assert!(open(&vector, &data_key, &authenticated_data, &tampered).is_none());
+        let data_key = unwrap_data_key(&vector, private_key_pem);
+        assert_eq!(
+            data_key.len() as u64,
+            suite["dataKeyBytes"].as_u64().expect("data key size")
+        );
+        assert_eq!(URL_SAFE_NO_PAD.encode(&data_key), text(&vector, "/dataKey"));
+        let ciphertext = decode(text(&vector, "/encryptedValue/ciphertext"));
+
+        let plaintext = open(&vector, &data_key, &authenticated_data, &ciphertext)
+            .expect("the value opens with its own binding");
+        assert_eq!(plaintext, text(&vector, "/plaintext").as_bytes());
+        assert!(
+            plaintext.len() as u64 <= limits["maxPlaintextBytes"].as_u64().expect("size limit")
+        );
+
+        // Another backend, system, name, mode, key, suite or version, or a later time: the value does not open.
+        let other_mode = if mode == "delegated" {
+            "service"
+        } else {
+            "delegated"
+        };
+        let mut changes = vec![
+            ("backendId", Some(json!("backend-other"))),
+            ("connectionKind", Some(json!("other-system"))),
+            ("name", Some(json!("other-connection"))),
+            ("mode", Some(json!(other_mode))),
+            ("keyIds", Some(json!(["other-key"]))),
+            ("suite", Some(json!("A-LATER-SUITE"))),
+            ("version", Some(json!(3))),
+            (
+                "issuedAt",
+                Some(json!(binding["issuedAt"].as_u64().expect("issuedAt") + 1)),
+            ),
+        ];
+        if mode == "delegated" {
+            // One person's value does not open under another person's connection in the same slot, nor with
+            // the user left out.
+            changes.push(("subjectRef", Some(json!("another-user"))));
+            changes.push(("subjectRef", None));
+        } else {
+            // A service value does not open when a user is added to its binding.
+            changes.push(("subjectRef", Some(json!("a-user"))));
+        }
+        for (member, other) in changes {
+            let mut changed = binding.clone();
+            match other {
+                Some(value) => changed[member] = value,
+                None => {
+                    changed
+                        .as_object_mut()
+                        .expect("binding object")
+                        .remove(member);
+                }
+            }
+            let changed = canonicalize_json(&changed).expect("canonical binding");
+            assert!(
+                open(&vector, &data_key, &changed, &ciphertext).is_none(),
+                "{mode}: {member} must be bound"
+            );
+        }
+
+        // One changed bit anywhere in the ciphertext, or another data key, is refused too.
+        for index in [0, ciphertext.len() / 2, ciphertext.len() - 1] {
+            let mut tampered = ciphertext.clone();
+            tampered[index] ^= 1;
+            assert!(open(&vector, &data_key, &authenticated_data, &tampered).is_none());
+        }
+        let mut other_key = data_key.clone();
+        other_key[0] ^= 1;
+        assert!(open(&vector, &other_key, &authenticated_data, &ciphertext).is_none());
     }
-    let mut other_key = data_key.clone();
-    other_key[0] ^= 1;
-    assert!(open(&vector, &other_key, &authenticated_data, &ciphertext).is_none());
 }
 
 #[test]
-fn the_vector_is_a_readable_encrypted_value() {
-    let vector: Value = serde_json::from_str(VECTOR).expect("vector");
-    let delivery: hypershell_governor_core::generated::EncryptedConnectionValue =
-        serde_json::from_value(json!({
-            "connectionId": "connection-1",
-            "encryptedValue": vector["encryptedValue"],
-        }))
-        .expect("the Governor's reader accepts the vector as delivered");
-    assert_eq!(
-        delivery.encrypted_value.issued_at,
-        vector["binding"]["issuedAt"]
-    );
-    assert_eq!(delivery.encrypted_value.version, 2);
+fn each_vector_is_a_readable_encrypted_value() {
+    for (_, source, _) in VECTORS {
+        let vector: Value = serde_json::from_str(source).expect("vector");
+        let delivery: hypershell_governor_core::generated::EncryptedConnectionValue =
+            serde_json::from_value(json!({
+                "connectionId": "connection-1",
+                "encryptedValue": vector["encryptedValue"],
+            }))
+            .expect("the Governor's reader accepts the vector as delivered");
+        assert_eq!(
+            delivery.encrypted_value.issued_at,
+            vector["binding"]["issuedAt"]
+        );
+        assert_eq!(delivery.encrypted_value.version, 2);
+    }
 }

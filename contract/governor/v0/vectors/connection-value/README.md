@@ -1,9 +1,9 @@
 # Connection value test vectors
 
-`suite-a.json` is one worked example of the connection value envelope for the
-suite `RSA-OAEP-256+A256GCM`, with every input fixed so that the control plane's
-tests, the Governor's tests and a browser implementation can check the same
-bytes:
+`suite-a.json` and `suite-a-delegated.json` are worked examples of the
+connection value envelope for the suite `RSA-OAEP-256+A256GCM`, with every input
+fixed so that the control plane's tests, the Governor's tests and a browser
+implementation can check the same bytes:
 
 - `binding` and `authenticatedData`: the fields the value is bound to (format
   version, suite, key names, backend, connection kind, name and mode, and when
@@ -16,6 +16,14 @@ bytes:
   RSA-OAEP-256 to the public key. RSA-OAEP is randomized, so an implementation
   checks this by unwrapping it with the private key, not by reproducing it.
 
-The private key in `test-only-private-key.pem` is test-only and must never be
-used outside automated tests. A real backend's private key stays inside its key
+The first example is a service connection with plain ASCII members and a
+2048-bit key. That size is below the 3072-bit floor for a key a backend may
+publish; it keeps the example small. The second is a delegated connection: its
+binding also carries `subjectRef`, the user the connection acts for, its
+free-text members hold characters that canonical JSON must escape or keep as
+UTF-8, and its key is 4096 bits, the size a backend uses. Each file names its
+private key in `privateKeyFile`.
+
+The private keys in this directory are test-only and must never be used outside
+automated tests. A real backend's private key stays inside its key
 service.
