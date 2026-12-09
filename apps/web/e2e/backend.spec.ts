@@ -57,15 +57,20 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   const semanticCenters = semanticNodes.map((box) => box!.x + box!.width / 2);
   expect(semanticCenters).toEqual([...semanticCenters].sort((left, right) => left - right));
   const canvasBox = (await canvas.boundingBox())!;
+  const graphTopGap = async () => {
+    const box = (await canvas.boundingBox())!;
+    const nodeBoxes = await Promise.all((await canvas.locator(".react-flow__node").all()).map((node) => node.boundingBox()));
+    return Math.min(...nodeBoxes.map((node) => node!.y)) - box.y;
+  };
   expect(semanticCenters.at(-1)! - semanticCenters[0]!).toBeGreaterThan(canvasBox.width * 0.65);
+  await expect.poll(graphTopGap).toBeLessThan(70);
   const initialViewport = page.viewportSize()!;
   expect(initialViewport.height - canvasBox.y - canvasBox.height).toBeGreaterThanOrEqual(16);
   expect(initialViewport.height - canvasBox.y - canvasBox.height).toBeLessThanOrEqual(32);
-  await page.setViewportSize({ ...initialViewport, height: initialViewport.height + 140 });
-  await expect.poll(async () => (await canvas.boundingBox())!.height).toBeGreaterThan(canvasBox.height + 120);
+  await page.setViewportSize({ ...initialViewport, height: initialViewport.height + 500 });
+  await expect.poll(async () => (await canvas.boundingBox())!.height).toBeGreaterThan(canvasBox.height + 480);
+  await expect.poll(graphTopGap).toBeLessThan(70);
   await page.setViewportSize(initialViewport);
-  const graphTop = Math.min(...semanticNodes.map((box) => box!.y));
-  expect(graphTop - canvasBox.y).toBeLessThan(90);
   for (const box of semanticNodes) {
     expect(box!.height).toBeLessThan(70);
     expect(box!.x).toBeGreaterThanOrEqual(canvasBox.x + 12);
@@ -91,6 +96,7 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await page.mouse.up();
   expect(Math.abs((await movableAgent.boundingBox())!.x - originalAgentBox.x)).toBeGreaterThan(20);
   await mapControls.getByRole("button", { name: "Reset layout" }).click();
+  await expect.poll(graphTopGap).toBeLessThan(70);
 
   const before = (await canvas.boundingBox())!;
   await canvas.getByRole("button", { name: "Agent Customer support agent" }).click();
@@ -114,6 +120,27 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await panel.getByRole("button", { name: "Close" }).click();
   await expect(panel).toHaveCount(0);
   await expectReadOnly(page);
+});
+
+test.describe("in a tall window", () => {
+  test.use({ viewport: { width: 1280, height: 1300 } });
+
+  test("the map starts under its column headers on load and after Reset", async ({ page }) => {
+    await page.goto(PRODUCTION);
+    const canvas = page.getByTestId("backend-map-canvas");
+    await expect(canvas.locator(".react-flow__node")).toHaveCount(7);
+    const graphTopGap = async () => {
+      const box = (await canvas.boundingBox())!;
+      const nodeBoxes = await Promise.all((await canvas.locator(".react-flow__node").all()).map((node) => node.boundingBox()));
+      return Math.min(...nodeBoxes.map((node) => node!.y)) - box.y;
+    };
+    expect((await canvas.boundingBox())!.height).toBeGreaterThan(900);
+    await expect.poll(graphTopGap).toBeLessThan(70);
+    await page.getByRole("group", { name: "Map controls" }).getByRole("button", { name: "Zoom out" }).click();
+    await page.getByRole("button", { name: "Reset layout" }).click();
+    await expect.poll(graphTopGap).toBeLessThan(70);
+    await expect.poll(graphTopGap).toBeGreaterThan(30);
+  });
 });
 
 test.describe("with a dark operating-system appearance", () => {

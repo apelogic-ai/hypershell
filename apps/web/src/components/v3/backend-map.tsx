@@ -272,6 +272,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
 
   const fitToTop = useCallback(async (next: FlowNode[]) => {
     await fitView({ padding: FIT_PADDING, maxZoom: 1, duration: 0 });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const viewport = getViewport();
     const firstY = Math.min(...next.map((node) => node.position.y));
     await setViewport({ ...viewport, y: 14 - firstY * viewport.zoom }, { duration: 0 });
@@ -325,8 +326,6 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
           maxZoom={1.5}
           nodesConnectable={false}
           elementsSelectable
-          fitView
-          fitViewOptions={{ padding: FIT_PADDING, maxZoom: 1 }}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#c5d5ad" />
           <MapControls onReset={reset} />
