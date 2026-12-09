@@ -16,6 +16,10 @@ export interface InventoryRuntime {
   executionRoleArn?: string;
   // Where the runtime's model calls go: its Governor reports endpoints, the control plane sets the route.
   inference?: { endpoints: Array<{ variableName: string; host?: string }>; route?: string };
+  // Who may invoke the runtime, as far as its authorizer and resource policy state it. Absent from older reports.
+  callers?: { evaluation: string; principals: Array<{ principalArn: string; route: string; gatewayArn?: string }> };
+  // The gateways the runtime's configuration points at. Absent when none is stated there, and from older reports.
+  toolGatewayArns?: string[];
 }
 
 export interface RoleInferenceAccess {

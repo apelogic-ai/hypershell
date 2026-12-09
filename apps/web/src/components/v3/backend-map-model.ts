@@ -13,8 +13,8 @@ import {
   type InventoryRuntime,
 } from "@/lib/backend-detail.ts";
 
-export type MapColumnId = "entry-gateways" | "agents" | "tool-gateways" | "tool-targets";
-export type MapNodeKind = "entry-gateway" | "agent" | "tool-gateway" | "tool-target" | "missing-entry";
+export type MapColumnId = "callers" | "entry-gateways" | "agents" | "tool-gateways" | "tool-targets";
+export type MapNodeKind = "caller" | "entry-gateway" | "agent" | "tool-gateway" | "tool-target" | "missing-entry";
 export type MapEdgeTone = "checked" | "unchecked" | "bypass";
 
 export interface MapFact { label: string; value: string }
@@ -96,7 +96,39 @@ function gatewayNode(view: BackendInventoryView, gateway: InventoryGateway, entr
   };
 }
 
-function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reachedThrough: string[]): BackendMapNode {
+const ANY_IAM_PRINCIPAL = "Any principal this account's IAM allows";
+const ANY_TOKEN_HOLDER = "Anyone with an accepted token";
+// The last path segment of a principal ARN, or the whole value when it has none.
+const principalName = (arn: string) => arn.slice(arn.lastIndexOf("/") + 1) || arn;
+
+// Who can call the agent, in plain words, from the reported evaluation. Evaluations added later read as not known.
+function whoCanCall(callers: NonNullable<InventoryRuntime["callers"]>): string {
+  switch (callers.evaluation) {
+    case "listed":
+      return callers.principals.length === 0
+        ? "No one"
+        : `Only ${callers.principals.map((caller) => principalName(caller.principalArn)).join(", ")}`;
+    case "open": return ANY_IAM_PRINCIPAL;
+    case "tokenOnly": return ANY_TOKEN_HOLDER;
+    default: return "Not known";
+  }
+}
+
+// The callers that reach the agent without passing a gateway: each listed principal that is not an entry gateway's
+// role, or one stand-in for an open or token-only agent. Open callers are never listed.
+function directCallers(runtime: InventoryRuntime): Array<{ id: string; title: string; sub: string }> {
+  switch (runtime.callers?.evaluation) {
+    case "listed":
+      return runtime.callers.principals
+        .filter((caller) => caller.route !== "entryGateway")
+        .map((caller) => ({ id: `caller:${caller.principalArn}`, title: principalName(caller.principalArn), sub: caller.principalArn }));
+    case "open": return [{ id: "caller:any-iam-principal", title: ANY_IAM_PRINCIPAL, sub: "Not listed" }];
+    case "tokenOnly": return [{ id: "caller:any-token-holder", title: ANY_TOKEN_HOLDER, sub: "Not listed" }];
+    default: return [];
+  }
+}
+
+function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reachedThrough: string[], toolGateways: string[]): BackendMapNode {
   const governanceGaps = (runtime.governanceGaps ?? []).flatMap((gap) => gap.summary === undefined ? [] : [gap.summary]);
   const findings = findingGaps(view, new Set([
     runtime.agentRuntimeArn,
@@ -121,6 +153,8 @@ function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reac
       { label: "Status", value: value(runtime.status) },
       { label: "Coverage", value: coverage.label },
       { label: "Reached through", value: reachedThrough.join(", ") || "No entry gateway reported" },
+      ...(runtime.callers === undefined ? [] : [{ label: "Who can call", value: whoCanCall(runtime.callers) }]),
+      ...(toolGateways.length === 0 ? [] : [{ label: "Calls tools through", value: toolGateways.join(", ") }]),
     ],
     gaps,
     href: `/agents/${encodeURIComponent(runtime.agentRuntimeId)}`,
@@ -191,7 +225,36 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
     });
   }
 
-  for (const runtime of view.inventory.runtimes) nodes.push(runtimeNode(view, runtime, reachedThrough.get(runtime.agentRuntimeArn) ?? []));
+  const gateways = new Map(view.inventory.gateways.map((gateway) => [gateway.gatewayArn, gateway]));
+  const callerNodes = new Map<string, BackendMapNode>();
+  for (const runtime of view.inventory.runtimes) {
+    const toolGateways = (runtime.toolGatewayArns ?? []).flatMap((arn) => gateways.get(arn) ?? []);
+    nodes.push(runtimeNode(view, runtime, reachedThrough.get(runtime.agentRuntimeArn) ?? [], toolGateways.map((gateway) => gateway.name)));
+    for (const caller of directCallers(runtime)) {
+      const node = callerNodes.get(caller.id) ?? {
+        id: caller.id,
+        kind: "caller" as const,
+        column: "callers" as const,
+        title: caller.title,
+        sub: caller.sub,
+        chips: [{ label: "Direct", tone: "warn" } as Chip],
+        gap: true,
+        facts: [{ label: "Route", value: "Calls the agent directly, without passing an entry gateway" }],
+        gaps: [],
+      };
+      callerNodes.set(caller.id, node);
+      edges.push({ id: edgeId(caller.id, runtime.agentRuntimeArn), source: caller.id, target: runtime.agentRuntimeArn, tone: "bypass" });
+    }
+    for (const gateway of toolGateways) {
+      const tone = targetEdgeTone(view.inventory, gateway);
+      if (tone !== undefined) edges.push({ id: edgeId(runtime.agentRuntimeArn, gateway.gatewayArn), source: runtime.agentRuntimeArn, target: gateway.gatewayArn, tone });
+    }
+  }
+  // The Callers column appears only when a report names a direct caller, so older reports render as before.
+  if (callerNodes.size > 0) {
+    mapColumns.unshift({ id: "callers", label: "Callers", nodeIds: [] });
+    nodes.unshift(...callerNodes.values());
+  }
 
   const nodeById = Object.fromEntries(nodes.map((node) => [node.id, node]));
   for (const node of nodes) mapColumns.find((column) => column.id === node.column)!.nodeIds.push(node.id);

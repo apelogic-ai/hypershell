@@ -231,6 +231,8 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
             "AgentInventoryResourcePolicySummary",
         ),
         ("runtime", "AgentInventoryRuntime"),
+        ("runtimeCaller", "AgentInventoryRuntimeCaller"),
+        ("runtimeCallers", "AgentInventoryRuntimeCallers"),
         ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
         ("runtimeInference", "AgentInventoryRuntimeInference"),
         (
@@ -452,6 +454,8 @@ fn rewrite_inventory_references(value: &mut Value) {
             "AgentInventoryResourcePolicySummary",
         ),
         ("runtime", "AgentInventoryRuntime"),
+        ("runtimeCaller", "AgentInventoryRuntimeCaller"),
+        ("runtimeCallers", "AgentInventoryRuntimeCallers"),
         ("runtimeEndpoint", "AgentInventoryRuntimeEndpoint"),
         ("runtimeInference", "AgentInventoryRuntimeInference"),
         (

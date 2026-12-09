@@ -528,3 +528,41 @@ test("a gateway target may say how many tools it defines, only when its definiti
   delete inventory.gateways[0].targets[0].toolCount;
   assert.equal(validate(inventory), true, "reports without a count stay valid");
 });
+
+test("AgentInventory reports a runtime's callers and tool gateways, open to later values", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  const schema = await readJson("agent-inventory.schema.json");
+  assert.equal(schema.$defs.runtime.properties.callers.$ref, "#/$defs/runtimeCallers");
+  assert.deepEqual(schema.$defs.runtimeCallers.required, ["evaluation", "principals"]);
+  assert.deepEqual(schema.$defs.runtimeCaller.required, ["principalArn", "route"]);
+
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  assert.equal(validate(inventory), true);
+  assert.deepEqual(inventory.runtimes[0].callers.principals.map((caller) => caller.route), ["entryGateway", "direct"]);
+  assert.equal(inventory.runtimes[0].toolGatewayArns.length, 1);
+
+  inventory.runtimes[0].callers.evaluation = "future-evaluation";
+  inventory.runtimes[0].callers.principals[0].route = "future-route";
+  inventory.runtimes[0].callers.principals[0].futureField = true;
+  assert.equal(validate(inventory), true, "later evaluations, routes and fields are accepted");
+
+  delete inventory.runtimes[0].callers;
+  delete inventory.runtimes[0].toolGatewayArns;
+  assert.equal(validate(inventory), true, "reports from older Governors have neither field");
+});
+
+test("AgentInventory refuses callers without an evaluation or a principal without its route", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  for (const change of [
+    (runtime) => { delete runtime.callers.evaluation; },
+    (runtime) => { delete runtime.callers.principals; },
+    (runtime) => { delete runtime.callers.principals[1].route; },
+    (runtime) => { runtime.callers.principals[1].principalArn = ""; },
+    (runtime) => { runtime.toolGatewayArns = [""]; },
+    (runtime) => { runtime.toolGatewayArns = "arn"; },
+  ]) {
+    const inventory = await readJson("examples/agent-inventory.valid.json");
+    change(inventory.runtimes[0]);
+    assert.equal(validate(inventory), false);
+  }
+});

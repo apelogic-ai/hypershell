@@ -22,10 +22,10 @@ use hypershell_governor_core::generated::{
     AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap,
     AgentInventoryInferenceResourceAccess, AgentInventoryPolicyEngine,
     AgentInventoryResourcePolicySummary, AgentInventoryRoleInferenceAccess, AgentInventoryRuntime,
-    AgentInventoryRuntimeEndpoint, AgentInventoryRuntimeInference,
-    AgentInventoryRuntimeInferenceEndpoint, AgentInventoryRuntimeNetwork,
-    AgentInventoryWorkloadIdentity, DiscoveryRequest, DiscoveryRequestPhase, InventoryReport,
-    ResourceList, StatusUpdate, StatusUpdateStatus,
+    AgentInventoryRuntimeCaller, AgentInventoryRuntimeCallers, AgentInventoryRuntimeEndpoint,
+    AgentInventoryRuntimeInference, AgentInventoryRuntimeInferenceEndpoint,
+    AgentInventoryRuntimeNetwork, AgentInventoryWorkloadIdentity, DiscoveryRequest,
+    DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate, StatusUpdateStatus,
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
@@ -110,6 +110,8 @@ struct RuntimeGovernanceEvidence {
     runtime_authorizer: Option<AuthorizerConfiguration>,
     tool_gateway_url: Option<String>,
     network: GovernanceSignal,
+    // Hosts of the http(s) URLs in the runtime's environment; no variable name or value is kept.
+    url_hosts: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -659,6 +661,42 @@ fn runtime_inference(
         endpoints,
         route: None,
     }
+}
+
+// Hosts of the http(s) URLs in the runtime's environment, HyperShell's own variables included. A value that
+// may hold a credential yields no host, as for inference endpoints.
+fn runtime_url_hosts(variables: Option<&std::collections::HashMap<String, String>>) -> Vec<String> {
+    variables
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| is_http_url(value))
+        .filter_map(|(_, value)| url_host(value))
+        .collect()
+}
+
+// The gateways in this account that the runtime's configuration points at: those whose URL host equals one of
+// the runtime's configured URL hosts. Only the gateway is named.
+fn gateways_for_hosts(hosts: &[String], gateways: &[(Option<String>, String)]) -> Vec<String> {
+    let mut matched = gateways
+        .iter()
+        .filter(|(url, _)| {
+            url.as_deref()
+                .and_then(url_host)
+                .is_some_and(|host| hosts.contains(&host))
+        })
+        .map(|(_, arn)| arn.clone())
+        .collect::<Vec<_>>();
+    matched.sort();
+    matched.dedup();
+    matched
+}
+
+#[cfg(test)]
+fn runtime_tool_gateway_arns(
+    variables: Option<&std::collections::HashMap<String, String>>,
+    gateways: &[(Option<String>, String)],
+) -> Vec<String> {
+    gateways_for_hosts(&runtime_url_hosts(variables), gateways)
 }
 
 fn is_http_url(value: &str) -> bool {
@@ -1360,6 +1398,8 @@ impl AwsDiscoveryScanner {
     ) -> Result<AgentInventory, DiscoveryScanError> {
         let mut runtimes = Vec::new();
         let mut runtime_policies = HashMap::new();
+        let mut gateway_urls: Vec<(Option<String>, String)> = Vec::new();
+        let mut runtime_gateway_roles: HashMap<String, Vec<(String, String)>> = HashMap::new();
         let mut runtime_governance = HashMap::new();
         let mut supplemental_findings = Vec::new();
         let mut shared_private_network_runtimes = Vec::new();
@@ -1396,6 +1436,7 @@ impl AwsDiscoveryScanner {
                         .filter(|url| !url.trim().is_empty())
                         .cloned(),
                     network: network_signal(details.network_configuration()),
+                    url_hosts: runtime_url_hosts(details.environment_variables()),
                 },
             );
             supplemental_findings.extend(public_network_finding(
@@ -1436,6 +1477,8 @@ impl AwsDiscoveryScanner {
                     .workload_identity_details()
                     .map(|identity| identity.workload_identity_arn().to_owned()),
                 inference: Some(runtime_inference(details.environment_variables())),
+                callers: None,
+                tool_gateway_arns: Vec::new(),
             });
         }
 
@@ -1498,6 +1541,18 @@ impl AwsDiscoveryScanner {
                 })
                 .collect::<Vec<_>>();
             let entry_gateway = !targets.runtime_arns.is_empty();
+            gateway_urls.push((
+                details.gateway_url().map(str::to_owned),
+                details.gateway_arn().to_owned(),
+            ));
+            if let Some(role_arn) = details.role_arn() {
+                for runtime_arn in &targets.runtime_arns {
+                    runtime_gateway_roles
+                        .entry(runtime_arn.clone())
+                        .or_default()
+                        .push((role_arn.to_owned(), details.gateway_arn().to_owned()));
+                }
+            }
             let expected_interceptor_arn = expected_interceptors.for_entry_gateway(entry_gateway);
             let expected_request_interceptor_present =
                 has_expected_request_interceptor(&interceptors, expected_interceptor_arn);
@@ -1574,12 +1629,24 @@ impl AwsDiscoveryScanner {
                 entry_roles,
             );
             runtime.resource_policy = assessment.summary;
+            runtime.callers = Some(runtime_callers(
+                runtime_policies
+                    .get(&runtime.agent_runtime_arn)
+                    .and_then(Option::as_deref),
+                &runtime.agent_runtime_arn,
+                runtime.authorizer_type.as_deref().unwrap_or("UNKNOWN"),
+                runtime_gateway_roles
+                    .get(&runtime.agent_runtime_arn)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            ));
             if let Some(reason) = assessment.failure_reason {
                 policy_failure_reasons.insert(runtime.agent_runtime_arn.clone(), reason);
             }
             let evidence = runtime_governance
                 .remove(&runtime.agent_runtime_arn)
                 .expect("runtime governance evidence");
+            runtime.tool_gateway_arns = gateways_for_hosts(&evidence.url_hosts, &gateway_urls);
             let (tool_gateway, tool_authorizer, credentials) =
                 tool_gateway_signals(evidence.tool_gateway_url.as_deref(), &gateway_governance);
             let entry_boundary =
@@ -3063,6 +3130,165 @@ fn assess_resource_policy_for_entry(
     }
 }
 
+const CALLERS_LISTED: &str = "listed";
+const CALLERS_OPEN: &str = "open";
+const CALLERS_TOKEN_ONLY: &str = "tokenOnly";
+const CALLERS_UNKNOWN: &str = "unknown";
+
+// Who may invoke the runtime, as far as its own authorizer and resource policy state it. A denial of invocation to every principal except an exact list of
+// principal ARNs is the only thing that bounds callers: the list is then everyone the policy lets through. Without
+// one, no principal is named here. Anything the policy states that
+// can't be read exactly (wildcards, other condition keys, NotAction) makes the answer unknown, never a guess.
+fn runtime_callers(
+    policy: Option<&str>,
+    runtime_arn: &str,
+    authorizer_type: &str,
+    gateway_roles: &[(String, String)],
+) -> AgentInventoryRuntimeCallers {
+    let callers = |evaluation: &str, principals| AgentInventoryRuntimeCallers {
+        evaluation: evaluation.to_owned(),
+        principals,
+    };
+    // Without a bounding denial, an IAM runtime is open to the account's IAM and a token runtime to any holder
+    // of a token it accepts; a token runtime refuses IAM callers outright.
+    let unbounded = match authorizer_type {
+        "IAM" => CALLERS_OPEN,
+        "CUSTOM_JWT" => CALLERS_TOKEN_ONLY,
+        _ => return callers(CALLERS_UNKNOWN, Vec::new()),
+    };
+    let Some(policy) = policy.filter(|policy| !policy.is_empty()) else {
+        return callers(unbounded, Vec::new());
+    };
+    let statements = serde_json::from_str::<Value>(policy)
+        .ok()
+        .and_then(|policy| policy.get("Statement").cloned())
+        .map(|statements| {
+            statements
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![statements])
+        })
+        .unwrap_or_default();
+    if statements.is_empty()
+        || !statements.iter().all(statement_is_unambiguous)
+        || statements.iter().any(statement_is_deny_with_not_action)
+    {
+        return callers(CALLERS_UNKNOWN, Vec::new());
+    }
+    // A denial of invocation that names its principals another way isn't read here.
+    if statements.iter().any(|statement| {
+        statement.get("NotPrincipal").is_some()
+            && statement_is_deny(statement)
+            && statement_action_allows_runtime_invocation(statement)
+            && statement_resource_covers_runtime(statement, runtime_arn)
+    }) {
+        return callers(CALLERS_UNKNOWN, Vec::new());
+    }
+    // Only a denial of the whole invoke family bounds callers: one that leaves another invoke action open
+    // neither closes the runtime nor removes a caller, so no list can be stated.
+    if statements.iter().any(|statement| {
+        statement_is_partial_caller_deny(statement)
+            && statement_resource_covers_runtime(statement, runtime_arn)
+    }) {
+        return callers(CALLERS_UNKNOWN, Vec::new());
+    }
+    // A principal must be excepted by every denial that covers the runtime, so the lists intersect.
+    let mut listed: Option<std::collections::BTreeSet<String>> = None;
+    for statement in statements.iter().filter(|statement| {
+        statement_is_unlisted_caller_deny(statement)
+            && statement_resource_covers_runtime(statement, runtime_arn)
+    }) {
+        let excepted = match statement.get("Condition") {
+            None => std::collections::BTreeSet::new(),
+            Some(condition) if !condition_is_bounded_principal_exception_list(condition) => {
+                return callers(CALLERS_UNKNOWN, Vec::new());
+            }
+            Some(condition) => match excepted_principal_arns(condition) {
+                Some(excepted) => excepted,
+                // An exception for a whole account or organization names no principals: IAM decides there.
+                None => continue,
+            },
+        };
+        listed = Some(match listed {
+            Some(listed) => listed.intersection(&excepted).cloned().collect(),
+            None => excepted,
+        });
+    }
+    let Some(listed) = listed else {
+        return callers(unbounded, Vec::new());
+    };
+    // A token runtime refuses IAM callers, and nothing shows that a denial keyed on IAM principals binds token
+    // holders, so its principal list can't be stated.
+    if authorizer_type != "IAM" {
+        return callers(CALLERS_UNKNOWN, Vec::new());
+    }
+    callers(
+        CALLERS_LISTED,
+        listed
+            .into_iter()
+            .map(|principal_arn| {
+                let gateway_arn = gateway_roles
+                    .iter()
+                    .find(|(role_arn, _)| *role_arn == principal_arn)
+                    .map(|(_, gateway_arn)| gateway_arn.clone());
+                AgentInventoryRuntimeCaller {
+                    route: if gateway_arn.is_some() {
+                        "entryGateway"
+                    } else {
+                        "direct"
+                    }
+                    .to_owned(),
+                    gateway_arn,
+                    principal_arn,
+                }
+            })
+            .collect(),
+    )
+}
+
+fn statement_is_deny(statement: &Value) -> bool {
+    statement
+        .get("Effect")
+        .and_then(Value::as_str)
+        .is_some_and(|effect| effect.eq_ignore_ascii_case("Deny"))
+}
+
+// Whether one action pattern matches every action whose name starts with InvokeAgentRuntime, not just the base
+// action: it must also match a name with an arbitrary suffix.
+fn value_covers_runtime_invocation_family(value: &Value) -> bool {
+    match value {
+        Value::String(action) => {
+            iam_action_matches(action, "bedrock-agentcore:InvokeAgentRuntime")
+                && iam_action_matches(action, "bedrock-agentcore:InvokeAgentRuntimeAnySuffix")
+        }
+        Value::Array(actions) => actions.iter().any(value_covers_runtime_invocation_family),
+        _ => false,
+    }
+}
+
+// The principal ARNs a bounded exception list names, or None when any of its keys excepts a whole account or
+// organization instead.
+fn excepted_principal_arns(condition: &Value) -> Option<std::collections::BTreeSet<String>> {
+    let mut arns = std::collections::BTreeSet::new();
+    for clauses in condition.as_object()?.values() {
+        for (key, values) in clauses.as_object()? {
+            if !key.eq_ignore_ascii_case("aws:PrincipalArn") {
+                return None;
+            }
+            match values {
+                Value::String(value) => {
+                    arns.insert(value.clone());
+                }
+                Value::Array(values) => {
+                    arns.extend(values.iter().filter_map(Value::as_str).map(str::to_owned));
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(arns)
+}
+
 fn condition_is_exact_entry_role_exception(condition: &Value, expected: &str) -> bool {
     let Some(operators) = condition.as_object() else {
         return false;
@@ -3107,15 +3333,24 @@ fn statement_allows_unrestricted_runtime_invocation(statement: &Value) -> bool {
             .is_some_and(condition_restricts_caller)
 }
 
+// A denial that closes the runtime to unlisted callers must cover the whole invoke action family: one that
+// names only the base action leaves the others (running a command in a session, for one) open.
 fn statement_is_unlisted_caller_deny(statement: &Value) -> bool {
-    statement
-        .get("Effect")
-        .and_then(Value::as_str)
-        .is_some_and(|effect| effect.eq_ignore_ascii_case("Deny"))
+    statement_is_deny(statement)
         && statement
             .get("Action")
-            .is_some_and(value_allows_runtime_invocation)
+            .is_some_and(value_covers_runtime_invocation_family)
         && statement.get("NotAction").is_none()
+        && statement.get("Principal").is_some_and(principal_allows_all)
+}
+
+// A denial for every principal that touches invocation but covers less than the whole invoke action family.
+fn statement_is_partial_caller_deny(statement: &Value) -> bool {
+    statement_is_deny(statement)
+        && statement.get("Action").is_some_and(|action| {
+            value_allows_runtime_invocation(action)
+                && !value_covers_runtime_invocation_family(action)
+        })
         && statement.get("Principal").is_some_and(principal_allows_all)
 }
 
@@ -4396,7 +4631,7 @@ mod tests {
             "Version": "2012-10-17",
             "Statement": [{
                 "Effect": "Deny",
-                "Action": "bedrock-agentcore:Invoke?gentRuntime",
+                "Action": "bedrock-agentcore:Invoke?gentRuntime*",
                 "Principal": "*",
                 "Resource": RUNTIME_ARN,
                 "Condition": {
@@ -4411,6 +4646,63 @@ mod tests {
 
         assert!(assessment.summary.present);
         assert!(assessment.summary.caller_restricted);
+    }
+
+    #[test]
+    fn a_denial_of_less_than_the_invoke_family_does_not_prove_the_caller_boundary() {
+        let entry_role = "arn:aws:iam::123456789012:role/example";
+        for action in [
+            serde_json::json!("bedrock-agentcore:InvokeAgentRuntime"),
+            serde_json::json!("bedrock-agentcore:Invoke?gentRuntime"),
+            serde_json::json!([
+                "bedrock-agentcore:InvokeAgentRuntime",
+                "bedrock-agentcore:InvokeAgentRuntimeCommand"
+            ]),
+        ] {
+            let policy = serde_json::json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": action,
+                    "Principal": "*",
+                    "Resource": RUNTIME_ARN,
+                    "Condition": { "ArnNotEquals": { "aws:PrincipalArn": entry_role } }
+                }]
+            })
+            .to_string();
+
+            let assessment = assess_resource_policy(Some(&policy), RUNTIME_ARN);
+            assert!(assessment.summary.present, "{action}");
+            assert!(!assessment.summary.caller_restricted, "{action}");
+            assert_eq!(assessment.failure_reason, Some(POLICY_NO_DENY), "{action}");
+
+            // Even with a governed entry gateway whose role is the only exception, the runtime stays open.
+            let for_entry =
+                assess_runtime_policy(Some(&policy), RUNTIME_ARN, &[entry_role.to_owned()]);
+            assert!(!for_entry.summary.caller_restricted, "{action}");
+        }
+        for action in [
+            "bedrock-agentcore:InvokeAgentRuntime*",
+            "bedrock-agentcore:*",
+            "*",
+        ] {
+            let policy = serde_json::json!({
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": action,
+                    "Principal": "*",
+                    "Resource": RUNTIME_ARN,
+                    "Condition": { "ArnNotEquals": { "aws:PrincipalArn": entry_role } }
+                }]
+            })
+            .to_string();
+            assert!(
+                assess_resource_policy(Some(&policy), RUNTIME_ARN)
+                    .summary
+                    .caller_restricted,
+                "{action}"
+            );
+        }
     }
 
     #[test]
@@ -5512,5 +5804,366 @@ mod tests {
                 "{action}"
             );
         }
+    }
+
+    const ENTRY_ROLE: &str = "arn:aws:iam::123456789012:role/entry-gateway";
+    const ENTRY_GATEWAY: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/entry";
+    const OTHER_ROLE: &str = "arn:aws:iam::123456789012:role/operator";
+
+    fn deny_except(condition: Value) -> String {
+        serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                "Principal": "*",
+                "Resource": RUNTIME_ARN,
+                "Condition": condition,
+            }]
+        })
+        .to_string()
+    }
+
+    fn callers(policy: Option<&str>, authorizer: &str) -> AgentInventoryRuntimeCallers {
+        runtime_callers(
+            policy,
+            RUNTIME_ARN,
+            authorizer,
+            &[(ENTRY_ROLE.to_owned(), ENTRY_GATEWAY.to_owned())],
+        )
+    }
+
+    fn caller_routes(callers: &AgentInventoryRuntimeCallers) -> Vec<(&str, &str, Option<&str>)> {
+        callers
+            .principals
+            .iter()
+            .map(|caller| {
+                (
+                    caller.principal_arn.as_str(),
+                    caller.route.as_str(),
+                    caller.gateway_arn.as_deref(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn callers_list_only_the_entry_gateway_role_when_it_is_the_only_exception() {
+        let policy = deny_except(json!({ "ArnNotEquals": { "aws:PrincipalArn": ENTRY_ROLE } }));
+
+        let callers = callers(Some(&policy), "IAM");
+
+        assert_eq!(callers.evaluation, "listed");
+        assert_eq!(
+            caller_routes(&callers),
+            [(ENTRY_ROLE, "entryGateway", Some(ENTRY_GATEWAY))]
+        );
+    }
+
+    #[test]
+    fn callers_mark_any_other_excepted_principal_as_direct() {
+        let policy = deny_except(json!({
+            "ArnNotEquals": { "aws:PrincipalArn": [OTHER_ROLE, ENTRY_ROLE] }
+        }));
+
+        let callers = callers(Some(&policy), "IAM");
+
+        assert_eq!(callers.evaluation, "listed");
+        assert_eq!(
+            caller_routes(&callers),
+            [
+                (ENTRY_ROLE, "entryGateway", Some(ENTRY_GATEWAY)),
+                (OTHER_ROLE, "direct", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn callers_keep_only_principals_every_denial_excepts() {
+        let policy = serde_json::json!({
+            "Statement": [
+                {
+                    "Effect": "Deny",
+                    "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                    "Principal": "*",
+                    "Resource": RUNTIME_ARN,
+                    "Condition": { "ArnNotEquals": { "aws:PrincipalArn": [ENTRY_ROLE, OTHER_ROLE] } }
+                },
+                {
+                    "Effect": "Deny",
+                    "Action": ["bedrock-agentcore:GetAgentRuntime", "bedrock-agentcore:Invoke*"],
+                    "Principal": "*",
+                    "Resource": "*",
+                    "Condition": { "StringNotEquals": { "aws:PrincipalArn": ENTRY_ROLE } }
+                }
+            ]
+        })
+        .to_string();
+
+        let callers = callers(Some(&policy), "IAM");
+
+        assert_eq!(callers.evaluation, "listed");
+        assert_eq!(
+            caller_routes(&callers),
+            [(ENTRY_ROLE, "entryGateway", Some(ENTRY_GATEWAY))]
+        );
+    }
+
+    fn deny_action_except(action: Value, principals: Value) -> Value {
+        json!({
+            "Effect": "Deny",
+            "Action": action,
+            "Principal": "*",
+            "Resource": RUNTIME_ARN,
+            "Condition": { "ArnNotEquals": { "aws:PrincipalArn": principals } }
+        })
+    }
+
+    #[test]
+    fn a_denial_of_less_than_the_invoke_family_never_bounds_or_removes_callers() {
+        let family = "bedrock-agentcore:InvokeAgentRuntime*";
+        for narrow in [
+            json!("bedrock-agentcore:InvokeAgentRuntime"),
+            json!([
+                "bedrock-agentcore:InvokeAgentRuntime",
+                "bedrock-agentcore:InvokeAgentRuntimeCommand"
+            ]),
+            json!("bedrock-agentcore:InvokeAgentRuntim?"),
+        ] {
+            // Alone: other invoke actions stay open to everyone, so no list of callers can be stated.
+            let alone =
+                json!({ "Statement": [deny_action_except(narrow.clone(), json!(ENTRY_ROLE))] });
+            let callers_alone = callers(Some(&alone.to_string()), "IAM");
+            assert_eq!(callers_alone.evaluation, "unknown", "{narrow}");
+            assert!(callers_alone.principals.is_empty(), "{narrow}");
+
+            // With a family denial that also excepts another role: that role keeps the other invoke actions,
+            // so it must not silently drop out of a list.
+            let combined = json!({ "Statement": [
+                deny_action_except(json!(family), json!([ENTRY_ROLE, OTHER_ROLE])),
+                deny_action_except(narrow.clone(), json!(ENTRY_ROLE)),
+            ] });
+            let callers_combined = callers(Some(&combined.to_string()), "IAM");
+            assert_eq!(callers_combined.evaluation, "unknown", "{narrow}");
+            assert!(callers_combined.principals.is_empty(), "{narrow}");
+        }
+        for covering in [
+            family,
+            "bedrock-agentcore:Invoke*",
+            "bedrock-agentcore:*",
+            "*",
+        ] {
+            let policy =
+                json!({ "Statement": [deny_action_except(json!(covering), json!(ENTRY_ROLE))] });
+            assert_eq!(
+                callers(Some(&policy.to_string()), "IAM").evaluation,
+                "listed",
+                "{covering}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_denial_that_names_principals_with_not_principal_is_unknown() {
+        let policy = json!({ "Statement": [{
+            "Effect": "Deny",
+            "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+            "NotPrincipal": { "AWS": ENTRY_ROLE },
+            "Resource": RUNTIME_ARN,
+        }] });
+
+        let callers = callers(Some(&policy.to_string()), "IAM");
+
+        assert_eq!(callers.evaluation, "unknown");
+        assert!(callers.principals.is_empty());
+    }
+
+    #[test]
+    fn callers_are_listed_and_empty_when_the_policy_denies_everyone() {
+        let policy = serde_json::json!({
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime*",
+                "Principal": "*",
+                "Resource": RUNTIME_ARN,
+            }]
+        })
+        .to_string();
+
+        let callers = callers(Some(&policy), "IAM");
+
+        assert_eq!(callers.evaluation, "listed");
+        assert!(callers.principals.is_empty());
+    }
+
+    #[test]
+    fn callers_are_open_and_never_listed_without_a_denial_that_names_principals() {
+        let open_allow = serde_json::json!({
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime",
+                "Principal": "*",
+                "Resource": RUNTIME_ARN,
+            }]
+        })
+        .to_string();
+        let named_allow = serde_json::json!({
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": "bedrock-agentcore:InvokeAgentRuntime",
+                "Principal": { "AWS": OTHER_ROLE },
+                "Resource": RUNTIME_ARN,
+            }]
+        })
+        .to_string();
+        let other_runtime =
+            deny_except(json!({ "ArnNotEquals": { "aws:PrincipalArn": ENTRY_ROLE } })).replace(
+                RUNTIME_ARN,
+                "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/other",
+            );
+        let account_exception =
+            deny_except(json!({ "StringNotEquals": { "aws:PrincipalAccount": "123456789012" } }));
+        let mixed_exception = deny_except(json!({
+            "ArnNotEquals": { "aws:PrincipalArn": ENTRY_ROLE },
+            "StringNotEquals": { "aws:PrincipalAccount": "123456789012" }
+        }));
+
+        for policy in [
+            None,
+            Some(""),
+            Some(open_allow.as_str()),
+            Some(named_allow.as_str()),
+            Some(other_runtime.as_str()),
+            Some(account_exception.as_str()),
+            Some(mixed_exception.as_str()),
+        ] {
+            let callers = callers(policy, "IAM");
+            assert_eq!(callers.evaluation, "open", "{policy:?}");
+            assert!(callers.principals.is_empty(), "{policy:?}");
+        }
+    }
+
+    #[test]
+    fn callers_are_unknown_when_the_policy_cannot_be_read_exactly() {
+        let wildcard_exception = deny_except(json!({
+            "ArnNotLike": { "aws:PrincipalArn": "arn:aws:iam::123456789012:role/*" }
+        }));
+        let other_condition = deny_except(json!({
+            "ArnNotEquals": { "aws:PrincipalArn": ENTRY_ROLE },
+            "StringNotEquals": { "aws:SourceVpce": "vpce-0123456789abcdef0" }
+        }));
+        let not_action = serde_json::json!({
+            "Statement": [{
+                "Effect": "Deny",
+                "NotAction": "bedrock-agentcore:GetAgentRuntime",
+                "Principal": "*",
+                "Resource": RUNTIME_ARN,
+                "Condition": { "ArnNotEquals": { "aws:PrincipalArn": ENTRY_ROLE } }
+            }]
+        })
+        .to_string();
+
+        for policy in [
+            "not json",
+            "{}",
+            r#"{"Statement":[]}"#,
+            r#"{"Statement":[{"Effect":"Deny"}]}"#,
+            wildcard_exception.as_str(),
+            other_condition.as_str(),
+            not_action.as_str(),
+        ] {
+            let callers = callers(Some(policy), "IAM");
+            assert_eq!(callers.evaluation, "unknown", "{policy}");
+            assert!(callers.principals.is_empty(), "{policy}");
+        }
+    }
+
+    #[test]
+    fn callers_of_a_token_runtime_are_token_only_or_unknown_and_never_listed() {
+        let policy = deny_except(json!({ "ArnNotEquals": { "aws:PrincipalArn": ENTRY_ROLE } }));
+
+        // A token runtime refuses IAM callers; whether a denial keyed on IAM principals binds token holders
+        // is not established, so no principal is listed.
+        let denied = callers(Some(&policy), "CUSTOM_JWT");
+        assert_eq!(denied.evaluation, "unknown");
+        assert!(denied.principals.is_empty());
+
+        let allow_only = serde_json::json!({ "Statement": [{
+            "Effect": "Allow",
+            "Action": "bedrock-agentcore:InvokeAgentRuntime",
+            "Principal": { "AWS": OTHER_ROLE },
+            "Resource": RUNTIME_ARN,
+        }] })
+        .to_string();
+        for policy in [None, Some(""), Some(allow_only.as_str())] {
+            let jwt = callers(policy, "CUSTOM_JWT");
+            assert_eq!(jwt.evaluation, "tokenOnly", "{policy:?}");
+            assert!(jwt.principals.is_empty());
+        }
+
+        let unreadable = callers(Some("not json"), "CUSTOM_JWT");
+        assert_eq!(unreadable.evaluation, "unknown");
+
+        let other = callers(Some(&policy), "UNKNOWN");
+        assert_eq!(other.evaluation, "unknown");
+        assert!(other.principals.is_empty());
+    }
+
+    #[test]
+    fn tool_gateways_are_matched_by_host_and_report_only_the_gateway() {
+        let first = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/first";
+        let second = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/second";
+        let gateways = [
+            (
+                Some(
+                    "https://first.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp"
+                        .to_owned(),
+                ),
+                first.to_owned(),
+            ),
+            (
+                Some(
+                    "https://second.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp"
+                        .to_owned(),
+                ),
+                second.to_owned(),
+            ),
+            (
+                None,
+                "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/unreadable".to_owned(),
+            ),
+        ];
+        let variables = std::collections::HashMap::from([
+            (
+                "TOOLS_URL".to_owned(),
+                " https://SECOND.gateway.bedrock-agentcore.us-west-2.amazonaws.com ".to_owned(),
+            ),
+            (
+                "HYPERSHELL_GATEWAY_URL".to_owned(),
+                "https://first.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp".to_owned(),
+            ),
+            (
+                "SAME_AGAIN".to_owned(),
+                "https://first.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp?x=1".to_owned(),
+            ),
+            (
+                "WITH_CREDENTIAL".to_owned(),
+                "https://user:secret-value@second.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp"
+                    .to_owned(),
+            ),
+            ("ELSEWHERE".to_owned(), "https://tools.example.test/mcp".to_owned()),
+            ("NOT_A_URL".to_owned(), "first.gateway.bedrock-agentcore.us-west-2.amazonaws.com".to_owned()),
+        ]);
+
+        let matched = runtime_tool_gateway_arns(Some(&variables), &gateways);
+
+        assert_eq!(matched, [first, second]);
+        assert!(runtime_tool_gateway_arns(None, &gateways).is_empty());
+        let only_credential = std::collections::HashMap::from([(
+            "WITH_CREDENTIAL".to_owned(),
+            "https://user:secret-value@second.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp"
+                .to_owned(),
+        )]);
+        assert!(runtime_tool_gateway_arns(Some(&only_credential), &gateways).is_empty());
     }
 }

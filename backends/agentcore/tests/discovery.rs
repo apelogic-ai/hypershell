@@ -375,6 +375,8 @@ fn inventory(healthy: bool) -> AgentInventory {
             governance_gaps: vec![],
             workload_identity_arn: None,
             inference: None,
+            callers: None,
+            tool_gateway_arns: vec![],
         }],
         gateways: vec![AgentInventoryGateway {
             gateway_arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example"
@@ -682,7 +684,9 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
                         { "variableName": "MODEL_BASE_URL" },
                         { "variableName": "MODEL_GATEWAY_URL", "host": "gateway.example.invalid" }
                     ]
-                }
+                },
+                "callers": { "evaluation": "unknown", "principals": [] },
+                "toolGatewayArns": ["arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/tools"]
             }],
             "gateways": [{
                 "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example",
@@ -1201,6 +1205,16 @@ async fn passthrough_target_links_the_exact_runtime_from_the_same_scan() {
     let runtime = &inventory.runtimes[0];
     assert!(runtime.resource_policy.caller_restricted);
     assert_eq!(runtime.governance_state, "governed");
+    // The fixture runtime accepts tokens and has a denial keyed on an IAM principal: no caller list is stated.
+    let callers = runtime.callers.as_ref().expect("callers");
+    assert_eq!(callers.evaluation, "unknown");
+    assert!(callers.principals.is_empty());
+    assert_eq!(
+        runtime.tool_gateway_arns,
+        ["arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/tools"]
+    );
+    let report = serde_json::to_string(&inventory).expect("inventory JSON");
+    assert!(!report.contains("example-secret") && !report.contains("example-api-key"));
 
     let target = &inventory.gateways[0].targets[0];
     assert_eq!(target.target_type, "PASSTHROUGH");

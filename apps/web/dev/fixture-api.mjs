@@ -10,7 +10,7 @@
 //                         --experimental-https` creates; the fixture waits for them
 //   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
 //   FIXTURE_STEP_MS       time per enrollment step (registered, online, discovered); default 10000
-// POST /__state?backends=empty|one&enrollment=pending|registered|online|discovered&inventory=reported|none&scans=reset
+// POST /__state?backends=empty|one&enrollment=pending|registered|online|discovered&inventory=reported|callers|none&scans=reset
 // sets what it returns.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -58,6 +58,19 @@ function productionInventory() {
     ...agent, ...inference[agent.agentRuntimeId], agentRuntimeArn: arn("runtime", agent.agentRuntimeId), agentRuntimeVersion: "1", endpoints: [],
   }));
   const [support, triage] = runtimes;
+  // inventory=callers: a Governor that also reports who can call each agent and which tool gateway it is set to use.
+  if (state.inventory === "callers") {
+    support.callers = { evaluation: "open", principals: [] };
+    triage.callers = {
+      evaluation: "listed",
+      principals: [
+        { principalArn: role("on-call-operator"), route: "direct" },
+        { principalArn: role("triage-entry"), route: "entryGateway", gatewayArn: arn("gateway", "triage-entry-p4") },
+      ],
+    };
+    support.toolGatewayArns = [arn("gateway", "ticket-tools-m7")];
+    triage.toolGatewayArns = [arn("gateway", "ticket-tools-m7")];
+  }
   const model = (resourceType, resourceId) => ({
     effect: "ALLOW", resourceType, resourceId, resourceArn: `arn:aws:bedrock:us-east-1::${resourceId}`, actions: ["bedrock:InvokeModel"],
   });

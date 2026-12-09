@@ -2701,6 +2701,20 @@ export interface components {
             /** @description Set by the control plane, not the Governor. Known routes are bedrock, gateway and unknown, or the label of a configured model gateway; consumers must handle unknown routes. */
             route?: string;
         };
+        runtimeCaller: {
+            principalArn: string;
+            /** @description Known routes are entryGateway (the principal is the role of a gateway that targets this runtime) and direct (any other principal: it reaches the runtime without passing a gateway); consumers must handle unknown routes. */
+            route: string;
+            /** @description The gateway whose role this is, when the route is entryGateway. */
+            gatewayArn?: string;
+        };
+        /** @description Who may invoke the runtime, as far as the runtime's own authorizer and resource policy state it. Identity policies elsewhere in the account are not read. */
+        runtimeCallers: {
+            /** @description Known evaluations are listed (on a runtime that accepts IAM principals, the resource policy denies the whole invoke action family to every principal except those in principals), open (no such denial: any principal that the account's IAM allows may invoke, and none are listed), tokenOnly (a runtime that accepts tokens, not IAM principals, with no caller denial: any holder of an accepted token may invoke) and unknown (the policy could not be read exactly, denies only part of the invoke action family, or denies callers on a token runtime); consumers must handle unknown evaluations. */
+            evaluation: string;
+            /** @description The principals the resource policy excepts from its denial. Empty unless the evaluation is listed. */
+            principals: components["schemas"]["runtimeCaller"][];
+        };
         runtime: {
             agentRuntimeArn: string;
             agentRuntimeId: string;
@@ -2718,6 +2732,9 @@ export interface components {
             governanceGaps?: components["schemas"]["governanceGap"][];
             workloadIdentityArn?: string;
             inference?: components["schemas"]["runtimeInference"];
+            callers?: components["schemas"]["runtimeCallers"];
+            /** @description Gateways in the same account whose URL host equals the host of an http(s) URL in the runtime's environment. Only the gateway is named, never a variable name or value. A gateway the runtime reaches through code, parameters or secrets is not listed, so an empty or absent list does not mean the runtime calls none. */
+            toolGatewayArns?: string[];
         };
         objectReference: {
             id: string;
@@ -2883,6 +2900,23 @@ export interface components {
                     governanceGaps?: components["schemas"]["governanceGap"][];
                     workloadIdentityArn?: string;
                     inference?: components["schemas"]["runtimeInference"];
+                    callers?: components["schemas"]["runtimeCallers"];
+                    /** @description Gateways in the same account whose URL host equals the host of an http(s) URL in the runtime's environment. Only the gateway is named, never a variable name or value. A gateway the runtime reaches through code, parameters or secrets is not listed, so an empty or absent list does not mean the runtime calls none. */
+                    toolGatewayArns?: string[];
+                };
+                /** @description Who may invoke the runtime, as far as the runtime's own authorizer and resource policy state it. Identity policies elsewhere in the account are not read. */
+                runtimeCallers: {
+                    /** @description Known evaluations are listed (on a runtime that accepts IAM principals, the resource policy denies the whole invoke action family to every principal except those in principals), open (no such denial: any principal that the account's IAM allows may invoke, and none are listed), tokenOnly (a runtime that accepts tokens, not IAM principals, with no caller denial: any holder of an accepted token may invoke) and unknown (the policy could not be read exactly, denies only part of the invoke action family, or denies callers on a token runtime); consumers must handle unknown evaluations. */
+                    evaluation: string;
+                    /** @description The principals the resource policy excepts from its denial. Empty unless the evaluation is listed. */
+                    principals: components["schemas"]["runtimeCaller"][];
+                };
+                runtimeCaller: {
+                    principalArn: string;
+                    /** @description Known routes are entryGateway (the principal is the role of a gateway that targets this runtime) and direct (any other principal: it reaches the runtime without passing a gateway); consumers must handle unknown routes. */
+                    route: string;
+                    /** @description The gateway whose role this is, when the route is entryGateway. */
+                    gatewayArn?: string;
                 };
                 gatewayTargetDetail: {
                     /** @description Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds. */

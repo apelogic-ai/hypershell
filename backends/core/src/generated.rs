@@ -237,6 +237,8 @@ pub struct AgentInventoryRuntime {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub authorizer_type: ::std::option::Option<std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub callers: ::std::option::Option<AgentInventoryRuntimeCallers>,
     pub endpoints: ::std::vec::Vec<AgentInventoryRuntimeEndpoint>,
     #[serde(
         rename = "executionRoleArn",
@@ -255,11 +257,40 @@ pub struct AgentInventoryRuntime {
     #[serde(rename = "resourcePolicy")]
     pub resource_policy: AgentInventoryResourcePolicySummary,
     pub status: std::string::String,
+    #[doc = "Gateways in the same account whose URL host equals the host of an http(s) URL in the runtime's environment. Only the gateway is named, never a variable name or value. A gateway the runtime reaches through code, parameters or secrets is not listed, so an empty or absent list does not mean the runtime calls none."]
+    #[serde(
+        rename = "toolGatewayArns",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub tool_gateway_arns: ::std::vec::Vec<std::string::String>,
     #[serde(
         rename = "workloadIdentityArn",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub workload_identity_arn: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryRuntimeCaller`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryRuntimeCaller {
+    #[doc = "The gateway whose role this is, when the route is entryGateway."]
+    #[serde(
+        rename = "gatewayArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub gateway_arn: ::std::option::Option<std::string::String>,
+    #[serde(rename = "principalArn")]
+    pub principal_arn: std::string::String,
+    #[doc = "Known routes are entryGateway (the principal is the role of a gateway that targets this runtime) and direct (any other principal: it reaches the runtime without passing a gateway); consumers must handle unknown routes."]
+    pub route: std::string::String,
+}
+#[doc = "Who may invoke the runtime, as far as the runtime's own authorizer and resource policy state it. Identity policies elsewhere in the account are not read."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryRuntimeCallers {
+    #[doc = "Known evaluations are listed (on a runtime that accepts IAM principals, the resource policy denies the whole invoke action family to every principal except those in principals), open (no such denial: any principal that the account's IAM allows may invoke, and none are listed), tokenOnly (a runtime that accepts tokens, not IAM principals, with no caller denial: any holder of an accepted token may invoke) and unknown (the policy could not be read exactly, denies only part of the invoke action family, or denies callers on a token runtime); consumers must handle unknown evaluations."]
+    pub evaluation: std::string::String,
+    #[doc = "The principals the resource policy excepts from its denial. Empty unless the evaluation is listed."]
+    pub principals: ::std::vec::Vec<AgentInventoryRuntimeCaller>,
 }
 #[doc = "`AgentInventoryRuntimeEndpoint`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

@@ -157,4 +157,86 @@ describe("backend map model", () => {
     expect(model.edges.some((edge) => edge.source === gatewayArn("entry-checked"))).toBe(false);
     expect(model.edges.some((edge) => edge.source === gatewayArn("tools-checked"))).toBe(false);
   });
+
+  it("draws direct callers and agent-to-tool-gateway paths only from reported facts", () => {
+    const facts = view();
+    const [checked, bypass] = facts.inventory.runtimes;
+    checked!.callers = {
+      evaluation: "listed",
+      principals: [
+        { principalArn: "arn:example:iam::role/entry-role", route: "entryGateway", gatewayArn: gatewayArn("entry-checked") },
+        { principalArn: "arn:example:iam::role/team/operator", route: "direct" },
+        { principalArn: "arn:example:iam::role/later-kind", route: "a-route-added-later" },
+      ],
+    };
+    checked!.toolGatewayArns = [gatewayArn("tools-checked"), gatewayArn("tools-unchecked"), gatewayArn("not-in-report")];
+    bypass!.callers = { evaluation: "listed", principals: [{ principalArn: "arn:example:iam::role/team/operator", route: "direct" }] };
+
+    const model = buildBackendMapModel(facts);
+
+    expect(model.columns.map(({ label, nodeIds }) => [label, nodeIds.length])).toEqual([
+      ["Callers", 2],
+      ["Entry gateways", 2],
+      ["Agents", 2],
+      ["Tool gateways", 2],
+      ["Tool targets", 2],
+    ]);
+    const callers = model.nodes.filter((node) => node.kind === "caller");
+    expect(callers.map(({ title, sub, gap }) => [title, sub, gap])).toEqual([
+      ["operator", "arn:example:iam::role/team/operator", true],
+      ["later-kind", "arn:example:iam::role/later-kind", true],
+    ]);
+    expect(model.edges.filter((edge) => edge.tone === "bypass").map(({ source, target }) => [source, target])).toEqual([
+      ["caller:arn:example:iam::role/team/operator", runtimeArn("checked")],
+      ["caller:arn:example:iam::role/later-kind", runtimeArn("checked")],
+      ["caller:arn:example:iam::role/team/operator", runtimeArn("bypass")],
+    ]);
+    expect(model.edges.filter((edge) => edge.source === runtimeArn("checked")).map(({ target, tone }) => [target, tone])).toEqual([
+      [gatewayArn("tools-checked"), "checked"],
+      [gatewayArn("tools-unchecked"), "unchecked"],
+    ]);
+    const facts_ = Object.fromEntries(model.nodeById[runtimeArn("checked")]!.facts.map(({ label, value }) => [label, value]));
+    expect(facts_["Who can call"]).toBe("Only entry-role, operator, later-kind");
+    expect(facts_["Calls tools through"]).toBe("tools-checked, tools-unchecked");
+  });
+
+  it("shows open and token callers as one node each and never as a list", () => {
+    const facts = view();
+    const [checked, bypass] = facts.inventory.runtimes;
+    checked!.callers = { evaluation: "open", principals: [{ principalArn: "arn:example:iam::role/ignored", route: "direct" }] };
+    bypass!.callers = { evaluation: "open", principals: [] };
+    facts.inventory.runtimes.push(
+      { agentRuntimeArn: runtimeArn("token"), agentRuntimeId: "token-agent", callers: { evaluation: "tokenOnly", principals: [] } },
+      { agentRuntimeArn: runtimeArn("unknown"), agentRuntimeId: "unknown-agent", callers: { evaluation: "unknown", principals: [] } },
+      { agentRuntimeArn: runtimeArn("later"), agentRuntimeId: "later-agent", callers: { evaluation: "an-evaluation-added-later", principals: [] } },
+      { agentRuntimeArn: runtimeArn("closed"), agentRuntimeId: "closed-agent", callers: { evaluation: "listed", principals: [] } },
+    );
+
+    const model = buildBackendMapModel(facts);
+
+    expect(model.nodes.filter((node) => node.kind === "caller").map(({ title, sub }) => [title, sub])).toEqual([
+      ["Any principal this account's IAM allows", "Not listed"],
+      ["Anyone with an accepted token", "Not listed"],
+    ]);
+    expect(model.edges.filter((edge) => edge.tone === "bypass").map(({ source, target }) => [source, target])).toEqual([
+      ["caller:any-iam-principal", runtimeArn("checked")],
+      ["caller:any-iam-principal", runtimeArn("bypass")],
+      ["caller:any-token-holder", runtimeArn("token")],
+    ]);
+    const whoCanCall = (name: string) =>
+      model.nodeById[runtimeArn(name)]!.facts.find((fact) => fact.label === "Who can call")?.value;
+    expect(whoCanCall("checked")).toBe("Any principal this account's IAM allows");
+    expect(whoCanCall("token")).toBe("Anyone with an accepted token");
+    expect(whoCanCall("unknown")).toBe("Not known");
+    expect(whoCanCall("later")).toBe("Not known");
+    expect(whoCanCall("closed")).toBe("No one");
+  });
+
+  it("renders a report without caller or tool-gateway facts as before", () => {
+    const model = buildBackendMapModel(view());
+
+    expect(model.columns.map((column) => column.id)).toEqual(["entry-gateways", "agents", "tool-gateways", "tool-targets"]);
+    expect(model.nodeById[runtimeArn("checked")]!.facts.map((fact) => fact.label))
+      .toEqual(["Runtime", "Status", "Coverage", "Reached through"]);
+  });
 });
