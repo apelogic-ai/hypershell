@@ -2176,13 +2176,24 @@ export interface components {
             /** @description Unique among the tenant's connections to the same system, and never changes. */
             name: string;
             displayName?: string;
-            /** @description Strict because the browser-encrypted envelope must not admit a plaintext credential field. Omitted by clients that create connection metadata before collecting a credential. */
+            /** @description Strict because the browser-encrypted envelope must not admit a plaintext credential field. Version 2: a random data key encrypts the value, and each recipient entry protects that data key for one of the backend's published keys. The value is bound to its suite, key names, backend, connection kind and connection name through the authenticated data (their RFC 8785 canonical JSON, members suite, keyIds, backendId, connectionKind and name), so it decrypts only for that backend and that connection slot. The limits and suite parameters are in connection-value.json. Omitted by clients that create connection metadata before collecting a credential. */
             encryptedValue?: {
                 /** @constant */
                 format: "encrypted";
-                keyId: string;
                 /** @constant */
-                algorithm: "RSA-OAEP-256";
+                version: 2;
+                /** @description The encryption suite, an open name. The known suite is RSA-OAEP-256+A256GCM: one recipient whose key wraps a random 32-byte data key with RSA-OAEP-256, and the value encrypted with AES-256-GCM under that data key. A value is refused unless the selected backend publishes a key that lists its suite. */
+                suite: string;
+                recipients: {
+                    keyId: string;
+                    /** @description The published key's algorithm, such as RSA-OAEP-256. */
+                    algorithm: string;
+                    /** @description The data key protected for this key, base64url without padding. */
+                    encapsulation: string;
+                }[];
+                /** @description The value cipher's nonce, base64url without padding. */
+                nonce: string;
+                /** @description The encrypted value with its authentication tag appended, base64url without padding. The length limit follows from maxPlaintextBytes in connection-value.json. */
                 ciphertext: string;
             };
             /** @description Strict because unknown authorization fields could change delegated access. */

@@ -29,6 +29,8 @@ COPY --from=deps /app/node_modules ./node_modules
 
 COPY apps/api ./apps/api
 COPY contract/governor/v0/*.schema.json ./contract/governor/v0/
+# The limits and suite parameters of an encrypted connection value, read at startup.
+COPY contract/governor/v0/connection-value.json ./contract/governor/v0/
 
 USER node
 RUN node apps/api/test/private-enrollment-container-smoke.mjs
