@@ -50,31 +50,59 @@ describe("backend detail", () => {
     expect(within(tabs).getByRole("link", { name: "Governor" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("maps gateways, agents and tool targets as cards with their status, and leaves out callers it has no data for", () => {
+  it("keeps truthful card columns for phone widths and leaves out callers and runtime targets", () => {
     render(<BackendMap view={view} />);
-    const columns = screen.getAllByRole("region");
-    expect(columns.map((column) => within(column).getByRole("heading").textContent)).toEqual(["Gateways1", "Agents1", "Tool targets1"]);
-    expect(screen.queryByText(/Callers/u)).toBeNull();
+    const mobile = screen.getByTestId("backend-map-mobile");
+    const columns = within(mobile).getAllByRole("region");
+    expect(columns.map((column) => within(column).getByRole("heading").textContent)).toEqual([
+      "Entry gateways1", "Agents1", "Tool gateways0", "Tool targets0",
+    ]);
+    expect(within(mobile).queryByText(/Callers/u)).toBeNull();
 
-    const [gateways, agents, targets] = columns;
-    const gateway = within(gateways!).getByRole("listitem");
+    const [gateways, agents, toolGateways, targets] = columns;
+    const gateway = within(gateways!).getByRole("button", { name: /entry/u });
     expect(gateway).toHaveTextContent("entry");
-    expect(gateway).toHaveTextContent("Entry · Token sign-in · 1 target · no interceptor");
+    expect(gateway).toHaveTextContent("Token sign-in · 1 target · no interceptor");
     expect(within(gateway).getByText("Ready")).toBeInTheDocument();
 
-    const agent = within(agents!).getByRole("listitem");
-    expect(within(agent).getByRole("link", { name: "Support agent" })).toHaveAttribute("href", "/agents/support-a1");
+    const agent = within(agents!).getByRole("button", { name: /Support agent/u });
     expect(agent).toHaveTextContent("support-a1");
     expect(within(agent).getByText("Not governed")).toBeInTheDocument();
     expect(within(agent).getByText("2 gaps")).toBeInTheDocument();
     expect(agent).toHaveAttribute("data-tone", "bad");
+    expect(within(toolGateways!).getByText("None reported.")).toBeInTheDocument();
+    expect(within(targets!).getByText("None reported.")).toBeInTheDocument();
+    expect(screen.getByTestId("backend-map-canvas")).toBeInTheDocument();
+  });
 
-    const target = within(targets!).getByRole("listitem");
-    expect(target).toHaveTextContent("support");
-    expect(target).toHaveTextContent("Agent runtime · behind entry");
-    // The entry gateway reports no interceptor, so nothing checks the calls behind it.
-    expect(within(target).getByText("Unchecked")).toBeInTheDocument();
-    expect(target).toHaveAttribute("data-tone", "warn");
+  it("filters gaps and opens a resizing fact panel from a node selection", async () => {
+    const user = userEvent.setup();
+    render(<BackendMap view={view} />);
+    const shell = screen.getByTestId("backend-map-desktop");
+    expect(shell).toHaveAttribute("data-panel-open", "false");
+    expect(screen.getByText("Checked by HyperShell")).toBeInTheDocument();
+    expect(screen.getByText("Not checked")).toBeInTheDocument();
+    expect(screen.getByText("Bypasses admission")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Gaps only" }));
+    expect(shell).toHaveAttribute("data-map-filter", "gaps");
+    const mobile = screen.getByTestId("backend-map-mobile");
+    expect(within(mobile).getByRole("button", { name: /entry/u })).toHaveAttribute("data-dimmed", "true");
+    expect(within(mobile).getByRole("button", { name: /Support agent/u })).toHaveAttribute("data-dimmed", "false");
+
+    await user.click(within(mobile).getByRole("button", { name: /Support agent/u }));
+    expect(shell).toHaveAttribute("data-panel-open", "true");
+    const panel = screen.getByRole("complementary", { name: "Support agent details" });
+    expect(within(panel).getByText("Runtime").nextSibling).toHaveTextContent("support-a1");
+    expect(within(panel).getByText("Reached through").nextSibling).toHaveTextContent("entry");
+    expect(panel).toHaveTextContent("One.");
+    expect(panel).toHaveTextContent("Two.");
+    expect(within(panel).getByRole("link", { name: "Open agent" })).toHaveAttribute("href", "/agents/support-a1");
+    expect(within(panel).getByRole("link", { name: "View findings" })).toHaveAttribute("href", "/backends/b1?tab=findings");
+
+    await user.click(within(panel).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("complementary", { name: "Support agent details" })).toBeNull();
+    expect(shell).toHaveAttribute("data-panel-open", "false");
   });
 
   it("lists each finding with a plain title, the resource it is about and its topic", () => {
@@ -273,15 +301,24 @@ describe("backend detail", () => {
 
   it("shows how many tools a target defines, on the map and in its gateway's row, only when it was counted", async () => {
     const counted = structuredClone(view);
-    counted.inventory.gateways[0]!.targets[0]!.toolCount = 6;
+    counted.inventory.gateways.push({
+      gatewayArn: "arn:example:gateway/tools",
+      gatewayId: "tools-1",
+      name: "tools",
+      status: "READY",
+      authorizerType: "CUSTOM_JWT",
+      interceptors: [{}],
+      targets: [{ targetId: "tools-target", name: "support-tools", status: "READY", targetType: "LAMBDA", toolCount: 6 }],
+    });
     const { unmount } = render(<BackendMap view={counted} />);
-    const target = within(screen.getAllByRole("region")[2]!).getByRole("listitem");
-    expect(target).toHaveTextContent("Agent runtime · behind entry · 6 tools");
+    const mobile = screen.getByTestId("backend-map-mobile");
+    const target = within(within(mobile).getByRole("region", { name: "Tool targets" })).getByRole("button", { name: /support-tools/u });
+    expect(target).toHaveTextContent("Lambda function · 6 tools");
     unmount();
 
     render(<BackendInventoryTables view={counted} backendName="example-account" />);
-    await userEvent.setup().click(screen.getByRole("button", { name: "Show the targets of entry" }));
-    const [row] = within(screen.getByRole("rowgroup", { name: "Targets of entry" })).getAllByRole("row");
-    expect(within(row!).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["support", "", "Agent runtime · 6 tools", "Ready"]);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Show the targets of tools" }));
+    const [row] = within(screen.getByRole("rowgroup", { name: "Targets of tools" })).getAllByRole("row");
+    expect(within(row!).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["support-tools", "", "Lambda function · 6 tools", "Ready"]);
   });
 });

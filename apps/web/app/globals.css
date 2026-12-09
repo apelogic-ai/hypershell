@@ -1,4 +1,17 @@
 @import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@keyframes map-dash {
+  to { stroke-dashoffset: -28; }
+}
+
+.react-flow__edge.map-edge-animated path {
+  animation: map-dash 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__edge.map-edge-animated path { animation: none; }
+}
 @import "tw-animate-css";
 
 /* HyperShell v3 control plane theme. Values are ported from the owner's v3 prototype, which follows
