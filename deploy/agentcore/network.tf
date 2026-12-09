@@ -94,10 +94,12 @@ locals {
     "logs.${var.aws_region}.amazonaws.com",
   ])
 
-  allowed_runtime_dns_domains = setunion(
-    local.required_runtime_dns_domains,
-    local.private_network.allowed_dns_domains,
-  )
+  # The service stores each name with one trailing dot. Writing that form keeps a later plan free of changes;
+  # a name may be given with or without the dot.
+  allowed_runtime_dns_domains = toset([
+    for domain in setunion(local.required_runtime_dns_domains, local.private_network.allowed_dns_domains) :
+    "${trimsuffix(domain, ".")}."
+  ])
 }
 
 resource "aws_iam_role_policy" "runtime_network_boundary" {
@@ -146,7 +148,7 @@ resource "aws_route53_resolver_firewall_domain_list" "runtime_blocked" {
   count = local.private_network_enabled ? 1 : 0
 
   name    = local.private_network.names.dns_block_domain_list
-  domains = ["*"]
+  domains = ["*."]
   tags    = var.tags
 }
 

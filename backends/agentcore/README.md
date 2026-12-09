@@ -137,6 +137,12 @@ interceptor-input, and policy-engine configuration.
 
 ## Governed-loop exit artifacts
 
+The entry Gateway's interceptor runs on requests and on responses. The
+deployment module declares both interception points, and the Governor sets the
+response side to streaming mode on every renewal, because the Terraform provider
+cannot express that mode. A plan after a clean install therefore shows no change
+to the entry Gateway.
+
 The entry REQUEST interceptor removes any caller-supplied run-token handoff
 header and replaces it with the token minted for the admitted run. The entry
 Gateway invokes the IAM-authenticated Runtime through a native Runtime target

@@ -353,8 +353,11 @@ resource "aws_bedrockagentcore_gateway" "entry" {
   role_arn        = aws_iam_role.execution["entry_gateway"].arn
   tags            = var.tags
 
+  # The Governor keeps this interceptor on responses too, in streaming mode, on every renewal: run status is
+  # recorded from the response. The provider cannot express the response mode, so the Governor sets it; both
+  # points are declared here so that a later plan matches the gateway instead of removing RESPONSE.
   interceptor_configuration {
-    interception_points = ["REQUEST"]
+    interception_points = ["REQUEST", "RESPONSE"]
 
     interceptor {
       lambda {

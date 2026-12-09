@@ -297,20 +297,22 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
       aws_lambda_invocation.private_network_check[0].lifecycle_scope == "CREATE_ONLY" &&
       toset(keys(aws_lambda_invocation.private_network_check[0].triggers)) == toset(["governed_runtime_arns", "vpc_id"]) &&
       aws_lambda_invocation.private_network_check[0].triggers.vpc_id == local.private_network.vpc_id &&
-      toset(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains) == setunion(var.private_network.allowed_dns_domains, toset([
-        "api.ecr.${var.aws_region}.amazonaws.com",
-        "*.dkr.ecr.${var.aws_region}.amazonaws.com",
-        "s3.${var.aws_region}.amazonaws.com",
-        "*.s3.${var.aws_region}.amazonaws.com",
-        "*.gateway.bedrock-agentcore.${var.aws_region}.amazonaws.com",
-        "logs.${var.aws_region}.amazonaws.com",
-      ])) &&
-      !contains(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains, "undeclared.example.invalid") &&
+      # Names carry one trailing dot, the form the service stores, so a later plan shows no change.
+      toset(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains) == toset([
+        "updates.example.invalid.",
+        "api.ecr.${var.aws_region}.amazonaws.com.",
+        "*.dkr.ecr.${var.aws_region}.amazonaws.com.",
+        "s3.${var.aws_region}.amazonaws.com.",
+        "*.s3.${var.aws_region}.amazonaws.com.",
+        "*.gateway.bedrock-agentcore.${var.aws_region}.amazonaws.com.",
+        "logs.${var.aws_region}.amazonaws.com.",
+      ]) &&
+      !contains(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains, "undeclared.example.invalid.") &&
       aws_route53_resolver_firewall_rule.runtime_allowed[0].action == "ALLOW" &&
       aws_route53_resolver_firewall_rule.runtime_allowed[0].firewall_domain_redirection_action == "TRUST_REDIRECTION_DOMAIN" &&
       aws_route53_resolver_firewall_rule.runtime_allowed[0].priority < aws_route53_resolver_firewall_rule.runtime_blocked[0].priority &&
       aws_route53_resolver_firewall_rule.runtime_allowed[0].firewall_domain_list_id == aws_route53_resolver_firewall_domain_list.runtime_allowed[0].id &&
-      toset(aws_route53_resolver_firewall_domain_list.runtime_blocked[0].domains) == toset(["*"]) &&
+      toset(aws_route53_resolver_firewall_domain_list.runtime_blocked[0].domains) == toset(["*."]) &&
       aws_route53_resolver_firewall_rule.runtime_blocked[0].action == "BLOCK" &&
       aws_route53_resolver_firewall_rule.runtime_blocked[0].block_response == "NXDOMAIN" &&
       aws_route53_resolver_firewall_rule.runtime_blocked[0].firewall_domain_list_id == aws_route53_resolver_firewall_domain_list.runtime_blocked[0].id &&
@@ -635,6 +637,29 @@ run "refuses_empty_provisioning_role_name" {
   }
 
   expect_failures = [var.private_network]
+}
+
+run "writes_each_allowed_dns_domain_once_with_one_trailing_dot" {
+  command = plan
+
+  variables {
+    private_network = merge(var.private_network, {
+      allowed_dns_domains = ["updates.example.invalid", "updates.example.invalid.", "packages.example.invalid."]
+    })
+  }
+
+  assert {
+    condition = (
+      contains(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains, "updates.example.invalid.") &&
+      contains(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains, "packages.example.invalid.") &&
+      length(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains) == 8 &&
+      alltrue([
+        for domain in aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains :
+        endswith(domain, ".") && !endswith(domain, "..")
+      ])
+    )
+    error_message = "A domain given with or without a trailing dot must be written once, with exactly one."
+  }
 }
 
 run "refuses_empty_allowed_dns_domain" {
