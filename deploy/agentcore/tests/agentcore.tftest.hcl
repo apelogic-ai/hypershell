@@ -2137,6 +2137,25 @@ run "creates_no_connection_key_for_discovery_only" {
   }
 }
 
+run "refuses_a_renewal_configuration_over_the_lambda_limit" {
+  command = plan
+
+  # A discovery-only install keeps every value known at plan time, so the size check can be exercised here.
+  variables {
+    discovery_only = true
+    handler_contract = {
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid/${join("", [for index in range(410) : "0123456789"])}"
+    }
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+  }
+
+  expect_failures = [aws_lambda_function.governor_renewal]
+}
+
 run "schedules_lease_renewal" {
   command = plan
 
