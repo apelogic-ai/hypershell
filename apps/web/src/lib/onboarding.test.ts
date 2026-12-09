@@ -5,7 +5,6 @@ import {
   agentRows,
   backendRows,
   bootstrapSnippet,
-  discoveryText,
   enrollmentText,
   governorSecretCommand,
   isEnrollmentId,
@@ -46,14 +45,6 @@ test("the registration snippet points at this API and leaves account-specific va
   assert.match(snippet, /api_url\s+= "https:\/\/api\.example\.test"/);
   assert.match(snippet, /secret_arn\s+= "<secret ARN from step 1>"/);
   assert.doesNotMatch(snippet, /enr_/, "the code never appears in the snippet");
-});
-
-test("discovery text covers every known phase and unknown ones", () => {
-  assert.match(discoveryText({ requestId: "r", status: "pending" }), /queued/i);
-  assert.match(discoveryText({ requestId: "r", status: "running" }), /running/i);
-  assert.match(discoveryText({ requestId: "r", status: "done", inventoryReportedAt: "2026-12-04T00:00:00Z" }), /finished/i);
-  assert.match(discoveryText({ requestId: "r", status: "failed", failureReason: "No access." }), /No access\./);
-  assert.match(discoveryText({ requestId: "r", status: "paused" }), /paused/);
 });
 
 test("backend rows join each backend with its latest inventory", () => {

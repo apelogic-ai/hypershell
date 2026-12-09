@@ -81,6 +81,33 @@ export interface DiscoveryRequestItem {
   inventoryReportedAt?: string;
 }
 
+// How long the page follows a requested scan before it stops waiting for it. A Governor collects requests every
+// few minutes, so a request older than this has most likely not been picked up; the button must not stay disabled
+// for ever because of it.
+export const SCAN_WAIT_MINUTES = 15;
+
+// The requested scan the page should show as in progress, if any: the newest one that is queued or running and
+// was asked for recently.
+export function activeScan(requests: readonly DiscoveryRequestItem[], now: number): string | undefined {
+  return requests
+    .filter((request) =>
+      (request.status === "pending" || request.status === "running") &&
+      request.createdAt !== undefined &&
+      now - Date.parse(request.createdAt) < SCAN_WAIT_MINUTES * 60_000)
+    .sort((left, right) => Date.parse(right.createdAt!) - Date.parse(left.createdAt!))[0]?.requestId;
+}
+
+export type ScanOutcome = { kind: "scanning" } | { kind: "finished" } | { kind: "failed"; message: string };
+
+// What a scan's reported progress means for the Scan now button.
+export function scanOutcome(progress: { status: string; failureReason?: string }): ScanOutcome {
+  if (progress.status === "pending" || progress.status === "running") return { kind: "scanning" };
+  if (progress.status === "failed") {
+    return { kind: "failed", message: `The scan failed. ${progress.failureReason ?? ""}`.trim() };
+  }
+  return { kind: "finished" };
+}
+
 export type BackendTab = "map" | "inventory" | "findings" | "governor";
 
 const BACKEND_TABS: readonly BackendTab[] = ["map", "inventory", "findings", "governor"];

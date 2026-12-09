@@ -1,11 +1,9 @@
-import Link from "next/link";
 import { cache, Suspense } from "react";
 
 import { Page } from "@/components/page.tsx";
 import { SectionBoundary } from "@/components/section-boundary.tsx";
 import { SignInAgain } from "@/components/sections.tsx";
 import { DetailSkeleton, ListSkeleton } from "@/components/skeletons.tsx";
-import { Button } from "@/components/ui/button";
 import {
   BackendBadges,
   BackendGovernorFacts,
@@ -16,7 +14,9 @@ import {
 import { BackendFindings } from "@/components/v3/backend-findings";
 import { BackendMap } from "@/components/v3/backend-map";
 import { PageHeader } from "@/components/v3/page-header";
+import { ScanNow } from "@/components/v3/scan-now";
 import {
+  activeScan,
   backendTab,
   inventoryCount,
   type BackendInventoryView,
@@ -24,11 +24,12 @@ import {
   type DiscoveryRequestItem,
 } from "@/lib/backend-detail.ts";
 import { readWebConfig } from "@/lib/config.ts";
-import { backendRows, discoveryText, type BackendList, type DiscoveryView } from "@/lib/onboarding.ts";
+import { relativeAge, shortDateTime } from "@/lib/format.ts";
+import { backendRows, type BackendList } from "@/lib/onboarding.ts";
 import type { Session } from "@/lib/session.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
-import { runDiscovery } from "../actions.ts";
+import { scanProgress, startScan } from "../actions.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -62,19 +63,32 @@ async function connectedBackend(session: Session, backendId: string) {
   return item === undefined || row === undefined ? undefined : { item, row };
 }
 
-function ScanNow({ backendId }: { backendId: string }) {
-  return (
-    <form action={runDiscovery}>
-      <input type="hidden" name="backendId" value={backendId} />
-      <Button type="submit" variant="outline">Scan now</Button>
-    </form>
-  );
+// A requested scan that is still queued or running when the page is rendered, so the button shows it at once.
+// The button works without this, so a failed read is not a reason to fail the header.
+async function scanInProgress(session: Session, backendId: string): Promise<string | undefined> {
+  try {
+    return activeScan((await readRequests(session, backendId)).items, Date.now());
+  } catch {
+    return undefined;
+  }
+}
+
+// When the backend last completed a scan: the time of its latest inventory report, however it was started.
+async function lastScanned(session: Session, backendId: string) {
+  const at = await readInventory(session, backendId).then((view) => view?.reportedAt).catch(() => undefined);
+  return at === undefined ? undefined : { at, ago: relativeAge(at, Date.now()), exact: `${shortDateTime(at)} UTC` };
 }
 
 async function BackendHeader({ session, backendId, returnPath }: SectionProps) {
   let backend: Awaited<ReturnType<typeof connectedBackend>>;
+  let activeRequestId: string | undefined;
+  let scanned: Awaited<ReturnType<typeof lastScanned>>;
   try {
-    backend = await connectedBackend(session, backendId);
+    [backend, activeRequestId, scanned] = await Promise.all([
+      connectedBackend(session, backendId),
+      scanInProgress(session, backendId),
+      lastScanned(session, backendId),
+    ]);
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
     throw error;
@@ -93,7 +107,15 @@ async function BackendHeader({ session, backendId, returnPath }: SectionProps) {
         title={backend.row.name}
         back={{ href: "/backends", label: "← Backends" }}
         badges={<BackendBadges kind={backend.row.kind} profile={backend.row.profile} heard={backend.row.lastHeartbeatAt !== undefined} />}
-        actions={<ScanNow backendId={backendId} />}
+        actions={
+          <ScanNow
+            backendId={backendId}
+            activeRequestId={activeRequestId}
+            lastScanned={scanned}
+            start={startScan}
+            progress={scanProgress}
+          />
+        }
       />
       <p className="m-0 font-mono text-xs text-muted-foreground">Backend ID {backendId}</p>
     </div>
@@ -169,40 +191,15 @@ async function ScansSection({ session, backendId, returnPath }: SectionProps) {
   return <BackendScans latest={latest} requests={requests} />;
 }
 
-async function DiscoveryResult({ session, backendId, requestId, returnPath }: SectionProps & { requestId: string }) {
-  let view: DiscoveryView;
-  try {
-    view = await userApiRequest<DiscoveryView>(
-      readWebConfig(),
-      session,
-      `/api/v1/backends/${encodeURIComponent(backendId)}/discovery-requests/${encodeURIComponent(requestId)}`,
-    );
-  } catch (error) {
-    if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
-    if (error instanceof UserApiError && error.status === 404) {
-      return <p className="notice">This scan was not found.</p>;
-    }
-    throw error;
-  }
-  const settled = view.status === "done" || view.status === "failed";
-  return (
-    <p className="notice">
-      {discoveryText(view)}{" "}
-      {settled ? null : <Link href={`${returnPath}?tab=governor&discovery=${encodeURIComponent(requestId)}`}>Refresh</Link>}
-    </p>
-  );
-}
-
 export default async function BackendPage({ params, searchParams }: {
   params: Promise<{ backendId: string }>;
-  searchParams: Promise<{ discovery?: string | string[]; tab?: string | string[] }>;
+  searchParams: Promise<{ tab?: string | string[] }>;
 }) {
   const { backendId } = await params;
-  const { discovery, tab } = await searchParams;
+  const { tab } = await searchParams;
   const current = backendTab(tab);
   const returnPath = `/backends/${encodeURIComponent(backendId)}`;
   const session = await userSession(returnPath);
-  const requestId = typeof discovery === "string" && discovery.length > 0 ? discovery : undefined;
   const props = { session, backendId, returnPath };
   return (
     <Page>
@@ -214,13 +211,6 @@ export default async function BackendPage({ params, searchParams }: {
       <Suspense fallback={<BackendTabs backendId={backendId} current={current} />}>
         <TabsWithCount session={session} backendId={backendId} current={current} />
       </Suspense>
-      {requestId === undefined ? null : (
-        <SectionBoundary fallback="The scan could not be loaded. Try again shortly.">
-          <Suspense fallback={<DetailSkeleton label="Checking the scan…" />}>
-            <DiscoveryResult {...props} requestId={requestId} />
-          </Suspense>
-        </SectionBoundary>
-      )}
       {current !== "governor" ? (
         <SectionBoundary fallback="The inventory could not be loaded. Try again shortly.">
           <Suspense fallback={<ListSkeleton label="Loading the inventory…" />}>
