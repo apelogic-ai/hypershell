@@ -303,6 +303,12 @@ test("the Governor tab summarizes the Governor and lists its scans, and Scan now
   await page.getByRole("button", { name: "Scan now" }).click();
   await expect(page).toHaveURL(/\?tab=governor&discovery=disc-/u);
   await expect(page.getByText("Discovery is queued.")).toBeVisible();
+  // The redirect after the scan request is not a failure of the header that holds the button.
+  // (The framework's own route announcer is also an alert, so this looks at the page's sections.)
+  await expect(page.locator("p.notice[role='alert']")).toHaveCount(0);
+  await expect(page.getByText("This backend could not be loaded. Try again shortly.")).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scan now" })).toBeVisible();
   await expect(scans.getByRole("row").nth(1).getByRole("cell").nth(2)).toHaveText("Queued");
 });
 
