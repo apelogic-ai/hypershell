@@ -114,6 +114,18 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .and_then(Value::as_object_mut)
         .ok_or("connection authorization schema is missing")?
         .remove("allOf");
+    // The control plane enforces connection slugs. Keeping their patterns in the
+    // Rust model would make typify generate a regex dependency for plain strings.
+    for pointer in [
+        "/properties/spec/properties/connectionKind",
+        "/properties/spec/properties/name",
+    ] {
+        connection
+            .pointer_mut(pointer)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| format!("connection slug schema {pointer} is missing"))?
+            .remove("pattern");
+    }
     let mut agent_inventory: Value =
         read_json(&contract_directory.join("agent-inventory.schema.json"))?;
     let mut discovery_request: Value =

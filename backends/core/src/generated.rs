@@ -739,7 +739,7 @@ pub struct ConnectionSpec {
     pub backend_ref: StrictObjectReference,
     #[doc = "The system the connection reaches as a lower-case slug, such as jira, slack or github. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability."]
     #[serde(rename = "connectionKind")]
-    pub connection_kind: ConnectionSpecConnectionKind,
+    pub connection_kind: ::std::string::String,
     #[doc = "Opaque reference into the backend secret store; never a credential value."]
     #[serde(
         rename = "credentialRef",
@@ -749,7 +749,7 @@ pub struct ConnectionSpec {
     #[serde(rename = "displayName")]
     pub display_name: ::std::string::String,
     #[doc = "Names this connection among the tenant's connections to the same system: unique per tenant and connectionKind, so several connections to one system stay apart. It never changes once the connection exists; agents bind to the connection by its ID."]
-    pub name: ConnectionSpecName,
+    pub name: ::std::string::String,
 }
 #[doc = "Strict because unknown authorization fields could change delegated access."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -768,114 +768,6 @@ pub struct ConnectionSpecAuthorization {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub subject_ref: ::std::option::Option<::std::string::String>,
-}
-#[doc = "The system the connection reaches as a lower-case slug, such as jira, slack or github. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability."]
-#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[serde(transparent)]
-pub struct ConnectionSpecConnectionKind(::std::string::String);
-impl ::std::ops::Deref for ConnectionSpecConnectionKind {
-    type Target = ::std::string::String;
-    fn deref(&self) -> &::std::string::String {
-        &self.0
-    }
-}
-impl ::std::convert::From<ConnectionSpecConnectionKind> for ::std::string::String {
-    fn from(value: ConnectionSpecConnectionKind) -> Self {
-        value.0
-    }
-}
-impl ::std::str::FromStr for ConnectionSpecConnectionKind {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
-            ::std::sync::LazyLock::new(|| {
-                ::regress::Regex::new("^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$").unwrap()
-            });
-        if PATTERN.find(value).is_none() {
-            return Err("doesn't match pattern \"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$\"".into());
-        }
-        Ok(Self(value.to_string()))
-    }
-}
-impl ::std::convert::TryFrom<&str> for ConnectionSpecConnectionKind {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for ConnectionSpecConnectionKind {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl<'de> ::serde::Deserialize<'de> for ConnectionSpecConnectionKind {
-    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-    where
-        D: ::serde::Deserializer<'de>,
-    {
-        ::std::string::String::deserialize(deserializer)?
-            .parse()
-            .map_err(|e: self::error::ConversionError| {
-                <D::Error as ::serde::de::Error>::custom(e.to_string())
-            })
-    }
-}
-#[doc = "Names this connection among the tenant's connections to the same system: unique per tenant and connectionKind, so several connections to one system stay apart. It never changes once the connection exists; agents bind to the connection by its ID."]
-#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[serde(transparent)]
-pub struct ConnectionSpecName(::std::string::String);
-impl ::std::ops::Deref for ConnectionSpecName {
-    type Target = ::std::string::String;
-    fn deref(&self) -> &::std::string::String {
-        &self.0
-    }
-}
-impl ::std::convert::From<ConnectionSpecName> for ::std::string::String {
-    fn from(value: ConnectionSpecName) -> Self {
-        value.0
-    }
-}
-impl ::std::str::FromStr for ConnectionSpecName {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
-            ::std::sync::LazyLock::new(|| {
-                ::regress::Regex::new("^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$").unwrap()
-            });
-        if PATTERN.find(value).is_none() {
-            return Err("doesn't match pattern \"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$\"".into());
-        }
-        Ok(Self(value.to_string()))
-    }
-}
-impl ::std::convert::TryFrom<&str> for ConnectionSpecName {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for ConnectionSpecName {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl<'de> ::serde::Deserialize<'de> for ConnectionSpecName {
-    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-    where
-        D: ::serde::Deserializer<'de>,
-    {
-        ::std::string::String::deserialize(deserializer)?
-            .parse()
-            .map_err(|e: self::error::ConversionError| {
-                <D::Error as ::serde::de::Error>::custom(e.to_string())
-            })
-    }
 }
 #[doc = "`ConnectionStatus`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

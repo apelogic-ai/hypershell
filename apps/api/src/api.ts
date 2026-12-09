@@ -1865,7 +1865,9 @@ class PortalStore {
           connection_id, tenant_id, backend_id, connection_kind, name, document, encrypted_value, created_at, updated_at
         ) VALUES (
           ${connectionId}, ${identity.tenantId}, ${input.backendId}, ${input.connectionKind}, ${input.name},
-          ${transaction.json(document)}, ${input.encryptedValue === undefined ? null : transaction.json(input.encryptedValue)}, ${now}, ${now}
+          ${transaction.json(document)},
+          ${input.encryptedValue === undefined ? null : transaction.json(input.encryptedValue)}::jsonb,
+          ${now}, ${now}
         )
         ON CONFLICT (tenant_id, connection_kind, name) DO NOTHING
         RETURNING connection_id
@@ -1988,14 +1990,17 @@ class PortalStore {
         },
         status: update.status,
       };
-      const terminal = ["Active", "Failed", "Revoked"].includes(update.status.phase);
       await transaction`
         UPDATE connections
         SET document = ${transaction.json(document)},
-            encrypted_value = CASE WHEN ${terminal} THEN null ELSE encrypted_value END,
             updated_at = ${now}
         WHERE connection_id = ${connectionId}
       `;
+      if (["Active", "Failed", "Revoked"].includes(update.status.phase)) {
+        await transaction`
+          UPDATE connections SET encrypted_value = null WHERE connection_id = ${connectionId}
+        `;
+      }
       await transaction`
         INSERT INTO connection_status_updates (
           update_id, connection_id, backend_id, request_digest, response
