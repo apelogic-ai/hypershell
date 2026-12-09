@@ -699,6 +699,9 @@ pub struct BackendSpecEncryptionKeysItem {
     pub key_id: std::string::String,
     #[serde(rename = "publicKeyJwk")]
     pub public_key_jwk: BackendSpecEncryptionKeysItemPublicKeyJwk,
+    #[doc = "The encryption suites the backend accepts with this key. The known suite is RSA-OAEP-256+A256GCM; consumers must ignore suites they do not know. Absent on keys published before suites existed."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub suites: ::std::option::Option<::std::vec::Vec<std::string::String>>,
 }
 #[doc = "Strict because a published JWK must not admit private key material."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

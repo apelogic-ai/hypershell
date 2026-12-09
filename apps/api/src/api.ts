@@ -184,6 +184,8 @@ interface BackendRow {
   resource_version: string;
   backend_resource: BackendResource;
   created_at: Date;
+  // When a heartbeat last published connection keys or kinds; null until one has.
+  connection_publication_at: Date | null;
 }
 
 interface AttemptRow {
@@ -785,33 +787,7 @@ function backendCapabilities(
   const driverInterfaceVersion = optionalString(driver?.interfaceVersion, "driver interfaceVersion");
   const connectionKinds = capabilities.connectionKinds === undefined
     ? undefined
-    : (() => {
-      if (!Array.isArray(capabilities.connectionKinds)) {
-        throw new ApiError(400, "INVALID_REQUEST", "The connectionKinds field must be an array.");
-      }
-      return capabilities.connectionKinds.map((value) => {
-        if (typeof value === "string") return requiredString(value, "connection kind");
-        const kind = record(value);
-        if (kind === undefined) {
-          throw new ApiError(400, "INVALID_REQUEST", "Each connection kind must be a name or an object.");
-        }
-        const modes = kind.modes === undefined ? undefined : stringArray(kind.modes, "connection kind modes");
-        const secretFields = kind.secretFields === undefined
-          ? undefined
-          : stringArray(kind.secretFields, "connection kind secretFields");
-        if (modes !== undefined && new Set(modes).size !== modes.length) {
-          throw new ApiError(400, "INVALID_REQUEST", "Connection kind modes must be unique.");
-        }
-        if (secretFields !== undefined && new Set(secretFields).size !== secretFields.length) {
-          throw new ApiError(400, "INVALID_REQUEST", "Connection kind secretFields must be unique.");
-        }
-        return {
-          kind: requiredString(kind.kind, "connection kind"),
-          ...(modes === undefined ? {} : { modes }),
-          ...(secretFields === undefined ? {} : { secretFields }),
-        };
-      });
-    })();
+    : connectionKindList(capabilities.connectionKinds);
 
   return {
     supportedFeatures,
@@ -834,18 +810,80 @@ function backendCapabilities(
   };
 }
 
-function backendEncryptionKeys(request: RegistrationRequest): NonNullable<BackendResource["spec"]["encryptionKeys"]> | undefined {
-  if (request.backendEncryptionKeys === undefined) return undefined;
-  if (!Array.isArray(request.backendEncryptionKeys)) {
-    throw new ApiError(400, "INVALID_REQUEST", "The backendEncryptionKeys field must be an array.");
+type ConnectionKinds = NonNullable<BackendResource["spec"]["capabilities"]["connectionKinds"]>;
+type EncryptionKeys = NonNullable<BackendResource["spec"]["encryptionKeys"]>;
+
+function connectionKindList(value: unknown): ConnectionKinds {
+  if (!Array.isArray(value)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The connectionKinds field must be an array.");
   }
-  const keys = request.backendEncryptionKeys.flatMap((value) => {
-    const key = record(value);
+  return value.map((item) => {
+    if (typeof item === "string") return requiredString(item, "connection kind");
+    const kind = record(item);
+    if (kind === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "Each connection kind must be a name or an object.");
+    }
+    const modes = kind.modes === undefined ? undefined : stringArray(kind.modes, "connection kind modes");
+    const secretFields = kind.secretFields === undefined
+      ? undefined
+      : stringArray(kind.secretFields, "connection kind secretFields");
+    if (modes !== undefined && new Set(modes).size !== modes.length) {
+      throw new ApiError(400, "INVALID_REQUEST", "Connection kind modes must be unique.");
+    }
+    if (secretFields !== undefined && new Set(secretFields).size !== secretFields.length) {
+      throw new ApiError(400, "INVALID_REQUEST", "Connection kind secretFields must be unique.");
+    }
+    return {
+      kind: requiredString(kind.kind, "connection kind"),
+      ...(modes === undefined ? {} : { modes }),
+      ...(secretFields === undefined ? {} : { secretFields }),
+    };
+  });
+}
+
+// The algorithms a published connection key may name, and the suites a key may be used in. A later algorithm
+// or suite is added here, with its key checks.
+const CONNECTION_KEY_ALGORITHMS = new Set(["RSA-OAEP-256"]);
+const CONNECTION_VALUE_SUITES = new Set(["RSA-OAEP-256+A256GCM"]);
+
+// The keys a registration request offers. They are checked here, and used only to return the Governor's
+// credential: a registration key lives in the registering process's memory, so it is never published as a key
+// for connection values. An algorithm this control plane does not know is skipped, as before.
+function backendEncryptionKeys(request: RegistrationRequest): EncryptionKeys | undefined {
+  if (request.backendEncryptionKeys === undefined) return undefined;
+  return encryptionKeyList(request.backendEncryptionKeys, "backendEncryptionKeys", false);
+}
+
+// Published keys must each be a public key under an opaque name. With strict set, a field beside the declared
+// ones or a name that could carry an account or resource path is refused.
+function encryptionKeyList(value: unknown, field: string, strict: boolean): EncryptionKeys {
+  if (!Array.isArray(value)) {
+    throw new ApiError(400, "INVALID_REQUEST", `The ${field} field must be an array.`);
+  }
+  const keys = value.flatMap((item) => {
+    const key = record(item);
     if (key === undefined) {
       throw new ApiError(400, "INVALID_REQUEST", "Each backend encryption key must be an object.");
     }
     const algorithm = requiredString(key.algorithm, "backend encryption algorithm");
-    if (algorithm !== "RSA-OAEP-256") return [];
+    // A key for an algorithm this control plane does not know is never stored or offered, and never refuses the
+    // request: a Governor newer than the control plane must still be able to heartbeat.
+    if (!CONNECTION_KEY_ALGORITHMS.has(algorithm)) return [];
+    // The suites the key is published for. Only suites this control plane knows are kept, and a published key
+    // left with none is not offered. A registration key names none: it is never offered at all.
+    let suites: string[] | undefined;
+    if (strict) {
+      suites = stringArray(key.suites, "backend encryption key suites");
+      if (suites.length === 0 || new Set(suites).size !== suites.length) {
+        throw new ApiError(400, "INVALID_REQUEST", "A backend encryption key must name its suites once each.");
+      }
+      suites = suites.filter((suite) => CONNECTION_VALUE_SUITES.has(suite));
+      if (suites.length === 0) return [];
+      exactProperties(key, ["keyId", "algorithm", "suites", "publicKeyJwk"], "backend encryption key");
+      if (typeof key.keyId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/u.test(key.keyId)) {
+        throw new ApiError(400, "INVALID_REQUEST", "A backend encryption keyId must be an opaque name of letters, digits, hyphens and underscores.");
+      }
+    }
     const jwk = record(key.publicKeyJwk);
     if (jwk === undefined) {
       throw new ApiError(400, "INVALID_REQUEST", "The backend public key must be a JWK object.");
@@ -870,6 +908,7 @@ function backendEncryptionKeys(request: RegistrationRequest): NonNullable<Backen
     return [{
       keyId: requiredString(key.keyId, "backend encryption keyId"),
       algorithm: "RSA-OAEP-256" as const,
+      ...(suites === undefined ? {} : { suites }),
       publicKeyJwk,
     }];
   });
@@ -879,9 +918,14 @@ function backendEncryptionKeys(request: RegistrationRequest): NonNullable<Backen
   return keys;
 }
 
-// What a Governor reports about itself with a heartbeat: optional short plain-text values. Fields added later
-// are ignored.
-export interface HeartbeatReport { governorVersion?: string; profile?: string }
+// What a Governor reports about itself with a heartbeat: optional short plain-text values, and the connection
+// keys and kinds it holds now. Fields added later are ignored.
+export interface HeartbeatReport {
+  governorVersion?: string;
+  profile?: string;
+  encryptionKeys?: EncryptionKeys;
+  connectionKinds?: ConnectionKinds;
+}
 
 export function heartbeatReport(body: unknown): HeartbeatReport {
   const input = body === undefined ? {} : record(body);
@@ -894,7 +938,30 @@ export function heartbeatReport(body: unknown): HeartbeatReport {
     }
     return { [name]: value };
   };
-  return { ...field("governorVersion"), ...field("profile") };
+  return {
+    ...field("governorVersion"),
+    ...field("profile"),
+    ...(input.encryptionKeys === undefined ? {} : { encryptionKeys: encryptionKeyList(input.encryptionKeys, "encryptionKeys", true) }),
+    ...(input.connectionKinds === undefined ? {} : { connectionKinds: connectionKindList(input.connectionKinds) }),
+  };
+}
+
+// The Backend spec with what the latest heartbeat published. A heartbeat is the only source of connection keys,
+// and of connection kinds once a Governor has sent one: what it omits is removed.
+function specWithPublication(
+  spec: BackendResource["spec"],
+  report: Pick<HeartbeatReport, "encryptionKeys" | "connectionKinds">,
+): BackendResource["spec"] {
+  const { encryptionKeys: _keys, ...rest } = spec;
+  const { connectionKinds: _kinds, ...capabilities } = spec.capabilities;
+  return {
+    ...rest,
+    capabilities: {
+      ...capabilities,
+      ...(report.connectionKinds === undefined ? {} : { connectionKinds: report.connectionKinds }),
+    },
+    ...(report.encryptionKeys === undefined ? {} : { encryptionKeys: report.encryptionKeys }),
+  };
 }
 
 export function buildBackendResource(
@@ -921,11 +988,11 @@ export function buildBackendResource(
 }
 
 function backendSpec(request: RegistrationRequest, backendId: string): BackendResource["spec"] {
-  const encryptionKeys = backendEncryptionKeys(request);
+  // Checked, never published: see backendEncryptionKeys.
+  backendEncryptionKeys(request);
   return {
     displayName: backendId,
     capabilities: backendCapabilities(request),
-    ...(encryptionKeys === undefined ? {} : { encryptionKeys }),
   };
 }
 
@@ -1048,7 +1115,7 @@ async function backendRow(
 ): Promise<BackendRow | undefined> {
   const rows = await sql<BackendRow[]>`
     SELECT backend_id, tenant_id, instance_id, lease_generation::text, active_session_id,
-           resource_version, backend_resource, created_at
+           resource_version, backend_resource, created_at, connection_publication_at
     FROM backend_registrations
     WHERE backend_id = ${backendId}
     FOR UPDATE
@@ -1218,7 +1285,16 @@ async function registerWithCredential(
     config.supportedResourceApiVersions ?? ["v0"],
     request.supportedResourceApiVersions,
   );
-  const spec = backendSpec(request, current.backend_id);
+  // A registration does not speak about connection keys: what a heartbeat published stays until the next one.
+  const published = current.connection_publication_at === null ? undefined : {
+    encryptionKeys: current.backend_resource.spec.encryptionKeys,
+    connectionKinds: current.backend_resource.spec.capabilities.connectionKinds,
+  };
+  const registeredSpec = backendSpec(request, current.backend_id);
+  const spec = published === undefined ? registeredSpec : specWithPublication(registeredSpec, {
+    ...(published.encryptionKeys === undefined ? {} : { encryptionKeys: published.encryptionKeys }),
+    ...(published.connectionKinds === undefined ? {} : { connectionKinds: published.connectionKinds }),
+  });
   const generation =
     canonicalJson(current.backend_resource.spec) === canonicalJson(spec)
       ? current.backend_resource.metadata.generation
@@ -1226,13 +1302,16 @@ async function registerWithCredential(
   const sessionId = randomUUID();
   const resourceVersion = randomUUID();
   const now = new Date();
-  const backend = buildBackendResource(request, {
-    backendId: current.backend_id,
-    resourceVersion,
-    generation,
-    now,
-    createdAt: current.backend_resource.metadata.createdAt,
-  });
+  const backend = {
+    ...buildBackendResource(request, {
+      backendId: current.backend_id,
+      resourceVersion,
+      generation,
+      now,
+      createdAt: current.backend_resource.metadata.createdAt,
+    }),
+    spec,
+  };
   const response: RegistrationResponse = {
     backendId: current.backend_id,
     selectedProtocolVersion,
@@ -1354,6 +1433,34 @@ class RegistrationStore {
             governor_profile = ${report.profile ?? null}
         WHERE backend_id = ${backend.backend_id}
       `;
+      // The same holds for the connection keys and kinds in the Backend document. A registration's own kinds
+      // stay until a heartbeat has published something; a document that does not change keeps its version.
+      const publishes = report.encryptionKeys !== undefined || report.connectionKinds !== undefined;
+      if (publishes || backend.connection_publication_at !== null) {
+        const current = backend.backend_resource;
+        const spec = specWithPublication(current.spec, report);
+        if (canonicalJson(spec) !== canonicalJson(current.spec)) {
+          const resourceVersion = randomUUID();
+          const generation = current.metadata.generation + 1;
+          await transaction`
+            UPDATE backend_registrations
+            SET resource_version = ${resourceVersion},
+                backend_resource = ${transaction.json({
+                  ...current,
+                  metadata: { ...current.metadata, generation, resourceVersion, updatedAt: renewedAt.toISOString() },
+                  spec,
+                  status: { ...current.status, observedGeneration: generation },
+                })}
+            WHERE backend_id = ${backend.backend_id}
+          `;
+        }
+        if (publishes) {
+          await transaction`
+            UPDATE backend_registrations SET connection_publication_at = ${renewedAt}
+            WHERE backend_id = ${backend.backend_id}
+          `;
+        }
+      }
       const timestamp = renewedAt.toISOString();
       return {
         renewedAt: timestamp,
@@ -4437,6 +4544,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/009_inventory_reports.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/010_connections.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/011_connection_provisioning.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/012_published_connection_keys.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

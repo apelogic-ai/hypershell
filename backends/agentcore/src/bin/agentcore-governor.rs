@@ -44,6 +44,7 @@ const BACKEND_IDENTITY_ENV: &str = "HYPERSHELL_BACKEND_IDENTITY";
 const MODE_ENV: &str = "HYPERSHELL_GOVERNOR_MODE";
 const GOVERNOR_VERSION_ENV: &str = "HYPERSHELL_GOVERNOR_VERSION";
 const GOVERNOR_PROFILE_ENV: &str = "HYPERSHELL_GOVERNOR_PROFILE";
+const CONNECTION_ENCRYPTION_KEYS_ENV: &str = "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS";
 const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
 const INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_INTERCEPTOR_ARN";
 const ADMISSION_INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_ADMISSION_INTERCEPTOR_ARN";
@@ -153,10 +154,13 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             scanner = scanner.with_private_network(private_network, Ec2Client::new(&sdk_config));
         }
         let discovery = RenewalDiscovery {
-            lease: HttpLeaseClient::new(api_url.clone()).with_report(HeartbeatReport::from_values(
-                env::var(GOVERNOR_VERSION_ENV).ok(),
-                env::var(GOVERNOR_PROFILE_ENV).ok(),
-            )),
+            lease: HttpLeaseClient::new(api_url.clone()).with_report(
+                HeartbeatReport::from_values(
+                    env::var(GOVERNOR_VERSION_ENV).ok(),
+                    env::var(GOVERNOR_PROFILE_ENV).ok(),
+                )
+                .with_connection_keys(env::var(CONNECTION_ENCRYPTION_KEYS_ENV).ok().as_deref()),
+            ),
             scanner,
             control: HttpDiscoveryControl::new(api_url.clone()),
             schedule: Arc::new(Mutex::new(DiscoverySchedule::new(interval_minutes))),

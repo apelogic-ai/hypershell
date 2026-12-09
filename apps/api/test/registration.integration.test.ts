@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import {
@@ -243,7 +244,7 @@ test("registers a backend and reads it as fully observed", async () => {
   assert.equal(backend.metadata.id, response.backendId);
   assert.equal(backend.metadata.generation, backend.status.observedGeneration);
   assert.deepEqual(backend, response.backend);
-  assert.deepEqual(backend.spec.encryptionKeys, request.backendEncryptionKeys);
+  assert.equal(backend.spec.encryptionKeys, undefined, "the registration key is never published for connection values");
   assert.deepEqual(backend.spec.capabilities.connectionKinds, request.capabilities?.connectionKinds);
 
   const enrollmentRows = await sql<{ document: string }[]>`
@@ -545,7 +546,7 @@ test("a later registration fences the prior session", async () => {
   assert.equal(currentRead.status, 200);
 });
 
-test("identical backend specs keep their generation while an encryption-key rotation advances it", async () => {
+test("identical backend specs keep their generation, and a new registration key does not change the spec", async () => {
   const first = await registerBackend();
   const identical = registrationRequest({ leaseGeneration: "2" });
   const identicalResult = await register(first.credential, identical);
@@ -565,9 +566,9 @@ test("identical backend specs keep their generation while an encryption-key rota
   const rotatedResult = await register(first.credential, rotated);
   assert.equal(rotatedResult.status, 200);
   const rotatedResponse = (await rotatedResult.json()) as RegistrationResponse;
-  assert.equal(rotatedResponse.backend?.metadata.generation, (identicalResponse.backend?.metadata.generation ?? 0) + 1);
+  assert.equal(rotatedResponse.backend?.metadata.generation, identicalResponse.backend?.metadata.generation);
   assert.equal(rotatedResponse.backend?.status.observedGeneration, rotatedResponse.backend?.metadata.generation);
-  assert.deepEqual(rotatedResponse.backend?.spec.encryptionKeys, rotated.backendEncryptionKeys);
+  assert.equal(rotatedResponse.backend?.spec.encryptionKeys, undefined);
 });
 
 test("a later registration fences replay of the enrollment response", async () => {
@@ -634,4 +635,145 @@ test("refuses a heartbeat whose report isn't short plain text", async () => {
     SELECT governor_version FROM backend_registrations WHERE backend_id = ${response.backendId!}
   `;
   assert.equal(rows[0]?.governor_version, null, "a refused heartbeat stores nothing");
+});
+
+const publishedKey = (keyId: string, jwk: Record<string, unknown> = publicKeyJwk as Record<string, unknown>) => ({
+  keyId,
+  algorithm: "RSA-OAEP-256",
+  suites: ["RSA-OAEP-256+A256GCM"],
+  publicKeyJwk: { kty: jwk.kty, n: jwk.n, e: jwk.e },
+});
+const jiraKind = { kind: "jira", modes: ["service"], secretFields: ["clientId", "clientSecret"] };
+
+test("a heartbeat publishes the backend's connection keys and kinds, and a later one that omits them removes them", async () => {
+  const { credential, response } = await registerBackend();
+  const backend = async () => (await (await readBackend(credential, response)).json()) as BackendResource;
+  const registered = await backend();
+  const keyId = "0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f";
+
+  const published = await heartbeat(credential, response, {}, JSON.stringify({
+    encryptionKeys: [publishedKey(keyId)],
+    connectionKinds: [jiraKind],
+  }));
+  assert.equal(published.status, 200);
+  const first = await backend();
+  assert.deepEqual(first.spec.encryptionKeys, [publishedKey(keyId)]);
+  assert.deepEqual(first.spec.capabilities.connectionKinds, [jiraKind]);
+  assert.equal(first.metadata.generation, registered.metadata.generation + 1);
+  assert.equal(first.status.observedGeneration, first.metadata.generation);
+  assert.notEqual(first.metadata.resourceVersion, registered.metadata.resourceVersion);
+  // No account identifier or provider resource path reaches the public document.
+  assert.doesNotMatch(JSON.stringify(first), /arn:|[0-9]{12}/u);
+
+  // The same report again changes nothing, so readers are not told the backend changed.
+  assert.equal((await heartbeat(credential, response, {}, JSON.stringify({
+    encryptionKeys: [publishedKey(keyId)],
+    connectionKinds: [jiraKind],
+  }))).status, 200);
+  assert.deepEqual((await backend()).metadata, first.metadata);
+
+  // A registration says nothing about connection keys: what the heartbeat published stays.
+  const again = await register(credential, registrationRequest({ leaseGeneration: "2" }));
+  assert.equal(again.status, 200);
+  const reRegistered = (await again.json()) as RegistrationResponse;
+  assert.deepEqual(reRegistered.backend?.spec.encryptionKeys, [publishedKey(keyId)]);
+  assert.deepEqual(reRegistered.backend?.spec.capabilities.connectionKinds, [jiraKind]);
+
+  // The report is what this heartbeat said: one that omits them leaves the backend with neither.
+  assert.equal((await heartbeat(credential, reRegistered)).status, 200);
+  const cleared = (await (await readBackend(credential, reRegistered)).json()) as BackendResource;
+  assert.equal(cleared.spec.encryptionKeys, undefined);
+  assert.equal(cleared.spec.capabilities.connectionKinds, undefined);
+});
+
+test("a heartbeat from a Governor that never published keeps the kinds it registered with", async () => {
+  const { credential, response, request } = await registerBackend();
+  assert.equal((await heartbeat(credential, response, {}, JSON.stringify({ governorVersion: "0.1.5" }))).status, 200);
+  const backend = (await (await readBackend(credential, response)).json()) as BackendResource;
+  assert.deepEqual(backend.spec.capabilities.connectionKinds, request.capabilities?.connectionKinds);
+  assert.deepEqual(backend.metadata, response.backend?.metadata);
+});
+
+test("refuses a heartbeat whose published keys are not opaque-named public keys of a known algorithm", async () => {
+  const { credential, response } = await registerBackend();
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const privateJwk = privateKey.export({ format: "jwk" }) as Record<string, unknown>;
+  const ecJwk = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ format: "jwk" });
+  const good = publishedKey("key-1");
+  for (const encryptionKeys of [
+    "key-1",
+    [{ ...good, publicKeyJwk: privateJwk }],
+    [{ ...good, publicKeyJwk: { ...good.publicKeyJwk, d: "private" } }],
+    [{ ...good, publicKeyJwk: ecJwk }],
+    [{ ...good, publicKeyJwk: { kty: "RSA", n: "", e: "AQAB" } }],
+    [{ ...good, publicKeyJwk: { kty: "RSA", e: "AQAB" } }],
+    [{ ...good, algorithm: "" }],
+    [{ ...good, privateKey: "extra" }],
+    [{ ...good, suites: undefined }],
+    [{ ...good, suites: [] }],
+    [{ ...good, suites: "RSA-OAEP-256+A256GCM" }],
+    [{ ...good, suites: ["RSA-OAEP-256+A256GCM", "RSA-OAEP-256+A256GCM"] }],
+    [good, good],
+    [{ ...good, keyId: "arn:aws:kms:us-east-1:123456789012:key/0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f" }],
+    [{ ...good, keyId: "123456789012/key" }],
+    [{ ...good, keyId: "" }],
+    [{ algorithm: good.algorithm, suites: good.suites, publicKeyJwk: good.publicKeyJwk }],
+  ]) {
+    const result = await heartbeat(credential, response, {}, JSON.stringify({ encryptionKeys }));
+    assert.equal(result.status, 400, JSON.stringify(encryptionKeys).slice(0, 80));
+    assert.doesNotMatch(await result.text(), /AQAB|"n"/u, "the refusal echoes no key material");
+  }
+  for (const connectionKinds of ["jira", [{ modes: ["service"] }], [{ kind: "jira", modes: ["service", "service"] }]]) {
+    assert.equal((await heartbeat(credential, response, {}, JSON.stringify({ connectionKinds }))).status, 400);
+  }
+  // A key for an algorithm this control plane does not know is neither stored nor a reason to refuse the
+  // heartbeat: a newer Governor keeps its lease, and only the keys that are understood are offered.
+  const later = await heartbeat(credential, response, {}, JSON.stringify({
+    encryptionKeys: [
+      { keyId: "key-later", algorithm: "A-LATER-ALGORITHM", suites: ["A-LATER-SUITE"], publicKeyJwk: { kty: "LATER", pub: "value" } },
+      // A known key published only for a suite this control plane does not know is not offered either.
+      { ...good, keyId: "key-later-suite", suites: ["A-LATER-SUITE"] },
+      // A key published for a known and an unknown suite is offered for the known one only.
+      { ...good, keyId: "key-both", suites: ["A-LATER-SUITE", "RSA-OAEP-256+A256GCM"] },
+    ],
+  }));
+  assert.equal(later.status, 200);
+  const backend = (await (await readBackend(credential, response)).json()) as BackendResource;
+  assert.deepEqual(backend.spec.encryptionKeys, [{ ...good, keyId: "key-both" }], "only understood keys and suites are offered");
+});
+
+test("one backend's heartbeat never changes another backend's published keys", async () => {
+  const first = await registerBackend();
+  const second = await registerBackend();
+  assert.equal((await heartbeat(first.credential, first.response, {}, JSON.stringify({ encryptionKeys: [publishedKey("key-a")] }))).status, 200);
+  // The second backend's credential with the first backend's session is refused and publishes nothing.
+  const crossed = await heartbeat(second.credential, first.response, {}, JSON.stringify({ encryptionKeys: [publishedKey("key-b")] }));
+  assert.notEqual(crossed.status, 200);
+  assert.equal((await heartbeat(second.credential, second.response, {}, JSON.stringify({ encryptionKeys: [publishedKey("key-b")] }))).status, 200);
+  const read = async (backend: typeof first) => ((await (await readBackend(backend.credential, backend.response)).json()) as BackendResource).spec.encryptionKeys;
+  assert.deepEqual(await read(first), [publishedKey("key-a")]);
+  assert.deepEqual(await read(second), [publishedKey("key-b")]);
+});
+
+test("the migration removes a stored registration key and never a key a heartbeat published", async () => {
+  const stale = await registerBackend();
+  const publishing = await registerBackend();
+  assert.equal((await heartbeat(publishing.credential, publishing.response, {}, JSON.stringify({ encryptionKeys: [publishedKey("key-live")] }))).status, 200);
+  // A row as it was stored before this change: the registration key inside the Backend document.
+  await sql`
+    UPDATE backend_registrations
+    SET backend_resource = jsonb_set(backend_resource, '{spec,encryptionKeys}', ${sql.json([publishedKey("registration-key")])}::jsonb)
+    WHERE backend_id = ${stale.response.backendId!}
+  `;
+  const keys = async (backendId: string) => (await sql<{ keys: unknown }[]>`
+    SELECT backend_resource #> '{spec,encryptionKeys}' AS keys FROM backend_registrations WHERE backend_id = ${backendId}
+  `)[0]?.keys;
+  assert.deepEqual(await keys(stale.response.backendId!), [publishedKey("registration-key")]);
+
+  const migration = fileURLToPath(new URL("../migrations/012_published_connection_keys.sql", import.meta.url));
+  for (const _run of [1, 2]) {
+    await sql.file(migration);
+    assert.equal(await keys(stale.response.backendId!), null, "the undecryptable key is gone");
+    assert.deepEqual(await keys(publishing.response.backendId!), [publishedKey("key-live")], "a published key stays");
+  }
 });

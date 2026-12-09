@@ -96,7 +96,8 @@ test("buildBackendResource records registration as observed", () => {
   assert.deepEqual(backend.spec.capabilities.supportedFeatures, ["registration"]);
   assert.equal(backend.spec.capabilities.modelGateway.spendLevel, "observed");
   assert.deepEqual(backend.spec.capabilities.connectionKinds, request.capabilities?.connectionKinds);
-  assert.deepEqual(backend.spec.encryptionKeys, request.backendEncryptionKeys);
+  // A registration key lives only in the registering process, so it is never published for connection values.
+  assert.equal(backend.spec.encryptionKeys, undefined);
 });
 
 test("buildBackendResource refuses private or malformed backend encryption keys", () => {

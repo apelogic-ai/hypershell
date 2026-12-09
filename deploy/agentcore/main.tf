@@ -91,6 +91,50 @@ data "http" "authority_keys" {
   }
 }
 
+# The backend's durable key for connection values. A browser encrypts a value to its public half; the private
+# half never leaves KMS. Renewal publishes the public half with each heartbeat, read here at plan time, so no
+# role needs any permission on the key to publish it. No role may decrypt with it yet: that permission belongs
+# to the connection provisioner and arrives with it. Replacing the key takes an apply, which publishes the new one.
+resource "aws_kms_key" "connection" {
+  count = var.discovery_only ? 0 : 1
+
+  customer_master_key_spec = "RSA_4096"
+  description              = "Decrypts connection values submitted for this backend."
+  key_usage                = "ENCRYPT_DECRYPT"
+  multi_region             = false
+  tags                     = var.tags
+}
+
+data "aws_kms_public_key" "connection" {
+  count = var.discovery_only ? 0 : 1
+
+  key_id = aws_kms_key.connection[0].arn
+}
+
+data "external" "connection_key_jwk" {
+  count = var.discovery_only ? 0 : 1
+
+  program = ["python3", "${path.module}/scripts/rsa_public_key_to_jwk.py"]
+  query = {
+    pem = data.aws_kms_public_key.connection[0].public_key_pem
+  }
+}
+
+locals {
+  # The key is named by its key ID, never its ARN, so the published document carries no account or region. The
+  # algorithm and suites are data the Governor forwards as given: another algorithm is another entry here.
+  connection_encryption_keys = var.discovery_only ? null : jsonencode([{
+    keyId     = aws_kms_key.connection[0].key_id
+    algorithm = "RSA-OAEP-256"
+    suites    = ["RSA-OAEP-256+A256GCM"]
+    publicKeyJwk = {
+      kty = "RSA"
+      n   = data.external.connection_key_jwk[0].result.n
+      e   = data.external.connection_key_jwk[0].result.e
+    }
+  }])
+}
+
 resource "aws_cloudwatch_log_group" "interceptor" {
   count = var.discovery_only ? 0 : 1
 
@@ -253,6 +297,7 @@ resource "aws_lambda_function" "governor_renewal" {
       }, var.discovery_only ? {} : {
       HYPERSHELL_AUTHORITY_KEYS                   = local.authority_keys
       HYPERSHELL_AUTHORITY_TABLE                  = aws_dynamodb_table.authority[0].name
+      HYPERSHELL_CONNECTION_ENCRYPTION_KEYS       = local.connection_encryption_keys
       HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
       HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
       HYPERSHELL_ADMISSION_INTERCEPTOR_ARN        = aws_lambda_alias.admission[0].arn

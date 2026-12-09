@@ -24,6 +24,12 @@
             "properties": {
               "keyId": { "type": "string", "minLength": 1 },
               "algorithm": { "type": "string", "const": "RSA-OAEP-256" },
+              "suites": {
+                "type": "array",
+                "uniqueItems": true,
+                "description": "The encryption suites the backend accepts with this key. The known suite is RSA-OAEP-256+A256GCM; consumers must ignore suites they do not know. Absent on keys published before suites existed.",
+                "items": { "type": "string", "minLength": 1 }
+              },
               "publicKeyJwk": {
                 "type": "object",
                 "additionalProperties": false,
