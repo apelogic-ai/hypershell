@@ -105,3 +105,26 @@ output "backend_id" {
     error_message = "Registration must return a non-empty backendId."
   }
 }
+
+output "connection_provisioner" {
+  description = "The connection provisioner: its function, role and key, and what the module knows about its network."
+  value = var.discovery_only ? null : {
+    function_arn = aws_lambda_function.connection_provisioner[0].arn
+    role_arn     = aws_iam_role.execution["connection_provisioner"].arn
+    key_arn      = aws_kms_key.connection[0].arn
+    # What the module itself knows, not what the subnets' routes are: "open" is Lambda's own network;
+    # "endpoints-only" means the module's security group is attached, which allows connections to the
+    # provisioner's endpoints and nothing else whatever the routes; "operator-managed" means the operator's own
+    # security groups are attached and the module restricts nothing.
+    network = (
+      !local.provisioner_network_enabled ? "open" :
+      local.provisioner_own_security_group ? "endpoints-only" : "operator-managed"
+    )
+    # Whether this module's DNS firewall guards the VPC the provisioner is in.
+    dns_firewall = (
+      local.provisioner_network_enabled && local.private_network_enabled &&
+      length(local.provisioner_vpc_ids) == 1 && contains(local.provisioner_vpc_ids, local.private_network.vpc_id)
+    )
+    endpoints = { for service, endpoint in aws_vpc_endpoint.connection_provisioner : service => endpoint.id }
+  }
+}

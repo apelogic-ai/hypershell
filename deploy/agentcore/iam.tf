@@ -426,7 +426,7 @@ locals {
     # the contract's algorithm. Nothing else: no secret, no table, no AgentCore call. A recipe that creates
     # resources brings its own statements when it ships.
     connection_provisioner = {
-      statements = [
+      statements = concat([
         {
           Effect   = "Allow"
           Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -440,7 +440,19 @@ locals {
             StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" }
           }
         },
-      ]
+        ], local.provisioner_network_enabled ? [{
+          # What Lambda needs to attach a function to a VPC. AWS defines these on every resource.
+          Effect = "Allow"
+          Action = [
+            "ec2:AssignPrivateIpAddresses",
+            "ec2:CreateNetworkInterface",
+            "ec2:DeleteNetworkInterface",
+            "ec2:DescribeNetworkInterfaces",
+            "ec2:DescribeSubnets",
+            "ec2:UnassignPrivateIpAddresses",
+          ]
+          Resource = ["*"]
+      }] : [])
     }
 
     gateway = {

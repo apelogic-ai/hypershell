@@ -146,6 +146,27 @@ mock_provider "aws" {
     }
   }
 
+  override_data {
+    target = data.aws_subnet.connection_provisioner
+    values = {
+      vpc_id = "vpc-0example0provisioner"
+    }
+  }
+
+  override_resource {
+    target = aws_security_group.connection_provisioner
+    values = {
+      id = "sg-0example0function"
+    }
+  }
+
+  override_resource {
+    target = aws_security_group.connection_provisioner_endpoints
+    values = {
+      id = "sg-0example0endpoints"
+    }
+  }
+
   override_resource {
     target = aws_cloudwatch_log_group.connection_provisioner
     values = {
@@ -3497,5 +3518,270 @@ run "accepts_later_package_versions" {
   assert {
     condition     = length(aws_lambda_invocation.governor_registration) == 1
     error_message = "A later package version must be accepted."
+  }
+}
+
+run "leaves_the_provisioner_on_lambdas_own_network_by_default" {
+  command = plan
+
+  assert {
+    condition = (
+      length(aws_lambda_function.connection_provisioner[0].vpc_config) == 0 &&
+      length(aws_vpc_endpoint.connection_provisioner) == 0 &&
+      length(aws_security_group.connection_provisioner) == 0 &&
+      length(aws_security_group.connection_provisioner_endpoints) == 0 &&
+      length(data.aws_subnet.connection_provisioner) == 0 &&
+      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 2 &&
+      !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "ec2:") &&
+      output.connection_provisioner.network == "open"
+    )
+    error_message = "Without connection_provisioner_network the provisioner must stay as it is: no network attachment, no endpoint, no security group, no network permission."
+  }
+}
+
+run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
+  command = plan
+
+  variables {
+    connection_provisioner_network = {
+      subnet_ids = ["subnet-0example0a", "subnet-0example0b"]
+    }
+  }
+
+  # The function: attached to the given subnets with the module's own group, and otherwise exactly as without
+  # the option. None of its other arguments changes, so turning the option on or off updates it in place.
+  assert {
+    condition = (
+      aws_lambda_function.connection_provisioner[0].vpc_config[0].subnet_ids == toset(["subnet-0example0a", "subnet-0example0b"]) &&
+      aws_lambda_function.connection_provisioner[0].vpc_config[0].security_group_ids == toset(["sg-0example0function"]) &&
+      aws_lambda_function.connection_provisioner[0].function_name == "${var.name_prefix}-connection-provisioner" &&
+      aws_lambda_function.connection_provisioner[0].role == aws_iam_role.execution["connection_provisioner"].arn &&
+      aws_lambda_function.connection_provisioner[0].filename == var.governor_artifact.filename &&
+      aws_lambda_function.connection_provisioner[0].handler == var.governor_artifact.handler &&
+      aws_lambda_function.connection_provisioner[0].runtime == var.governor_artifact.runtime &&
+      aws_lambda_function.connection_provisioner[0].memory_size == 256 &&
+      aws_lambda_function.connection_provisioner[0].timeout == 30 &&
+      toset(keys(aws_lambda_function.connection_provisioner[0].environment[0].variables)) == toset([
+        "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS",
+        "HYPERSHELL_GOVERNOR_MODE",
+      ])
+    )
+    error_message = "The restricted network must attach the provisioner to the given subnets and change nothing else about the function."
+  }
+
+  # The role, the key and the log group: the same as without the option, except one added statement, which
+  # is what Lambda needs to attach a function to a VPC.
+  assert {
+    condition = (
+      aws_iam_role.execution["connection_provisioner"].name == "${var.name_prefix}-connection-provisioner" &&
+      aws_cloudwatch_log_group.connection_provisioner[0].name == "/aws/lambda/${var.name_prefix}-connection-provisioner" &&
+      aws_kms_key.connection[0].customer_master_key_spec == "RSA_4096" &&
+      [for statement in jsondecode(aws_kms_key.connection[0].policy).Statement : statement.Effect] == ["Allow", "Deny", "Deny", "Deny"] &&
+      slice(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement, 0, 2) == [
+        {
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = ["${aws_cloudwatch_log_group.connection_provisioner[0].arn}:*"]
+        },
+        {
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt"]
+          Resource  = [aws_kms_key.connection[0].arn]
+          Condition = { StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" } }
+        },
+      ] &&
+      jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement[2] == {
+        Effect = "Allow"
+        Action = [
+          "ec2:AssignPrivateIpAddresses",
+          "ec2:CreateNetworkInterface",
+          "ec2:DeleteNetworkInterface",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeSubnets",
+          "ec2:UnassignPrivateIpAddresses",
+        ]
+        Resource = ["*"]
+      } &&
+      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 3
+    )
+    error_message = "The option may add only the network-interface statement to the provisioner's role, and must leave the role, the key and the log group as they are."
+  }
+
+  # Three endpoints, in the given subnets, behind their own group, each admitting the provisioner's role only.
+  assert {
+    condition = (
+      toset(keys(aws_vpc_endpoint.connection_provisioner)) == toset(["kms", "bedrock-agentcore-control", "secretsmanager"]) &&
+      alltrue([
+        for service, endpoint in aws_vpc_endpoint.connection_provisioner :
+        endpoint.service_name == "com.amazonaws.${var.aws_region}.${service}" &&
+        endpoint.vpc_endpoint_type == "Interface" &&
+        endpoint.private_dns_enabled == true &&
+        endpoint.vpc_id == "vpc-0example0provisioner" &&
+        endpoint.subnet_ids == toset(["subnet-0example0a", "subnet-0example0b"]) &&
+        endpoint.security_group_ids == toset(["sg-0example0endpoints"]) &&
+        jsondecode(endpoint.policy).Statement == [{
+          Effect    = "Allow"
+          Principal = "*"
+          Action    = "*"
+          Resource  = "*"
+          Condition = { ArnEquals = { "aws:PrincipalArn" = aws_iam_role.execution["connection_provisioner"].arn } }
+        }]
+      ])
+    )
+    error_message = "The provisioner must get one interface endpoint each for KMS, the AgentCore control API and Secrets Manager, with a policy that admits only its own role. It gets none for logs."
+  }
+
+  # The function may open HTTPS connections to those endpoints and nothing else; the endpoints take HTTPS from
+  # the function and nothing else.
+  assert {
+    condition = (
+      length(aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints) == 1 &&
+      aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints[0].security_group_id == "sg-0example0function" &&
+      aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints[0].referenced_security_group_id == "sg-0example0endpoints" &&
+      aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints[0].ip_protocol == "tcp" &&
+      aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints[0].from_port == 443 &&
+      aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints[0].to_port == 443 &&
+      aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints[0].cidr_ipv4 == null &&
+      aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints[0].cidr_ipv6 == null &&
+      length(aws_vpc_security_group_egress_rule.connection_provisioner_to_existing_endpoint) == 0 &&
+      keys(aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints) == ["own"] &&
+      aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints["own"].security_group_id == "sg-0example0endpoints" &&
+      aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints["own"].referenced_security_group_id == "sg-0example0function" &&
+      aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints["own"].from_port == 443 &&
+      aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints["own"].cidr_ipv4 == null &&
+      length(aws_vpc_security_group_ingress_rule.connection_provisioner_existing_endpoint) == 0 &&
+      length(aws_security_group.connection_provisioner[0].egress) == 0 &&
+      length(aws_security_group.connection_provisioner[0].ingress) == 0 &&
+      output.connection_provisioner.network == "endpoints-only" &&
+      output.connection_provisioner.dns_firewall == false
+    )
+    error_message = "The provisioner's security group must allow HTTPS to its endpoints only, with no rule to any address range, and the endpoints HTTPS from the provisioner only."
+  }
+
+  # Nothing else in the install depends on the option: the other functions stay off any VPC.
+  assert {
+    condition = alltrue([
+      for function in [aws_lambda_function.governor, aws_lambda_function.governor_renewal, aws_lambda_function.interceptor[0], aws_lambda_function.admission[0]] :
+      length(function.vpc_config) == 0
+    ])
+    error_message = "Only the connection provisioner is attached to the restricted network."
+  }
+}
+
+run "admits_the_provisioner_to_endpoints_the_vpc_already_has" {
+  command = plan
+
+  variables {
+    connection_provisioner_network = {
+      subnet_ids         = ["subnet-0example0a"]
+      existing_endpoints = { kms = "sg-0existing0kms", logs = "sg-0existing0logs" }
+    }
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_vpc_endpoint.connection_provisioner)) == toset(["bedrock-agentcore-control", "secretsmanager"]) &&
+      toset(keys(aws_vpc_security_group_ingress_rule.connection_provisioner_existing_endpoint)) == toset(["kms/own", "logs/own"]) &&
+      aws_vpc_security_group_ingress_rule.connection_provisioner_existing_endpoint["kms/own"].security_group_id == "sg-0existing0kms" &&
+      aws_vpc_security_group_ingress_rule.connection_provisioner_existing_endpoint["kms/own"].referenced_security_group_id == "sg-0example0function" &&
+      aws_vpc_security_group_ingress_rule.connection_provisioner_existing_endpoint["logs/own"].security_group_id == "sg-0existing0logs" &&
+      toset(keys(aws_vpc_security_group_egress_rule.connection_provisioner_to_existing_endpoint)) == toset(["kms", "logs"]) &&
+      aws_vpc_security_group_egress_rule.connection_provisioner_to_existing_endpoint["kms"].referenced_security_group_id == "sg-0existing0kms" &&
+      aws_vpc_security_group_egress_rule.connection_provisioner_to_existing_endpoint["kms"].cidr_ipv4 == null
+    )
+    error_message = "For a service the VPC already has an endpoint for, the module must create no second endpoint and only admit the provisioner to that endpoint's security group."
+  }
+}
+
+run "attaches_the_operators_own_security_groups_when_given" {
+  command = plan
+
+  variables {
+    connection_provisioner_network = {
+      subnet_ids         = ["subnet-0example0a"]
+      security_group_ids = ["sg-0operators0own"]
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_security_group.connection_provisioner) == 0 &&
+      length(aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints) == 0 &&
+      aws_lambda_function.connection_provisioner[0].vpc_config[0].security_group_ids == toset(["sg-0operators0own"]) &&
+      keys(aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints) == ["sg-0operators0own"] &&
+      aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints["sg-0operators0own"].referenced_security_group_id == "sg-0operators0own" &&
+      # The module restricts nothing here, and says so instead of claiming a restriction it did not make.
+      output.connection_provisioner.network == "operator-managed"
+    )
+    error_message = "With the operator's own security groups the module must create none for the function, write no rule on theirs, admit them to its endpoints, and report the network as operator-managed."
+  }
+}
+
+run "refuses_to_plan_when_a_restricted_network_is_required_and_none_is_given" {
+  command = plan
+
+  variables {
+    require_restricted_provisioner_network = true
+  }
+
+  expect_failures = [aws_lambda_function.connection_provisioner]
+}
+
+run "plans_when_a_restricted_network_is_required_and_given" {
+  command = plan
+
+  variables {
+    require_restricted_provisioner_network = true
+    connection_provisioner_network = {
+      subnet_ids = ["subnet-0example0a"]
+    }
+  }
+
+  assert {
+    condition     = output.connection_provisioner.network == "endpoints-only"
+    error_message = "With the requirement set and subnets given, the plan must go through."
+  }
+}
+
+run "refuses_a_provisioner_network_without_subnets_or_with_an_unknown_service" {
+  command = plan
+
+  variables {
+    connection_provisioner_network = {
+      subnet_ids         = []
+      existing_endpoints = { sts = "sg-0example" }
+    }
+  }
+
+  expect_failures = [var.connection_provisioner_network]
+}
+
+run "creates_no_provisioner_network_for_discovery_only" {
+  command = plan
+
+  variables {
+    discovery_only = true
+    handler_contract = {
+      backend_identity = "example-backend-identity"
+      api_url          = "https://api.example.invalid"
+    }
+    interceptor_artifact = null
+    tool_artifact        = null
+    durable_execution    = null
+    runtime              = null
+    connection_provisioner_network = {
+      subnet_ids = ["subnet-0example0a"]
+    }
+    require_restricted_provisioner_network = true
+  }
+
+  assert {
+    condition = (
+      length(aws_vpc_endpoint.connection_provisioner) == 0 &&
+      length(aws_security_group.connection_provisioner) == 0 &&
+      length(data.aws_subnet.connection_provisioner) == 0 &&
+      output.connection_provisioner == null
+    )
+    error_message = "A discovery-only install has no provisioner, so the network option and its requirement do nothing there."
   }
 }

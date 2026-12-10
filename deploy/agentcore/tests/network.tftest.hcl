@@ -9,6 +9,13 @@ mock_provider "aws" {
   }
 
   override_data {
+    target = data.aws_subnet.connection_provisioner
+    values = {
+      vpc_id = "vpc-0example0provisioner"
+    }
+  }
+
+  override_data {
     target = data.aws_caller_identity.current
     values = {
       account_id = "111122223333"
@@ -891,4 +898,66 @@ run "refuses_empty_resource_name" {
   }
 
   expect_failures = [var.private_network]
+}
+
+run "allows_the_provisioners_service_names_through_the_dns_firewall" {
+  command = plan
+
+  variables {
+    connection_provisioner_network = {
+      subnet_ids = ["subnet-0example0a"]
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      for name in ["kms", "bedrock-agentcore-control", "secretsmanager"] :
+      contains(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains, "${name}.${var.aws_region}.amazonaws.com.")
+    ])
+    error_message = "With the DNS firewall on, the names the restricted provisioner resolves must be on its allow list."
+  }
+
+  # The firewall counts for the provisioner only when it guards the VPC the provisioner is in.
+  assert {
+    condition     = output.connection_provisioner.dns_firewall == (var.private_network.vpc_id == "vpc-0example0provisioner")
+    error_message = "The output must say whether this module's DNS firewall guards the provisioner's VPC."
+  }
+}
+
+run "adds_no_provisioner_names_to_the_dns_firewall_without_the_option" {
+  command = plan
+
+  assert {
+    condition = !anytrue([
+      for domain in aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains :
+      startswith(domain, "kms.") || startswith(domain, "secretsmanager.") || startswith(domain, "bedrock-agentcore-control.")
+    ])
+    error_message = "Without the restricted provisioner network the DNS allow list must not grow."
+  }
+}
+
+run "says_the_dns_firewall_guards_the_provisioner_when_it_is_in_the_same_vpc" {
+  command = plan
+
+  variables {
+    connection_provisioner_network = {
+      subnet_ids = ["subnet-0example0a"]
+    }
+  }
+
+  override_data {
+    target = data.aws_subnet.connection_provisioner
+    values = {
+      vpc_id = "vpc-0123456789abcdef0"
+    }
+  }
+
+  assert {
+    condition = (
+      var.private_network.vpc_id == "vpc-0123456789abcdef0" &&
+      output.connection_provisioner.dns_firewall == true &&
+      output.connection_provisioner.network == "endpoints-only"
+    )
+    error_message = "With the provisioner's subnets in the VPC the DNS firewall guards, the output must say so."
+  }
 }
