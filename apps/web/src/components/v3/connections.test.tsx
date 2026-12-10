@@ -1,8 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { CreateJiraConnectionInput } from "@/lib/connections.ts";
+import type { ConnectionList, CreateJiraConnectionInput } from "@/lib/connections.ts";
 
 import { Connections } from "./connections";
 
@@ -29,7 +29,59 @@ const provider = {
   }],
 };
 
+const existing: ConnectionList = {
+  items: [
+    {
+      metadata: { id: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
+      spec: { displayName: "Work items", connectionKind: "jira", backendRef: { id: "backend-1" } },
+      status: { phase: "Active" },
+    },
+    {
+      metadata: { id: "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
+      spec: { displayName: "Release notes", connectionKind: "jira", backendRef: { id: "backend-1" } },
+      status: { phase: "Active" },
+    },
+  ],
+  inUseConnectionIds: ["4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b"],
+};
+
 describe("Connections", () => {
+  it("confirms once and keeps the deletion result in place", async () => {
+    const user = userEvent.setup();
+    const deleteConnection = vi.fn(async () => ({ kind: "accepted" as const, phase: "Revoking" }));
+    render(<Connections
+      providers={[provider]}
+      connections={existing}
+      resolveSite={vi.fn()}
+      createConnection={vi.fn()}
+      deleteConnection={deleteConnection}
+    />);
+
+    const card = screen.getByText("Work items").closest("div[data-slot='card']") as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: "Delete" }));
+    expect(within(card).getByText("Delete Work items?")).toBeInTheDocument();
+    expect(deleteConnection).not.toHaveBeenCalled();
+    await user.click(within(card).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteConnection).toHaveBeenCalledWith("3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b"));
+    expect(within(card).getByText("Connection deletion started.")).toBeInTheDocument();
+  });
+
+  it("disables deletion with one reason when agents use the connection", () => {
+    const deleteConnection = vi.fn();
+    render(<Connections
+      providers={[provider]}
+      connections={existing}
+      resolveSite={vi.fn()}
+      createConnection={vi.fn()}
+      deleteConnection={deleteConnection}
+    />);
+
+    const card = screen.getByText("Release notes").closest("div[data-slot='card']") as HTMLElement;
+    expect(within(card).getByRole("button", { name: "Delete" })).toBeDisabled();
+    expect(within(card).getByText("Agents are using this connection.")).toBeInTheDocument();
+    expect(deleteConnection).not.toHaveBeenCalled();
+  });
+
   it("adds Jira in place without passing plaintext to the server action", async () => {
     const user = userEvent.setup();
     const resolveSite = vi.fn(async () => ({ kind: "resolved" as const, cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" }));
@@ -38,7 +90,13 @@ describe("Connections", () => {
       name: "Work items",
       phase: "Unverified",
     }));
-    render(<Connections providers={[provider]} resolveSite={resolveSite} createConnection={createConnection} />);
+    render(<Connections
+      providers={[provider]}
+      connections={{ items: [] }}
+      resolveSite={resolveSite}
+      createConnection={createConnection}
+      deleteConnection={vi.fn()}
+    />);
 
     expect(screen.getByRole("heading", { name: "Jira" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Add" }));
@@ -69,8 +127,10 @@ describe("Connections", () => {
     const user = userEvent.setup();
     render(<Connections
       providers={[provider]}
+      connections={{ items: [] }}
       resolveSite={async () => ({ kind: "refused", message: "Enter a Jira site address such as https://example.atlassian.net." })}
       createConnection={vi.fn()}
+      deleteConnection={vi.fn()}
     />);
     await user.click(screen.getByRole("button", { name: "Add" }));
     await user.type(screen.getByLabelText("Name"), "Work items");

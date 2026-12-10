@@ -1053,6 +1053,27 @@
           },
           "default": { "$ref": "#/components/responses/Error" }
         }
+      },
+      "delete": {
+        "x-hypershell-stability": "internal",
+        "summary": "Delete a connection",
+        "description": "Requests removal of an unbound connection and its backend resources. Only the tenant owner may call it. The same request is idempotent while removal is in progress or complete.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ConnectionId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "202": {
+            "description": "The connection is being removed, or was already removed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Connection" } }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
       }
     },
     "/api/v1/connections/{connection_id}/authorization-requests": {
@@ -1730,7 +1751,13 @@
         "type": "object",
         "required": ["items"],
         "properties": {
-          "items": { "type": "array", "items": { "$ref": "#/components/schemas/Connection" } }
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/Connection" } },
+          "inUseConnectionIds": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 },
+            "description": "When present on the tenant-wide list, connections currently used by one or more agents."
+          }
         }
       },
       "EncryptedConnectionValue": {
@@ -1759,7 +1786,7 @@
             "properties": {
               "observedGeneration": { "type": "integer", "minimum": 0 },
               "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
-              "phase": { "type": "string", "minLength": 1 },
+              "phase": { "type": "string", "minLength": 1, "description": "Includes Revoking while backend resources are being removed and Revoked only after removal completes." },
               "credentialProviderRef": { "type": "string", "minLength": 1 },
               "targetRef": { "type": "string", "minLength": 1 }
             },

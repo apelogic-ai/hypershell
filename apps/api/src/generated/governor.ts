@@ -1565,7 +1565,36 @@ export interface paths {
         };
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete a connection
+         * @description Requests removal of an unbound connection and its backend resources. Only the tenant owner may call it. The same request is idempotent while removal is in progress or complete.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    connection_id: components["parameters"]["ConnectionId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The connection is being removed, or was already removed. */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["connection.schema"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
         options?: never;
         head?: never;
         patch?: never;
@@ -2212,6 +2241,8 @@ export interface components {
         };
         ConnectionList: {
             items: components["schemas"]["connection.schema"][];
+            /** @description When present on the tenant-wide list, connections currently used by one or more agents. */
+            inUseConnectionIds?: string[];
         };
         /** @description Strict because this private delivery contains only its connection identity and opaque encrypted value. */
         EncryptedConnectionValue: {
@@ -2226,6 +2257,7 @@ export interface components {
             status: {
                 observedGeneration: number;
                 conditions: components["schemas"]["condition"][];
+                /** @description Includes Revoking while backend resources are being removed and Revoked only after removal completes. */
                 phase: string;
                 credentialProviderRef?: string;
                 targetRef?: string;
@@ -3112,7 +3144,7 @@ export interface components {
             status: {
                 observedGeneration: number;
                 conditions: components["schemas"]["condition"][];
-                /** @description Known values are Unverified (no credential has been verified yet), Active and Revoked; consumers must handle unknown values. */
+                /** @description Known values are Unverified (no credential has been verified yet), Active, Revoking while backend resources are being removed, and Revoked after removal; consumers must handle unknown values. */
                 phase?: string;
                 /** @description The identity the connection's system confirmed when the backend last verified its credential, kept apart from anything declared. */
                 verifiedIdentity?: {

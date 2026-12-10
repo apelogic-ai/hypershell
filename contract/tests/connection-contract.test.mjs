@@ -338,6 +338,7 @@ test("tenant owners create, list and read connections, and bind them to agents b
     ["post", "/api/v1/connections", "201"],
     ["get", "/api/v1/connections", "200"],
     ["get", "/api/v1/connections/{connection_id}", "200"],
+    ["delete", "/api/v1/connections/{connection_id}", "202"],
     ["get", "/api/v1/agents/{agent_id}/connections", "200"],
     ["put", "/api/v1/agents/{agent_id}/connections/{connection_id}", "204"],
     ["delete", "/api/v1/agents/{agent_id}/connections/{connection_id}", "204"],

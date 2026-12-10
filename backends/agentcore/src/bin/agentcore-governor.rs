@@ -17,8 +17,8 @@ use hypershell_agentcore::{
         SecretsManagerCredentialSource,
     },
     connection_provisioning::{
-        HttpConnectionControl, KmsDataKeyUnwrapper, LambdaProvisioner, ProvisionOutcome,
-        ProvisionRequest, provision, sync_connections,
+        HttpConnectionControl, KmsDataKeyUnwrapper, LambdaProvisioner, ProvisionerOutcome,
+        ProvisionerRequest, delete_connection, provision, sync_connections,
     },
     connection_recipe::{NoStore, Recipe, configured_recipes},
     connection_store::AwsConnectionStore,
@@ -159,8 +159,8 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             );
             (store, prefix)
         });
-        return lambda_runtime::run(service_fn(move |event: LambdaEvent<ProvisionRequest>| {
-            invoke_provision(
+        return lambda_runtime::run(service_fn(move |event: LambdaEvent<ProvisionerRequest>| {
+            invoke_provisioner(
                 event.payload,
                 keys.clone(),
                 unwrapper.clone(),
@@ -401,27 +401,41 @@ async fn invoke_renew(
 }
 
 // One request, one line in the log: the connection's ID and how it ended. Never the request.
-async fn invoke_provision(
-    request: ProvisionRequest,
+async fn invoke_provisioner(
+    request: ProvisionerRequest,
     keys: Vec<PublishedEncryptionKey>,
     unwrapper: KmsDataKeyUnwrapper,
     recipes: Vec<Recipe>,
     setup: Option<(AwsConnectionStore, String)>,
-) -> Result<ProvisionOutcome, lambda_runtime::Error> {
-    let now = u64::try_from(jiff::Timestamp::now().as_second())
-        .map_err(|_| io::Error::other("The clock is invalid."))?;
-    let limits = ValueLimits::contract();
-    let outcome = match &setup {
-        Some((store, prefix)) => {
-            provision(
-                &request, now, &limits, &keys, &recipes, &unwrapper, store, prefix,
-            )
-            .await
+) -> Result<ProvisionerOutcome, lambda_runtime::Error> {
+    match request {
+        ProvisionerRequest::Provision(request) => {
+            let now = u64::try_from(jiff::Timestamp::now().as_second())
+                .map_err(|_| io::Error::other("The clock is invalid."))?;
+            let limits = ValueLimits::contract();
+            let outcome = match &setup {
+                Some((store, prefix)) => {
+                    provision(
+                        &request, now, &limits, &keys, &recipes, &unwrapper, store, prefix,
+                    )
+                    .await
+                }
+                None => {
+                    provision(&request, now, &limits, &keys, &[], &unwrapper, &NoStore, "").await
+                }
+            };
+            println!("{}", outcome.log_line(&request.connection_id));
+            Ok(ProvisionerOutcome::Provision(outcome))
         }
-        None => provision(&request, now, &limits, &keys, &[], &unwrapper, &NoStore, "").await,
-    };
-    println!("{}", outcome.log_line(&request.connection_id));
-    Ok(outcome)
+        ProvisionerRequest::Delete(request) => {
+            let outcome = match &setup {
+                Some((store, prefix)) => delete_connection(&request, store, prefix).await,
+                None => delete_connection(&request, &NoStore, "").await,
+            };
+            println!("{}", outcome.log_line(&request.connection_id));
+            Ok(ProvisionerOutcome::Delete(outcome))
+        }
+    }
 }
 
 fn renewal_held_reports(api_url: &str, dynamo: DynamoClient) -> Option<RenewalHeldReports> {

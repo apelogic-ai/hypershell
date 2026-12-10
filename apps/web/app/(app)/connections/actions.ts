@@ -1,12 +1,46 @@
 "use server";
 
 import { readWebConfig } from "@/lib/config.ts";
-import { jiraConnectionRequestBody, type CreateJiraConnectionInput } from "@/lib/connections.ts";
+import {
+  isConnectionId,
+  jiraConnectionRequestBody,
+  type CreateJiraConnectionInput,
+} from "@/lib/connections.ts";
 import { JiraSiteAddressError, resolveJiraCloudId } from "@/lib/jira-site.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { currentUserSession } from "@/lib/user-session.ts";
 
-import type { CreateJiraConnectionResult, ResolveJiraSiteResult } from "@/components/v3/connections";
+import type {
+  CreateJiraConnectionResult,
+  DeleteConnectionResult,
+  ResolveJiraSiteResult,
+} from "@/components/v3/connections";
+
+export async function deleteConnection(connectionId: string): Promise<DeleteConnectionResult> {
+  const session = await currentUserSession();
+  if (session === undefined) return { kind: "refused", message: "Sign in again, then try deleting the connection." };
+  if (!isConnectionId(connectionId)) return { kind: "refused", message: "That connection could not be deleted." };
+  try {
+    const connection = await userApiRequest<{ status: { phase?: string } }>(
+      readWebConfig(),
+      session,
+      `/api/v1/connections/${encodeURIComponent(connectionId)}`,
+      { method: "DELETE" },
+    );
+    return { kind: "accepted", phase: connection.status.phase };
+  } catch (error) {
+    if (error instanceof UserSignInRequired) {
+      return { kind: "refused", message: "Sign in again, then try deleting the connection." };
+    }
+    if (error instanceof UserApiError && error.status === 403) {
+      return { kind: "refused", message: "Only the organization owner can delete a connection." };
+    }
+    if (error instanceof UserApiError && error.status === 409) {
+      return { kind: "refused", message: "Agents are using this connection." };
+    }
+    return { kind: "refused", message: "That connection could not be deleted. Try again." };
+  }
+}
 
 export async function resolveJiraSiteAddress(address: string): Promise<ResolveJiraSiteResult> {
   if (await currentUserSession() === undefined) {

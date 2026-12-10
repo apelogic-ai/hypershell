@@ -61,7 +61,19 @@ fn the_deployed_provisioner_writes_and_answers_nothing_of_a_value() {
     };
     let mut overreaching = request("connection-3");
     overreaching["gatewayId"] = json!("chosen-by-the-caller");
-    let events = vec![request("connection-1"), request(FORGED_ID), overreaching];
+    let delete = json!({ "operation": "delete", "connectionId": "connection-4" });
+    let overreaching_delete = json!({
+        "operation": "delete",
+        "connectionId": "connection-5",
+        "targetRef": "chosen-by-the-caller",
+    });
+    let events = vec![
+        request("connection-1"),
+        request(FORGED_ID),
+        overreaching,
+        delete,
+        overreaching_delete,
+    ];
     let expected = events.len();
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listener");
@@ -129,7 +141,7 @@ fn the_deployed_provisioner_writes_and_answers_nothing_of_a_value() {
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
 
-    // The answers: a plain outcome for the two well-formed requests, a rejected payload for the third.
+    // The answers: a plain outcome for each well-formed request; callers cannot choose any resource.
     let no_template =
         r#"{"outcome":"failed","reason":"This backend cannot set up connections to this system."}"#;
     assert!(answers[0].starts_with("POST /2018-06-01/runtime/invocation/request-0/response "));
@@ -139,6 +151,11 @@ fn the_deployed_provisioner_writes_and_answers_nothing_of_a_value() {
         r#"{"outcome":"failed","reason":"The submitted value is not a valid encrypted value. Enter it again."}"#
     ));
     assert!(answers[2].starts_with("POST /2018-06-01/runtime/invocation/request-2/error "));
+    assert!(answers[3].starts_with("POST /2018-06-01/runtime/invocation/request-3/response "));
+    assert!(answers[3].ends_with(
+        r#"{"outcome":"failed","reason":"This backend is not allowed to delete this connection. Ask the backend's operator."}"#
+    ));
+    assert!(answers[4].starts_with("POST /2018-06-01/runtime/invocation/request-4/error "));
 
     // The log: one line per handled request, and the forged ID wrote none of its own. The request that
     // tried to choose a gateway never reached the handler; the runtime says which member it would not take.
@@ -150,8 +167,13 @@ fn the_deployed_provisioner_writes_and_answers_nothing_of_a_value() {
             r#"connection=<invalid> outcome=failed reason="The submitted value is not a valid encrypted value. Enter it again.""#,
         ]
     );
-    assert_eq!(lines.len(), 3);
-    assert!(lines[2].contains("unknown field `gatewayId`"));
+    assert_eq!(
+        lines[3],
+        r#"connection=connection-4 deletion=failed reason="This backend is not allowed to delete this connection. Ask the backend's operator.""#
+    );
+    assert_eq!(lines.len(), 5);
+    assert!(lines[2].contains("did not match any variant"));
+    assert!(lines[4].contains("did not match any variant"));
 
     // Nothing of the value anywhere in what the process wrote or answered.
     let envelope = &vector["encryptedValue"];
