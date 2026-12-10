@@ -2344,6 +2344,52 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
   }
 }
 
+run "denies_connection_key_decrypt_outside_the_provisioner_vpc" {
+  command = plan
+
+  variables {
+    connection_provisioner_network = {
+      subnet_ids = ["subnet-0example0a", "subnet-0example0b"]
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_kms_key.connection[0].policy).Statement[4] == {
+        Sid       = "OnlyTheProvisionerVpcDecrypts"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringNotEquals = { "aws:sourceVpc" = "vpc-0example0provisioner" }
+        }
+      }
+    )
+    error_message = "A restricted-network install must deny connection-key decryption unless the request came through an endpoint in the provisioner's VPC."
+  }
+
+  # AWS applies StringNotEquals when the request key is missing: model the rendered statement against a
+  # public-endpoint request with no aws:sourceVpc, another VPC, and the provisioner's VPC respectively.
+  assert {
+    condition = (
+      alltrue([
+        for key, expected in jsondecode(aws_kms_key.connection[0].policy).Statement[4].Condition.StringNotEquals :
+        lookup({}, key, null) != expected
+      ]) &&
+      alltrue([
+        for key, expected in jsondecode(aws_kms_key.connection[0].policy).Statement[4].Condition.StringNotEquals :
+        lookup({ "aws:sourceVpc" = "vpc-0another0vpc" }, key, null) != expected
+      ]) &&
+      !alltrue([
+        for key, expected in jsondecode(aws_kms_key.connection[0].policy).Statement[4].Condition.StringNotEquals :
+        lookup({ "aws:sourceVpc" = "vpc-0example0provisioner" }, key, null) != expected
+      ])
+    )
+    error_message = "StringNotEquals must deny a public KMS request with no aws:sourceVpc and another VPC, but not the provisioner's VPC."
+  }
+}
+
 run "creates_no_connection_key_for_discovery_only" {
   command = plan
 
@@ -3665,14 +3711,14 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
     error_message = "The restricted network must attach the provisioner to the given subnets and change nothing else about the function."
   }
 
-  # The role, the key and the log group: the same as without the option, except one added statement, which
-  # is what Lambda needs to attach a function to a VPC.
+  # The role and log group stay the same as without the option, except for the statement Lambda needs to
+  # attach a function to a VPC. The key keeps its shape and adds the VPC boundary to its policy.
   assert {
     condition = (
       aws_iam_role.execution["connection_provisioner"].name == "${var.name_prefix}-connection-provisioner" &&
       aws_cloudwatch_log_group.connection_provisioner[0].name == "/aws/lambda/${var.name_prefix}-connection-provisioner" &&
       aws_kms_key.connection[0].customer_master_key_spec == "RSA_4096" &&
-      [for statement in jsondecode(aws_kms_key.connection[0].policy).Statement : statement.Effect] == ["Allow", "Deny", "Deny", "Deny"] &&
+      [for statement in jsondecode(aws_kms_key.connection[0].policy).Statement : statement.Effect] == ["Allow", "Deny", "Deny", "Deny", "Deny"] &&
       slice(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement, 0, 2) == [
         {
           Effect   = "Allow"
@@ -3700,7 +3746,7 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
       } &&
       length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 9
     )
-    error_message = "The option may add only the network-interface statement to the provisioner's role, and must leave the role, the key and the log group as they are."
+    error_message = "The option may add only the network-interface statement to the provisioner's role and the VPC boundary to the key policy; it must leave the role, key shape and log group unchanged."
   }
 
   # Three endpoints, in the given subnets, behind their own group, each admitting the provisioner's role only.

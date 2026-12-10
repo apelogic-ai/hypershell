@@ -100,7 +100,8 @@ data "http" "authority_keys" {
 # The backend's durable key for connection values. A browser encrypts a value to its public half; the private
 # half never leaves KMS. Renewal publishes the public half with each heartbeat, read here at plan time, so no
 # role needs any permission on the key to publish it. Only the connection provisioner's role may decrypt with
-# it. Replacing the key takes an apply, which publishes the new one.
+# it, and a networked provisioner must use an endpoint in its VPC. Replacing the key takes an apply, which
+# publishes the new one.
 resource "aws_kms_key" "connection" {
   count = var.discovery_only ? 0 : 1
 
@@ -113,10 +114,11 @@ resource "aws_kms_key" "connection" {
   # The first statement is the default key policy: the account's IAM policies decide who may administer the
   # key, so whoever manages it today (Terraform included) still can: describe it, read its public half, change
   # this policy, tag it, schedule its deletion. The denials then take the private half's use away from every
-  # principal but the provisioner, whatever their IAM policies say, an administrator with kms:* included.
+  # principal but the provisioner, whatever their IAM policies say, an administrator with kms:* included. A
+  # networked provisioner is also denied unless the request comes through its VPC.
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "AccountAdministersTheKey"
         Effect    = "Allow"
@@ -152,7 +154,17 @@ resource "aws_kms_key" "connection" {
         Action    = ["kms:ReEncryptFrom", "kms:ReEncryptTo"]
         Resource  = "*"
       },
-    ]
+      ], local.provisioner_network_enabled ? [{
+        # A request through the public KMS endpoint has no aws:sourceVpc, so StringNotEquals denies it too.
+        Sid       = "OnlyTheProvisionerVpcDecrypts"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringNotEquals = { "aws:sourceVpc" = one(local.provisioner_vpc_ids) }
+        }
+    }] : [])
   })
 }
 
