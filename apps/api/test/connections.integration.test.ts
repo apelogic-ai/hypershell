@@ -532,6 +532,78 @@ test("a submitted value is stored only as a well-formed version 2 envelope for a
   assert.equal(await stored(), before + 4);
 });
 
+test("a connection carries exactly the parameters its backend declares for the system, each in its format", async () => {
+  const { owner } = await tenantPeople(tenants.one);
+  const backend = await insertProvisioningBackend(tenants.one);
+  const rows = await sql<{ backend_resource: BackendResource }[]>`
+    SELECT backend_resource FROM backend_registrations WHERE backend_id = ${backend.backendId}
+  `;
+  const declares = structuredClone(rows[0]!.backend_resource);
+  declares.spec.capabilities.connectionKinds = [{
+    kind: "jira",
+    modes: ["service"],
+    secretFields: ["clientId", "clientSecret"],
+    parameters: [{ name: "siteId", description: "The Jira site.", format: "uuid" }, { name: "label", format: "a-later-format" }],
+  }];
+  await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(declares)} WHERE backend_id = ${backend.backendId}`;
+  let sequence = 0;
+  const submit = (parameters: unknown, extra: Record<string, unknown> = {}) => call(owner.token, "POST", "/api/v1/connections", {
+    backendId: backend.backendId,
+    connectionKind: "jira",
+    name: `parameters-${run}-${sequence += 1}`,
+    authorization: { mode: "service" },
+    ...(parameters === undefined ? {} : { parameters }),
+    ...extra,
+  });
+  const stored = async () => (await sql<{ count: number }[]>`
+    SELECT count(*)::int AS count FROM connections WHERE backend_id = ${backend.backendId}
+  `)[0]!.count;
+  const siteId = "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
+
+  const refusals: Array<[string, unknown]> = [
+    ["none at all", undefined],
+    ["an empty object", {}],
+    ["one missing", { siteId }],
+    ["one extra", { siteId, label: "main", region: "eu" }],
+    ["another name", { siteId, labels: "main" }],
+    ["a site that is not a UUID", { siteId: "my-site", label: "main" }],
+    ["a value that is not text", { siteId, label: 7 }],
+    ["an empty value", { siteId, label: "" }],
+    ["a line break in a value", { siteId, label: "main\nsecond" }],
+    ["a value over 256 characters", { siteId, label: "x".repeat(257) }],
+    ["a name with punctuation", { siteId, "la-bel": "main" }],
+    ["not an object", "siteId"],
+  ];
+  for (const [what, parameters] of refusals) {
+    const response = await submit(parameters);
+    assert.equal(response.status, 400, what);
+    assert.equal((await response.text()).includes("my-site"), false, "a refusal does not repeat what was sent");
+  }
+  assert.equal(await stored(), 0);
+
+  // Accepted with or without a value; stored and returned with the connection, where the backend reads them.
+  const accepted = await submit({ label: "main", siteId });
+  assert.equal(accepted.status, 201);
+  const connection = await accepted.json() as { metadata: { id: string }; spec: { parameters?: Record<string, string> } };
+  assert.deepEqual(connection.spec.parameters, { label: "main", siteId });
+  const withValue = await submit({ siteId, label: "main" }, { encryptedValue: envelope("provisioning-key") });
+  assert.equal(withValue.status, 201);
+  const read = await call(owner.token, "GET", `/api/v1/connections/${connection.metadata.id}`);
+  assert.deepEqual((await read.json() as { spec: { parameters?: unknown } }).spec.parameters, { label: "main", siteId });
+
+  // A system that declares no parameters takes none, and one the backend does not declare takes none either.
+  await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(rows[0]!.backend_resource)} WHERE backend_id = ${backend.backendId}`;
+  assert.equal((await submit({ siteId })).status, 400);
+  assert.equal((await submit(undefined)).status, 201);
+  assert.equal((await call(owner.token, "POST", "/api/v1/connections", {
+    backendId: backend.backendId,
+    connectionKind: "undeclared",
+    name: `parameters-${run}-undeclared`,
+    authorization: { mode: "service" },
+    parameters: { siteId },
+  })).status, 400);
+});
+
 test("new connection submissions refuse an encryption key removed by backend rotation", async () => {
   const { owner } = await tenantPeople(tenants.one);
   const backend = await insertProvisioningBackend(tenants.one);

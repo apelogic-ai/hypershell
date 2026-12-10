@@ -136,6 +136,19 @@
                         "items": { "type": "string", "minLength": 1 },
                         "uniqueItems": true,
                         "description": "Field names only; never values."
+                      },
+                      "parameters": {
+                        "type": "array",
+                        "description": "The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential.",
+                        "items": {
+                          "type": "object",
+                          "required": ["name"],
+                          "properties": {
+                            "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$" },
+                            "description": { "type": "string", "maxLength": 256, "description": "What the value is, for the person who enters it." },
+                            "format": { "type": "string", "minLength": 1, "description": "The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values." }
+                          }
+                        }
                       }
                     }
                   }

@@ -1,0 +1,50 @@
+{
+  "description": "Test vector for the connection value envelope, suite RSA-OAEP-256+A256GCM: a service connection whose system needs non-secret parameters, which are part of the binding. The key is test-only.",
+  "privateKeyFile": "test-only-private-key-4096.pem",
+  "publicKey": {
+    "keyId": "test-only-key-4096",
+    "algorithm": "RSA-OAEP-256",
+    "suites": [
+      "RSA-OAEP-256+A256GCM"
+    ],
+    "publicKeyJwk": {
+      "kty": "RSA",
+      "n": "mMhlh5JdbEnl_964DLBusG-5nv42PIb53WkGCUayPfUk057u-iMYJkIyPocpVTPnMspIbAQHKINe06yHut2kQDu8QvoE_baQXYgYflGYIzOOcYvdj2qcTlRDFRUF-6x4iaRfaHmLGXESReYpCoJg6feAIZzLopFkZ8KpNRtLptFH_cbY2oZQ2MkH36vq1wqraSG2RsKCxftxYM_izYdLkCyP8MmA4ZhuqZOnVp5L7PzQw-lnSCajP4yUnv_RBIYN4is0iRzevMj4tq1HmOHXPLB9PnSHCE5WDXnyo7qCi_A71I3g3-DFhCtFt0_rmfyxdsNC9d-sfAqxLuXP0_T2s98M3QhbtUWvSpo7Yn1ojae4HbL7kmW3b-iw4UNqRtI_Bzjc3phbkqhY_zBcQcA2mHynDsjTY824iQZdfwvDWq5iuWpOUV425gkBnHhfx-3_l2T3M36Pj2-K9WA_zHpQIQSX1YBlAK8_-GJFroriI5q7Gfh2MEr0gsvTPAGsE8Wh3cam6uL14GXkyS94uJGFcBUKlhA0Ot6XejQIPOp2f_m8E-Cr2K4u5O0Ae7WB6R_zzfcG8uZpteqoVPbcesVpLie946mlhBHNb398Nevg2gbNejiEuC1sNl19iQcBGCTSyN1Hjdcl_a9ncqOtAZ4NF1wTylTnfCaLX31nXb0yeSs",
+      "e": "AQAB"
+    }
+  },
+  "binding": {
+    "version": 2,
+    "suite": "RSA-OAEP-256+A256GCM",
+    "keyIds": [
+      "test-only-key-4096"
+    ],
+    "backendId": "backend-vector",
+    "connectionKind": "example-system",
+    "name": "site-reader",
+    "mode": "service",
+    "issuedAt": 1796817600,
+    "parameters": {
+      "siteId": "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b",
+      "region": "eu"
+    }
+  },
+  "authenticatedData": "{\"backendId\":\"backend-vector\",\"connectionKind\":\"example-system\",\"issuedAt\":1796817600,\"keyIds\":[\"test-only-key-4096\"],\"mode\":\"service\",\"name\":\"site-reader\",\"parameters\":{\"region\":\"eu\",\"siteId\":\"3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b\"},\"suite\":\"RSA-OAEP-256+A256GCM\",\"version\":2}",
+  "dataKey": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+  "plaintext": "{\"clientId\":\"example-client-id\",\"clientSecret\":\"example-client-secret\"}",
+  "encryptedValue": {
+    "format": "encrypted",
+    "version": 2,
+    "suite": "RSA-OAEP-256+A256GCM",
+    "issuedAt": 1796817600,
+    "recipients": [
+      {
+        "keyId": "test-only-key-4096",
+        "algorithm": "RSA-OAEP-256",
+        "encapsulation": "fl5RVu-lNy6tJgcT6wxKdJThjK95Wp4cCdtEEEy_u_9NkgILqxCXZ0ziMFwElXQJi3EAmLPCPi6oJbJOFcyZGUKyO7U0Zyz4ga_8Y-vj8FBcF0rWzwS8eU5-xkKGR_xuWmSR4a6As34Gz20B2ngxh6zQ5blB76838uRt5HVcZrQkW3kMcmgbw_PwGCp9xuhphCTKMs1tCxN1-tJCWBR12gRbJXTik_i9Mfs075lVmXK3ksMmr10YSlIEOWJDMYOx9S22vTe-IPX28guaSCoEMGykC3v58bA2tHnyQ9VLXW-X5sjtIYX1hzI4C0bjVvEIqHVV4NCB6ogTX-MjqlPRZ2Q1ii3vQ2vrU07T7gcbqACspUuJRWRYuGi5z1wIIR6VpqF_Dy-S0S7fsTMt1VaRhXrfvLTsI47M6Wp2UX_Yh6XBA1MxCxTxFkJqRjFZS9yp4IvIxSkdthlrHzFzs7ZnbKiJLH2_7j3InaKtdcIkuWKEo-f_EROdEwPW0-DdmR6W4hi3gnAhl6dHX-E9D6dN7baBLkMQyKl7Py6fS8qxYvaSZf6MpTNf16-e0GsRTVipk_XXA2H9pkcWdz4WjDsaexPTyHSzAf6KYo_8d95im8EF8D6dXtAFSnd8pJdEoTWWjCn1QNveFsyH3FY1LNuVzU2jx2jYijGcshzpg3phrBg"
+      }
+    ],
+    "nonce": "yMnKy8zNzs_Q0dLT",
+    "ciphertext": "FJEL88bHUI8xwz8tuny49gvIM35oNQcOQWM8e2LxiPUqW3mKobDvYFWXL1Xb_a3jegam4iLuJh8ZAj78HkOS8qF4pKuvmdy-vTQKFulCbpPnjq49rgZB"
+  }
+}

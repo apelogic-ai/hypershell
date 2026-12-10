@@ -25,6 +25,13 @@
           "pattern": "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$",
           "description": "Names this connection among the tenant's connections to the same system: unique per tenant and connectionKind, so several connections to one system stay apart. It never changes once the connection exists; agents bind to the connection by its ID."
         },
+        "parameters": {
+            "type": "object",
+            "description": "The non-secret values this connection's system needs, by the names its backend declares for the system, such as the site a connection reaches. Never a credential: they are stored and returned with the connection. They are part of what a submitted value is bound to.",
+            "maxProperties": 8,
+            "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$" },
+            "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[\\x20-\\x7E]+$" }
+          },
         "backendRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
         "credentialRef": {
           "type": "string",

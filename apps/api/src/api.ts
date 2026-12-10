@@ -833,11 +833,66 @@ function connectionKindList(value: unknown): ConnectionKinds {
     if (secretFields !== undefined && new Set(secretFields).size !== secretFields.length) {
       throw new ApiError(400, "INVALID_REQUEST", "Connection kind secretFields must be unique.");
     }
+    const parameters = kind.parameters === undefined ? undefined : connectionKindParameters(kind.parameters);
     return {
       kind: requiredString(kind.kind, "connection kind"),
       ...(modes === undefined ? {} : { modes }),
       ...(secretFields === undefined ? {} : { secretFields }),
+      ...(parameters === undefined ? {} : { parameters }),
     };
+  });
+}
+
+const CONNECTION_PARAMETER_NAME = /^[A-Za-z][A-Za-z0-9]{0,31}$/u;
+const CONNECTION_PARAMETER_TEXT = /^[\x20-\x7E]{1,256}$/u;
+const MAX_CONNECTION_PARAMETERS = 8;
+
+// The non-secret values a system's connections need, as its backend declares them. The shape of a value is a
+// named format, never a pattern supplied by the backend, so a backend cannot hand the control plane an
+// expression to evaluate.
+function connectionKindParameters(value: unknown): Array<{ name: string; description?: string; format?: string }> {
+  if (!Array.isArray(value) || value.length > MAX_CONNECTION_PARAMETERS) {
+    throw new ApiError(400, "INVALID_REQUEST", "Connection kind parameters must be an array of at most 8 entries.");
+  }
+  const parameters = value.map((item) => {
+    const parameter = record(item);
+    if (parameter === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "Each connection kind parameter must be an object.");
+    }
+    const name = requiredString(parameter.name, "connection kind parameter name");
+    if (!CONNECTION_PARAMETER_NAME.test(name)) {
+      throw new ApiError(400, "INVALID_REQUEST", "A connection kind parameter name must be 1 to 32 letters and digits, starting with a letter.");
+    }
+    const description = parameter.description === undefined
+      ? undefined
+      : requiredString(parameter.description, "connection kind parameter description");
+    if (description !== undefined && description.length > 256) {
+      throw new ApiError(400, "INVALID_REQUEST", "A connection kind parameter description is longer than 256 characters.");
+    }
+    const format = parameter.format === undefined ? undefined : requiredString(parameter.format, "connection kind parameter format");
+    return {
+      name,
+      ...(description === undefined ? {} : { description }),
+      ...(format === undefined ? {} : { format }),
+    };
+  });
+  if (new Set(parameters.map((parameter) => parameter.name)).size !== parameters.length) {
+    throw new ApiError(400, "INVALID_REQUEST", "Connection kind parameter names must be unique.");
+  }
+  return parameters;
+}
+
+// A connection's parameters against what its backend declares for the system: exactly the declared names, each
+// value in its declared format. A system that declares none takes none.
+function parametersMatchDeclaration(
+  parameters: Record<string, string> | undefined,
+  declared: Array<{ name: string; format?: string }>,
+): boolean {
+  const given = parameters ?? {};
+  const names = Object.keys(given);
+  return names.length === declared.length && declared.every((parameter) => {
+    const value = given[parameter.name];
+    return value !== undefined && (parameter.format !== "uuid" || UUID.test(value));
   });
 }
 
@@ -1665,6 +1720,7 @@ export interface ConnectionCreate {
   displayName?: string;
   encryptedValue?: components["schemas"]["ConnectionCreateRequest"]["encryptedValue"];
   authorization: { mode: string; subjectRef?: string; requestedScopes?: string[] };
+  parameters?: Record<string, string>;
 }
 
 // A connection request names a system, a name, a backend and how it's authorized, and nothing else: a credential
@@ -1673,7 +1729,8 @@ export interface ConnectionCreate {
 export function connectionCreateRequest(value: unknown): ConnectionCreate {
   const input = record(value);
   if (input === undefined) throw new ApiError(400, "INVALID_REQUEST", "The connection request must be a JSON object.");
-  exactProperties(input, ["backendId", "connectionKind", "name", "displayName", "authorization", "encryptedValue"], "connection request");
+  exactProperties(input, ["backendId", "connectionKind", "name", "displayName", "authorization", "encryptedValue", "parameters"], "connection request");
+  const parameters = input.parameters === undefined ? undefined : connectionParameters(input.parameters);
   const name = requiredString(input.name, "name");
   if (!CONNECTION_SLUG.test(name)) {
     throw new ApiError(400, "INVALID_REQUEST", "The name must be 1 to 32 lower-case letters, digits and dashes.");
@@ -1719,12 +1776,29 @@ export function connectionCreateRequest(value: unknown): ConnectionCreate {
     name,
     ...(displayName === undefined ? {} : { displayName }),
     ...(encryptedValue === undefined ? {} : { encryptedValue }),
+    ...(parameters === undefined ? {} : { parameters }),
     authorization: {
       mode,
       ...(subjectRef === undefined ? {} : { subjectRef }),
       ...(requestedScopes === undefined ? {} : { requestedScopes }),
     },
   };
+}
+
+// Non-secret text by name. An empty object is the same as none.
+function connectionParameters(value: unknown): Record<string, string> | undefined {
+  const input = record(value);
+  if (input === undefined) throw new ApiError(400, "INVALID_REQUEST", "The parameters field must be an object.");
+  const entries = Object.entries(input);
+  if (entries.length > MAX_CONNECTION_PARAMETERS) {
+    throw new ApiError(400, "INVALID_REQUEST", "A connection has at most 8 parameters.");
+  }
+  for (const [name, text] of entries) {
+    if (!CONNECTION_PARAMETER_NAME.test(name) || typeof text !== "string" || !CONNECTION_PARAMETER_TEXT.test(text)) {
+      throw new ApiError(400, "INVALID_REQUEST", "Each parameter must be a name of letters and digits with 1 to 256 printable characters of text.");
+    }
+  }
+  return entries.length === 0 ? undefined : Object.fromEntries(entries) as Record<string, string>;
 }
 
 class PortalStore {
@@ -2066,6 +2140,16 @@ class PortalStore {
           throw new ApiError(400, "INVALID_REQUEST", "The selected backend does not support this connection system and authorization mode.");
         }
       }
+      // Parameters are checked against the backend's declaration whether or not a value comes with them: they
+      // are what the backend will build the connection from.
+      const declared = backend.backend_resource.spec?.capabilities?.connectionKinds?.find((candidate) =>
+        typeof candidate === "string" ? candidate === input.connectionKind : candidate.kind === input.connectionKind
+      );
+      const declaredParameters = declared === undefined || typeof declared === "string" ? [] : declared.parameters ?? [];
+      if ((declared !== undefined || input.parameters !== undefined) &&
+        !parametersMatchDeclaration(input.parameters, declaredParameters)) {
+        throw new ApiError(400, "INVALID_REQUEST", "The parameters must be exactly the ones the selected backend declares for this system, each in its declared format.");
+      }
       const subjectRef = input.authorization.subjectRef;
       if (subjectRef !== undefined) {
         const users = UUID.test(subjectRef)
@@ -2091,6 +2175,7 @@ class PortalStore {
           name: input.name,
           backendRef: { id: input.backendId },
           authorization: input.authorization,
+          ...(input.parameters === undefined ? {} : { parameters: input.parameters }),
         },
         status: { observedGeneration: 0, conditions: [], phase: "Unverified" },
       };

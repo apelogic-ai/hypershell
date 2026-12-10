@@ -17,6 +17,7 @@ const limits = await readJson("connection-value.json");
 const vector = await readJson("vectors/connection-value/suite-a.json");
 const vector_ = vector;
 const delegatedVector = await readJson("vectors/connection-value/suite-a-delegated.json");
+const parametersVector = await readJson("vectors/connection-value/suite-a-parameters.json");
 const SLUG_PATTERN = "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$";
 
 async function validator(schemaName) {
@@ -190,7 +191,7 @@ test("the size limit is one contract number, and the schema's ciphertext limit f
   );
 });
 
-for (const [label, vector] of [["service", vector_], ["delegated", delegatedVector]]) {
+for (const [label, vector] of [["service", vector_], ["delegated", delegatedVector], ["parameters", parametersVector]]) {
   test(`the shared ${label} vector decrypts to its plaintext only with its own binding, and re-encrypts to the same bytes`, () => {
     const suite = limits.suites[vector.encryptedValue.suite];
     const decode = (value) => Buffer.from(value, "base64url");
@@ -199,9 +200,9 @@ for (const [label, vector] of [["service", vector_], ["delegated", delegatedVect
     // The user is bound exactly when the connection is delegated, and never otherwise.
     assert.deepEqual(
       Object.keys(vector.binding).sort(),
-      ["backendId", "connectionKind", "issuedAt", "keyIds", "mode", "name", ...(label === "delegated" ? ["subjectRef"] : []), "suite", "version"],
+      ["backendId", "connectionKind", "issuedAt", "keyIds", "mode", "name", ...(label === "parameters" ? ["parameters"] : []), ...(label === "delegated" ? ["subjectRef"] : []), "suite", "version"],
     );
-    assert.equal(vector.binding.mode, label);
+    assert.equal(vector.binding.mode, label === "delegated" ? "delegated" : "service");
     assert.equal(vector.binding.version, vector.encryptedValue.version);
     assert.equal(vector.binding.issuedAt, vector.encryptedValue.issuedAt);
     assert.deepEqual(vector.binding.keyIds, vector.encryptedValue.recipients.map((entry) => entry.keyId));
@@ -249,6 +250,22 @@ for (const [label, vector] of [["service", vector_], ["delegated", delegatedVect
     } else {
       // A service value does not open when a user is added to its binding.
       assert.throws(() => open(canonicalize({ ...vector.binding, subjectRef: "a-user" })));
+    }
+    if (label === "parameters") {
+      // The connection's parameters are bound: another site, one left out, one added, or none at all fails.
+      assert.throws(() => open(canonicalize({ ...vector.binding, parameters: { ...vector.binding.parameters, siteId: "another-site" } })));
+      assert.throws(() => open(canonicalize({ ...vector.binding, parameters: { siteId: vector.binding.parameters.siteId } })));
+      assert.throws(() => open(canonicalize({ ...vector.binding, parameters: { ...vector.binding.parameters, extra: "x" } })));
+      const { parameters: _parameters, ...withoutParameters } = vector.binding;
+      assert.throws(() => open(canonicalize(withoutParameters)));
+      // Canonical JSON orders the members, so the order they were written in does not matter.
+      assert.equal(
+        canonicalize({ ...vector.binding, parameters: Object.fromEntries(Object.entries(vector.binding.parameters).reverse()) }),
+        vector.authenticatedData,
+      );
+    } else {
+      // A value made without parameters does not open under a connection that has them.
+      assert.throws(() => open(canonicalize({ ...vector.binding, parameters: { siteId: "a-site" } })));
     }
     // One changed bit of the ciphertext is refused too.
     const tampered = decode(vector.encryptedValue.ciphertext);

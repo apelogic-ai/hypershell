@@ -15,7 +15,17 @@ use serde_json::{Value, json};
 const LIMITS: &str = include_str!("../../../contract/governor/v0/connection-value.json");
 // Each example with its test-only private key: a service connection, and a delegated one whose binding carries
 // the user, free text that needs canonical escaping, and a 4096-bit key.
-const VECTORS: [(&str, &str, &str); 2] = [
+const VECTORS: [(&str, &str, &str); 3] = [
+    // A service connection whose system needs non-secret parameters, which are part of the binding.
+    (
+        "service",
+        include_str!(
+            "../../../contract/governor/v0/vectors/connection-value/suite-a-parameters.json"
+        ),
+        include_str!(
+            "../../../contract/governor/v0/vectors/connection-value/test-only-private-key-4096.pem"
+        ),
+    ),
     (
         "service",
         include_str!("../../../contract/governor/v0/vectors/connection-value/suite-a.json"),
@@ -139,6 +149,17 @@ fn each_shared_vector_opens_only_with_its_own_binding() {
         } else {
             // A service value does not open when a user is added to its binding.
             changes.push(("subjectRef", Some(json!("a-user"))));
+        }
+        if binding.get("parameters").is_some() {
+            // Another site, or no parameters at all: the value does not open.
+            changes.push((
+                "parameters",
+                Some(json!({ "siteId": "another-site", "region": "eu" })),
+            ));
+            changes.push(("parameters", None));
+        } else {
+            // A value made without parameters does not open under a connection that has them.
+            changes.push(("parameters", Some(json!({ "siteId": "a-site" }))));
         }
         for (member, other) in changes {
             let mut changed = binding.clone();
