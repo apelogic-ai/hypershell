@@ -956,7 +956,8 @@ run "says_the_dns_firewall_guards_the_provisioner_when_it_is_in_the_same_vpc" {
     condition = (
       var.private_network.vpc_id == "vpc-0123456789abcdef0" &&
       output.connection_provisioner.dns_firewall == true &&
-      output.connection_provisioner.network == "endpoints-only"
+      output.connection_provisioner.network == "endpoints-only" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_NETWORK"] == "no-route-with-dns-firewall"
     )
     error_message = "With the provisioner's subnets in the VPC the DNS firewall guards, the output must say so."
   }

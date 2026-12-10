@@ -389,6 +389,22 @@ fn heartbeat_report_reads_only_non_empty_values() {
     );
 }
 
+#[test]
+fn heartbeat_reports_the_configured_connection_provisioner_network() {
+    let report = HeartbeatReport::default()
+        .with_connection_provisioner_network(Some("no-route-with-dns-firewall"));
+    assert_eq!(
+        serde_json::to_value(report).expect("report serializes"),
+        serde_json::json!({
+            "connectionProvisionerNetwork": "no-route-with-dns-firewall"
+        })
+    );
+    assert_eq!(
+        HeartbeatReport::default().with_connection_provisioner_network(Some("")),
+        HeartbeatReport::default()
+    );
+}
+
 const CONNECTION_KEYS: &str = r#"[{"keyId":"0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f","algorithm":"RSA-OAEP-256","suites":["RSA-OAEP-256+A256GCM"],"publicKeyJwk":{"kty":"RSA","n":"example-modulus","e":"AQAB"}}]"#;
 
 #[tokio::test]

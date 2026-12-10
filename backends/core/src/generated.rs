@@ -63,7 +63,7 @@ pub struct AgentInventoryCredentialProvider {
 #[doc = "`AgentInventoryFinding`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryFinding {
-    #[doc = "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes."]
+    #[doc = "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, connection.provisioner.network.open, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes."]
     pub code: std::string::String,
     pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[serde(rename = "resourceRef")]
@@ -624,6 +624,13 @@ pub struct BackendSpecCapabilities {
         skip_serializing_if = "::std::vec::Vec::is_empty"
     )]
     pub connection_kinds: ::std::vec::Vec<BackendSpecCapabilitiesConnectionKindsItem>,
+    #[doc = "How the function that sets up connections can reach the network. Known values are open, no-route, and no-route-with-dns-firewall; consumers must handle unknown values."]
+    #[serde(
+        rename = "connectionProvisionerNetwork",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub connection_provisioner_network:
+        ::std::option::Option<BackendSpecCapabilitiesConnectionProvisionerNetwork>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub driver: ::std::option::Option<BackendSpecCapabilitiesDriver>,
     #[serde(rename = "modelGateway")]
@@ -726,6 +733,63 @@ impl ::std::convert::TryFrom<::std::string::String>
 impl<'de> ::serde::Deserialize<'de>
     for BackendSpecCapabilitiesConnectionKindsItemObjectParametersItemDescription
 {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "How the function that sets up connections can reach the network. Known values are open, no-route, and no-route-with-dns-firewall; consumers must handle unknown values."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct BackendSpecCapabilitiesConnectionProvisionerNetwork(::std::string::String);
+impl ::std::ops::Deref for BackendSpecCapabilitiesConnectionProvisionerNetwork {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<BackendSpecCapabilitiesConnectionProvisionerNetwork>
+    for ::std::string::String
+{
+    fn from(value: BackendSpecCapabilitiesConnectionProvisionerNetwork) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for BackendSpecCapabilitiesConnectionProvisionerNetwork {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for BackendSpecCapabilitiesConnectionProvisionerNetwork {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for BackendSpecCapabilitiesConnectionProvisionerNetwork
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for BackendSpecCapabilitiesConnectionProvisionerNetwork {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,

@@ -301,6 +301,7 @@ const FINDING_TITLES: Readonly<Record<string, string>> = {
   "runtime.resource-policy.unrestricted": "Agent can be started outside the governed entry point",
   "runtime.network.public": "Agent runtime uses public networking",
   "runtime.network.evidence-missing": "Agent runtime network settings weren't reported",
+  "connection.provisioner.network.open": "Connection setup can reach the public internet",
   "gateway.policy-enforcement.log-only": "Gateway policy engine only logs, it doesn't block",
   "gateway.policy-enforcement.evidence-missing": "Gateway policy enforcement wasn't reported",
   "policy.enforcement.log-only": "Policy engine only logs, it doesn't block",

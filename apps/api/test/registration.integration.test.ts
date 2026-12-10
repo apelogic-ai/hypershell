@@ -688,6 +688,31 @@ test("a heartbeat publishes the backend's connection keys and kinds, and a later
   assert.equal(cleared.spec.capabilities.connectionKinds, undefined);
 });
 
+test("a heartbeat publishes how the connection provisioner reaches the network as an open capability", async () => {
+  const { credential, response } = await registerBackend();
+  const backend = async () => (await (await readBackend(credential, response)).json()) as BackendResource;
+
+  assert.equal((await heartbeat(credential, response, {}, JSON.stringify({
+    connectionProvisionerNetwork: "open",
+  }))).status, 200);
+  assert.equal((await backend()).spec.capabilities.connectionProvisionerNetwork, "open");
+
+  assert.equal((await heartbeat(credential, response, {}, JSON.stringify({
+    connectionProvisionerNetwork: "a-later-mode",
+  }))).status, 200, "a later mode keeps an older control plane compatible");
+  assert.equal((await backend()).spec.capabilities.connectionProvisionerNetwork, "a-later-mode");
+
+  for (const connectionProvisionerNetwork of [1, "", "x".repeat(65), "no-route\nforged"]) {
+    assert.equal((await heartbeat(credential, response, {}, JSON.stringify({
+      connectionProvisionerNetwork,
+    }))).status, 400);
+  }
+  assert.equal((await backend()).spec.capabilities.connectionProvisionerNetwork, "a-later-mode");
+
+  assert.equal((await heartbeat(credential, response)).status, 200);
+  assert.equal((await backend()).spec.capabilities.connectionProvisionerNetwork, undefined);
+});
+
 test("a heartbeat declares a system's non-secret parameters by name and format, and a malformed declaration is refused", async () => {
   const { credential, response } = await registerBackend();
   const keyId = "0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f";

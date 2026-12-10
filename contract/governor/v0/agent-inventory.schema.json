@@ -404,7 +404,7 @@
         "code": {
           "type": "string",
           "minLength": 1,
-          "description": "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes."
+          "description": "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, connection.provisioner.network.open, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes."
         },
         "resourceRef": { "type": "string", "minLength": 1 },
         "evidence": {

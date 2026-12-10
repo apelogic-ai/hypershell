@@ -2403,9 +2403,10 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 18 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 19 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_RECIPES"] == "jira" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION"] == "${var.name_prefix}-connection-provisioner" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_NETWORK"] == "open" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_PROFILE"] == "governance" &&
       # A locally built Governor has no release version, so none is reported.
       !contains(keys(aws_lambda_function.governor_renewal.environment[0].variables), "HYPERSHELL_GOVERNOR_VERSION") &&
@@ -3624,7 +3625,8 @@ run "leaves_the_provisioner_on_lambdas_own_network_by_default" {
       length(data.aws_subnet.connection_provisioner) == 0 &&
       length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 8 &&
       !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "ec2:") &&
-      output.connection_provisioner.network == "open"
+      output.connection_provisioner.network == "open" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_NETWORK"] == "open"
     )
     error_message = "Without connection_provisioner_network the provisioner must stay as it is: no network attachment, no endpoint, no security group, no network permission."
   }
@@ -3747,7 +3749,8 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
       length(aws_security_group.connection_provisioner[0].egress) == 0 &&
       length(aws_security_group.connection_provisioner[0].ingress) == 0 &&
       output.connection_provisioner.network == "endpoints-only" &&
-      output.connection_provisioner.dns_firewall == false
+      output.connection_provisioner.dns_firewall == false &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_NETWORK"] == "no-route"
     )
     error_message = "The provisioner's security group must allow HTTPS to its endpoints only, with no rule to any address range, and the endpoints HTTPS from the provisioner only."
   }
@@ -3829,7 +3832,8 @@ run "attaches_the_operators_own_security_groups_when_given" {
       keys(aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints) == ["sg-0operators0own"] &&
       aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints["sg-0operators0own"].referenced_security_group_id == "sg-0operators0own" &&
       # The module restricts nothing here, and says so instead of claiming a restriction it did not make.
-      output.connection_provisioner.network == "operator-managed"
+      output.connection_provisioner.network == "operator-managed" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_NETWORK"] == "no-route"
     )
     error_message = "With the operator's own security groups the module must create none for the function, write no rule on theirs, admit them to its endpoints, and report the network as operator-managed."
   }

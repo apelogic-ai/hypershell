@@ -164,6 +164,7 @@ test("each known finding code reads as a plain sentence, and a new code shows as
     "runtime.resource-policy.unrestricted",
     "runtime.network.public",
     "runtime.network.evidence-missing",
+    "connection.provisioner.network.open",
     "gateway.policy-enforcement.log-only",
     "gateway.policy-enforcement.evidence-missing",
     "policy.enforcement.log-only",
@@ -176,6 +177,10 @@ test("each known finding code reads as a plain sentence, and a new code shows as
     assert.doesNotMatch(title, /authorit|admission/iu, `${code}: plain language`);
   }
   assert.equal(findingTitle("future.finding.code"), "future.finding.code");
+  assert.equal(
+    findingTitle("connection.provisioner.network.open"),
+    "Connection setup can reach the public internet",
+  );
   assert.equal(findingTitle(undefined), "Unnamed finding");
 });
 

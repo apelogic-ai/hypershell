@@ -2509,6 +2509,8 @@ export interface components {
             }[];
             /** @description The systems the backend can provision connections to now, in the shape of the Backend capability of the same name. A heartbeat that omits the field leaves the backend with none. */
             connectionKinds?: components["schemas"]["items"][];
+            /** @description How the function that sets up connections can reach the network. Known values are open, no-route, and no-route-with-dns-firewall; consumers must handle unknown values. A heartbeat that omits the field leaves the backend with no current report. */
+            connectionProvisionerNetwork?: string;
         };
         HeartbeatResponse: {
             /** Format: date-time */
@@ -2862,7 +2864,7 @@ export interface components {
         finding: {
             /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
             topic: string;
-            /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
+            /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, connection.provisioner.network.open, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
             code: string;
             resourceRef: string;
             evidence: {
@@ -3039,7 +3041,7 @@ export interface components {
                 finding: {
                     /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
                     topic: string;
-                    /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
+                    /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, connection.provisioner.network.open, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
                     code: string;
                     resourceRef: string;
                     evidence: {
@@ -3192,6 +3194,8 @@ export interface components {
                             format?: string;
                         }[];
                     })[];
+                    /** @description How the function that sets up connections can reach the network. Known values are open, no-route, and no-route-with-dns-firewall; consumers must handle unknown values. */
+                    connectionProvisionerNetwork?: string;
                 };
             };
             status: components["schemas"]["resourceStatus"];

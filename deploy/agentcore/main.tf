@@ -409,6 +409,7 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_AUTHORITY_TABLE                  = aws_dynamodb_table.authority[0].name
       HYPERSHELL_CONNECTION_ENCRYPTION_KEYS       = local.connection_encryption_keys
       HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION  = aws_lambda_function.connection_provisioner[0].function_name
+      HYPERSHELL_CONNECTION_PROVISIONER_NETWORK   = local.provisioner_network_capability
       HYPERSHELL_CONNECTION_RECIPES               = local.connection_recipes
       HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
       HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
