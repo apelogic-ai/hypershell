@@ -105,6 +105,9 @@ pub enum Refusal {
     WrongFields,
     NoTemplate,
     KeyUnusable,
+    WrongParameters,
+    NotAllowed,
+    CannotSetUp,
 }
 
 impl Refusal {
@@ -133,6 +136,13 @@ impl Refusal {
                 "The submitted value does not have the fields this connection needs. Enter it again."
             }
             Self::NoTemplate => "This backend cannot set up connections to this system.",
+            Self::WrongParameters => {
+                "The connection does not have the settings this system needs. Create it again."
+            }
+            Self::NotAllowed => {
+                "This backend is not allowed to set up connections. Ask the backend's operator."
+            }
+            Self::CannotSetUp => "The connection could not be set up with what was submitted.",
             Self::KeyUnusable => {
                 "This backend's key for connection values cannot be used. Ask the backend's operator."
             }
@@ -383,7 +393,7 @@ fn secret_fields(plaintext: &[u8]) -> Result<SecretFields, Refusal> {
 }
 
 /// A fixed recipe for one system and mode: which secret fields a value must carry, no more and no fewer.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Template {
     pub connection_kind: &'static str,
     pub mode: &'static str,

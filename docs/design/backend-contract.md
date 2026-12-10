@@ -239,6 +239,26 @@ that and not as an expired value. Only a key service that is temporarily
 unreachable is tried again. A connection's identifier is written to a log only
 when it is shaped like one, so whoever supplies it cannot write log lines.
 
+A backend sets a connection up from a fixed recipe for its system and mode. The
+recipe, not the request, decides the secret fields and parameters a connection
+has, what is created, under which names, with which operations and which scope.
+The AgentCore backend's first recipe is Jira with an Atlassian service account's
+OAuth client (`clientId`, `clientSecret`, and the site's `cloudId` as a
+parameter). It stores the client secret in the install's secret store, creates
+a credential provider that refers to it, and adds a target to the install's
+tool gateway with two read operations (search work items, read one) and the
+read scope. Every name is derived from the connection's identifier and the
+install's prefix, so a second attempt after a failure finds what the first one
+made and finishes instead of making it twice. When all three exist the
+connection is reported active with two opaque references; a failure the
+backend cannot get past is reported with a fixed reason, and anything
+temporary is tried again on the next pass. The recipe cannot delete what it
+made and cannot read a secret back.
+
+What the recipe does not check: that the site identifier is the person's site
+(see above), and that the client can actually sign in to Jira. A wrong client
+secret gives an active connection whose first call fails.
+
 What this separation does not cover on AgentCore: the key's policy names the
 provisioner's role, not its function. Anyone in the account who may change that
 function's code or configuration, or pass its role to another function, can

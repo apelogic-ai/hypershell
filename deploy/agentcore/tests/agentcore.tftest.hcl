@@ -1836,6 +1836,7 @@ run "enforces_sensitive_role_permissions" {
           gateway = [
             "Allow|lambda:InvokeFunction|${aws_lambda_alias.interceptor[0].arn}",
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
+            "Allow|secretsmanager:GetSecretValue|${local.connection_secret_arn_pattern}",
           ]
           entry_gateway = [
             "Allow|lambda:InvokeFunction|${aws_lambda_alias.admission[0].arn}",
@@ -1861,6 +1862,7 @@ run "enforces_sensitive_role_permissions" {
           ])
           connection_provisioner = [
             "Allow|kms:Decrypt|${aws_kms_key.connection[0].arn}",
+            "Allow|secretsmanager:PutSecretValue|${local.connection_secret_arn_pattern}",
           ]
           governor_renewal = concat([
             "Allow|lambda:InvokeFunction|${local.connection_provisioner_function_arn}",
@@ -2024,6 +2026,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           gateway = [
             "Allow|lambda:InvokeFunction|${aws_lambda_alias.interceptor[0].arn}",
             "Allow|lambda:InvokeFunction|${aws_lambda_function.tool_target[0].arn}",
+            "Allow|secretsmanager:GetSecretValue|${local.connection_secret_arn_pattern}",
           ]
           entry_gateway = [
             "Allow|lambda:InvokeFunction|${aws_lambda_alias.admission[0].arn}",
@@ -2047,6 +2050,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           connection_provisioner = [
             "Allow|kms:Decrypt|${aws_kms_key.connection[0].arn}",
+            "Allow|secretsmanager:PutSecretValue|${local.connection_secret_arn_pattern}",
           ]
           governor_renewal = [
             "Allow|lambda:InvokeFunction|${local.connection_provisioner_function_arn}",
@@ -2151,7 +2155,9 @@ run "publishes_a_durable_connection_key_that_no_role_can_use_yet" {
 run "gives_the_connection_key_to_the_provisioner_alone" {
   command = plan
 
-  # Everything the provisioner may do: write its own log, and unwrap with the one key and the one algorithm.
+  # Everything the provisioner may do, exactly: write its own log; unwrap with the one key and the one
+  # algorithm; and what a recipe makes: a secret under the install's own path, a credential provider under the
+  # install's own name (created only with the install's tag), and a target on the install's one tool gateway.
   assert {
     condition = (
       jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement == [
@@ -2166,36 +2172,120 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
           Resource  = [aws_kms_key.connection[0].arn]
           Condition = { StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" } }
         },
-      ] &&
-      jsondecode(file("${path.module}/connection-provisioning-actions.json")) == {
-        provisioner = ["kms:Decrypt"]
-        renewal     = ["lambda:InvokeFunction"]
-      }
+        {
+          Effect   = "Allow"
+          Action   = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:TagResource"]
+          Resource = ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${var.name_prefix}/connections/*"]
+        },
+        {
+          Effect = "Allow"
+          Action = ["bedrock-agentcore:CreateOauth2CredentialProvider", "bedrock-agentcore:TagResource"]
+          Resource = [
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default/oauth2credentialprovider/${var.name_prefix}-connection-*",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default",
+          ]
+          Condition = { StringEquals = { "aws:RequestTag/hypershell-install" = var.name_prefix } }
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["bedrock-agentcore:GetOauth2CredentialProvider"]
+          Resource = ["arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default/oauth2credentialprovider/${var.name_prefix}-connection-*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["bedrock-agentcore:GetTokenVault"]
+          Resource = ["arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["bedrock-agentcore:CreateGatewayTarget"]
+          Resource = ["arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:gateway/${var.names.gateway}-*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["bedrock-agentcore:ListGatewayTargets"]
+          Resource = ["*"]
+        },
+      ]
     )
-    error_message = "The connection provisioner's role must allow only its own log and decryption with the connection key and the contract's algorithm."
+    error_message = "The connection provisioner's role must allow exactly its own log, decryption with the connection key, and what a recipe makes under the install's own names."
   }
 
-  # The provisioner is the Governor package in another mode. It is given the keys and nothing that reaches the
-  # control plane: no address, no credential location, no table.
+  # The policy's actions are the ones the code says it needs, and none of them deletes or reads a secret back.
   assert {
     condition = (
-      # The key document's value is not known at plan time under the mock provider; its name is.
+      toset(flatten([
+        for statement in slice(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement, 2, 8) : statement.Action
+      ])) == toset(jsondecode(file("${path.module}/connection-provisioning-actions.json")).recipe) &&
+      jsondecode(file("${path.module}/connection-provisioning-actions.json")).provisioner == ["kms:Decrypt"] &&
+      jsondecode(file("${path.module}/connection-provisioning-actions.json")).renewal == ["lambda:InvokeFunction"] &&
+      !anytrue([
+        for action in flatten([for statement in jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement : statement.Action]) :
+        strcontains(action, "Delete") || action == "secretsmanager:GetSecretValue" || endswith(action, ":*") || action == "*"
+      ])
+    )
+    error_message = "The provisioner's permissions must be the recipe's action list, with no delete, no reading a secret back and no wildcard action."
+  }
+
+  # The provisioner is the Governor package in another mode. It is given the keys, the recipes the install is
+  # set up for, and where their resources go; nothing that reaches the control plane.
+  assert {
+    condition = (
       toset(keys(aws_lambda_function.connection_provisioner[0].environment[0].variables)) == toset([
         "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS",
+        "HYPERSHELL_CONNECTION_GATEWAY_ID",
+        "HYPERSHELL_CONNECTION_NAME_PREFIX",
+        "HYPERSHELL_CONNECTION_RECIPES",
         "HYPERSHELL_GOVERNOR_MODE",
       ]) &&
       aws_lambda_function.connection_provisioner[0].environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "provision" &&
+      aws_lambda_function.connection_provisioner[0].environment[0].variables["HYPERSHELL_CONNECTION_RECIPES"] == "jira" &&
+      aws_lambda_function.connection_provisioner[0].environment[0].variables["HYPERSHELL_CONNECTION_NAME_PREFIX"] == var.name_prefix &&
       aws_lambda_function.connection_provisioner[0].role == aws_iam_role.execution["connection_provisioner"].arn &&
       aws_lambda_function.connection_provisioner[0].filename == var.governor_artifact.filename &&
       aws_lambda_function.connection_provisioner[0].handler == var.governor_artifact.handler &&
       aws_lambda_function.connection_provisioner[0].function_name == "${var.name_prefix}-connection-provisioner" &&
       aws_iam_role.execution["connection_provisioner"].name == "${var.name_prefix}-connection-provisioner" &&
       aws_cloudwatch_log_group.connection_provisioner[0].name == "/aws/lambda/${var.name_prefix}-connection-provisioner" &&
-      !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "secretsmanager") &&
-      !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "dynamodb") &&
-      !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "bedrock")
+      !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "dynamodb")
     )
-    error_message = "The connection provisioner must run under its own role with the keys only: no control-plane address, credential, table or AgentCore permission."
+    error_message = "The connection provisioner must run under its own role with the keys, its recipes and where their resources go: no control-plane address, credential or table."
+  }
+
+  # The tool gateway's role may get a connection's token: its own workload token, the provider's token, and
+  # the provider's client secret, each under the install's own names.
+  assert {
+    condition = (
+      slice(jsondecode(aws_iam_role_policy.execution["gateway"].policy).Statement, 1, 4) == [
+        {
+          Effect = "Allow"
+          Action = ["bedrock-agentcore:GetWorkloadAccessToken"]
+          Resource = [
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default/workload-identity/${var.names.gateway}-*",
+          ]
+        },
+        {
+          Effect = "Allow"
+          Action = ["bedrock-agentcore:GetResourceOauth2Token"]
+          Resource = [
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default/oauth2credentialprovider/${var.name_prefix}-connection-*",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default/workload-identity/${var.names.gateway}-*",
+          ]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["secretsmanager:GetSecretValue"]
+          Resource = ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${var.name_prefix}/connections/*"]
+        },
+      ] &&
+      length(jsondecode(aws_iam_role_policy.execution["gateway"].policy).Statement) == 4 &&
+      # No other role may read a connection's secret.
+      [for role, policy in aws_iam_role_policy.execution : role if strcontains(policy.policy, "secretsmanager:GetSecretValue") && strcontains(policy.policy, "/connections/")] == ["gateway"]
+    )
+    error_message = "Only the tool gateway's role may get a connection's token and read its client secret, under the install's own names."
   }
 
   # Only renewal may invoke the provisioner, and that is the only function renewal may invoke.
@@ -2313,7 +2403,8 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 17 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 18 &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_RECIPES"] == "jira" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION"] == "${var.name_prefix}-connection-provisioner" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_PROFILE"] == "governance" &&
       # A locally built Governor has no release version, so none is reported.
@@ -3531,7 +3622,7 @@ run "leaves_the_provisioner_on_lambdas_own_network_by_default" {
       length(aws_security_group.connection_provisioner) == 0 &&
       length(aws_security_group.connection_provisioner_endpoints) == 0 &&
       length(data.aws_subnet.connection_provisioner) == 0 &&
-      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 2 &&
+      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 8 &&
       !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "ec2:") &&
       output.connection_provisioner.network == "open"
     )
@@ -3563,6 +3654,9 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
       aws_lambda_function.connection_provisioner[0].timeout == 30 &&
       toset(keys(aws_lambda_function.connection_provisioner[0].environment[0].variables)) == toset([
         "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS",
+        "HYPERSHELL_CONNECTION_GATEWAY_ID",
+        "HYPERSHELL_CONNECTION_NAME_PREFIX",
+        "HYPERSHELL_CONNECTION_RECIPES",
         "HYPERSHELL_GOVERNOR_MODE",
       ])
     )
@@ -3590,7 +3684,7 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
           Condition = { StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" } }
         },
       ] &&
-      jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement[2] == {
+      jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement[8] == {
         Effect = "Allow"
         Action = [
           "ec2:AssignPrivateIpAddresses",
@@ -3602,7 +3696,7 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
         ]
         Resource = ["*"]
       } &&
-      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 3
+      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 9
     )
     error_message = "The option may add only the network-interface statement to the provisioner's role, and must leave the role, the key and the log group as they are."
   }

@@ -1,0 +1,343 @@
+//! The fixed recipes a backend sets connections up from, and the first of them: Jira with a service account.
+//!
+//! A recipe decides everything about what is created: which secret fields and parameters a connection has,
+//! the resources' names, the operations a target exposes and the scope it asks for. A request supplies only the
+//! connection's identity, its declared parameters and the secret. Names come from the connection's ID alone, so
+//! a second attempt finds what the first one made instead of making it twice.
+
+use aws_lc_rs::digest::{SHA256, digest};
+use hypershell_governor_core::SecretString;
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, future::Future};
+
+use crate::connection_value::{Refusal, SecretFields, Template};
+
+/// What a parameter's text must look like. The control plane checks the same named format.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParameterFormat {
+    Uuid,
+}
+
+impl ParameterFormat {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Uuid => "uuid",
+        }
+    }
+
+    fn accepts(self, value: &str) -> bool {
+        match self {
+            Self::Uuid => {
+                value.len() == 36
+                    && value.bytes().enumerate().all(|(index, byte)| match index {
+                        8 | 13 | 18 | 23 => byte == b'-',
+                        _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+                    })
+            }
+        }
+    }
+}
+
+/// A non-secret value a connection to a system needs, such as which site it reaches.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Parameter {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub format: ParameterFormat,
+}
+
+/// One system and mode this backend can set up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Recipe {
+    pub template: Template,
+    pub parameters: &'static [Parameter],
+}
+
+const JIRA_READ_SCOPE: &str = "read:jira-work";
+
+/// Jira with an Atlassian service account's OAuth client: read access to work items through two operations.
+pub const JIRA_SERVICE: Recipe = Recipe {
+    template: Template {
+        connection_kind: "jira",
+        mode: "service",
+        secret_fields: &["clientId", "clientSecret"],
+    },
+    parameters: &[Parameter {
+        name: "cloudId",
+        description: "The Jira site's cloud ID.",
+        format: ParameterFormat::Uuid,
+    }],
+};
+
+/// Every recipe this Governor has.
+pub const RECIPES: &[Recipe] = &[JIRA_SERVICE];
+
+/// The recipes an install is set up for: those of this Governor whose system its deployment lists, as
+/// comma-separated names. A name this Governor has no recipe for is ignored; no list means none.
+#[must_use]
+pub fn configured_recipes(listed: Option<&str>) -> Vec<Recipe> {
+    let listed = listed
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    RECIPES
+        .iter()
+        .filter(|recipe| listed.contains(&recipe.template.connection_kind))
+        .copied()
+        .collect()
+}
+
+/// For a provisioner with nowhere to make resources: nothing is made, and it says it is not allowed to.
+#[derive(Clone, Copy, Debug)]
+pub struct NoStore;
+
+impl ConnectionStore for NoStore {
+    async fn put_secret(&self, _: &str, _: &SecretString) -> Result<String, StoreError> {
+        Err(StoreError::NotAllowed)
+    }
+
+    async fn find_provider(&self, _: &str) -> Result<Option<String>, StoreError> {
+        Err(StoreError::NotAllowed)
+    }
+
+    async fn create_provider(&self, _: &str, _: &str, _: &str) -> Result<String, StoreError> {
+        Err(StoreError::NotAllowed)
+    }
+
+    async fn find_target(&self, _: &str) -> Result<Option<String>, StoreError> {
+        Err(StoreError::NotAllowed)
+    }
+
+    async fn create_target(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[&str],
+    ) -> Result<String, StoreError> {
+        Err(StoreError::NotAllowed)
+    }
+}
+
+impl Recipe {
+    /// How the heartbeat declares this recipe: the system, its mode, and the names of what a connection to it
+    /// needs. Names only, never a value.
+    #[must_use]
+    pub fn declaration(&self) -> Value {
+        json!({
+            "kind": self.template.connection_kind,
+            "modes": [self.template.mode],
+            "secretFields": self.template.secret_fields,
+            "parameters": self.parameters.iter().map(|parameter| json!({
+                "name": parameter.name,
+                "description": parameter.description,
+                "format": parameter.format.name(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Whether the connection carries exactly this recipe's parameters, each in its format. The control plane
+    /// checked this too; the recipe does not rely on that, because these are the only texts from a request
+    /// that reach a resource it creates.
+    #[must_use]
+    pub fn accepts_parameters(&self, given: &BTreeMap<String, String>) -> bool {
+        given.len() == self.parameters.len()
+            && self.parameters.iter().all(|parameter| {
+                given
+                    .get(parameter.name)
+                    .is_some_and(|value| parameter.format.accepts(value))
+            })
+    }
+}
+
+/// The names of a connection's resources, derived from its ID and the install's prefix and from nothing else.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResourceNames {
+    pub secret: String,
+    pub provider: String,
+    pub target: String,
+}
+
+impl ResourceNames {
+    #[must_use]
+    pub fn for_connection(prefix: &str, connection_id: &str) -> Self {
+        let hash = digest(&SHA256, connection_id.as_bytes());
+        let short = hash.as_ref()[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        Self {
+            secret: format!("{prefix}/connections/{short}"),
+            provider: format!("{prefix}-connection-{short}"),
+            target: format!("connection-{short}"),
+        }
+    }
+}
+
+/// Why a step could not be done.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoreError {
+    /// Throttling, a timeout or a fault: the same request may work on the next pass.
+    Unavailable,
+    /// The backend's own role is not allowed to do this: the operator's to fix.
+    NotAllowed,
+    /// The service refused the request itself: repeating it will not help.
+    Refused,
+}
+
+/// Where a recipe's resources are made. Each call names the resource; none takes a name from a request.
+pub trait ConnectionStore: Send + Sync {
+    /// Stores the secret under the name, replacing the value when the name exists. Returns its reference.
+    fn put_secret(
+        &self,
+        name: &str,
+        value: &SecretString,
+    ) -> impl Future<Output = Result<String, StoreError>> + Send;
+
+    fn find_provider(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send;
+
+    fn create_provider(
+        &self,
+        name: &str,
+        client_id: &str,
+        secret_ref: &str,
+    ) -> impl Future<Output = Result<String, StoreError>> + Send;
+
+    fn find_target(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send;
+
+    fn create_target(
+        &self,
+        name: &str,
+        provider_ref: &str,
+        schema: &str,
+        scopes: &[&str],
+    ) -> impl Future<Output = Result<String, StoreError>> + Send;
+}
+
+/// The opaque references a provisioned connection reports.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Provisioned {
+    pub credential_provider_ref: String,
+    pub target_ref: String,
+}
+
+/// How setting a connection up ended when it did not finish.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetupError {
+    Refused(Refusal),
+    TryAgain,
+}
+
+impl From<StoreError> for SetupError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Unavailable => Self::TryAgain,
+            StoreError::NotAllowed => Self::Refused(Refusal::NotAllowed),
+            StoreError::Refused => Self::Refused(Refusal::CannotSetUp),
+        }
+    }
+}
+
+/// Sets a Jira service connection up: the secret, then the credential provider, then the gateway target. Each
+/// step adopts what an earlier attempt left, so a retry after a failure half way finishes the job.
+///
+/// # Errors
+/// A refusal that will not change, or [`SetupError::TryAgain`].
+pub async fn set_up_jira_service(
+    store: &impl ConnectionStore,
+    names: &ResourceNames,
+    parameters: &BTreeMap<String, String>,
+    fields: SecretFields,
+) -> Result<Provisioned, SetupError> {
+    let cloud_id = parameters
+        .get("cloudId")
+        .ok_or(SetupError::Refused(Refusal::WrongFields))?;
+    let client_id = fields
+        .get("clientId")
+        .ok_or(SetupError::Refused(Refusal::WrongFields))?
+        .expose()
+        .to_owned();
+    let client_secret = fields
+        .get("clientSecret")
+        .ok_or(SetupError::Refused(Refusal::WrongFields))?;
+    // The secret store holds the secret from here on; nothing below this line needs it.
+    let stored = SecretString::new(json!({ "client_secret": client_secret.expose() }).to_string());
+    let secret_ref = store.put_secret(&names.secret, &stored).await?;
+    drop(stored);
+    drop(fields);
+
+    let provider_ref = match store.find_provider(&names.provider).await? {
+        Some(existing) => existing,
+        None => {
+            store
+                .create_provider(&names.provider, &client_id, &secret_ref)
+                .await?
+        }
+    };
+    let target_ref = match store.find_target(&names.target).await? {
+        Some(existing) => existing,
+        None => {
+            store
+                .create_target(
+                    &names.target,
+                    &provider_ref,
+                    &jira_read_schema(cloud_id),
+                    &[JIRA_READ_SCOPE],
+                )
+                .await?
+        }
+    };
+    Ok(Provisioned {
+        credential_provider_ref: provider_ref,
+        target_ref,
+    })
+}
+
+/// The OpenAPI document of a Jira read target: search work items and read one, and nothing else. `cloud_id` is
+/// a UUID the recipe has checked; it is the only request text in the document.
+#[must_use]
+pub fn jira_read_schema(cloud_id: &str) -> String {
+    json!({
+        "openapi": "3.0.1",
+        "info": { "title": "Jira work items, read only", "version": "1" },
+        "servers": [{ "url": format!("https://api.atlassian.com/ex/jira/{cloud_id}") }],
+        "paths": {
+            "/rest/api/3/search/jql": {
+                "get": {
+                    "operationId": "searchIssues",
+                    "summary": "Search work items with JQL.",
+                    "parameters": [
+                        { "name": "jql", "in": "query", "required": true, "schema": { "type": "string" },
+                          "description": "The JQL query." },
+                        { "name": "maxResults", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100 } },
+                        { "name": "nextPageToken", "in": "query", "schema": { "type": "string" } },
+                        { "name": "fields", "in": "query", "schema": { "type": "array", "items": { "type": "string" } },
+                          "description": "The fields to return for each work item." }
+                    ],
+                    "responses": { "200": { "description": "The matching work items.",
+                        "content": { "application/json": { "schema": { "type": "object" } } } } }
+                }
+            },
+            "/rest/api/3/issue/{issueIdOrKey}": {
+                "get": {
+                    "operationId": "getIssue",
+                    "summary": "Read one work item.",
+                    "parameters": [
+                        { "name": "issueIdOrKey", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "fields", "in": "query", "schema": { "type": "array", "items": { "type": "string" } } }
+                    ],
+                    "responses": { "200": { "description": "The work item.",
+                        "content": { "application/json": { "schema": { "type": "object" } } } } }
+                }
+            }
+        }
+    })
+    .to_string()
+}
