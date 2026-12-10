@@ -891,8 +891,10 @@ function parametersMatchDeclaration(
   const given = parameters ?? {};
   const names = Object.keys(given);
   return names.length === declared.length && declared.every((parameter) => {
-    const value = given[parameter.name];
-    return value !== undefined && (parameter.format !== "uuid" || UUID.test(value));
+    // Own members only: a declared name such as "constructor" is not found on an object that lacks it.
+    if (!Object.hasOwn(given, parameter.name)) return false;
+    const value = given[parameter.name]!;
+    return parameter.format !== "uuid" || UUID.test(value);
   });
 }
 

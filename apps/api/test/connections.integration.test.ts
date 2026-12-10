@@ -591,6 +591,18 @@ test("a connection carries exactly the parameters its backend declares for the s
   const read = await call(owner.token, "GET", `/api/v1/connections/${connection.metadata.id}`);
   assert.deepEqual((await read.json() as { spec: { parameters?: unknown } }).spec.parameters, { label: "main", siteId });
 
+  // A declared name that every object carries without being given it (constructor, toString, ...) is still a
+  // name the request must send itself: it is not "found" on an object that does not have it.
+  for (const inherited of ["constructor", "toString", "valueOf", "hasOwnProperty"]) {
+    const inheritedName = structuredClone(rows[0]!.backend_resource);
+    inheritedName.spec.capabilities.connectionKinds = [{ kind: "jira", modes: ["service"], parameters: [{ name: inherited }] }];
+    await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(inheritedName)} WHERE backend_id = ${backend.backendId}`;
+    const before = await stored();
+    assert.equal((await submit({ other: "x" })).status, 400, `${inherited} was not sent`);
+    assert.equal(await stored(), before);
+    assert.equal((await submit({ [inherited]: "x" })).status, 201, `${inherited} sent as its own parameter`);
+  }
+
   // A system that declares no parameters takes none, and one the backend does not declare takes none either.
   await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(rows[0]!.backend_resource)} WHERE backend_id = ${backend.backendId}`;
   assert.equal((await submit({ siteId })).status, 400);
