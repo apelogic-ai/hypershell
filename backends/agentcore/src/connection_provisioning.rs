@@ -10,6 +10,7 @@ use aws_sdk_kms::{
     types::EncryptionAlgorithmSpec,
 };
 use aws_sdk_lambda::{Client as LambdaClient, primitives::Blob as LambdaBlob};
+use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use reqwest::{Client as HttpClient, RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -59,15 +60,51 @@ impl ProvisionOutcome {
         }
     }
 
-    /// The one line the provisioner logs for a request: the connection's ID and how it ended.
+    /// The one line the provisioner logs for a request: the connection's ID and how it ended. An ID that is
+    /// not shaped like one is not written, so whoever supplies it cannot put a line of their own in the log.
     #[must_use]
     pub fn log_line(&self, connection_id: &str) -> String {
+        let connection_id = if is_connection_id(connection_id) {
+            connection_id
+        } else {
+            "<invalid>"
+        };
         match self {
             Self::Failed { reason } => {
                 format!("connection={connection_id} outcome=failed reason={reason:?}")
             }
             Self::Retry => format!("connection={connection_id} outcome=retry"),
         }
+    }
+}
+
+/// Whether text is shaped like a resource ID: a short run of letters, digits and `-._:`. IDs come from the
+/// control plane and end up in log lines, so nothing else is accepted as one.
+#[must_use]
+pub fn is_connection_id(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._:".contains(&byte))
+}
+
+/// Sorts a key service failure by its error code. A refusal about this one encapsulation is final for the
+/// value; a refusal to let this backend use the key is final too and is the operator's to fix; anything else
+/// (throttling, a timeout, a fault) is worth another try.
+#[must_use]
+pub fn unwrap_error_for(code: Option<&str>) -> UnwrapError {
+    match code {
+        Some("InvalidCiphertextException" | "IncorrectKeyException") => UnwrapError::Refused,
+        Some(
+            "AccessDeniedException"
+            | "DisabledException"
+            | "InvalidKeyUsageException"
+            | "KMSInvalidStateException"
+            | "KmsInvalidStateException"
+            | "NotFoundException"
+            | "InvalidGrantTokenException",
+        ) => UnwrapError::KeyUnusable,
+        _ => UnwrapError::Unavailable,
     }
 }
 
@@ -83,6 +120,9 @@ pub async fn provision(
     templates: &[Template],
     unwrapper: &impl DataKeyUnwrapper,
 ) -> ProvisionOutcome {
+    if !is_connection_id(&request.connection_id) {
+        return ProvisionOutcome::refused(Refusal::Malformed);
+    }
     let Some(template) = templates.iter().find(|template| {
         template.connection_kind == request.connection.connection_kind
             && template.mode == request.connection.mode
@@ -148,13 +188,9 @@ impl DataKeyUnwrapper for KmsDataKeyUnwrapper {
             .ciphertext_blob(Blob::new(encapsulation))
             .send()
             .await
-            .map_err(|error| match error.as_service_error() {
-                // The key service looked at this encapsulation and will never open it.
-                Some(
-                    DecryptError::InvalidCiphertextException(_)
-                    | DecryptError::IncorrectKeyException(_),
-                ) => UnwrapError::Refused,
-                _ => UnwrapError::Unavailable,
+            // Only the error's code is read; its message never leaves this function.
+            .map_err(|error| {
+                unwrap_error_for(error.as_service_error().and_then(DecryptError::code))
             })?;
         output
             .plaintext
@@ -186,7 +222,8 @@ impl PendingConnection {
         let spec = item.get("spec")?;
         let authorization = spec.get("authorization")?;
         Some(Self {
-            id: text(metadata.get("id"))?,
+            // An ID that is not shaped like one never becomes a path segment or a log line.
+            id: text(metadata.get("id")).filter(|id| is_connection_id(id))?,
             resource_version: text(metadata.get("resourceVersion"))?,
             generation: metadata.get("generation")?.as_u64()?,
             slot: ConnectionSlot {
@@ -217,12 +254,12 @@ pub trait ConnectionControl: Send + Sync {
         registration: &RegistrationSecret,
     ) -> impl Future<Output = Result<Vec<PendingConnection>, ConnectionSyncError>> + Send;
 
-    /// The connection's encrypted value, or `None` when it has none waiting.
+    /// The connection's encrypted value as the control plane holds it.
     fn encrypted_value(
         &self,
         registration: &RegistrationSecret,
         connection_id: &str,
-    ) -> impl Future<Output = Result<Option<EncryptedValue>, ConnectionSyncError>> + Send;
+    ) -> impl Future<Output = Result<WaitingValue, ConnectionSyncError>> + Send;
 
     fn report_failed(
         &self,
@@ -231,6 +268,17 @@ pub trait ConnectionControl: Send + Sync {
         reason: &str,
         now: &str,
     ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
+}
+
+/// What the control plane holds for a connection that is waiting.
+#[derive(Clone, Debug)]
+pub enum WaitingValue {
+    /// Nothing was submitted, or it was already used.
+    None,
+    Value(EncryptedValue),
+    /// Something is stored that is not an encrypted value this Governor can read. Asking again will not
+    /// change it, so the connection is failed and the person enters the value again.
+    Unreadable,
 }
 
 /// Renewal's way to ask the provisioner.
@@ -255,11 +303,19 @@ pub async fn sync_connections(
     let mut result = Ok(());
     for connection in control.pending(registration).await? {
         let handled = async {
-            let Some(encrypted_value) = control
+            let encrypted_value = match control
                 .encrypted_value(registration, &connection.id)
                 .await?
-            else {
-                return Ok("waiting");
+            {
+                WaitingValue::None => return Ok("waiting"),
+                WaitingValue::Unreadable => {
+                    let reason = Refusal::Malformed.reason();
+                    control
+                        .report_failed(registration, &connection, reason, now)
+                        .await?;
+                    return Ok("failed");
+                }
+                WaitingValue::Value(value) => value,
             };
             let outcome = provisioner
                 .provision(&ProvisionRequest {
@@ -436,7 +492,7 @@ impl ConnectionControl for HttpConnectionControl {
         &self,
         registration: &RegistrationSecret,
         connection_id: &str,
-    ) -> Result<Option<EncryptedValue>, ConnectionSyncError> {
+    ) -> Result<WaitingValue, ConnectionSyncError> {
         let url = self.url(&[
             "api",
             "v1",
@@ -455,17 +511,20 @@ impl ConnectionControl for HttpConnectionControl {
         .await
         .map_err(|_| ConnectionSyncError)?;
         if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
+            return Ok(WaitingValue::None);
         }
         if !response.status().is_success() {
             return Err(ConnectionSyncError);
         }
-        // A value this Governor cannot read as an envelope is left where it is; it expires by itself.
-        response
-            .json::<EncryptedValueDocument>()
+        // A body that did not arrive whole is worth another try; one that arrived and is not an envelope is not.
+        let body = response
+            .json::<Value>()
             .await
-            .map(|document| Some(document.encrypted_value))
-            .map_err(|_| ConnectionSyncError)
+            .map_err(|_| ConnectionSyncError)?;
+        Ok(serde_json::from_value::<EncryptedValueDocument>(body)
+            .map_or(WaitingValue::Unreadable, |document| {
+                WaitingValue::Value(document.encrypted_value)
+            }))
     }
 
     async fn report_failed(
