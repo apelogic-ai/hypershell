@@ -234,6 +234,24 @@ resource "aws_lambda_function" "connection_provisioner" {
     }
   }
 
+  # In the operator's subnets when a restricted network is given (provisioner-network.tf). Adding or removing
+  # this updates the function in place.
+  dynamic "vpc_config" {
+    for_each = local.provisioner_network_enabled ? [1] : []
+
+    content {
+      subnet_ids         = local.provisioner_network.subnet_ids
+      security_group_ids = values(local.provisioner_security_groups)
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = !var.require_restricted_provisioner_network || local.provisioner_network_enabled
+      error_message = "require_restricted_provisioner_network is set, and connection_provisioner_network gives no subnets. Set connection_provisioner_network.subnet_ids to subnets with no route to the internet."
+    }
+  }
+
   depends_on = [
     aws_cloudwatch_log_group.connection_provisioner,
     aws_iam_role_policy.execution["connection_provisioner"],

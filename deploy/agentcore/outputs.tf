@@ -105,3 +105,14 @@ output "backend_id" {
     error_message = "Registration must return a non-empty backendId."
   }
 }
+
+output "connection_provisioner" {
+  description = "The connection provisioner: its function, role and key, and whether it runs in a restricted network."
+  value = var.discovery_only ? null : {
+    function_arn = aws_lambda_function.connection_provisioner[0].arn
+    role_arn     = aws_iam_role.execution["connection_provisioner"].arn
+    key_arn      = aws_kms_key.connection[0].arn
+    network      = local.provisioner_network_enabled ? "no-route" : "open"
+    endpoints    = { for service, endpoint in aws_vpc_endpoint.connection_provisioner : service => endpoint.id }
+  }
+}

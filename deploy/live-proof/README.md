@@ -418,6 +418,7 @@ optional boundary.
 - `aws_secretsmanager_secret_policy.governor_credential_enrollment`, only when the tfvars name a hosted enrollment role
 - `aws_kms_key.connection`, the backend's key for connection values; its public half is published with each heartbeat. Its key policy leaves administration to the account's IAM policies and denies decryption to every principal except the connection provisioner's role, an administrator included. To replace the key (it has no automatic rotation), taint or replace it and apply: the next heartbeat publishes the new public half, and a value encrypted to the old key is refused with a reason asking for it to be entered again. To delete it, destroy the install or schedule the key's deletion; both need only the usual key administration permissions (`kms:ScheduleKeyDeletion`, `kms:PutKeyPolicy`, `kms:DescribeKey`, `kms:GetKeyPolicy`, `kms:GetPublicKey`, tagging), none of which the policy denies
 - `aws_lambda_function.connection_provisioner`, the only function that may decrypt with that key. It runs under its own role (`aws_iam_role.execution["connection_provisioner"]`), is given neither the control plane's address nor the Governor's credential, and is invoked only by renewal among this install's roles. The key policy names the provisioner's role, not the function: an account principal that may change this function's code or configuration (`lambda:UpdateFunctionCode`, `lambda:UpdateFunctionConfiguration`), invoke it (`lambda:InvokeFunction`), or pass its role to another function (`iam:PassRole`) can get a value decrypted, so keep those permissions to the people who administer the install. This release has no recipe for any system, so it creates nothing
+- Only with `connection_provisioner_network` (off by default): `aws_security_group.connection_provisioner` and `aws_security_group.connection_provisioner_endpoints`, their rules (`aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints`, `aws_vpc_security_group_egress_rule.connection_provisioner_to_existing_endpoint`, `aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints`, `aws_vpc_security_group_ingress_rule.connection_provisioner_existing_endpoint`) and the interface endpoints `aws_vpc_endpoint.connection_provisioner` for KMS, the AgentCore control API and Secrets Manager. See "Restricting the connection provisioner's network" below
 - `aws_kms_key.run_token`, `aws_s3_bucket.run_token_issuer`, `aws_s3_bucket_public_access_block.run_token_issuer`, `aws_s3_bucket_policy.run_token_issuer`
 - `aws_cloudfront_origin_access_control.run_token_issuer`, `aws_cloudfront_distribution.run_token_issuer`
 - `aws_s3_object.run_token_discovery`, `aws_s3_object.run_token_jwks`
@@ -433,3 +434,56 @@ optional boundary.
 The backend module can declare `aws_vpc_endpoint.runtime_interface` for its
 AgentCore Gateway path, but the proof selects the existing path, so that
 resource is absent from the run state.
+
+## Restricting the connection provisioner's network
+
+The connection provisioner is the one function that opens a submitted connection value. By default it runs on
+Lambda's own network, like the module's other functions, and can reach the internet. To take that away, give
+the module subnets that have no route out:
+
+```hcl
+connection_provisioner_network = {
+  subnet_ids = ["subnet-...", "subnet-..."]
+}
+```
+
+What an apply then does to an existing install:
+
+- **Adds** a security group for the function with one rule (HTTPS to its endpoints, no address range), a
+  security group for the endpoints (HTTPS from the function only), and three interface endpoints with private
+  DNS in those subnets: KMS, the AgentCore control API and Secrets Manager. Each endpoint's policy admits only
+  requests made as the provisioner's own role, so credentials brought in from elsewhere cannot use it.
+- **Updates in place** the function (it is attached to the subnets) and its role's policy (the six
+  network-interface actions Lambda needs to attach a function to a VPC, which AWS defines on every resource).
+- **Replaces or deletes nothing.** The function, its role, the connection key and the log group keep their
+  identity.
+
+Inputs for a VPC that already has some of this:
+
+- `existing_endpoints = { kms = "sg-..." }`: for a service the VPC already has an interface endpoint for (with
+  private DNS), name that endpoint's security group. The module creates no second endpoint and only admits the
+  function there. That endpoint's policy stays its owner's; if it is open, so is that path.
+- `security_group_ids = ["sg-..."]`: attach your own groups to the function instead of the module's. Their
+  rules are then yours to keep closed.
+
+After the apply, wait about five minutes before the first use: a new endpoint's private DNS name takes that
+long to resolve everywhere. Then invoke the function once with a request for a system it has no recipe for and
+read its one log line (`connection=... outcome=failed reason="This backend cannot set up connections to this
+system."`): that shows it starts in the subnets and that its log reaches CloudWatch.
+
+To make this a requirement, set `require_restricted_provisioner_network = true`: a plan without
+`connection_provisioner_network` then fails with a message saying what to set.
+
+Turning it off again (remove the input and apply) detaches the function in place and deletes only what the
+option added.
+
+What it does and does not close:
+
+- The function has no route to the internet and no address it may connect to except its endpoints.
+- **Name resolution stays.** A subnet without a route still resolves public names through the VPC's resolver,
+  and names can carry a little data out slowly. The DNS firewall this module sets up with `private_network`
+  closes that when it guards the same VPC; the module then puts the three service names on its allow list.
+  Without a DNS firewall on the VPC, treat the network as "no route", not as sealed.
+- The function's own log lines are sent by Lambda, not through the function's network, so there is no logs
+  endpoint here. This follows from how Lambda logging works and is confirmed by the log line above; if a
+  function in your VPC does not log, add `logs = "sg-..."` to `existing_endpoints` or create a logs endpoint.

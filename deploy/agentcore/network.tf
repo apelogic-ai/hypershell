@@ -97,7 +97,9 @@ locals {
   # The service stores each name with one trailing dot. Writing that form keeps a later plan free of changes;
   # a name may be given with or without the dot.
   allowed_runtime_dns_domains = toset([
-    for domain in setunion(local.required_runtime_dns_domains, local.private_network.allowed_dns_domains) :
+    for domain in setunion(
+      local.required_runtime_dns_domains, local.private_network.allowed_dns_domains, local.provisioner_dns_domains
+    ) :
     "${trimsuffix(domain, ".")}."
   ])
 }
