@@ -118,6 +118,18 @@ impl ConnectionStore for NoStore {
     ) -> Result<String, StoreError> {
         Err(StoreError::NotAllowed)
     }
+
+    async fn delete_target(&self, _: &str, _: &str) -> Result<(), StoreError> {
+        Err(StoreError::NotAllowed)
+    }
+
+    async fn delete_provider(&self, _: &str, _: &str) -> Result<(), StoreError> {
+        Err(StoreError::NotAllowed)
+    }
+
+    async fn delete_secret(&self, _: &str) -> Result<(), StoreError> {
+        Err(StoreError::NotAllowed)
+    }
 }
 
 impl Recipe {
@@ -219,6 +231,24 @@ pub trait ConnectionStore: Send + Sync {
         schema: &str,
         scopes: &[&str],
     ) -> impl Future<Output = Result<String, StoreError>> + Send;
+
+    /// Deletes the exact target found under the derived name. The reference is what this store just found,
+    /// never one supplied by a request.
+    fn delete_target(
+        &self,
+        name: &str,
+        target_ref: &str,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// Deletes the exact tagged provider found under the derived name.
+    fn delete_provider(
+        &self,
+        name: &str,
+        provider_ref: &str,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// Deletes the tagged secret under the derived name; an absent secret is already deleted.
+    fn delete_secret(&self, name: &str) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
 /// The opaque references a provisioned connection reports.

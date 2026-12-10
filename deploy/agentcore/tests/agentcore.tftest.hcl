@@ -2156,8 +2156,8 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
   command = plan
 
   # Everything the provisioner may do, exactly: write its own log; unwrap with the one key and the one
-  # algorithm; and what a recipe makes: a secret under the install's own path, a credential provider under the
-  # install's own name (created only with the install's tag), and a target on the install's one tool gateway.
+  # algorithm; and what a recipe makes or removes: a secret under the install's own path, a credential provider
+  # under the install's own name and tag, and a target on the install's one tool gateway.
   assert {
     condition = (
       jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement == [
@@ -2174,7 +2174,7 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
         },
         {
           Effect   = "Allow"
-          Action   = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:TagResource"]
+          Action   = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:TagResource", "secretsmanager:DeleteSecret"]
           Resource = ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${var.name_prefix}/connections/*"]
         },
         {
@@ -2188,8 +2188,16 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
         },
         {
           Effect   = "Allow"
-          Action   = ["bedrock-agentcore:GetOauth2CredentialProvider"]
+          Action   = ["bedrock-agentcore:GetOauth2CredentialProvider", "bedrock-agentcore:ListTagsForResource"]
           Resource = ["arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default/oauth2credentialprovider/${var.name_prefix}-connection-*"]
+        },
+        {
+          Effect = "Allow"
+          Action = ["bedrock-agentcore:DeleteOauth2CredentialProvider"]
+          Resource = [
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default/oauth2credentialprovider/${var.name_prefix}-connection-*",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default",
+          ]
         },
         {
           Effect   = "Allow"
@@ -2198,7 +2206,7 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
         },
         {
           Effect   = "Allow"
-          Action   = ["bedrock-agentcore:CreateGatewayTarget"]
+          Action   = ["bedrock-agentcore:CreateGatewayTarget", "bedrock-agentcore:DeleteGatewayTarget"]
           Resource = ["arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:gateway/${var.names.gateway}-*"]
         },
         {
@@ -2211,20 +2219,20 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
     error_message = "The connection provisioner's role must allow exactly its own log, decryption with the connection key, and what a recipe makes under the install's own names."
   }
 
-  # The policy's actions are the ones the code says it needs, and none of them deletes or reads a secret back.
+  # The policy's actions are the ones the code says it needs, and none reads a secret back or uses a wildcard.
   assert {
     condition = (
       toset(flatten([
-        for statement in slice(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement, 2, 8) : statement.Action
+        for statement in slice(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement, 2, 9) : statement.Action
       ])) == toset(jsondecode(file("${path.module}/connection-provisioning-actions.json")).recipe) &&
       jsondecode(file("${path.module}/connection-provisioning-actions.json")).provisioner == ["kms:Decrypt"] &&
       jsondecode(file("${path.module}/connection-provisioning-actions.json")).renewal == ["lambda:InvokeFunction"] &&
       !anytrue([
         for action in flatten([for statement in jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement : statement.Action]) :
-        strcontains(action, "Delete") || action == "secretsmanager:GetSecretValue" || endswith(action, ":*") || action == "*"
+        action == "secretsmanager:GetSecretValue" || endswith(action, ":*") || action == "*"
       ])
     )
-    error_message = "The provisioner's permissions must be the recipe's action list, with no delete, no reading a secret back and no wildcard action."
+    error_message = "The provisioner's permissions must be the recipe's action list, with no reading a secret back and no wildcard action."
   }
 
   # The provisioner is the Governor package in another mode. It is given the keys, the recipes the install is
@@ -3669,7 +3677,7 @@ run "leaves_the_provisioner_on_lambdas_own_network_by_default" {
       length(aws_security_group.connection_provisioner) == 0 &&
       length(aws_security_group.connection_provisioner_endpoints) == 0 &&
       length(data.aws_subnet.connection_provisioner) == 0 &&
-      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 8 &&
+      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 9 &&
       !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "ec2:") &&
       output.connection_provisioner.network == "open" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_NETWORK"] == "open"
@@ -3732,7 +3740,7 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
           Condition = { StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" } }
         },
       ] &&
-      jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement[8] == {
+      jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement[9] == {
         Effect = "Allow"
         Action = [
           "ec2:AssignPrivateIpAddresses",
@@ -3744,7 +3752,7 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
         ]
         Resource = ["*"]
       } &&
-      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 9
+      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 10
     )
     error_message = "The option may add only the network-interface statement to the provisioner's role and the VPC boundary to the key policy; it must leave the role, key shape and log group unchanged."
   }

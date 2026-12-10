@@ -457,7 +457,8 @@ locals {
         },
         ],
         # What a recipe makes: a secret under the install's own path, a credential provider under the install's
-        # own name, and a target on the install's one tool gateway. No delete, and no reading a secret back.
+        # own name, and a target on the install's one tool gateway. It can remove those same resources, but
+        # cannot read a secret back.
         [
           {
             Effect = "Allow"
@@ -466,6 +467,7 @@ locals {
               "secretsmanager:PutSecretValue",
               "secretsmanager:DescribeSecret",
               "secretsmanager:TagResource",
+              "secretsmanager:DeleteSecret",
             ]
             Resource = [local.connection_secret_arn_pattern]
           },
@@ -478,9 +480,17 @@ locals {
             }
           },
           {
-            Effect   = "Allow"
-            Action   = ["bedrock-agentcore:GetOauth2CredentialProvider"]
+            Effect = "Allow"
+            Action = [
+              "bedrock-agentcore:GetOauth2CredentialProvider",
+              "bedrock-agentcore:ListTagsForResource",
+            ]
             Resource = [local.connection_provider_arn_pattern]
+          },
+          {
+            Effect   = "Allow"
+            Action   = ["bedrock-agentcore:DeleteOauth2CredentialProvider"]
+            Resource = [local.connection_provider_arn_pattern, local.connection_token_vault_arn]
           },
           {
             Effect   = "Allow"
@@ -489,7 +499,7 @@ locals {
           },
           {
             Effect = "Allow"
-            Action = ["bedrock-agentcore:CreateGatewayTarget"]
+            Action = ["bedrock-agentcore:CreateGatewayTarget", "bedrock-agentcore:DeleteGatewayTarget"]
             # The install's one tool gateway, by its name: its ARN ends in an ID AWS adds, and naming the
             # resource itself here would make the gateway and this policy depend on each other.
             Resource = [local.connection_gateway_arn_pattern]

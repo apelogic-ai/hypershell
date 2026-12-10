@@ -7,28 +7,38 @@ import { ListSkeleton } from "@/components/skeletons.tsx";
 import { Connections } from "@/components/v3/connections";
 import { PageHeader } from "@/components/v3/page-header";
 import { readWebConfig } from "@/lib/config.ts";
-import { jiraProviders, type ConnectionsBackendList } from "@/lib/connections.ts";
+import {
+  jiraProviders,
+  type ConnectionList,
+  type ConnectionsBackendList,
+} from "@/lib/connections.ts";
 import type { Session } from "@/lib/session.ts";
 import { userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
 
-import { createJiraConnection, resolveJiraSiteAddress } from "./actions";
+import { createJiraConnection, deleteConnection, resolveJiraSiteAddress } from "./actions";
 
 export const dynamic = "force-dynamic";
 const RETURN_PATH = "/connections";
 
 async function ConnectionsSection({ session }: { session: Session }) {
-  let list: ConnectionsBackendList;
+  let backends: ConnectionsBackendList;
+  let connections: ConnectionList;
   try {
-    list = await userApiRequest<ConnectionsBackendList>(readWebConfig(), session, "/api/v1/backends");
+    [backends, connections] = await Promise.all([
+      userApiRequest<ConnectionsBackendList>(readWebConfig(), session, "/api/v1/backends"),
+      userApiRequest<ConnectionList>(readWebConfig(), session, "/api/v1/connections"),
+    ]);
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={RETURN_PATH} />;
     throw error;
   }
   return <Connections
-    providers={jiraProviders(list)}
+    providers={jiraProviders(backends)}
+    connections={connections}
     resolveSite={resolveJiraSiteAddress}
     createConnection={createJiraConnection}
+    deleteConnection={deleteConnection}
   />;
 }
 

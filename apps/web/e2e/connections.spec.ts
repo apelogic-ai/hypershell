@@ -46,10 +46,32 @@ async function addConnection(page: Page) {
   expect(JSON.stringify(request)).not.toContain("browser-client-secret");
 }
 
+async function deleteConnection(page: Page) {
+  await setFixture("connections=existing");
+  await page.goto("/connections");
+  const deletable = page.getByText("Work items", { exact: true }).locator("xpath=ancestor::*[@data-slot='card']");
+  const bound = page.getByText("Release notes", { exact: true }).locator("xpath=ancestor::*[@data-slot='card']");
+  await expect(bound.getByRole("button", { name: "Delete" })).toBeDisabled();
+  await expect(bound.getByText("Agents are using this connection.")).toBeVisible();
+  await deletable.getByRole("button", { name: "Delete" }).click();
+  await expect(deletable.getByText("Delete Work items?")).toBeVisible();
+  await deletable.getByRole("button", { name: "Delete" }).click();
+  await expect(deletable.getByText("Connection deletion started.")).toBeVisible();
+  await expect(page).toHaveURL(/\/connections$/u);
+  if (process.env.WEB_E2E_SCREENSHOTS === "1") {
+    const size = page.viewportSize()?.width === 400 ? "phone" : "desktop";
+    await page.screenshot({ path: `e2e/screenshots/connection-delete-${size}.png`, fullPage: true });
+  }
+}
+
 test.describe("at desktop width", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
   test("Jira is added without leaving the page or sending plaintext", async ({ page }) => {
     await addConnection(page);
+  });
+
+  test("an unbound connection is deleted after one confirmation", async ({ page }) => {
+    await deleteConnection(page);
   });
 });
 
@@ -57,6 +79,10 @@ test.describe("at phone width", () => {
   test.use({ viewport: { width: 400, height: 860 } });
   test("Jira is added in the same compact form", async ({ page }) => {
     await addConnection(page);
+  });
+
+  test("connection deletion stays compact and in place", async ({ page }) => {
+    await deleteConnection(page);
   });
 
   test("an invalid site address stays in the form with a plain message", async ({ page }) => {

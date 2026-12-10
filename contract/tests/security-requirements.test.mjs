@@ -7,6 +7,7 @@ const openApi = JSON.parse(
 );
 
 const requirements = [
+  ["delete", "/api/v1/connections/{connection_id}", "PortalAccessToken"],
   ["post", "/api/v1/connections/{connection_id}/authorization-requests", "UserBearer"],
   ["get", "/api/v1/oauth/callback", "AuthorizationState"],
   ["post", "/api/v1/runs/{run_id}/artifact-access-requests", "UserBearer"],

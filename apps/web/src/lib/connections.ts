@@ -37,6 +37,21 @@ export interface JiraProvider {
   encryptionKeys: ConnectionEncryptionKey[];
 }
 
+export interface ConnectionSummary {
+  metadata: { id: string };
+  spec: {
+    displayName: string;
+    connectionKind: string;
+    backendRef: { id: string };
+  };
+  status: { phase?: string };
+}
+
+export interface ConnectionList {
+  items: ConnectionSummary[];
+  inUseConnectionIds?: string[];
+}
+
 export interface CreateJiraConnectionInput {
   backendId: string;
   name: string;
@@ -86,6 +101,10 @@ export function connectionName(displayName: string): string {
     throw new Error("Enter a name that includes a letter or number.");
   }
   return name;
+}
+
+export function isConnectionId(value: unknown): value is string {
+  return typeof value === "string" && UUID.test(value);
 }
 
 export function jiraConnectionRequestBody(input: CreateJiraConnectionInput): JiraConnectionRequestBody | undefined {

@@ -2215,15 +2215,26 @@ class PortalStore {
     });
   }
 
-  async listConnections(identity: PortalIdentity): Promise<{ items: ConnectionResource[] }> {
+  async listConnections(identity: PortalIdentity): Promise<{
+    items: ConnectionResource[];
+    inUseConnectionIds: string[];
+  }> {
     return this.sql.begin(async (transaction) => {
       const rows = await transaction<Array<{ document: ConnectionResource }>>`
         SELECT document FROM connections
         WHERE tenant_id = ${identity.tenantId}
         ORDER BY connection_kind, name
       `;
+      const bindings = await transaction<Array<{ connection_id: string }>>`
+        SELECT DISTINCT connection_id FROM agent_connections
+        WHERE tenant_id = ${identity.tenantId}
+        ORDER BY connection_id
+      `;
       await this.audit(transaction, identity, "connections.list");
-      return { items: rows.map((row) => row.document) };
+      return {
+        items: rows.map((row) => row.document),
+        inUseConnectionIds: bindings.map((binding) => binding.connection_id),
+      };
     });
   }
 
@@ -2231,6 +2242,51 @@ class PortalStore {
     return this.sql.begin(async (transaction) => {
       const { document } = await this.tenantConnection(transaction, identity.tenantId, connectionId);
       await this.audit(transaction, identity, "connections.read", connectionId);
+      return document;
+    });
+  }
+
+  async deleteConnection(
+    identity: PortalIdentity & { userId: string },
+    connectionId: string,
+  ): Promise<ConnectionResource> {
+    return this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(transaction, identity);
+      const rows = await transaction<Array<{ document: ConnectionResource }>>`
+        SELECT document FROM connections
+        WHERE connection_id = ${connectionId} AND tenant_id = ${identity.tenantId}
+        FOR UPDATE
+      `;
+      const current = rows[0]?.document;
+      if (current === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (["Revoking", "Revoked"].includes(current.status.phase ?? "")) return current;
+      const bindings = await transaction<Array<{ connection_id: string }>>`
+        SELECT connection_id FROM agent_connections
+        WHERE tenant_id = ${identity.tenantId} AND connection_id = ${connectionId}
+        LIMIT 1
+      `;
+      if (bindings.length !== 0) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "This connection cannot be deleted because agents are using it.");
+      }
+      const now = new Date();
+      const document: ConnectionResource = {
+        ...current,
+        metadata: {
+          ...current.metadata,
+          generation: current.metadata.generation + 1,
+          resourceVersion: randomUUID(),
+          updatedAt: now.toISOString(),
+        },
+        status: { ...current.status, phase: "Revoking" },
+      };
+      await transaction`
+        UPDATE connections
+        SET document = ${transaction.json(document)}, encrypted_value = null, updated_at = ${now}
+        WHERE connection_id = ${connectionId}
+      `;
+      await this.audit(transaction, identity, "connections.delete", connectionId);
       return document;
     });
   }
@@ -2360,7 +2416,7 @@ class PortalStore {
         WHERE binding.tenant_id = ${identity.tenantId}
           AND connection.tenant_id = ${identity.tenantId}
           AND binding.agent_id = ${agentId}
-          AND COALESCE(connection.document -> 'status' ->> 'phase', '') <> 'Revoked'
+          AND COALESCE(connection.document -> 'status' ->> 'phase', '') NOT IN ('Revoking', 'Revoked')
         ORDER BY connection.connection_kind, connection.name
       `;
       await this.audit(transaction, identity, "agents.connections.list", agentId);
@@ -2374,8 +2430,8 @@ class PortalStore {
       const connection = await this.tenantConnection(transaction, identity.tenantId, connectionId);
       const backends = await this.agentBackends(transaction, identity.tenantId, agentId);
       if (backends.length === 0) throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
-      if (connection.document.status.phase === "Revoked") {
-        throw new ApiError(409, "RESOURCE_CONFLICT", "A revoked connection can't be bound.");
+      if (["Revoking", "Revoked"].includes(connection.document.status.phase ?? "")) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "A connection being removed can't be bound.");
       }
       // The credential lives in the connection's backend, so only an agent of that backend can use it.
       if (!backends.includes(connection.backend_id)) {
@@ -4277,6 +4333,14 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
       if (connectionMatch !== null && request.method === "GET") {
         sendJson(response, 200, await portal.readConnection(
           await portal.authenticate(request),
+          decodeURIComponent(connectionMatch[1]!),
+        ));
+        return;
+      }
+      if (connectionMatch !== null && request.method === "DELETE") {
+        request.resume();
+        sendJson(response, 202, await portal.deleteConnection(
+          await portal.authenticateUser(request),
           decodeURIComponent(connectionMatch[1]!),
         ));
         return;

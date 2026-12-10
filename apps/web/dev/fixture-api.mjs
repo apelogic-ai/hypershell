@@ -38,6 +38,8 @@ const user = { id: "3b2a1c0d-0000-4000-8000-000000000001", tenant: "example-tena
 const production = { id: "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01", name: "Production", profile: "governance" };
 const staging = { id: "c4d5e6f7-1a2b-4c3d-8e9f-0a1b2c3d4e5f", name: "Staging", profile: "discovery" };
 const enrollmentId = "enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b";
+const deletableConnectionId = "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
+const boundConnectionId = "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
 const STEPS = ["pending", "registered", "online", "discovered"];
 const agents = [
   {
@@ -156,6 +158,8 @@ const state = {
   enrollmentOverride: undefined,
   inventory: "reported",
   lastConnectionRequest: undefined,
+  connections: "empty",
+  connectionDeletionStarted: false,
 };
 const codes = new Map();
 
@@ -253,7 +257,15 @@ async function handle(request, response) {
       if (key === "backends") state.backends = value;
       if (key === "enrollment") state.enrollmentOverride = value;
       if (key === "inventory") state.inventory = value;
-      if (key === "connections" && value === "reset") state.lastConnectionRequest = undefined;
+      if (key === "connections" && value === "reset") {
+        state.lastConnectionRequest = undefined;
+        state.connections = "empty";
+        state.connectionDeletionStarted = false;
+      }
+      if (key === "connections" && value === "existing") {
+        state.connections = "existing";
+        state.connectionDeletionStarted = false;
+      }
       if (key === "scans" && value === "reset") {
         scans.splice(0, scans.length - 1);
         state.scanStart = "accepted";
@@ -286,6 +298,30 @@ async function handle(request, response) {
   }
   if (request.method === "GET") await new Promise((resolve) => setTimeout(resolve, delayMs));
   if (route === "GET /api/v1/backends") return send(200, backendList());
+  if (route === "GET /api/v1/connections") {
+    const connection = (id, displayName, phase = "Active") => ({
+      apiVersion: "v0",
+      kind: "Connection",
+      metadata: { id, createdAt: ago(30), generation: 1, resourceVersion: "1" },
+      spec: {
+        displayName,
+        connectionKind: "jira",
+        name: displayName.toLowerCase().replaceAll(" ", "-"),
+        backendRef: { id: production.id },
+        authorization: { mode: "service" },
+      },
+      status: { observedGeneration: 1, conditions: [], phase },
+    });
+    return state.connections === "existing"
+      ? send(200, {
+          items: [
+            connection(deletableConnectionId, "Work items", state.connectionDeletionStarted ? "Revoking" : "Active"),
+            connection(boundConnectionId, "Release notes"),
+          ],
+          inUseConnectionIds: [boundConnectionId],
+        })
+      : send(200, { items: [], inUseConnectionIds: [] });
+  }
   if (route === "POST /api/v1/connections") {
     const requestBody = JSON.parse(await body(request) || "{}");
     state.lastConnectionRequest = requestBody;
@@ -302,6 +338,18 @@ async function handle(request, response) {
         authorization: requestBody.authorization,
       },
       status: { observedGeneration: 0, conditions: [], phase: "Unverified" },
+    });
+  }
+  const connection = url.pathname.match(/^\/api\/v1\/connections\/([^/]+)$/u);
+  if (connection && request.method === "DELETE") {
+    const id = decodeURIComponent(connection[1]);
+    if (id === boundConnectionId) return send(409, { reason: "This connection cannot be deleted because agents are using it." });
+    if (id !== deletableConnectionId || state.connections !== "existing") return send(404, { reason: "Not found." });
+    state.connectionDeletionStarted = true;
+    return send(202, {
+      metadata: { id },
+      spec: { displayName: "Work items", connectionKind: "jira", backendRef: { id: production.id } },
+      status: { phase: "Revoking" },
     });
   }
   const inventory = url.pathname.match(/^\/api\/v1\/backends\/([^/]+)\/inventory$/u);

@@ -20,7 +20,8 @@ use url::Url;
 use crate::{
     aws::PublishedEncryptionKey,
     connection_recipe::{
-        ConnectionStore, Provisioned, Recipe, ResourceNames, SetupError, set_up_jira_service,
+        ConnectionStore, Provisioned, Recipe, ResourceNames, SetupError, StoreError,
+        set_up_jira_service,
     },
     connection_value::{
         ConnectionSlot, DataKey, DataKeyUnwrapper, EncryptedValue, OpenError, Refusal, UnwrapError,
@@ -32,6 +33,8 @@ use crate::{
 const UNVERIFIED_PHASE: &str = "Unverified";
 const FAILED_PHASE: &str = "Failed";
 const ACTIVE_PHASE: &str = "Active";
+const REVOKING_PHASE: &str = "Revoking";
+const REVOKED_PHASE: &str = "Revoked";
 const KMS_RSA_OAEP_SHA256: &str = "RSA-OAEP-256";
 
 /// What renewal hands the provisioner. Unknown members are refused, so nothing but the connection's identity
@@ -43,6 +46,75 @@ pub struct ProvisionRequest {
     pub connection_id: String,
     pub connection: ConnectionSlot,
     pub encrypted_value: EncryptedValue,
+}
+
+/// A deletion handed to the provisioner. It carries no backend resource name: those are derived again from
+/// the install prefix and connection ID.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteRequest {
+    pub operation: String,
+    pub connection_id: String,
+}
+
+/// Deletion either completed, has a fixed plain refusal, or should be tried again.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum DeleteOutcome {
+    Deleted,
+    Failed { reason: String },
+    Retry,
+}
+
+impl DeleteOutcome {
+    fn from_store(error: StoreError) -> Self {
+        match error {
+            StoreError::Unavailable => Self::Retry,
+            StoreError::NotAllowed => Self::Failed {
+                reason: "This backend is not allowed to delete this connection. Ask the backend's operator."
+                    .to_owned(),
+            },
+            StoreError::Refused => Self::Failed {
+                reason: "The backend refused to delete a resource it did not create.".to_owned(),
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn log_line(&self, connection_id: &str) -> String {
+        let connection_id = if is_connection_id(connection_id) {
+            connection_id
+        } else {
+            "<invalid>"
+        };
+        match self {
+            Self::Deleted => format!("connection={connection_id} deletion=revoked"),
+            Self::Failed { reason } => {
+                format!("connection={connection_id} deletion=failed reason={reason:?}")
+            }
+            Self::Retry => format!("connection={connection_id} deletion=retry"),
+        }
+    }
+}
+
+/// The provisioner Lambda accepts only the established setup request or a name-free deletion request.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum ProvisionerRequest {
+    Provision(Box<ProvisionRequest>),
+    Delete(DeleteRequest),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum ProvisionerOutcome {
+    Provision(ProvisionOutcome),
+    Delete(DeleteOutcome),
 }
 
 /// What the provisioner answers: the references of what it set up, a plain reason, or that it is worth asking
@@ -183,6 +255,43 @@ pub async fn provision(
     }
 }
 
+/// Removes a connection's resources in dependency order. Missing resources are already removed; after a
+/// partial failure, the next call starts with the first resource still present.
+pub async fn delete_connection(
+    request: &DeleteRequest,
+    store: &impl ConnectionStore,
+    name_prefix: &str,
+) -> DeleteOutcome {
+    if request.operation != "delete" || !is_connection_id(&request.connection_id) {
+        return DeleteOutcome::Failed {
+            reason: "The connection deletion request is not valid.".to_owned(),
+        };
+    }
+    let names = ResourceNames::for_connection(name_prefix, &request.connection_id);
+    match store.find_target(&names.target).await {
+        Ok(Some(target_ref)) => {
+            if let Err(error) = store.delete_target(&names.target, &target_ref).await {
+                return DeleteOutcome::from_store(error);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => return DeleteOutcome::from_store(error),
+    }
+    match store.find_provider(&names.provider).await {
+        Ok(Some(provider_ref)) => {
+            if let Err(error) = store.delete_provider(&names.provider, &provider_ref).await {
+                return DeleteOutcome::from_store(error);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => return DeleteOutcome::from_store(error),
+    }
+    match store.delete_secret(&names.secret).await {
+        Ok(()) => DeleteOutcome::Deleted,
+        Err(error) => DeleteOutcome::from_store(error),
+    }
+}
+
 /// Unwraps data keys with the install's connection key in KMS. The private key never leaves KMS.
 #[derive(Clone)]
 pub struct KmsDataKeyUnwrapper {
@@ -277,6 +386,40 @@ impl PendingConnection {
     }
 }
 
+/// A connection whose backend resources must be removed. It deliberately carries no resource references;
+/// the provisioner derives names and re-discovers only resources owned by this install.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevokingConnection {
+    pub id: String,
+    pub resource_version: String,
+    pub generation: u64,
+}
+
+impl RevokingConnection {
+    #[must_use]
+    pub fn from_resource(item: &Map<String, Value>) -> Option<Self> {
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+        if item.get("kind").and_then(Value::as_str) != Some("Connection")
+            || item.get("status")?.get("phase").and_then(Value::as_str) != Some(REVOKING_PHASE)
+        {
+            return None;
+        }
+        let metadata = item.get("metadata")?;
+        Some(Self {
+            id: text(metadata.get("id")).filter(|id| is_connection_id(id))?,
+            resource_version: text(metadata.get("resourceVersion"))?,
+            generation: metadata.get("generation")?.as_u64()?,
+        })
+    }
+}
+
+/// All connection work found in one paginated read of the control plane.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ConnectionBatch {
+    pub pending: Vec<PendingConnection>,
+    pub revoking: Vec<RevokingConnection>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConnectionSyncError;
 
@@ -293,7 +436,7 @@ pub trait ConnectionControl: Send + Sync {
     fn pending(
         &self,
         registration: &RegistrationSecret,
-    ) -> impl Future<Output = Result<Vec<PendingConnection>, ConnectionSyncError>> + Send;
+    ) -> impl Future<Output = Result<ConnectionBatch, ConnectionSyncError>> + Send;
 
     /// The connection's encrypted value as the control plane holds it.
     fn encrypted_value(
@@ -319,6 +462,21 @@ pub trait ConnectionControl: Send + Sync {
         target_ref: &str,
         now: &str,
     ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
+
+    fn report_delete_failed(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &RevokingConnection,
+        reason: &str,
+        now: &str,
+    ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
+
+    fn report_revoked(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &RevokingConnection,
+        now: &str,
+    ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
 }
 
 /// What the control plane holds for a connection that is waiting.
@@ -338,6 +496,11 @@ pub trait Provisioner: Send + Sync {
         &self,
         request: &ProvisionRequest,
     ) -> impl Future<Output = Result<ProvisionOutcome, ConnectionSyncError>> + Send;
+
+    fn delete(
+        &self,
+        request: &DeleteRequest,
+    ) -> impl Future<Output = Result<DeleteOutcome, ConnectionSyncError>> + Send;
 }
 
 /// One pass over the connections waiting for a value. A connection that cannot be handled now is left for the
@@ -352,7 +515,8 @@ pub async fn sync_connections(
     now: &str,
 ) -> Result<(), ConnectionSyncError> {
     let mut result = Ok(());
-    for connection in control.pending(registration).await? {
+    let batch = control.pending(registration).await?;
+    for connection in batch.pending {
         let handled = async {
             let encrypted_value = match control
                 .encrypted_value(registration, &connection.id)
@@ -410,6 +574,39 @@ pub async fn sync_connections(
             }
         }
     }
+    for connection in batch.revoking {
+        let handled = async {
+            match provisioner
+                .delete(&DeleteRequest {
+                    operation: "delete".to_owned(),
+                    connection_id: connection.id.clone(),
+                })
+                .await?
+            {
+                DeleteOutcome::Deleted => {
+                    control
+                        .report_revoked(registration, &connection, now)
+                        .await?;
+                    Ok("revoked")
+                }
+                DeleteOutcome::Failed { reason } => {
+                    control
+                        .report_delete_failed(registration, &connection, &reason, now)
+                        .await?;
+                    Ok("failed")
+                }
+                DeleteOutcome::Retry => Ok("retry"),
+            }
+        }
+        .await;
+        match handled {
+            Ok(outcome) => println!("connection={} deletion={outcome}", connection.id),
+            Err(error) => {
+                eprintln!("connection={} deletion=unavailable", connection.id);
+                result = Err(error);
+            }
+        }
+    }
     result
 }
 
@@ -441,6 +638,23 @@ impl Provisioner for LambdaProvisioner {
         &self,
         request: &ProvisionRequest,
     ) -> Result<ProvisionOutcome, ConnectionSyncError> {
+        let payload = serde_json::to_vec(request).map_err(|_| ConnectionSyncError)?;
+        let output = self
+            .client
+            .invoke()
+            .function_name(&self.function_name)
+            .payload(LambdaBlob::new(payload))
+            .send()
+            .await
+            .map_err(|_| ConnectionSyncError)?;
+        if output.function_error().is_some() {
+            return Err(ConnectionSyncError);
+        }
+        let payload = output.payload().ok_or(ConnectionSyncError)?;
+        serde_json::from_slice(payload.as_ref()).map_err(|_| ConnectionSyncError)
+    }
+
+    async fn delete(&self, request: &DeleteRequest) -> Result<DeleteOutcome, ConnectionSyncError> {
         let payload = serde_json::to_vec(request).map_err(|_| ConnectionSyncError)?;
         let output = self
             .client
@@ -515,8 +729,8 @@ impl ConnectionControl for HttpConnectionControl {
     async fn pending(
         &self,
         registration: &RegistrationSecret,
-    ) -> Result<Vec<PendingConnection>, ConnectionSyncError> {
-        let mut pending = Vec::new();
+    ) -> Result<ConnectionBatch, ConnectionSyncError> {
+        let mut batch = ConnectionBatch::default();
         let mut continue_token: Option<String> = None;
         loop {
             let mut url = self.url(&["api", "v1", "governor", "resources"])?;
@@ -542,14 +756,19 @@ impl ConnectionControl for HttpConnectionControl {
                 .json::<ResourcePage>()
                 .await
                 .map_err(|_| ConnectionSyncError)?;
-            pending.extend(
+            batch.pending.extend(
                 page.items
                     .iter()
                     .filter_map(PendingConnection::from_resource),
             );
+            batch.revoking.extend(
+                page.items
+                    .iter()
+                    .filter_map(RevokingConnection::from_resource),
+            );
             continue_token = page.continue_;
             if continue_token.is_none() {
-                return Ok(pending);
+                return Ok(batch);
             }
         }
     }
@@ -602,7 +821,8 @@ impl ConnectionControl for HttpConnectionControl {
     ) -> Result<(), ConnectionSyncError> {
         self.put_status(
             registration,
-            connection,
+            &connection.id,
+            &connection.resource_version,
             "failed",
             json!({
                 "observedGeneration": connection.generation,
@@ -628,7 +848,8 @@ impl ConnectionControl for HttpConnectionControl {
     ) -> Result<(), ConnectionSyncError> {
         self.put_status(
             registration,
-            connection,
+            &connection.id,
+            &connection.resource_version,
             "active",
             json!({
                 "observedGeneration": connection.generation,
@@ -645,6 +866,57 @@ impl ConnectionControl for HttpConnectionControl {
         )
         .await
     }
+
+    async fn report_delete_failed(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &RevokingConnection,
+        reason: &str,
+        now: &str,
+    ) -> Result<(), ConnectionSyncError> {
+        self.put_status(
+            registration,
+            &connection.id,
+            &connection.resource_version,
+            "deletion-failed",
+            json!({
+                "observedGeneration": connection.generation,
+                "phase": REVOKING_PHASE,
+                "conditions": [{
+                    "type": "Deleted",
+                    "status": "False",
+                    "reason": reason,
+                    "lastTransitionTime": now,
+                }],
+            }),
+        )
+        .await
+    }
+
+    async fn report_revoked(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &RevokingConnection,
+        now: &str,
+    ) -> Result<(), ConnectionSyncError> {
+        self.put_status(
+            registration,
+            &connection.id,
+            &connection.resource_version,
+            "revoked",
+            json!({
+                "observedGeneration": connection.generation,
+                "phase": REVOKED_PHASE,
+                "conditions": [{
+                    "type": "Deleted",
+                    "status": "True",
+                    "reason": "The connection's backend resources were removed.",
+                    "lastTransitionTime": now,
+                }],
+            }),
+        )
+        .await
+    }
 }
 
 impl HttpConnectionControl {
@@ -652,7 +924,8 @@ impl HttpConnectionControl {
     async fn put_status(
         &self,
         registration: &RegistrationSecret,
-        connection: &PendingConnection,
+        connection_id: &str,
+        resource_version: &str,
         result: &str,
         status: Value,
     ) -> Result<(), ConnectionSyncError> {
@@ -662,14 +935,14 @@ impl HttpConnectionControl {
             "governor",
             "resources",
             "Connection",
-            &connection.id,
+            connection_id,
             "status",
         ])?;
-        let update_id = format!("{}-{}-{result}", connection.id, connection.resource_version);
+        let update_id = format!("{connection_id}-{resource_version}-{result}");
         let response = Self::authenticated(self.client.put(url), registration, update_id.clone())
             .json(&json!({
                 "updateId": update_id,
-                "resourceVersion": connection.resource_version,
+                "resourceVersion": resource_version,
                 "status": status,
             }))
             .send()

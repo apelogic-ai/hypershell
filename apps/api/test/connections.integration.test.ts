@@ -236,7 +236,7 @@ function call(token: string, method: string, path: string, body?: unknown): Prom
 }
 
 interface Connection {
-  metadata: { id: string };
+  metadata: { id: string; generation?: number; resourceVersion?: string };
   spec: { name: string; connectionKind: string; backendRef: { id: string }; authorization: { mode: string; subjectRef?: string }; credentialRef?: string };
   status: { phase?: string };
 }
@@ -709,6 +709,72 @@ test("a revoked connection is never used, and can't be bound", async () => {
   assert.deepEqual(await agentConnections(owner.token, `revoked-agent-${run}`), [], "a revoked binding is not used");
   const refused = await call(owner.token, "PUT", `/api/v1/agents/revoked-agent-${run}/connections/${connection.metadata.id}`);
   assert.equal(refused.status, 409);
+});
+
+test("the owner requests idempotent deletion only for an unbound connection of their tenant", async () => {
+  const { owner, member } = await tenantPeople(tenants.one);
+  const { owner: otherOwner } = await tenantPeople(tenants.two);
+  const backendId = await insertBackend(tenants.one, [`delete-agent-${run}`]);
+  const bound = await create(owner.token, {
+    backendId,
+    connectionKind: "jira",
+    name: `delete-bound-${run}`,
+    authorization: { mode: "service" },
+  });
+  assert.equal((await call(
+    owner.token,
+    "PUT",
+    `/api/v1/agents/delete-agent-${run}/connections/${bound.metadata.id}`,
+  )).status, 204);
+
+  const listedBeforeDelete = await (await call(owner.token, "GET", "/api/v1/connections")).json() as {
+    items: Connection[];
+    inUseConnectionIds: string[];
+  };
+  assert.equal(listedBeforeDelete.inUseConnectionIds.includes(bound.metadata.id), true);
+
+  const boundDelete = await call(owner.token, "DELETE", `/api/v1/connections/${bound.metadata.id}`);
+  assert.equal(boundDelete.status, 409);
+  assert.match((await boundDelete.json() as { reason: string }).reason, /agents are using it/u);
+  assert.equal((await call(member.token, "DELETE", `/api/v1/connections/${bound.metadata.id}`)).status, 403);
+
+  const foreignBackendId = await insertBackend(tenants.two, []);
+  const foreign = await create(otherOwner.token, {
+    backendId: foreignBackendId,
+    connectionKind: "jira",
+    name: `delete-foreign-${run}`,
+    authorization: { mode: "service" },
+  });
+  assert.equal((await call(owner.token, "DELETE", `/api/v1/connections/${foreign.metadata.id}`)).status, 404);
+
+  const backend = await insertProvisioningBackend(tenants.one);
+  const encrypted = envelope("provisioning-key");
+  const connection = await create(owner.token, {
+    backendId: backend.backendId,
+    connectionKind: "jira",
+    name: `delete-${run}`,
+    authorization: { mode: "service" },
+    encryptedValue: encrypted,
+  });
+  const first = await call(owner.token, "DELETE", `/api/v1/connections/${connection.metadata.id}`);
+  assert.equal(first.status, 202, await first.clone().text());
+  const deleting = await first.json() as Connection;
+  assert.equal(deleting.status.phase, "Revoking");
+  assert.equal(deleting.metadata.generation, 2);
+  assert.notEqual(deleting.metadata.resourceVersion, connection.metadata.resourceVersion);
+
+  const second = await call(owner.token, "DELETE", `/api/v1/connections/${connection.metadata.id}`);
+  assert.equal(second.status, 202);
+  assert.deepEqual(await second.json(), deleting, "a retry does not start a second generation");
+  assert.equal((await call(
+    owner.token,
+    "PUT",
+    `/api/v1/agents/delete-agent-${run}/connections/${connection.metadata.id}`,
+  )).status, 409, "a connection being removed cannot be bound");
+  const stored = await sql<{ encrypted_value: unknown }[]>`
+    SELECT encrypted_value FROM connections WHERE connection_id = ${connection.metadata.id}
+  `;
+  assert.equal(stored[0]?.encrypted_value, null, "a value waiting to be provisioned is discarded at once");
 });
 
 test("another tenant's connections and agents are not found", async () => {

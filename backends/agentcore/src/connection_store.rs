@@ -53,6 +53,24 @@ fn failed<E: ProvideErrorMetadata>(error: &E) -> StoreError {
     store_error_for(error.code())
 }
 
+fn target_is_exact(found_ref: Option<&str>, expected_ref: &str) -> bool {
+    found_ref == Some(expected_ref)
+}
+
+fn provider_belongs_to_install(
+    tags: Option<&std::collections::HashMap<String, String>>,
+    install: &str,
+) -> bool {
+    tags.and_then(|tags| tags.get(INSTALL_TAG))
+        .map(String::as_str)
+        == Some(install)
+}
+
+fn secret_belongs_to_install(tags: &[Tag], install: &str) -> bool {
+    tags.iter()
+        .any(|tag| tag.key() == Some(INSTALL_TAG) && tag.value() == Some(install))
+}
+
 #[derive(Clone)]
 pub struct AwsConnectionStore {
     secrets: SecretsClient,
@@ -79,18 +97,22 @@ impl AwsConnectionStore {
 
     /// The IAM actions this type calls. The deployment policy is tested against this list.
     #[must_use]
-    pub const fn required_iam_actions() -> [&'static str; 10] {
+    pub const fn required_iam_actions() -> [&'static str; 14] {
         [
             "secretsmanager:CreateSecret",
             "secretsmanager:PutSecretValue",
             "secretsmanager:DescribeSecret",
             "secretsmanager:TagResource",
+            "secretsmanager:DeleteSecret",
             "bedrock-agentcore:CreateOauth2CredentialProvider",
             "bedrock-agentcore:GetOauth2CredentialProvider",
+            "bedrock-agentcore:DeleteOauth2CredentialProvider",
             "bedrock-agentcore:TagResource",
+            "bedrock-agentcore:ListTagsForResource",
             // Not called here: creating a provider reads the token vault it is stored in.
             "bedrock-agentcore:GetTokenVault",
             "bedrock-agentcore:CreateGatewayTarget",
+            "bedrock-agentcore:DeleteGatewayTarget",
             "bedrock-agentcore:ListGatewayTargets",
         ]
     }
@@ -228,5 +250,125 @@ impl ConnectionStore for AwsConnectionStore {
             .await
             .map(|created| created.target_id)
             .map_err(|error| failed(&error))
+    }
+
+    async fn delete_target(&self, name: &str, target_ref: &str) -> Result<(), StoreError> {
+        // The target API has no install tag. Its ownership boundary is the deterministic name inside
+        // this install's configured gateway, so confirm the reference again before deleting it.
+        if !target_is_exact(self.find_target(name).await?.as_deref(), target_ref) {
+            return Err(StoreError::Refused);
+        }
+        match self
+            .control
+            .delete_gateway_target()
+            .gateway_identifier(&self.gateway_id)
+            .target_id(target_ref)
+            .send()
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.code() == Some("ResourceNotFoundException") => Ok(()),
+            Err(error) => Err(failed(&error)),
+        }
+    }
+
+    async fn delete_provider(&self, name: &str, provider_ref: &str) -> Result<(), StoreError> {
+        let found = match self
+            .control
+            .get_oauth2_credential_provider()
+            .name(name)
+            .send()
+            .await
+        {
+            Ok(found) => found,
+            Err(error) if error.code() == Some("ResourceNotFoundException") => return Ok(()),
+            Err(error) => return Err(failed(&error)),
+        };
+        if found.credential_provider_arn != provider_ref {
+            return Err(StoreError::Refused);
+        }
+        let tags = self
+            .control
+            .list_tags_for_resource()
+            .resource_arn(provider_ref)
+            .send()
+            .await
+            .map_err(|error| failed(&error))?;
+        if !provider_belongs_to_install(tags.tags(), &self.install) {
+            return Err(StoreError::Refused);
+        }
+        match self
+            .control
+            .delete_oauth2_credential_provider()
+            .name(name)
+            .send()
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.code() == Some("ResourceNotFoundException") => Ok(()),
+            Err(error) => Err(failed(&error)),
+        }
+    }
+
+    async fn delete_secret(&self, name: &str) -> Result<(), StoreError> {
+        let found = match self.secrets.describe_secret().secret_id(name).send().await {
+            Ok(found) => found,
+            Err(error) if error.code() == Some("ResourceNotFoundException") => return Ok(()),
+            Err(error) => return Err(failed(&error)),
+        };
+        if !secret_belongs_to_install(found.tags(), &self.install) {
+            return Err(StoreError::Refused);
+        }
+        match self
+            .secrets
+            .delete_secret()
+            .secret_id(name)
+            .force_delete_without_recovery(true)
+            .send()
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.code() == Some("ResourceNotFoundException") => Ok(()),
+            Err(error) => Err(failed(&error)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use aws_sdk_secretsmanager::types::Tag;
+
+    use super::{
+        INSTALL_TAG, provider_belongs_to_install, secret_belongs_to_install, target_is_exact,
+    };
+
+    #[test]
+    fn target_deletion_requires_the_reference_found_under_the_derived_name_in_this_gateway() {
+        assert!(target_is_exact(Some("target-1"), "target-1"));
+        assert!(!target_is_exact(Some("another-target"), "target-1"));
+        assert!(!target_is_exact(None, "target-1"));
+    }
+
+    #[test]
+    fn provider_deletion_refuses_a_missing_or_different_install_tag() {
+        let mut tags = HashMap::from([(INSTALL_TAG.to_owned(), "this-install".to_owned())]);
+        assert!(provider_belongs_to_install(Some(&tags), "this-install"));
+        assert!(!provider_belongs_to_install(Some(&tags), "another-install"));
+        tags.clear();
+        assert!(!provider_belongs_to_install(Some(&tags), "this-install"));
+        assert!(!provider_belongs_to_install(None, "this-install"));
+    }
+
+    #[test]
+    fn secret_deletion_refuses_a_missing_or_different_install_tag() {
+        let tags = [Tag::builder()
+            .key(INSTALL_TAG)
+            .value("this-install")
+            .build()];
+        assert!(secret_belongs_to_install(&tags, "this-install"));
+        assert!(!secret_belongs_to_install(&tags, "another-install"));
+        assert!(!secret_belongs_to_install(&[], "this-install"));
     }
 }

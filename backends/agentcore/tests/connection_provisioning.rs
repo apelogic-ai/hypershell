@@ -12,9 +12,10 @@ use base64::{
 use hypershell_agentcore::{
     aws::PublishedEncryptionKey,
     connection_provisioning::{
-        ConnectionControl, ConnectionSyncError, HttpConnectionControl, KmsDataKeyUnwrapper,
-        LambdaProvisioner, PendingConnection, ProvisionOutcome, ProvisionRequest, Provisioner,
-        WaitingValue, is_connection_id, provision, sync_connections, unwrap_error_for,
+        ConnectionBatch, ConnectionControl, ConnectionSyncError, DeleteOutcome, DeleteRequest,
+        HttpConnectionControl, KmsDataKeyUnwrapper, LambdaProvisioner, PendingConnection,
+        ProvisionOutcome, ProvisionRequest, Provisioner, RevokingConnection, WaitingValue,
+        delete_connection, is_connection_id, provision, sync_connections, unwrap_error_for,
     },
     connection_recipe::{
         ConnectionStore, JIRA_SERVICE, NoStore, RECIPES, Recipe, ResourceNames, StoreError,
@@ -272,6 +273,39 @@ impl ConnectionStore for FakeStore {
         ));
         Ok(format!("target-ref:{name}"))
     }
+
+    async fn delete_target(&self, name: &str, target_ref: &str) -> Result<(), StoreError> {
+        self.step("delete_target", name)?;
+        if target_ref != format!("target-ref:{name}") {
+            return Err(StoreError::Refused);
+        }
+        self.targets
+            .lock()
+            .expect("targets")
+            .retain(|(existing, _, _, _)| existing != name);
+        Ok(())
+    }
+
+    async fn delete_provider(&self, name: &str, provider_ref: &str) -> Result<(), StoreError> {
+        self.step("delete_provider", name)?;
+        if provider_ref != format!("provider-ref:{name}") {
+            return Err(StoreError::Refused);
+        }
+        self.providers
+            .lock()
+            .expect("providers")
+            .retain(|(existing, _, _)| existing != name);
+        Ok(())
+    }
+
+    async fn delete_secret(&self, name: &str) -> Result<(), StoreError> {
+        self.step("delete_secret", name)?;
+        self.secrets
+            .lock()
+            .expect("secrets")
+            .retain(|(existing, _)| existing != name);
+        Ok(())
+    }
 }
 
 async fn run(
@@ -321,6 +355,14 @@ fn pending(id: &str) -> PendingConnection {
     }
 }
 
+fn revoking(id: &str) -> RevokingConnection {
+    RevokingConnection {
+        id: id.to_owned(),
+        resource_version: format!("{id}-version"),
+        generation: 4,
+    }
+}
+
 #[derive(Default)]
 struct FakeControl {
     reported: Mutex<Vec<(String, String)>>,
@@ -330,19 +372,30 @@ impl ConnectionControl for FakeControl {
     async fn pending(
         &self,
         _: &RegistrationSecret,
-    ) -> Result<Vec<PendingConnection>, ConnectionSyncError> {
-        Ok([
-            "no-value",
-            "refused",
-            "unreachable",
-            "later",
-            "down",
-            "not-an-envelope",
-            "ready",
-        ]
-        .into_iter()
-        .map(pending)
-        .collect())
+    ) -> Result<ConnectionBatch, ConnectionSyncError> {
+        Ok(ConnectionBatch {
+            pending: [
+                "no-value",
+                "refused",
+                "unreachable",
+                "later",
+                "down",
+                "not-an-envelope",
+                "ready",
+            ]
+            .into_iter()
+            .map(pending)
+            .collect(),
+            revoking: [
+                "delete-ready",
+                "delete-later",
+                "delete-refused",
+                "delete-down",
+            ]
+            .into_iter()
+            .map(revoking)
+            .collect(),
+        })
     }
 
     async fn encrypted_value(
@@ -386,11 +439,39 @@ impl ConnectionControl for FakeControl {
         ));
         Ok(())
     }
+
+    async fn report_delete_failed(
+        &self,
+        _: &RegistrationSecret,
+        connection: &RevokingConnection,
+        reason: &str,
+        _: &str,
+    ) -> Result<(), ConnectionSyncError> {
+        self.reported
+            .lock()
+            .expect("reported")
+            .push((connection.id.clone(), reason.to_owned()));
+        Ok(())
+    }
+
+    async fn report_revoked(
+        &self,
+        _: &RegistrationSecret,
+        connection: &RevokingConnection,
+        _: &str,
+    ) -> Result<(), ConnectionSyncError> {
+        self.reported
+            .lock()
+            .expect("reported")
+            .push((connection.id.clone(), "revoked".to_owned()));
+        Ok(())
+    }
 }
 
 #[derive(Default)]
 struct FakeProvisioner {
     asked: Mutex<Vec<ProvisionRequest>>,
+    deleted: Mutex<Vec<DeleteRequest>>,
 }
 
 impl Provisioner for FakeProvisioner {
@@ -407,6 +488,18 @@ impl Provisioner for FakeProvisioner {
             "ready" => Ok(ProvisionOutcome::Provisioned {
                 credential_provider_ref: "provider-1".to_owned(),
                 target_ref: "target-1".to_owned(),
+            }),
+            _ => Err(ConnectionSyncError),
+        }
+    }
+
+    async fn delete(&self, request: &DeleteRequest) -> Result<DeleteOutcome, ConnectionSyncError> {
+        self.deleted.lock().expect("deleted").push(request.clone());
+        match request.connection_id.as_str() {
+            "delete-ready" => Ok(DeleteOutcome::Deleted),
+            "delete-later" => Ok(DeleteOutcome::Retry),
+            "delete-refused" => Ok(DeleteOutcome::Failed {
+                reason: "A plain deletion reason.".to_owned(),
             }),
             _ => Err(ConnectionSyncError),
         }
@@ -440,6 +533,21 @@ async fn renewal_hands_over_each_waiting_value_and_reports_only_a_final_answer()
         |request| request.backend_id == "backend-1" && request.connection == pending("x").slot
     ));
     assert_eq!(
+        provisioner
+            .deleted
+            .lock()
+            .expect("deleted")
+            .iter()
+            .map(|request| (request.operation.as_str(), request.connection_id.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("delete", "delete-ready"),
+            ("delete", "delete-later"),
+            ("delete", "delete-refused"),
+            ("delete", "delete-down"),
+        ]
+    );
+    assert_eq!(
         *control.reported.lock().expect("reported"),
         [
             ("refused".to_owned(), "A plain reason.".to_owned()),
@@ -451,6 +559,11 @@ async fn renewal_hands_over_each_waiting_value_and_reports_only_a_final_answer()
             ),
             // What was set up is reported with its two references, and nothing else about it.
             ("ready".to_owned(), "active provider-1 target-1".to_owned()),
+            ("delete-ready".to_owned(), "revoked".to_owned()),
+            (
+                "delete-refused".to_owned(),
+                "A plain deletion reason.".to_owned()
+            ),
         ]
     );
 }
@@ -506,6 +619,32 @@ fn only_an_unverified_connection_is_waiting() {
         assert_eq!(read(resource("Connection", phase)), None, "{phase}");
     }
     assert_eq!(read(resource("DiscoveryRequest", "Unverified")), None);
+}
+
+#[test]
+fn only_a_revoking_connection_is_ready_for_deletion() {
+    let resource = |kind: &str, phase: &str| {
+        json!({
+            "apiVersion": "v0",
+            "kind": kind,
+            "metadata": { "id": "connection-1", "generation": 2, "resourceVersion": "version-1" },
+            "spec": {},
+            "status": { "observedGeneration": 1, "conditions": [], "phase": phase },
+        })
+    };
+    let read = |value: Value| RevokingConnection::from_resource(value.as_object().expect("object"));
+    assert_eq!(
+        read(resource("Connection", "Revoking")),
+        Some(RevokingConnection {
+            id: "connection-1".to_owned(),
+            resource_version: "version-1".to_owned(),
+            generation: 2,
+        })
+    );
+    for phase in ["Unverified", "Active", "Failed", "Revoked", "SomethingNew"] {
+        assert_eq!(read(resource("Connection", phase)), None, "{phase}");
+    }
+    assert_eq!(read(resource("DiscoveryRequest", "Revoking")), None);
 }
 
 /// Answers each request in turn with the next scripted response and records what was asked.
@@ -579,7 +718,8 @@ async fn renewal_reads_and_reports_through_the_governor_api_with_its_identity() 
     let registration = registration();
 
     let pending = control.pending(&registration).await.expect("list");
-    assert_eq!(pending.len(), 1);
+    assert_eq!(pending.pending.len(), 1);
+    assert!(pending.revoking.is_empty());
     assert!(matches!(
         control.encrypted_value(&registration, "connection-1").await,
         Ok(WaitingValue::Value(_))
@@ -591,7 +731,7 @@ async fn renewal_reads_and_reports_through_the_governor_api_with_its_identity() 
     control
         .report_failed(
             &registration,
-            &pending[0],
+            &pending.pending[0],
             "A plain reason.",
             "2026-12-09T12:00:00Z",
         )
@@ -602,7 +742,7 @@ async fn renewal_reads_and_reports_through_the_governor_api_with_its_identity() 
         control
             .report_failed(
                 &registration,
-                &pending[0],
+                &pending.pending[0],
                 "A plain reason.",
                 "2026-12-09T12:00:00Z"
             )
@@ -657,6 +797,61 @@ async fn renewal_reads_and_reports_through_the_governor_api_with_its_identity() 
     );
 }
 
+#[tokio::test]
+async fn renewal_reports_revoked_only_for_a_revoking_connection_it_finished_deleting() {
+    let listed = json!({
+        "apiVersion": "v0",
+        "resourceVersion": "v",
+        "items": [{
+            "apiVersion": "v0", "kind": "Connection",
+            "metadata": { "id": "connection-1", "generation": 4, "resourceVersion": "version-4" },
+            "spec": {},
+            "status": { "observedGeneration": 3, "conditions": [], "phase": "Revoking" },
+        }],
+    });
+    let (base, captured, server) = serve(vec![
+        ("200 OK", listed.to_string()),
+        ("200 OK", "{}".to_owned()),
+    ]);
+    let control = HttpConnectionControl::new(base);
+    let registration = registration();
+    let batch = control.pending(&registration).await.expect("list");
+    assert!(batch.pending.is_empty());
+    assert_eq!(
+        batch.revoking,
+        [RevokingConnection {
+            id: "connection-1".to_owned(),
+            resource_version: "version-4".to_owned(),
+            generation: 4,
+        }]
+    );
+    control
+        .report_revoked(&registration, &batch.revoking[0], "2026-12-10T12:00:00Z")
+        .await
+        .expect("report");
+    server.join().expect("server");
+
+    let requests = captured.lock().expect("captured");
+    let body: Value =
+        serde_json::from_str(requests[1].split_once("\r\n\r\n").expect("body").1).expect("json");
+    assert_eq!(
+        body,
+        json!({
+            "updateId": "connection-1-version-4-revoked",
+            "resourceVersion": "version-4",
+            "status": {
+                "observedGeneration": 4,
+                "phase": "Revoked",
+                "conditions": [{
+                    "type": "Deleted", "status": "True",
+                    "reason": "The connection's backend resources were removed.",
+                    "lastTransitionTime": "2026-12-10T12:00:00Z",
+                }],
+            },
+        })
+    );
+}
+
 #[test]
 fn each_side_and_its_deployment_policy_share_the_exact_action_set() {
     let manifest: Value = serde_json::from_str(include_str!(
@@ -675,13 +870,21 @@ fn each_side_and_its_deployment_policy_share_the_exact_action_set() {
         manifest["recipe"],
         json!(AwsConnectionStore::required_iam_actions())
     );
-    // Nothing a recipe is given can remove or read back what it made.
+    // A recipe can remove only the resources it made, and still cannot read a secret back.
     for action in AwsConnectionStore::required_iam_actions() {
-        assert!(
-            !action.contains("Delete") && !action.contains("GetSecretValue"),
-            "{action}"
-        );
+        assert!(!action.contains("GetSecretValue"), "{action}");
     }
+    assert_eq!(
+        AwsConnectionStore::required_iam_actions()
+            .into_iter()
+            .filter(|action| action.contains("Delete"))
+            .collect::<Vec<_>>(),
+        [
+            "secretsmanager:DeleteSecret",
+            "bedrock-agentcore:DeleteOauth2CredentialProvider",
+            "bedrock-agentcore:DeleteGatewayTarget",
+        ]
+    );
 }
 
 #[tokio::test]
@@ -824,6 +1027,84 @@ async fn a_second_attempt_adopts_what_the_first_one_made() {
         outcome
     );
     assert!(!store.calls().iter().any(|call| call.starts_with("create_")));
+}
+
+#[tokio::test]
+async fn deletion_uses_only_derived_names_and_retries_from_the_first_resource_left() {
+    let example = jira();
+    let key = TestKey::new();
+    let store = FakeStore::default();
+    assert!(matches!(
+        run(&example, RECIPES, &key, &store).await,
+        ProvisionOutcome::Provisioned { .. }
+    ));
+    let names = ResourceNames::for_connection(PREFIX, &example.request.connection_id);
+    store.calls.lock().expect("calls").clear();
+    *store.fail.lock().expect("fail") = Some(("delete_provider", StoreError::Unavailable));
+
+    let request = DeleteRequest {
+        operation: "delete".to_owned(),
+        connection_id: example.request.connection_id.clone(),
+    };
+    assert_eq!(
+        delete_connection(&request, &store, PREFIX).await,
+        DeleteOutcome::Retry,
+    );
+    assert_eq!(
+        store.calls(),
+        [
+            format!("find_target {}", names.target),
+            format!("delete_target {}", names.target),
+            format!("find_provider {}", names.provider),
+            format!("delete_provider {}", names.provider),
+        ],
+    );
+    assert!(
+        store.targets.lock().expect("targets").is_empty(),
+        "the completed first step stays complete"
+    );
+    assert!(!store.providers.lock().expect("providers").is_empty());
+    assert!(!store.secrets.lock().expect("secrets").is_empty());
+
+    store.heal();
+    store.calls.lock().expect("calls").clear();
+    assert_eq!(
+        delete_connection(&request, &store, PREFIX).await,
+        DeleteOutcome::Deleted,
+    );
+    assert_eq!(
+        store.calls(),
+        [
+            format!("find_target {}", names.target),
+            format!("find_provider {}", names.provider),
+            format!("delete_provider {}", names.provider),
+            format!("delete_secret {}", names.secret),
+        ],
+    );
+    assert!(store.targets.lock().expect("targets").is_empty());
+    assert!(store.providers.lock().expect("providers").is_empty());
+    assert!(store.secrets.lock().expect("secrets").is_empty());
+
+    store.calls.lock().expect("calls").clear();
+    assert_eq!(
+        delete_connection(&request, &store, PREFIX).await,
+        DeleteOutcome::Deleted,
+        "missing resources are already deleted",
+    );
+    assert_eq!(
+        store.calls(),
+        [
+            format!("find_target {}", names.target),
+            format!("find_provider {}", names.provider),
+            format!("delete_secret {}", names.secret),
+        ],
+    );
+    assert!(
+        !store
+            .calls()
+            .iter()
+            .any(|call| call.contains(&example.request.connection.name))
+    );
 }
 
 #[tokio::test]
