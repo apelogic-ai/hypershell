@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "authorization-request.schema.json",
+  "title": "AuthorizationRequest",
+  "type": "object",
+  "additionalProperties": false,
+  "description": "Strict because unknown request fields could change which connection or subject receives provider authorization material.",
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "AuthorizationRequest" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Strict because unknown request fields could change which connection or subject receives provider authorization material.",
+      "required": ["connectionRef", "subjectRef"],
+      "properties": {
+        "connectionRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
+        "subjectRef": { "type": "string", "minLength": 1, "description": "The one tenant user this request acts for." }
+      }
+    },
+    "status": {
+      "allOf": [
+        { "$ref": "common.schema.json#/$defs/resourceStatus" },
+        {
+          "type": "object",
+          "properties": {
+            "phase": { "type": "string", "minLength": 1, "description": "Known values are Pending, AwaitingConfirmation, CodeReceived, Completed and Cancelled; consumers must handle unknown values." }
+          }
+        }
+      ]
+    }
+  }
+}

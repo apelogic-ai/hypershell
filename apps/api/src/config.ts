@@ -11,6 +11,7 @@ export interface ServerConfig {
   leaseDurationSeconds: number;
   port: number;
   publicOrigin?: string;
+  delegatedAuthorizationHmacKeyFile?: string;
   authoritySigningPrivateKeyFile: string;
   authoritySigningKeyId: string;
   authorityOverlapKeys?: Readonly<Record<string, unknown>>;
@@ -305,6 +306,10 @@ export function readServerConfig(environment: Environment = process.env): Server
     throw new Error("PORTAL_TOKEN_AUDIENCE must differ from RUN_TOKEN_AUDIENCE.");
   }
   const configuredPublicOrigin = publicOrigin(environment);
+  const delegatedAuthorizationHmacKeyFile = environment.DELEGATED_AUTHORIZATION_HMAC_KEY_FILE;
+  if (delegatedAuthorizationHmacKeyFile !== undefined && delegatedAuthorizationHmacKeyFile.length === 0) {
+    throw new Error("DELEGATED_AUTHORIZATION_HMAC_KEY_FILE must name a file when it is set.");
+  }
   const overlapKeys = authorityOverlapKeys(environment);
   return {
     database: readDatabaseConfiguration(environment, 10),
@@ -313,6 +318,7 @@ export function readServerConfig(environment: Environment = process.env): Server
     }),
     port: integer(environment, "PORT", { defaultValue: 3000, minimum: 0, maximum: 65535 }),
     ...(configuredPublicOrigin === undefined ? {} : { publicOrigin: configuredPublicOrigin }),
+    ...(delegatedAuthorizationHmacKeyFile === undefined ? {} : { delegatedAuthorizationHmacKeyFile }),
     authoritySigningPrivateKeyFile: requiredValue(
       environment,
       "AUTHORITY_SIGNING_PRIVATE_KEY_FILE",

@@ -1435,13 +1435,15 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description The same raw opaque code or encrypted envelope is returned for an identical request. */
-                "2XX": {
+                /** @description The same encrypted authorization code and PKCE verifier are returned for an identical request. */
+                200: {
                     headers: {
                         "Cache-Control": components["headers"]["CacheControl"];
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["AuthorizationCodeResolveResponse"];
+                    };
                 };
                 default: components["responses"]["Error"];
             };
@@ -1611,12 +1613,14 @@ export interface paths {
         put?: never;
         /**
          * Begin user authorization for a Connection
-         * @description Requires an authenticated user allowed to authorize the Connection. The initiating user is derived by the server and is never accepted from the request body.
+         * @description Requires the signed-in user named by the delegated Connection. The user is derived by the server and is never accepted from the request body. The HyperShell API creates an unpredictable state and PKCE S256 verifier, fixes the callback and declared scopes, and returns the provider authorization URL.
          */
         post: {
             parameters: {
                 query?: never;
                 header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
                     "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path: {
@@ -1627,7 +1631,57 @@ export interface paths {
             requestBody?: never;
             responses: {
                 /** @description The authorization request is created or an identical request is replayed. */
-                "2XX": {
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AuthorizationRequestAccepted"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}/authorization-requests/{authorization_request_id}:confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm delegated authorization in the returning browser
+         * @description Requires the signed-in user named by the delegated Connection and the one-time value delivered only in the callback browser's URL fragment. A different signed-in user presenting that value cancels the parked code.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    connection_id: components["parameters"]["ConnectionId"];
+                    authorization_request_id: components["parameters"]["AuthorizationRequestId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AuthorizationRequestConfirmRequest"];
+                };
+            };
+            responses: {
+                /** @description The encrypted authorization material is ready for the Connection's backend. */
+                204: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -1651,19 +1705,24 @@ export interface paths {
         };
         /**
          * Receive a provider authorization callback
-         * @description Requires the same authenticated user identity that started the request. Opaque callback state resolves the authorization request, and replay cannot replace the first provider code.
+         * @description The provider always returns to the HyperShell API. Opaque callback state resolves the subject-bound authorization request. A code is parked only as encrypted material, then the browser is redirected with a one-time confirmation value in the URL fragment. A provider error cancels the request without retaining protected material.
          */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description The opaque provider code. It is never returned in a response or application log. Exactly one of code and error is required. */
+                    code?: components["parameters"]["AuthorizationCode"];
+                    /** @description An opaque provider refusal. Its value is not stored or logged. Exactly one of code and error is required. */
+                    error?: components["parameters"]["AuthorizationError"];
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
-                /** @description The browser is redirected to a result page without the authorization code. */
-                "3XX": {
+                /** @description The browser is redirected to a fixed result page without the authorization code. A successful callback carries only a one-time confirmation value in the URL fragment. */
+                303: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -2193,6 +2252,7 @@ export interface components {
         AgentDefinition: components["schemas"]["agent-definition.schema"];
         AgentInventory: components["schemas"]["agent-inventory.schema"];
         ApprovalRecord: components["schemas"]["approval-record.schema"];
+        AuthorizationRequest: components["schemas"]["authorization-request.schema"];
         Backend: components["schemas"]["backend.schema"];
         BudgetLease: components["schemas"]["budget-lease.schema"];
         Connection: components["schemas"]["connection.schema"];
@@ -2478,6 +2538,16 @@ export interface components {
                         /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                         format?: string;
                     }[];
+                    /** @description Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system. */
+                    delegatedAuthorization?: {
+                        /** Format: uri */
+                        authorizationEndpoint: string;
+                        clientIdParameter: string;
+                        scopes: string[];
+                        queryParameters?: {
+                            [key: string]: string;
+                        };
+                    };
                 })[];
                 webhookSources?: unknown[];
                 toolEnforcement?: {
@@ -2638,10 +2708,35 @@ export interface components {
         RunEventBatchResponse: {
             acceptedEventIds: string[];
         };
+        /** @description Strict because unknown resolution fields could select different provider authorization material. */
         AuthorizationCodeResolveRequest: {
-            authorizationRequestId?: string;
-            codeRef?: string;
-            resourceVersion?: string;
+            /** Format: uuid */
+            authorizationRequestId: string;
+            resourceVersion: string;
+        };
+        /** @description Strict because unknown acceptance fields could redirect a user or expose authorization state outside the fixed flow. */
+        AuthorizationRequestAccepted: {
+            /** Format: uuid */
+            authorizationRequestId: string;
+            resourceVersion: string;
+            /** Format: uri */
+            authorizationUrl: string;
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        /** @description Strict because unknown confirmation fields could release provider authorization material outside the returning subject's browser. */
+        AuthorizationRequestConfirmRequest: {
+            confirmationToken: string;
+        };
+        EncryptedAuthorizationMaterial: components["schemas"]["ConnectionCreateRequest"]["encryptedValue"];
+        /** @description Strict because unknown handoff fields could change the subject or provider authorization material the backend receives. */
+        AuthorizationCodeResolveResponse: {
+            /** Format: uuid */
+            authorizationRequestId: string;
+            connectionId: string;
+            subjectRef: string;
+            authorizationCode: components["schemas"]["EncryptedAuthorizationMaterial"];
+            pkceVerifier: components["schemas"]["EncryptedAuthorizationMaterial"];
         };
         BackendCreatedRunRequest: {
             attemptId?: string;
@@ -3225,6 +3320,22 @@ export interface components {
                             /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                             format?: string;
                         }[];
+                        /** @description Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system. */
+                        delegatedAuthorization?: {
+                            /**
+                             * Format: uri
+                             * @description The provider's HTTPS authorization endpoint.
+                             */
+                            authorizationEndpoint: string;
+                            /** @description The connection parameter that contains the customer-owned OAuth application's client ID. */
+                            clientIdParameter: string;
+                            /** @description The fixed scopes requested for this definition. */
+                            scopes: string[];
+                            /** @description Fixed provider query parameters. Reserved OAuth and PKCE parameters cannot be declared here. */
+                            queryParameters?: {
+                                [key: string]: string;
+                            };
+                        };
                     })[];
                     /** @description How the function that sets up connections can reach the network. Known values are open, no-route, and no-route-with-dns-firewall; consumers must handle unknown values. */
                     connectionProvisionerNetwork?: string;
@@ -3303,6 +3414,22 @@ export interface components {
                 /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                 format?: string;
             }[];
+            /** @description Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system. */
+            delegatedAuthorization?: {
+                /**
+                 * Format: uri
+                 * @description The provider's HTTPS authorization endpoint.
+                 */
+                authorizationEndpoint: string;
+                /** @description The connection parameter that contains the customer-owned OAuth application's client ID. */
+                clientIdParameter: string;
+                /** @description The fixed scopes requested for this definition. */
+                scopes: string[];
+                /** @description Fixed provider query parameters. Reserved OAuth and PKCE parameters cannot be declared here. */
+                queryParameters?: {
+                    [key: string]: string;
+                };
+            };
         };
         /** InventoryReport */
         "inventory-report.schema": {
@@ -3753,6 +3880,27 @@ export interface components {
             };
             status: components["schemas"]["resourceStatus"];
         };
+        /**
+         * AuthorizationRequest
+         * @description Strict because unknown request fields could change which connection or subject receives provider authorization material.
+         */
+        "authorization-request.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "AuthorizationRequest";
+            metadata: components["schemas"]["metadata"];
+            /** @description Strict because unknown request fields could change which connection or subject receives provider authorization material. */
+            spec: {
+                connectionRef: components["schemas"]["strictObjectReference"];
+                /** @description The one tenant user this request acts for. */
+                subjectRef: string;
+            };
+            status: components["schemas"]["resourceStatus"] & {
+                /** @description Known values are Pending, AwaitingConfirmation, CodeReceived, Completed and Cancelled; consumers must handle unknown values. */
+                phase?: string;
+            };
+        };
         status: {
             observedGeneration: number;
             conditions: components["schemas"]["condition"][];
@@ -3845,6 +3993,11 @@ export interface components {
         ResourceId: string;
         RunId: string;
         ArtifactId: string;
+        /** @description The opaque provider code. It is never returned in a response or application log. Exactly one of code and error is required. */
+        AuthorizationCode: string;
+        /** @description An opaque provider refusal. Its value is not stored or logged. Exactly one of code and error is required. */
+        AuthorizationError: string;
+        AuthorizationRequestId: string;
         ConnectionId: string;
         EnrollmentId: string;
         RequestId: string;

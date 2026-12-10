@@ -100,6 +100,43 @@ test("buildBackendResource records registration as observed", () => {
   assert.equal(backend.spec.encryptionKeys, undefined);
 });
 
+test("buildBackendResource keeps only a fixed HTTPS delegated authorization declaration", () => {
+  const delegated = {
+    authorizationEndpoint: "https://provider.example.test/oauth/authorize",
+    clientIdParameter: "clientId",
+    scopes: ["work:read"],
+    queryParameters: { audience: "https://api.provider.example.test" },
+  };
+  const capabilities = {
+    ...request.capabilities,
+    connectionKinds: [{
+      kind: "jira",
+      modes: ["delegated"],
+      parameters: [{ name: "clientId" }],
+      delegatedAuthorization: delegated,
+    }],
+  };
+  const build = (declaration: unknown) => buildBackendResource({
+    ...request,
+    capabilities: {
+      ...capabilities,
+      connectionKinds: [{ ...capabilities.connectionKinds[0]!, delegatedAuthorization: declaration }],
+    },
+  } as RegistrationRequest, {
+    backendId: "backend-1",
+    resourceVersion: "resource-version-1",
+    generation: 1,
+    now: new Date("2026-11-29T09:00:00Z"),
+  });
+  assert.deepEqual(
+    build(delegated).spec.capabilities.connectionKinds?.[0],
+    capabilities.connectionKinds[0],
+  );
+  assert.throws(() => build({ ...delegated, authorizationEndpoint: "http://provider.example.test/authorize" }), /HTTPS URL/u);
+  assert.throws(() => build({ ...delegated, queryParameters: { redirect_uri: "https://wrong.example.test" } }), /cannot replace/u);
+  assert.throws(() => build({ ...delegated, scopes: ["work:read", "work:read"] }), /unique/u);
+});
+
 test("buildBackendResource refuses private or malformed backend encryption keys", () => {
   assert.throws(() => buildBackendResource({
     ...request,

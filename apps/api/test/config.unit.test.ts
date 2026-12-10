@@ -118,6 +118,25 @@ test("server configuration reads an optional canonical public origin", () => {
   );
 });
 
+test("server configuration reads only a named delegated authorization HMAC key file", () => {
+  const environment = {
+    DATABASE_URL: databaseUrl,
+    GOVERNOR_LEASE_DURATION_SECONDS: "90",
+    ...authorityEnvironment,
+  };
+  assert.equal(
+    readServerConfig({
+      ...environment,
+      DELEGATED_AUTHORIZATION_HMAC_KEY_FILE: "/run/secrets/delegated-authorization.key",
+    }).delegatedAuthorizationHmacKeyFile,
+    "/run/secrets/delegated-authorization.key",
+  );
+  assert.throws(
+    () => readServerConfig({ ...environment, DELEGATED_AUTHORIZATION_HMAC_KEY_FILE: "" }),
+    /must name a file/u,
+  );
+});
+
 test("server configuration refuses a public origin with non-origin URL parts", () => {
   for (const publicOrigin of [
     "not-a-url",
