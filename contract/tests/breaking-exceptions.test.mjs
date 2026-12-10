@@ -48,13 +48,22 @@ POST /api/v1/connections the \`encryptedValue/ciphertext\` request property's ma
 POST /api/v1/connections added the pattern \`^[A-Za-z0-9_-]+\$\` to the request property \`encryptedValue/ciphertext\`
 GET /api/v1/governor/resources/{kind}/{resource_id}/encrypted-value removed the required property \`encryptedValue/algorithm\` from the response with the \`200\` status
 GET /api/v1/governor/resources/{kind}/{resource_id}/encrypted-value removed the required property \`encryptedValue/keyId\` from the response with the \`200\` status
+POST /api/v1/connections/{connection_id}/authorization-requests the endpoint scheme security \`UserBearer\` was removed from the API
+POST /api/v1/connections/{connection_id}/authorization-requests added the new required \`header\` request parameter \`x-acting-user\`
+POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the request property \`authorizationRequestId\` became required
+POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the request property \`resourceVersion\` became required
+POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the \`resourceVersion\` request property's minLength was set to \`1\`
+POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the \`authorizationRequestId\` request property \`format\` changed from \`none\` to \`uuid\`
+GET /api/v1/oauth/callback added the new required \`query\` request parameter \`code\`
 `;
 
 // The last four entries open a published connection key's algorithm and public key in the Backend document, so a
 // later algorithm needs no new contract version. No reader of those fields existed when they were opened.
 // The nine after those replace the first format of a submitted connection value, one RSA ciphertext of the whole
 // value that no backend could ever decrypt, with the version 2 envelope. No caller of the first format exists.
-test("the breaking-change exception is limited to 43 pre-release changes", async () => {
+// The last seven make the previously unimplemented delegated-authorization placeholders match the authenticated,
+// subject-bound, resource-versioned lifecycle before a contract release or caller exists.
+test("the breaking-change exception is limited to 50 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",
