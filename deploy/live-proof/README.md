@@ -457,6 +457,14 @@ What an apply then does to an existing install:
   network-interface actions Lambda needs to attach a function to a VPC, which AWS defines on every resource).
 - **Replaces or deletes nothing.** The function, its role, the connection key and the log group keep their
   identity.
+- **Changes name resolution for the whole VPC, not only for the provisioner.** An interface endpoint with
+  private DNS makes the service's usual name (`kms.<region>.amazonaws.com`,
+  `secretsmanager.<region>.amazonaws.com`, `bedrock-agentcore-control.<region>.amazonaws.com`) resolve to the
+  endpoint for every workload in that VPC. These endpoints admit only the provisioner's security group and
+  role. So anything else in the same VPC that calls KMS, Secrets Manager or the AgentCore control API will
+  stop reaching them once this is applied. Before turning the option on, either use a VPC in which nothing
+  else needs those three services, or, where the VPC already has endpoints for them, name those with
+  `existing_endpoints` so no new endpoint is created.
 
 Inputs for a VPC that already has some of this:
 
@@ -483,7 +491,14 @@ What it does and does not close:
 - **Name resolution stays.** A subnet without a route still resolves public names through the VPC's resolver,
   and names can carry a little data out slowly. The DNS firewall this module sets up with `private_network`
   closes that when it guards the same VPC; the module then puts the three service names on its allow list.
-  Without a DNS firewall on the VPC, treat the network as "no route", not as sealed.
+  That list is shared by every workload the firewall covers, so they can resolve those names too; the names
+  resolve to the endpoints, which admit only the provisioner, so nothing else opens. Without a DNS firewall
+  on the VPC, name resolution is not closed.
+- The module's `connection_provisioner` output says what the module knows, for reporting: `network` is `open`
+  (Lambda's own network), `endpoints-only` (the module's security group is attached: connections to the
+  provisioner's endpoints and nothing else, whatever the subnets' routes are) or `operator-managed` (your own
+  security groups are attached and the module restricts nothing); `dns_firewall` is whether this module's DNS
+  firewall guards the provisioner's VPC. The module does not read the subnets' route tables.
 - The function's own log lines are sent by Lambda, not through the function's network, so there is no logs
   endpoint here. This follows from how Lambda logging works and is confirmed by the log line above; if a
   function in your VPC does not log, add `logs = "sg-..."` to `existing_endpoints` or create a logs endpoint.

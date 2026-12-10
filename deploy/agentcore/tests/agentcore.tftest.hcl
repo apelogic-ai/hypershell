@@ -3652,7 +3652,8 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
       length(aws_vpc_security_group_ingress_rule.connection_provisioner_existing_endpoint) == 0 &&
       length(aws_security_group.connection_provisioner[0].egress) == 0 &&
       length(aws_security_group.connection_provisioner[0].ingress) == 0 &&
-      output.connection_provisioner.network == "no-route"
+      output.connection_provisioner.network == "endpoints-only" &&
+      output.connection_provisioner.dns_firewall == false
     )
     error_message = "The provisioner's security group must allow HTTPS to its endpoints only, with no rule to any address range, and the endpoints HTTPS from the provisioner only."
   }
@@ -3708,9 +3709,11 @@ run "attaches_the_operators_own_security_groups_when_given" {
       length(aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints) == 0 &&
       aws_lambda_function.connection_provisioner[0].vpc_config[0].security_group_ids == toset(["sg-0operators0own"]) &&
       keys(aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints) == ["sg-0operators0own"] &&
-      aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints["sg-0operators0own"].referenced_security_group_id == "sg-0operators0own"
+      aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints["sg-0operators0own"].referenced_security_group_id == "sg-0operators0own" &&
+      # The module restricts nothing here, and says so instead of claiming a restriction it did not make.
+      output.connection_provisioner.network == "operator-managed"
     )
-    error_message = "With the operator's own security groups the module must create none for the function, write no rule on theirs, and admit them to its endpoints."
+    error_message = "With the operator's own security groups the module must create none for the function, write no rule on theirs, admit them to its endpoints, and report the network as operator-managed."
   }
 }
 
@@ -3735,7 +3738,7 @@ run "plans_when_a_restricted_network_is_required_and_given" {
   }
 
   assert {
-    condition     = output.connection_provisioner.network == "no-route"
+    condition     = output.connection_provisioner.network == "endpoints-only"
     error_message = "With the requirement set and subnets given, the plan must go through."
   }
 }
