@@ -10,6 +10,8 @@ WORKDIR /app
 COPY apps/web/package.json apps/web/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY apps/web ./
+# The browser encryption test consumes the same public contract vector as the Governor.
+COPY contract/governor/v0/vectors/connection-value /contract/governor/v0/vectors/connection-value
 RUN bun run test && bun run build
 
 FROM node:24.11.1-bookworm-slim@sha256:48abc13a19400ca3985071e287bd405a1d99306770eb81d61202fb6b65cf0b57

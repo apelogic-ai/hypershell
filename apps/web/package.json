@@ -15,6 +15,7 @@
     "@aws-sdk/client-secrets-manager": "3.1180.0",
     "@tailwindcss/postcss": "4.3.5",
     "@xyflow/react": "13.0.3",
+    "canonicalize": "5.1.0",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
     "date-fns": "4.4.0",

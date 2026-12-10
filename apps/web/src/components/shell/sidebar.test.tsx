@@ -18,6 +18,7 @@ describe("SidebarNav", () => {
       ["Home", "/"],
       ["Agents", "/agents"],
       ["Approvals", "/held-runs"],
+      ["Connections", "/connections"],
       ["Backends", "/backends"],
     ]);
   });

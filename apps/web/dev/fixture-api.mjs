@@ -22,7 +22,12 @@ const keyPath = process.env.FIXTURE_TLS_KEY ?? "certificates/localhost-key.pem";
 const certPath = process.env.FIXTURE_TLS_CERT ?? "certificates/localhost.pem";
 const delayMs = Number(process.env.FIXTURE_DELAY_MS ?? 700);
 const stepMs = Number(process.env.FIXTURE_STEP_MS ?? 10_000);
+const jiraPort = Number(process.env.FIXTURE_JIRA_PORT ?? 0);
 const issuer = `https://localhost:${port}`;
+const connectionVector = JSON.parse(readFileSync(
+  new URL("../../../contract/governor/v0/vectors/connection-value/suite-a-parameters.json", import.meta.url),
+  "utf8",
+));
 
 const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
 const base64url = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -145,7 +150,13 @@ const heldRuns = new Map([["run-5c2e9a", {
   state: "held",
 }]]);
 
-const state = { backends: "one", enrollment: undefined, enrollmentOverride: undefined, inventory: "reported" };
+const state = {
+  backends: "one",
+  enrollment: undefined,
+  enrollmentOverride: undefined,
+  inventory: "reported",
+  lastConnectionRequest: undefined,
+};
 const codes = new Map();
 
 function enrollmentState() {
@@ -163,7 +174,19 @@ function backendList() {
     items: items.map((backend) => ({
       apiVersion: "v0",
       metadata: { id: backend.id, createdAt: ago(60 * 24 * 3) },
-      spec: { displayName: backend.id, capabilities: { driver: { kind: "agentcore" } } },
+      spec: {
+        displayName: backend.id,
+        encryptionKeys: [connectionVector.publicKey],
+        capabilities: {
+          driver: { kind: "agentcore" },
+          connectionKinds: [{
+            kind: "jira",
+            modes: ["service"],
+            secretFields: ["clientId", "clientSecret"],
+            parameters: [{ name: "cloudId", description: "The Jira site's cloud ID.", format: "uuid" }],
+          }],
+        },
+      },
     })),
     identities: items.map((backend) => ({ backendId: backend.id, backendIdentity: backend.name })),
     inventories: items.map((backend) => ({ backendId: backend.id, reportedAt: ago(5), source: "requested" })),
@@ -230,6 +253,7 @@ async function handle(request, response) {
       if (key === "backends") state.backends = value;
       if (key === "enrollment") state.enrollmentOverride = value;
       if (key === "inventory") state.inventory = value;
+      if (key === "connections" && value === "reset") state.lastConnectionRequest = undefined;
       if (key === "scans" && value === "reset") {
         scans.splice(0, scans.length - 1);
         state.scanStart = "accepted";
@@ -255,8 +279,31 @@ async function handle(request, response) {
     const now = Math.floor(Date.now() / 1000);
     return send(200, { access_token: token({ user_id: user.id, tenant_id: user.tenant, exp: now + 3600 }), token_type: "Bearer", expires_in: 3600 });
   }
+  if (route === "GET /__connection-request") {
+    return state.lastConnectionRequest === undefined
+      ? send(404, { error: "not_found" })
+      : send(200, state.lastConnectionRequest);
+  }
   if (request.method === "GET") await new Promise((resolve) => setTimeout(resolve, delayMs));
   if (route === "GET /api/v1/backends") return send(200, backendList());
+  if (route === "POST /api/v1/connections") {
+    const requestBody = JSON.parse(await body(request) || "{}");
+    state.lastConnectionRequest = requestBody;
+    return send(201, {
+      apiVersion: "v0",
+      kind: "Connection",
+      metadata: { id: randomUUID(), createdAt: new Date().toISOString(), generation: 1, resourceVersion: "1" },
+      spec: {
+        displayName: requestBody.displayName,
+        connectionKind: requestBody.connectionKind,
+        name: requestBody.name,
+        parameters: requestBody.parameters,
+        backendRef: { id: requestBody.backendId },
+        authorization: requestBody.authorization,
+      },
+      status: { observedGeneration: 0, conditions: [], phase: "Unverified" },
+    });
+  }
   const inventory = url.pathname.match(/^\/api\/v1\/backends\/([^/]+)\/inventory$/u);
   if (inventory && request.method === "GET") {
     // inventory=unreadable: the report exists and cannot be read just now.
@@ -309,9 +356,21 @@ for (let waited = 0; !(existsSync(keyPath) && existsSync(certPath)); waited += 1
   if (waited === 240) throw new Error(`no TLS certificate at ${certPath}`);
   await new Promise((resolve) => setTimeout(resolve, 500));
 }
-createServer({ key: readFileSync(keyPath), cert: readFileSync(certPath) }, (request, response) => {
+const tls = { key: readFileSync(keyPath), cert: readFileSync(certPath) };
+createServer(tls, (request, response) => {
   handle(request, response).catch(() => {
     response.writeHead(500);
     response.end();
   });
 }).listen(port, host, () => console.log(`fixture API and sign-in on ${issuer}`));
+
+if (jiraPort > 0) {
+  createServer(tls, (request, response) => {
+    if (request.method === "GET" && request.url === "/_edge/tenant_info") {
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify({ cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" }));
+      return;
+    }
+    response.writeHead(404).end();
+  }).listen(jiraPort, host, () => console.log(`fixture Jira discovery on ${jiraPort}`));
+}

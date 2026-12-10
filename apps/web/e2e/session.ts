@@ -11,6 +11,12 @@ export async function setFixture(query: string) {
   expect(response.ok).toBe(true);
 }
 
+export async function connectionRequest(): Promise<Record<string, unknown>> {
+  const response = await fetch(`${fixture}/__connection-request`);
+  expect(response.ok).toBe(true);
+  return response.json() as Promise<Record<string, unknown>>;
+}
+
 // A sealed session for the fixture's example user, as the sign-in flow would set it.
 export async function signIn(context: BrowserContext, baseURL: string | undefined) {
   if (!secret) throw new Error("WEB_SESSION_SECRET is required");
