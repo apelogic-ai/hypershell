@@ -17,6 +17,7 @@ use crate::aws::PublishedEncryptionKey;
 
 const LIMITS: &str = include_str!("../../../contract/governor/v0/connection-value.json");
 const SERVICE_MODE: &str = "service";
+const DELEGATED_MODE: &str = "delegated";
 
 /// The contract's limits for a connection value: one file, read by the control plane and by this backend.
 #[derive(Clone, Debug, Deserialize)]
@@ -97,7 +98,7 @@ pub enum Refusal {
     Malformed,
     UnsupportedSuite,
     UnknownKey,
-    Delegated,
+    WrongAuthorization,
     Expired,
     FromTheFuture,
     TooLarge,
@@ -123,7 +124,9 @@ impl Refusal {
             Self::UnknownKey => {
                 "The submitted value was encrypted to a key this backend no longer holds. Enter it again."
             }
-            Self::Delegated => "This backend cannot yet set up a connection that acts for a user.",
+            Self::WrongAuthorization => {
+                "The submitted value does not match how this connection is authorized. Enter it again."
+            }
             Self::Expired => "The submitted value expired before it could be used. Enter it again.",
             Self::FromTheFuture => {
                 "The submitted value is dated in the future. Check the clock of the device that submitted it and enter it again."
@@ -287,9 +290,18 @@ pub async fn open_value(
     if value.format != "encrypted" || value.version != 2 {
         return Err(Refusal::Malformed.into());
     }
-    // A delegated value is bound to its user, and no template provisions one yet.
-    if slot.mode != SERVICE_MODE || slot.subject_ref.is_some() {
-        return Err(Refusal::Delegated.into());
+    // A service value has no user. A delegated value must name the user in its authenticated binding.
+    // Unknown modes are not opened merely because they happen to carry either shape.
+    let authorization_matches = match slot.mode.as_str() {
+        SERVICE_MODE => slot.subject_ref.is_none(),
+        DELEGATED_MODE => slot
+            .subject_ref
+            .as_deref()
+            .is_some_and(|subject| !subject.is_empty()),
+        _ => false,
+    };
+    if !authorization_matches {
+        return Err(Refusal::WrongAuthorization.into());
     }
     let suite = limits
         .suites

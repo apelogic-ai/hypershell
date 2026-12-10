@@ -551,33 +551,55 @@ test("a submitted value is stored only as a well-formed version 2 envelope for a
   const expired = await submit({ ...good(), issuedAt: nowSeconds() - 86_400 });
   assert.match(((await expired.json()) as { reason: string }).reason, /expired\. Enter it again/u);
 
-  // A value is accepted only for a system and mode the backend declares, and never yet for a delegated
-  // connection: that value is bound to its user and no backend can provision one.
+  // A value is accepted only against the exact declaration for its system and mode. Two modes of one system
+  // may deliberately have different fields and parameters.
   const { owner: subject } = await tenantPeople(tenants.one);
-  const withMode = (authorization: unknown, connectionKind = "jira") => call(owner.token, "POST", "/api/v1/connections", {
+  const withMode = (authorization: unknown, connectionKind = "jira", parameters?: Record<string, string>) => call(owner.token, "POST", "/api/v1/connections", {
     backendId: backend.backendId,
     connectionKind,
     name: `mode-${run}-${sequence += 1}`,
     authorization,
+    ...(parameters === undefined ? {} : { parameters }),
     encryptedValue: good(),
   });
-  assert.equal((await withMode({ mode: "delegated", subjectRef: subject.userId })).status, 400, "a delegated connection takes no value yet");
   const declaresDelegated = structuredClone(rows[0]!.backend_resource);
-  declaresDelegated.spec.capabilities.connectionKinds = [{ kind: "jira", modes: ["service", "delegated"] }];
+  declaresDelegated.spec.capabilities.connectionKinds = [
+    { kind: "jira", modes: ["service"], secretFields: ["clientId", "clientSecret"] },
+    {
+      kind: "jira",
+      modes: ["delegated"],
+      secretFields: ["clientSecret"],
+      parameters: [{ name: "clientId", format: "text" }],
+      delegatedAuthorization: {
+        authorizationEndpoint: "https://provider.example.test/oauth/authorize",
+        clientIdParameter: "clientId",
+        scopes: ["work:read"],
+      },
+    },
+  ];
   await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(declaresDelegated)} WHERE backend_id = ${backend.backendId}`;
-  assert.equal((await withMode({ mode: "delegated", subjectRef: subject.userId })).status, 400, "not even when the backend declares the mode");
+  assert.equal((await withMode({ mode: "delegated", subjectRef: subject.userId }, "jira", { clientId: "client-1" })).status, 201,
+    "a delegated value uses the delegated declaration rather than the first declaration of its system");
+  assert.equal((await withMode({ mode: "delegated", subjectRef: subject.userId })).status, 400,
+    "delegated parameters are checked against the delegated declaration");
+  assert.equal((await withMode({ mode: "service" }, "jira", { clientId: "client-1" })).status, 400,
+    "service parameters are checked against the service declaration");
   const declaresOtherMode = structuredClone(rows[0]!.backend_resource);
+  declaresOtherMode.spec.capabilities.connectionKinds = [{ kind: "jira", modes: ["service"] }];
+  await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(declaresOtherMode)} WHERE backend_id = ${backend.backendId}`;
+  assert.equal((await withMode({ mode: "delegated", subjectRef: subject.userId })).status, 400,
+    "a service declaration for the system does not accept a delegated value");
   declaresOtherMode.spec.capabilities.connectionKinds = [{ kind: "jira", modes: ["delegated"] }];
   await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(declaresOtherMode)} WHERE backend_id = ${backend.backendId}`;
   assert.equal((await withMode({ mode: "service" })).status, 400, "the backend does not declare the service mode for this system");
   await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(rows[0]!.backend_resource)} WHERE backend_id = ${backend.backendId}`;
   assert.equal((await withMode({ mode: "service" }, "undeclared")).status, 400, "the backend does not declare the system");
-  assert.equal(await stored(), before + 2);
+  assert.equal(await stored(), before + 3);
 
   // The largest value the contract allows is accepted, and so is an ordinary one.
   assert.equal((await submit(envelope("provisioning-key", valueLimits.maxPlaintextBytes))).status, 201);
   assert.equal((await submit(good())).status, 201);
-  assert.equal(await stored(), before + 4);
+  assert.equal(await stored(), before + 5);
 });
 
 test("a connection carries exactly the parameters its backend declares for the system, each in its format", async () => {

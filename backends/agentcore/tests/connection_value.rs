@@ -290,22 +290,48 @@ async fn freshness_is_the_contract_rule_on_the_backend_clock_to_the_second() {
 }
 
 #[tokio::test]
-async fn a_delegated_value_is_refused_without_asking_the_key_service() {
+async fn a_delegated_value_opens_only_for_its_subject_and_authorization_mode() {
     let case = case(DELEGATED);
     let key = TestKey::new(DELEGATED_KEY);
-    assert_eq!(
-        refusal(&case, case.issued_at, &key).await,
-        Refusal::Delegated
-    );
+    assert!(open(&case, case.issued_at, &key).await.is_ok());
 
-    // A service connection that names a user is not a service connection.
-    let mut service = self::case(SERVICE);
-    service.slot.subject_ref = Some("user-1".to_owned());
-    assert_eq!(
-        refusal(&service, service.issued_at, &key).await,
-        Refusal::Delegated
-    );
-    assert_eq!(key.asked(), 0);
+    for change in [
+        "subject",
+        "missing-subject",
+        "service-with-subject",
+        "unknown-mode",
+    ] {
+        let mut other = if change == "service-with-subject" {
+            self::case(SERVICE)
+        } else {
+            self::case(DELEGATED)
+        };
+        match change {
+            "subject" => other.slot.subject_ref = Some("another-user".to_owned()),
+            "missing-subject" => other.slot.subject_ref = None,
+            "service-with-subject" => other.slot.subject_ref = Some("user-1".to_owned()),
+            _ => other.slot.mode = "later-mode".to_owned(),
+        }
+        let other_key = TestKey::new(if change == "service-with-subject" {
+            SERVICE_KEY
+        } else {
+            DELEGATED_KEY
+        });
+        assert_eq!(
+            refusal(&other, other.issued_at, &other_key).await,
+            if change == "subject" {
+                Refusal::CannotOpen
+            } else {
+                Refusal::WrongAuthorization
+            },
+            "{change}"
+        );
+        assert_eq!(
+            other_key.asked(),
+            usize::from(change == "subject"),
+            "{change}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -549,7 +575,7 @@ async fn nothing_printable_carries_the_secret() {
         Refusal::Malformed,
         Refusal::UnsupportedSuite,
         Refusal::UnknownKey,
-        Refusal::Delegated,
+        Refusal::WrongAuthorization,
         Refusal::Expired,
         Refusal::FromTheFuture,
         Refusal::TooLarge,
