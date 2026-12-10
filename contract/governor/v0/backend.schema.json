@@ -149,6 +149,18 @@
                             "format": { "type": "string", "minLength": 1, "description": "The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values." }
                           }
                         }
+                      },
+                      "delegatedAuthorization": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system.",
+                        "required": ["authorizationEndpoint", "clientIdParameter", "scopes"],
+                        "properties": {
+                          "authorizationEndpoint": { "type": "string", "format": "uri", "description": "The provider's HTTPS authorization endpoint." },
+                          "clientIdParameter": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$", "description": "The connection parameter that contains the customer-owned OAuth application's client ID." },
+                          "scopes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "The fixed scopes requested for this definition." },
+                          "queryParameters": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Fixed provider query parameters. Reserved OAuth and PKCE parameters cannot be declared here." }
+                        }
                       }
                     }
                   }

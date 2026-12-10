@@ -14,6 +14,10 @@ test("maps each Governor route to a template without its identifiers", () => {
     ["/api/v1/governor/runs/run-123/hold", "/api/v1/governor/runs/:id/hold"],
     ["/api/v1/governor/runs/run-123/events", "/api/v1/governor/runs/:id/events"],
     [
+      "/api/v1/governor/connections/0b0f6c4e-1111-2222-3333-444455556666/authorization-code:resolve",
+      "/api/v1/governor/connections/:id/authorization-code:resolve",
+    ],
+    [
       "/api/v1/governor/resources/DiscoveryRequest/0b0f6c4e-1111-2222-3333-444455556666",
       "/api/v1/governor/resources/DiscoveryRequest/:id",
     ],

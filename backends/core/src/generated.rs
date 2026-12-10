@@ -590,6 +590,61 @@ pub struct AuthoritySignature {
     pub key_id: std::string::String,
     pub value: std::string::String,
 }
+#[doc = "Strict because unknown resolution fields could select different provider authorization material."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationCodeResolveRequest {
+    #[serde(rename = "authorizationRequestId")]
+    pub authorization_request_id: std::string::String,
+    #[serde(rename = "resourceVersion")]
+    pub resource_version: std::string::String,
+}
+#[doc = "Strict because unknown handoff fields could change the subject or provider authorization material the backend receives."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationCodeResolveResponse {
+    #[serde(rename = "authorizationCode")]
+    pub authorization_code: EncryptedAuthorizationMaterial,
+    #[serde(rename = "authorizationRequestId")]
+    pub authorization_request_id: std::string::String,
+    #[serde(rename = "connectionId")]
+    pub connection_id: std::string::String,
+    #[serde(rename = "pkceVerifier")]
+    pub pkce_verifier: EncryptedAuthorizationMaterial,
+    #[serde(rename = "subjectRef")]
+    pub subject_ref: std::string::String,
+}
+#[doc = "Strict because unknown request fields could change which connection or subject receives provider authorization material."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationRequest {
+    #[serde(rename = "apiVersion")]
+    pub api_version: ::serde_json::Value,
+    pub kind: ::serde_json::Value,
+    pub metadata: Metadata,
+    pub spec: AuthorizationRequestSpec,
+    pub status: AuthorizationRequestStatus,
+}
+#[doc = "Strict because unknown request fields could change which connection or subject receives provider authorization material."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationRequestSpec {
+    #[serde(rename = "connectionRef")]
+    pub connection_ref: StrictObjectReference,
+    #[doc = "The one tenant user this request acts for."]
+    #[serde(rename = "subjectRef")]
+    pub subject_ref: std::string::String,
+}
+#[doc = "`AuthorizationRequestStatus`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AuthorizationRequestStatus {
+    pub conditions: ::std::vec::Vec<Condition>,
+    #[serde(rename = "observedGeneration")]
+    pub observed_generation: u64,
+    #[doc = "Known values are Pending, CodeReceived, Completed and Cancelled; consumers must handle unknown values."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub phase: ::std::option::Option<std::string::String>,
+}
 #[doc = "`Backend`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct Backend {
@@ -646,6 +701,13 @@ pub struct BackendSpecCapabilities {
 pub enum BackendSpecCapabilitiesConnectionKindsItem {
     String(std::string::String),
     Object {
+        #[serde(
+            rename = "delegatedAuthorization",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        delegated_authorization: ::std::option::Option<
+            BackendSpecCapabilitiesConnectionKindsItemObjectDelegatedAuthorization,
+        >,
         kind: std::string::String,
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         modes: ::std::option::Option<::std::vec::Vec<std::string::String>>,
@@ -664,6 +726,26 @@ impl ::std::convert::From<std::string::String> for BackendSpecCapabilitiesConnec
     fn from(value: std::string::String) -> Self {
         Self::String(value)
     }
+}
+#[doc = "Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BackendSpecCapabilitiesConnectionKindsItemObjectDelegatedAuthorization {
+    #[doc = "The provider's HTTPS authorization endpoint."]
+    #[serde(rename = "authorizationEndpoint")]
+    pub authorization_endpoint: ::std::string::String,
+    #[doc = "The connection parameter that contains the customer-owned OAuth application's client ID."]
+    #[serde(rename = "clientIdParameter")]
+    pub client_id_parameter: ::std::string::String,
+    #[doc = "Fixed provider query parameters. Reserved OAuth and PKCE parameters cannot be declared here."]
+    #[serde(
+        rename = "queryParameters",
+        default,
+        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+    )]
+    pub query_parameters: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    #[doc = "The fixed scopes requested for this definition."]
+    pub scopes: ::std::vec::Vec<std::string::String>,
 }
 #[doc = "`BackendSpecCapabilitiesConnectionKindsItemObjectParametersItem`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -1127,6 +1209,87 @@ pub struct DiscoveryRequestStatus {
     #[serde(rename = "observedGeneration")]
     pub observed_generation: u64,
     pub phase: DiscoveryRequestPhase,
+}
+#[doc = "Strict because the browser-encrypted envelope must not admit a plaintext credential field. Version 2: a random data key encrypts the value, and each recipient entry protects that data key for one of the backend's published keys. The value is bound through the authenticated data, which is the RFC 8785 canonical JSON of an object with the members version, suite, keyIds (the recipients' key names in order), backendId, connectionKind, name, mode (the connection's authorization mode), issuedAt, only when the mode is delegated, subjectRef (the user the connection acts for) and, only when the connection has parameters, parameters (the request's parameters object). It therefore decrypts only for that backend, that connection slot, that mode, those parameters and, when delegated, that user, and only while it is fresh. The limits, the freshness window and the suite parameters are in connection-value.json. A value is accepted only for a service connection until a backend can provision a delegated one from a submitted value. Omitted by clients that create connection metadata before collecting a credential."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct EncryptedAuthorizationMaterial {
+    #[doc = "The encrypted value with its authentication tag appended, base64url without padding. The length limit follows from maxPlaintextBytes in connection-value.json."]
+    pub ciphertext: EncryptedAuthorizationMaterialCiphertext,
+    pub format: ::std::string::String,
+    #[doc = "When the value was encrypted, in whole seconds since the Unix epoch, from the clock of the device that encrypted it. It is part of the authenticated data, so it cannot be changed afterwards. A value is refused when the checker's clock is more than freshnessSeconds plus clockToleranceSeconds past it, or when it is more than clockToleranceSeconds ahead of the checker's clock. The control plane applies this rule when the value is submitted and the backend applies exactly the same rule on its own clock before it uses the value; the backend's check is the one that counts."]
+    #[serde(rename = "issuedAt")]
+    pub issued_at: u64,
+    #[doc = "The value cipher's nonce, base64url without padding."]
+    pub nonce: ::std::string::String,
+    pub recipients: ::std::vec::Vec<EncryptedAuthorizationMaterialRecipientsItem>,
+    #[doc = "The encryption suite, an open name. The known suite is RSA-OAEP-256+A256GCM: one recipient whose key wraps a random 32-byte data key with RSA-OAEP-256, and the value encrypted with AES-256-GCM under that data key. A value is refused unless the selected backend publishes a key that lists its suite."]
+    pub suite: std::string::String,
+    pub version: i64,
+}
+#[doc = "The encrypted value with its authentication tag appended, base64url without padding. The length limit follows from maxPlaintextBytes in connection-value.json."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct EncryptedAuthorizationMaterialCiphertext(::std::string::String);
+impl ::std::ops::Deref for EncryptedAuthorizationMaterialCiphertext {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<EncryptedAuthorizationMaterialCiphertext> for ::std::string::String {
+    fn from(value: EncryptedAuthorizationMaterialCiphertext) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for EncryptedAuthorizationMaterialCiphertext {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 21867usize {
+            return Err("longer than 21867 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for EncryptedAuthorizationMaterialCiphertext {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for EncryptedAuthorizationMaterialCiphertext {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for EncryptedAuthorizationMaterialCiphertext {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "Strict because a recipient entry carries only the protected data key for one published key."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct EncryptedAuthorizationMaterialRecipientsItem {
+    #[doc = "The published key's algorithm, such as RSA-OAEP-256."]
+    pub algorithm: std::string::String,
+    #[doc = "The data key protected for this key, base64url without padding."]
+    pub encapsulation: ::std::string::String,
+    #[serde(rename = "keyId")]
+    pub key_id: std::string::String,
 }
 #[doc = "Strict because this private delivery contains only its connection identity and opaque encrypted value."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -1708,6 +1871,13 @@ pub struct RegistrationRequestCapabilities {
 pub enum RegistrationRequestCapabilitiesConnectionKindsItem {
     String(std::string::String),
     Object {
+        #[serde(
+            rename = "delegatedAuthorization",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        delegated_authorization: ::std::option::Option<
+            RegistrationRequestCapabilitiesConnectionKindsItemObjectDelegatedAuthorization,
+        >,
         #[doc = "The system, matching a Connection's connectionKind."]
         kind: std::string::String,
         #[doc = "The authorization modes the driver supports for this system, such as service and delegated."]
@@ -1731,6 +1901,22 @@ impl ::std::convert::From<std::string::String>
     fn from(value: std::string::String) -> Self {
         Self::String(value)
     }
+}
+#[doc = "Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RegistrationRequestCapabilitiesConnectionKindsItemObjectDelegatedAuthorization {
+    #[serde(rename = "authorizationEndpoint")]
+    pub authorization_endpoint: ::std::string::String,
+    #[serde(rename = "clientIdParameter")]
+    pub client_id_parameter: ::std::string::String,
+    #[serde(
+        rename = "queryParameters",
+        default,
+        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+    )]
+    pub query_parameters: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    pub scopes: ::std::vec::Vec<std::string::String>,
 }
 #[doc = "`RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItem`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

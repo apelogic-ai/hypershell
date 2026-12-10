@@ -12,6 +12,8 @@ use std::{
 use typify::{TypeSpace, TypeSpaceSettings};
 
 const OPENAPI_TYPES: &[&str] = &[
+    "AuthorizationCodeResolveRequest",
+    "AuthorizationCodeResolveResponse",
     "AuthorityReference",
     "AuthorityRenewRequest",
     "AuthorityRenewResponse",
@@ -71,7 +73,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn string_conversion_schemas(contract_directory: &Path) -> Result<Vec<Value>, Box<dyn Error>> {
     let common: Value = read_json(&contract_directory.join("common.schema.json"))?;
     let openapi: Value = read_json(&contract_directory.join("openapi.json"))?;
-    let mut schemas = vec![json!({ "type": "string", "minLength": 1 })];
+    let mut schemas = vec![
+        json!({ "type": "string", "minLength": 1 }),
+        json!({ "type": "string", "format": "uuid" }),
+    ];
     for pointer in [
         "/$defs/money/properties/amount",
         "/$defs/money/properties/currency",
@@ -116,6 +121,8 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .ok_or("backend encryption key schema is missing")?
         .remove("allOf");
     let mut connection: Value = read_json(&contract_directory.join("connection.schema.json"))?;
+    let authorization_request: Value =
+        read_json(&contract_directory.join("authorization-request.schema.json"))?;
     // Typify cannot represent if/then requirements. The API validates the
     // Active-phase pair before this resource reaches a Rust consumer.
     connection
@@ -211,6 +218,10 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .and_then(|value| value.pointer_mut("/properties/encryptedValue"))
         .ok_or("encrypted connection delivery schema is missing")?
         .clone_from(&encrypted_connection_value);
+    definitions.insert(
+        "EncryptedAuthorizationMaterial".to_owned(),
+        encrypted_connection_value.clone(),
+    );
 
     let common_definitions = common
         .get("$defs")
@@ -241,6 +252,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     run_event_object.remove("allOf");
     definitions.insert("Backend".to_owned(), backend);
     definitions.insert("Connection".to_owned(), connection);
+    definitions.insert("AuthorizationRequest".to_owned(), authorization_request);
     definitions.insert("RunEvent".to_owned(), run_event);
     let inventory_definitions = agent_inventory
         .as_object_mut()
@@ -643,10 +655,14 @@ mod tests {
             "AgentInventoryRuntimeNetwork",
             "AgentInventoryRoleInferenceAccess",
             "AgentInventoryWorkloadIdentity",
+            "AuthorizationCodeResolveRequest",
+            "AuthorizationCodeResolveResponse",
+            "AuthorizationRequest",
             "DiscoveryRequest",
             "DiscoveryRequestPhase",
             "DiscoveryRequestStatus",
             "InventoryReport",
+            "EncryptedAuthorizationMaterial",
             "ResourceList",
             "StatusUpdate",
         ] {

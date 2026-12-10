@@ -1,6 +1,8 @@
 import {
   constants,
+  createCipheriv,
   createHash,
+  createHmac,
   createPrivateKey,
   createPublicKey,
   publicEncrypt,
@@ -68,6 +70,8 @@ export type RegistrationResponse = Omit<
 };
 export type BackendResource = components["schemas"]["Backend"];
 export type ConnectionResource = components["schemas"]["Connection"];
+type AuthorizationRequestResource = Omit<components["schemas"]["AuthorizationRequest"], "$defs">;
+type EncryptedAuthorizationMaterial = Exclude<components["schemas"]["EncryptedAuthorizationMaterial"], null>;
 type HeartbeatResponse = components["schemas"]["HeartbeatResponse"];
 type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
 type DiscoveryRequest = Omit<components["schemas"]["DiscoveryRequest"], "$defs">;
@@ -192,6 +196,28 @@ interface AttemptRow {
   backend_id: string;
   request_digest: Buffer;
   registration_response: RegistrationResponse;
+}
+
+interface AuthorizationRequestRow {
+  authorization_request_id: string;
+  tenant_id: string;
+  connection_id: string;
+  backend_id: string;
+  subject_ref: string;
+  idempotency_key: string;
+  request_digest: Buffer;
+  state_digest: Buffer;
+  resource_version: string;
+  resource: AuthorizationRequestResource;
+  encryption_key: EncryptionKeys[number];
+  phase: "pending" | "code-received" | "completed" | "cancelled";
+  pkce_verifier: EncryptedAuthorizationMaterial | null;
+  authorization_code: EncryptedAuthorizationMaterial | null;
+  authorization_code_digest: Buffer | null;
+  authorization_url: string;
+  expires_at: Date;
+  created_at: Date;
+  updated_at: Date;
 }
 
 interface RegistrationResult {
@@ -834,13 +860,67 @@ function connectionKindList(value: unknown): ConnectionKinds {
       throw new ApiError(400, "INVALID_REQUEST", "Connection kind secretFields must be unique.");
     }
     const parameters = kind.parameters === undefined ? undefined : connectionKindParameters(kind.parameters);
+    const delegatedAuthorization = kind.delegatedAuthorization === undefined
+      ? undefined
+      : delegatedAuthorizationDeclaration(kind.delegatedAuthorization);
     return {
       kind: requiredString(kind.kind, "connection kind"),
       ...(modes === undefined ? {} : { modes }),
       ...(secretFields === undefined ? {} : { secretFields }),
       ...(parameters === undefined ? {} : { parameters }),
+      ...(delegatedAuthorization === undefined ? {} : { delegatedAuthorization }),
     };
   });
+}
+
+const RESERVED_AUTHORIZATION_PARAMETERS = new Set([
+  "client_id", "code_challenge", "code_challenge_method", "redirect_uri", "response_type", "scope", "state",
+]);
+
+function delegatedAuthorizationDeclaration(value: unknown): NonNullable<
+  Exclude<ConnectionKinds[number], string>["delegatedAuthorization"]
+> {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The delegatedAuthorization field must be an object.");
+  }
+  exactProperties(input, ["authorizationEndpoint", "clientIdParameter", "scopes", "queryParameters"], "delegatedAuthorization");
+  const endpointText = requiredString(input.authorizationEndpoint, "delegated authorization endpoint");
+  let endpoint: URL;
+  try {
+    endpoint = new URL(endpointText);
+  } catch {
+    throw new ApiError(400, "INVALID_REQUEST", "The delegated authorization endpoint must be an HTTPS URL.");
+  }
+  if (endpoint.protocol !== "https:" || endpoint.username !== "" || endpoint.password !== "" ||
+    endpoint.search !== "" || endpoint.hash !== "") {
+    throw new ApiError(400, "INVALID_REQUEST", "The delegated authorization endpoint must be an HTTPS URL without credentials, query parameters or a fragment.");
+  }
+  const clientIdParameter = requiredString(input.clientIdParameter, "delegated authorization clientIdParameter");
+  if (!CONNECTION_PARAMETER_NAME.test(clientIdParameter)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The delegated authorization clientIdParameter must name a connection parameter.");
+  }
+  const scopes = stringArray(input.scopes, "delegated authorization scopes");
+  if (scopes.length === 0 || scopes.some((scope) => scope.trim() !== scope || scope === "" || /\s/u.test(scope)) ||
+    new Set(scopes).size !== scopes.length) {
+    throw new ApiError(400, "INVALID_REQUEST", "Delegated authorization scopes must be unique non-empty values without spaces.");
+  }
+  const query = input.queryParameters === undefined ? undefined : record(input.queryParameters);
+  if (input.queryParameters !== undefined && query === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "Delegated authorization queryParameters must be an object.");
+  }
+  const queryParameters = query === undefined ? undefined : Object.fromEntries(Object.entries(query).map(([name, item]) => {
+    if (name === "" || RESERVED_AUTHORIZATION_PARAMETERS.has(name) || typeof item !== "string") {
+      throw new ApiError(400, "INVALID_REQUEST", "Delegated authorization fixed parameters cannot replace OAuth or PKCE parameters.");
+    }
+    return [name, item];
+  }));
+  return {
+    authorizationEndpoint: endpoint.toString(),
+    clientIdParameter,
+    scopes,
+    ...(queryParameters === undefined ? {} : { queryParameters }),
+  };
 }
 
 const CONNECTION_PARAMETER_NAME = /^[A-Za-z][A-Za-z0-9]{0,31}$/u;
@@ -1004,6 +1084,100 @@ function valueMatchesBackendKeys(value: EncryptedConnectionValue, keys: Encrypti
       (key.suites ?? []).includes(value.suite) &&
       ENCAPSULATION_FITS[key.algorithm]?.(key, Buffer.from(recipient.encapsulation, "base64url")) === true;
   });
+}
+
+function authorizationEncryptionKey(backend: BackendResource): EncryptionKeys[number] {
+  const suiteName = "RSA-OAEP-256+A256GCM";
+  const key = (backend.spec.encryptionKeys ?? []).find((candidate) =>
+    candidate.algorithm === "RSA-OAEP-256" &&
+    (candidate.suites ?? []).includes(suiteName) &&
+    candidate.publicKeyJwk !== undefined
+  );
+  if (key === undefined) {
+    throw new ApiError(409, "RESOURCE_CONFLICT", "The selected backend has no current key for delegated authorization.");
+  }
+  return key;
+}
+
+// The API can create provider codes and PKCE verifiers, but it cannot keep readable copies. Both values are
+// immediately sealed to the key selected at authorization start, so a heartbeat key rotation cannot split them.
+function encryptAuthorizationMaterial(
+  connection: ConnectionResource,
+  key: EncryptionKeys[number],
+  plaintext: Record<string, string>,
+  now: Date = new Date(),
+): EncryptedAuthorizationMaterial {
+  const suiteName = "RSA-OAEP-256+A256GCM";
+  const suite = CONNECTION_VALUE.suites[suiteName]!;
+  const issuedAt = Math.floor(now.getTime() / 1_000);
+  const dataKey = randomBytes(suite.dataKeyBytes);
+  const nonce = randomBytes(suite.nonceBytes);
+  let encapsulation: string;
+  try {
+    encapsulation = publicEncrypt({
+      key: createPublicKey({ key: key.publicKeyJwk as JsonWebKey, format: "jwk" }),
+      oaepHash: "sha256",
+      padding: constants.RSA_PKCS1_OAEP_PADDING,
+    }, dataKey).toString("base64url");
+  } catch {
+    throw new ApiError(409, "RESOURCE_CONFLICT", "The selected backend's delegated authorization key is not valid.");
+  }
+  const recipients = [{ keyId: key.keyId, algorithm: key.algorithm, encapsulation }];
+  const authenticatedData = canonicalize({
+    version: 2,
+    suite: suiteName,
+    keyIds: recipients.map((recipient) => recipient.keyId),
+    backendId: connection.spec.backendRef.id,
+    connectionKind: connection.spec.connectionKind,
+    name: connection.spec.name,
+    mode: connection.spec.authorization.mode,
+    issuedAt,
+    subjectRef: connection.spec.authorization.subjectRef,
+    ...(connection.spec.parameters === undefined ? {} : { parameters: connection.spec.parameters }),
+  });
+  if (authenticatedData === undefined) {
+    throw new ApiError(500, "INTERNAL_ERROR", "The authorization material could not be protected.");
+  }
+  const cipher = createCipheriv("aes-256-gcm", dataKey, nonce);
+  cipher.setAAD(Buffer.from(authenticatedData, "utf8"));
+  const ciphertext = Buffer.concat([
+    cipher.update(canonicalJson(plaintext), "utf8"),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]);
+  return {
+    format: "encrypted",
+    version: 2,
+    suite: suiteName,
+    issuedAt,
+    recipients,
+    nonce: nonce.toString("base64url"),
+    ciphertext: ciphertext.toString("base64url"),
+  };
+}
+
+// State is reproducible for an idempotent start response but never stored in readable form. The server signing
+// key is used only through this domain-separated HMAC; the database keeps its digest for callback lookup.
+function authorizationState(runtime: RunTokenRuntime, authorizationRequestId: string): string {
+  const signingKey = runtime.privateKey.export({ format: "der", type: "pkcs8" });
+  return createHmac("sha256", signingKey)
+    .update("hypershell-delegated-authorization-state-v1\0", "utf8")
+    .update(authorizationRequestId, "ascii")
+    .digest("base64url");
+}
+
+function acceptedAuthorizationRequest(
+  row: Pick<AuthorizationRequestRow, "authorization_request_id" | "resource_version" | "authorization_url" | "expires_at">,
+  state: string,
+): components["schemas"]["AuthorizationRequestAccepted"] {
+  const authorizationUrl = new URL(row.authorization_url);
+  authorizationUrl.searchParams.set("state", state);
+  return {
+    authorizationRequestId: row.authorization_request_id,
+    resourceVersion: row.resource_version,
+    authorizationUrl: authorizationUrl.toString(),
+    expiresAt: row.expires_at.toISOString(),
+  };
 }
 
 // The keys a registration request offers. They are checked here, and used only to return the Governor's
@@ -2246,6 +2420,281 @@ class PortalStore {
     });
   }
 
+  async startAuthorization(
+    identity: PortalIdentity & { userId: string },
+    connectionId: string,
+    idempotencyKey: string,
+    origin: string,
+  ): Promise<components["schemas"]["AuthorizationRequestAccepted"]> {
+    if (idempotencyKey.length > 256) {
+      throw new ApiError(400, "INVALID_REQUEST", "The Idempotency-Key header is longer than 256 characters.");
+    }
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<Array<{ document: ConnectionResource; backend_resource: BackendResource }>>`
+        SELECT connection.document, backend.backend_resource
+        FROM connections AS connection
+        JOIN backend_registrations AS backend USING (backend_id)
+        WHERE connection.connection_id = ${connectionId}
+          AND connection.tenant_id = ${identity.tenantId}
+        FOR UPDATE OF connection
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      const connection = row.document;
+      if (connection.spec.authorization.mode !== "delegated") {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "This connection does not use delegated authorization.");
+      }
+      if (connection.spec.authorization.subjectRef !== identity.userId) {
+        throw new ApiError(403, "PERMISSION_DENIED", "Only the user named by this connection can authorize it.");
+      }
+      if (["Revoking", "Revoked"].includes(connection.status.phase ?? "")) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "This connection is being removed.");
+      }
+      const declared = row.backend_resource.spec.capabilities.connectionKinds?.find((candidate) =>
+        typeof candidate !== "string" && candidate.kind === connection.spec.connectionKind
+      );
+      if (declared === undefined || typeof declared === "string" ||
+        declared.modes?.includes("delegated") !== true || declared.delegatedAuthorization === undefined) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The selected backend does not offer delegated authorization for this system.");
+      }
+      const authorization = declared.delegatedAuthorization;
+      if (canonicalJson(connection.spec.authorization.requestedScopes ?? []) !== canonicalJson(authorization.scopes)) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The connection's requested scopes do not match the backend declaration.");
+      }
+      const clientId = connection.spec.parameters?.[authorization.clientIdParameter];
+      if (clientId === undefined) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The connection does not name its OAuth application client ID.");
+      }
+      const digest = hashSecret(canonicalJson({
+        connectionId,
+        subjectRef: identity.userId,
+        authorization,
+        clientId,
+      }));
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`${identity.tenantId}:${idempotencyKey}`}, 0))`;
+      const previous = await transaction<AuthorizationRequestRow[]>`
+        SELECT authorization_request_id, tenant_id, connection_id, backend_id, subject_ref,
+               idempotency_key, request_digest, state_digest, resource_version, resource, encryption_key, phase,
+               pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
+               expires_at, created_at, updated_at
+        FROM connection_authorization_requests
+        WHERE tenant_id = ${identity.tenantId} AND idempotency_key = ${idempotencyKey}
+        FOR UPDATE
+      `;
+      if (previous[0] !== undefined) {
+        if (previous[0].connection_id === connectionId && equalDigest(previous[0].request_digest, digest)) {
+          const state = authorizationState(this.tokenRuntime, previous[0].authorization_request_id);
+          if (!equalDigest(previous[0].state_digest, hashSecret(state))) {
+            throw new ApiError(409, "RESOURCE_CONFLICT", "This authorization request cannot be replayed after a signing-key change.");
+          }
+          return acceptedAuthorizationRequest(previous[0], state);
+        }
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The request identity was used for different authorization data.");
+      }
+
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 10 * 60 * 1_000);
+      const authorizationRequestId = randomUUID();
+      const resourceVersion = randomUUID();
+      const state = authorizationState(this.tokenRuntime, authorizationRequestId);
+      const pkceVerifier = randomBytes(32).toString("base64url");
+      const challenge = createHash("sha256").update(pkceVerifier, "ascii").digest("base64url");
+      const redirectUri = `${origin}/api/v1/oauth/callback`;
+      const authorizationUrl = new URL(authorization.authorizationEndpoint);
+      for (const [name, value] of Object.entries(authorization.queryParameters ?? {})) {
+        authorizationUrl.searchParams.set(name, value);
+      }
+      authorizationUrl.searchParams.set("response_type", "code");
+      authorizationUrl.searchParams.set("client_id", clientId);
+      authorizationUrl.searchParams.set("redirect_uri", redirectUri);
+      authorizationUrl.searchParams.set("scope", authorization.scopes.join(" "));
+      authorizationUrl.searchParams.set("code_challenge", challenge);
+      authorizationUrl.searchParams.set("code_challenge_method", "S256");
+      const authorizationUrlWithoutState = authorizationUrl.toString();
+      const timestamp = now.toISOString();
+      const resource: AuthorizationRequestResource = {
+        apiVersion: "v0",
+        kind: "AuthorizationRequest",
+        metadata: {
+          id: authorizationRequestId,
+          generation: 1,
+          resourceVersion,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+        spec: {
+          connectionRef: {
+            id: connectionId,
+            generation: connection.metadata.generation,
+            resourceVersion: connection.metadata.resourceVersion,
+          },
+          subjectRef: identity.userId,
+        },
+        status: { observedGeneration: 1, conditions: [], phase: "Pending" },
+      };
+      const response = acceptedAuthorizationRequest({
+        authorization_request_id: authorizationRequestId,
+        resource_version: resourceVersion,
+        authorization_url: authorizationUrlWithoutState,
+        expires_at: expiresAt,
+      }, state);
+      const encryptionKey = authorizationEncryptionKey(row.backend_resource);
+      const protectedVerifier = encryptAuthorizationMaterial(
+        connection,
+        encryptionKey,
+        { pkceVerifier },
+        now,
+      );
+      await transaction`
+        INSERT INTO connection_authorization_requests (
+          authorization_request_id, tenant_id, connection_id, backend_id, subject_ref,
+          idempotency_key, request_digest, state_digest, resource_version, resource, encryption_key, phase,
+          pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
+          expires_at, created_at, updated_at
+        ) VALUES (
+          ${transaction.uuid(authorizationRequestId)}, ${identity.tenantId}, ${connectionId},
+          ${connection.spec.backendRef.id}, ${transaction.uuid(identity.userId)}, ${idempotencyKey},
+          ${digest}, ${hashSecret(state)}, ${resourceVersion}, ${transaction.json(resource)},
+          ${transaction.json(encryptionKey)}, 'pending',
+          ${transaction.json(protectedVerifier)}, null, null, ${authorizationUrlWithoutState},
+          ${expiresAt}, ${now}, ${now}
+        )
+      `;
+      await this.audit(transaction, identity, "connections.authorize", connectionId);
+      return response;
+    });
+  }
+
+  async receiveAuthorizationCode(state: string, code: string, resultOrigin: string): Promise<string> {
+    const outcome = await this.sql.begin(async (transaction): Promise<"expired" | "accepted"> => {
+      const rows = await transaction<Array<AuthorizationRequestRow & {
+        document: ConnectionResource;
+      }>>`
+        SELECT request.authorization_request_id, request.tenant_id, request.connection_id,
+               request.backend_id, request.subject_ref, request.idempotency_key,
+               request.request_digest, request.state_digest, request.resource_version,
+               request.resource, request.encryption_key, request.phase, request.pkce_verifier,
+               request.authorization_code, request.authorization_code_digest, request.authorization_url,
+               request.expires_at, request.created_at, request.updated_at,
+               connection.document
+        FROM connection_authorization_requests AS request
+        JOIN connections AS connection USING (connection_id)
+        WHERE request.state_digest = ${hashSecret(state)}
+        FOR UPDATE OF request
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(400, "INVALID_REQUEST", "The authorization callback state is not valid.");
+      }
+      if (row.expires_at.getTime() <= Date.now()) {
+        await transaction`
+          UPDATE connection_authorization_requests
+          SET phase = 'cancelled', pkce_verifier = null, authorization_code = null,
+              authorization_code_digest = null, updated_at = ${new Date()}
+          WHERE authorization_request_id = ${transaction.uuid(row.authorization_request_id)}
+        `;
+        return "expired";
+      }
+      const codeDigest = hashSecret(code);
+      if (row.phase === "code-received" && row.authorization_code_digest !== null) {
+        if (equalDigest(row.authorization_code_digest, codeDigest)) return "accepted";
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The authorization callback was already completed with a different code.");
+      }
+      if (row.phase !== "pending" || row.pkce_verifier === null ||
+        ["Revoking", "Revoked"].includes(row.document.status.phase ?? "")) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "This authorization request is no longer active.");
+      }
+      const now = new Date();
+      const resourceVersion = randomUUID();
+      const resource: AuthorizationRequestResource = {
+        ...row.resource,
+        metadata: { ...row.resource.metadata, resourceVersion, updatedAt: now.toISOString() },
+        status: { ...row.resource.status, phase: "CodeReceived" },
+      };
+      const protectedCode = encryptAuthorizationMaterial(
+        row.document,
+        row.encryption_key,
+        { authorizationCode: code },
+        now,
+      );
+      await transaction`
+        UPDATE connection_authorization_requests
+        SET resource_version = ${resourceVersion}, resource = ${transaction.json(resource)},
+            phase = 'code-received', authorization_code = ${transaction.json(protectedCode)},
+            authorization_code_digest = ${codeDigest}, updated_at = ${now}
+        WHERE authorization_request_id = ${transaction.uuid(row.authorization_request_id)}
+      `;
+      return "accepted";
+    });
+    if (outcome === "expired") {
+      throw new ApiError(400, "INVALID_REQUEST", "The authorization request has expired.");
+    }
+    return `${resultOrigin}/api/v1/oauth/result`;
+  }
+
+  async resolveAuthorizationCode(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    connectionId: string,
+    value: unknown,
+  ): Promise<components["schemas"]["AuthorizationCodeResolveResponse"]> {
+    const input = record(value);
+    if (input === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The authorization resolution request must be an object.");
+    }
+    exactProperties(input, ["authorizationRequestId", "resourceVersion"], "authorization resolution request");
+    const authorizationRequestId = requiredString(input.authorizationRequestId, "authorizationRequestId");
+    const resourceVersion = requiredString(input.resourceVersion, "resourceVersion");
+    if (!UUID.test(authorizationRequestId)) {
+      throw new ApiError(400, "INVALID_REQUEST", "The authorizationRequestId field must be a UUID.");
+    }
+    const result = await this.sql.begin(async (transaction): Promise<
+      components["schemas"]["AuthorizationCodeResolveResponse"] | undefined
+    > => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      const rows = await transaction<AuthorizationRequestRow[]>`
+        SELECT authorization_request_id, tenant_id, connection_id, backend_id, subject_ref,
+               idempotency_key, request_digest, state_digest, resource_version, resource, phase,
+               encryption_key, pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
+               expires_at, created_at, updated_at
+        FROM connection_authorization_requests
+        WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+          AND connection_id = ${connectionId}
+      `;
+      const row = rows[0];
+      if (row === undefined || row.backend_id !== backend.backend_id) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (row.expires_at.getTime() <= Date.now()) {
+        await transaction`
+          UPDATE connection_authorization_requests
+          SET phase = 'cancelled', pkce_verifier = null, authorization_code = null,
+              authorization_code_digest = null, updated_at = ${new Date()}
+          WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+        `;
+        return undefined;
+      }
+      if (row.resource_version !== resourceVersion || row.phase !== "code-received" ||
+        row.authorization_code === null || row.pkce_verifier === null) {
+        throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The authorization request is not ready at this resource version.");
+      }
+      return {
+        authorizationRequestId,
+        connectionId,
+        subjectRef: row.subject_ref,
+        authorizationCode: row.authorization_code,
+        pkceVerifier: row.pkce_verifier,
+      };
+    });
+    if (result === undefined) {
+      throw new ApiError(409, "RESOURCE_CONFLICT", "The authorization request has expired.");
+    }
+    return result;
+  }
+
   async deleteConnection(
     identity: PortalIdentity & { userId: string },
     connectionId: string,
@@ -2285,6 +2734,12 @@ class PortalStore {
         UPDATE connections
         SET document = ${transaction.json(document)}, encrypted_value = null, updated_at = ${now}
         WHERE connection_id = ${connectionId}
+      `;
+      await transaction`
+        UPDATE connection_authorization_requests
+        SET phase = 'cancelled', pkce_verifier = null, authorization_code = null,
+            authorization_code_digest = null, updated_at = ${now}
+        WHERE connection_id = ${connectionId} AND phase IN ('pending', 'code-received')
       `;
       await this.audit(transaction, identity, "connections.delete", connectionId);
       return document;
@@ -2390,6 +2845,13 @@ class PortalStore {
       if (["Active", "Failed", "Revoked"].includes(update.status.phase)) {
         await transaction`
           UPDATE connections SET encrypted_value = null WHERE connection_id = ${connectionId}
+        `;
+        await transaction`
+          UPDATE connection_authorization_requests
+          SET phase = ${update.status.phase === "Active" ? "completed" : "cancelled"},
+              pkce_verifier = null, authorization_code = null,
+              authorization_code_digest = null, updated_at = ${now}
+          WHERE connection_id = ${connectionId} AND phase IN ('pending', 'code-received')
         `;
       }
       await transaction`
@@ -2784,11 +3246,27 @@ class PortalStore {
         SELECT document FROM connections
         WHERE backend_id = ${backend.backend_id}
       `;
+      const now = new Date();
+      await transaction`
+        UPDATE connection_authorization_requests
+        SET phase = 'cancelled', pkce_verifier = null, authorization_code = null,
+            authorization_code_digest = null, updated_at = ${now}
+        WHERE backend_id = ${backend.backend_id}
+          AND phase IN ('pending', 'code-received')
+          AND expires_at <= ${now}
+      `;
+      const authorizationRequests = await transaction<Array<{ resource: AuthorizationRequestResource }>>`
+        SELECT resource FROM connection_authorization_requests
+        WHERE backend_id = ${backend.backend_id}
+          AND phase = 'code-received'
+          AND expires_at > ${now}
+      `;
       for (const approval of approvals) validateStoredAuthority(approval);
-      const resources: Array<DiscoveryRequest | AuthorityResource | ConnectionResource> = [
+      const resources: Array<DiscoveryRequest | AuthorityResource | ConnectionResource | AuthorizationRequestResource> = [
         ...discovery.map((row) => row.resource),
         ...approvals.map((row) => row.document),
         ...connections.map((row) => row.document),
+        ...authorizationRequests.map((row) => row.resource),
       ];
       resources.sort((left, right) =>
         compareResourceCursor(resourceCursor(left), resourceCursor(right))
@@ -3326,6 +3804,7 @@ const GOVERNOR_FIXED_ROUTES = new Set([
   "/authority/flow-grants",
 ]);
 const GOVERNOR_RUN_ROUTE = /^\/runs\/[^/]+\/(hold|events)$/;
+const GOVERNOR_AUTHORIZATION_ROUTE = /^\/connections\/[^/]+\/authorization-code:resolve$/;
 const GOVERNOR_RESOURCE_ROUTE = /^\/resources\/([^/]+)\/[^/]+(\/(?:status|encrypted-value))?$/;
 const RESOURCE_KIND = /^[A-Z][A-Za-z]{0,63}$/;
 
@@ -3337,6 +3816,9 @@ export function governorRouteTemplate(pathname: string): string | undefined {
   if (GOVERNOR_FIXED_ROUTES.has(rest)) return pathname;
   const run = rest.match(GOVERNOR_RUN_ROUTE);
   if (run !== null) return `${GOVERNOR_PREFIX}/runs/:id/${run[1]}`;
+  if (GOVERNOR_AUTHORIZATION_ROUTE.test(rest)) {
+    return `${GOVERNOR_PREFIX}/connections/:id/authorization-code:resolve`;
+  }
   const resource = rest.match(GOVERNOR_RESOURCE_ROUTE);
   if (resource !== null) {
     const kind = RESOURCE_KIND.test(resource[1]!) ? resource[1] : ":kind";
@@ -4345,6 +4827,38 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         ));
         return;
       }
+      const authorizationStartMatch = url.pathname.match(
+        /^\/api\/v1\/connections\/([^/]+)\/authorization-requests$/,
+      );
+      if (authorizationStartMatch !== null && request.method === "POST") {
+        request.resume();
+        sendJson(response, 201, await portal.startAuthorization(
+          await portal.authenticateUser(request),
+          decodeURIComponent(authorizationStartMatch[1]!),
+          requiredHeader(request, "idempotency-key", "Idempotency-Key"),
+          config.publicOrigin ?? requestOrigin(request),
+        ), { "cache-control": "no-store" });
+        return;
+      }
+      if (url.pathname === "/api/v1/oauth/callback" && request.method === "GET") {
+        const states = url.searchParams.getAll("state");
+        const codes = url.searchParams.getAll("code");
+        if (states.length !== 1 || codes.length !== 1 || !/^[A-Za-z0-9_-]{43,128}$/u.test(states[0]!) ||
+          codes[0]!.length === 0 || codes[0]!.length > 4096) {
+          throw new ApiError(400, "INVALID_REQUEST", "The authorization callback is not valid.");
+        }
+        const location = await portal.receiveAuthorizationCode(
+          states[0]!,
+          codes[0]!,
+          config.publicOrigin ?? requestOrigin(request),
+        );
+        response.writeHead(303, { location, "cache-control": "no-store" }).end();
+        return;
+      }
+      if (url.pathname === "/api/v1/oauth/result" && request.method === "GET") {
+        response.writeHead(204, { "cache-control": "no-store" }).end();
+        return;
+      }
       const agentConnectionsMatch = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)\/connections$/);
       if (agentConnectionsMatch !== null && request.method === "GET") {
         sendJson(response, 200, await portal.listAgentConnections(
@@ -4635,6 +5149,22 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         return;
       }
 
+      const authorizationResolveMatch = url.pathname.match(
+        /^\/api\/v1\/governor\/connections\/([^/]+)\/authorization-code:resolve$/,
+      );
+      if (request.method === "POST" && authorizationResolveMatch !== null) {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        sendJson(response, 200, await portal.resolveAuthorizationCode(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          decodeURIComponent(authorizationResolveMatch[1]!),
+          await readJson(request),
+        ), { "cache-control": "no-store" });
+        return;
+      }
+
       const eventsMatch = url.pathname.match(/^\/api\/v1\/governor\/runs\/([^/]+)\/events$/);
       if (request.method === "POST" && eventsMatch !== null) {
         const requestId = requiredHeader(request, "x-request-id", "X-Request-Id");
@@ -4811,6 +5341,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/010_connections.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/011_connection_provisioning.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/012_published_connection_keys.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/013_delegated_authorization.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

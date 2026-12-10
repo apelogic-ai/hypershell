@@ -974,10 +974,13 @@
           }
         },
         "responses": {
-          "2XX": {
-            "description": "The same raw opaque code or encrypted envelope is returned for an identical request.",
+          "200": {
+            "description": "The same encrypted authorization code and PKCE verifier are returned for an identical request.",
             "headers": {
               "Cache-Control": { "$ref": "#/components/headers/CacheControl" }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AuthorizationCodeResolveResponse" } }
             }
           },
           "default": { "$ref": "#/components/responses/Error" }
@@ -1080,16 +1083,22 @@
       "post": {
         "x-hypershell-stability": "internal",
         "summary": "Begin user authorization for a Connection",
-        "description": "Requires an authenticated user allowed to authorize the Connection. The initiating user is derived by the server and is never accepted from the request body.",
+        "description": "Requires the signed-in user named by the delegated Connection. The user is derived by the server and is never accepted from the request body. The HyperShell API creates an unpredictable state and PKCE S256 verifier, fixes the callback and declared scopes, and returns the provider authorization URL.",
         "parameters": [
           { "$ref": "#/components/parameters/ConnectionId" },
+          { "$ref": "#/components/parameters/ActingUser" },
           { "$ref": "#/components/parameters/IdempotencyKey" }
         ],
         "security": [
-          { "UserBearer": [] }
+          { "PortalAccessToken": [] }
         ],
         "responses": {
-          "2XX": { "description": "The authorization request is created or an identical request is replayed." },
+          "201": {
+            "description": "The authorization request is created or an identical request is replayed.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AuthorizationRequestAccepted" } }
+            }
+          },
           "default": { "$ref": "#/components/responses/Error" }
         }
       }
@@ -1098,12 +1107,15 @@
       "get": {
         "x-hypershell-stability": "internal",
         "summary": "Receive a provider authorization callback",
-        "description": "Requires the same authenticated user identity that started the request. Opaque callback state resolves the authorization request, and replay cannot replace the first provider code.",
+        "description": "The provider always returns to the HyperShell API. Opaque callback state resolves the subject-bound authorization request, replay cannot replace the first provider code, and the code is paired with the request's PKCE S256 verifier only in encrypted backend delivery.",
+        "parameters": [
+          { "$ref": "#/components/parameters/AuthorizationCode" }
+        ],
         "security": [
           { "AuthorizationState": [] }
         ],
         "responses": {
-          "3XX": { "description": "The browser is redirected to a result page without the authorization code." },
+          "303": { "description": "The browser is redirected to a fixed result page without the authorization code." },
           "default": { "$ref": "#/components/responses/Error" }
         }
       }
@@ -1586,6 +1598,13 @@
         "required": true,
         "schema": { "type": "string" }
       },
+      "AuthorizationCode": {
+        "name": "code",
+        "in": "query",
+        "required": true,
+        "schema": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "description": "The opaque provider code. It is never returned in a response or log."
+      },
       "ConnectionId": {
         "name": "connection_id",
         "in": "path",
@@ -1653,6 +1672,7 @@
       "AgentDefinition": { "$ref": "./agent-definition.schema.json" },
       "AgentInventory": { "$ref": "./agent-inventory.schema.json" },
       "ApprovalRecord": { "$ref": "./approval-record.schema.json" },
+      "AuthorizationRequest": { "$ref": "./authorization-request.schema.json" },
       "Backend": { "$ref": "./backend.schema.json" },
       "BudgetLease": { "$ref": "./budget-lease.schema.json" },
       "Connection": { "$ref": "./connection.schema.json" },
@@ -2248,7 +2268,19 @@
                           "uniqueItems": true,
                           "description": "The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values."
                         },
-                        "parameters": {"type": "array", "description": "The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential.", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$"}, "description": {"type": "string", "maxLength": 256, "description": "What the value is, for the person who enters it."}, "format": {"type": "string", "minLength": 1, "description": "The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values."}}}}
+                        "parameters": {"type": "array", "description": "The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential.", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$"}, "description": {"type": "string", "maxLength": 256, "description": "What the value is, for the person who enters it."}, "format": {"type": "string", "minLength": 1, "description": "The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values."}}}},
+                        "delegatedAuthorization": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system.",
+                          "required": ["authorizationEndpoint", "clientIdParameter", "scopes"],
+                          "properties": {
+                            "authorizationEndpoint": { "type": "string", "format": "uri" },
+                            "clientIdParameter": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$" },
+                            "scopes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+                            "queryParameters": { "type": "object", "additionalProperties": { "type": "string" } }
+                          }
+                        }
                       }
                     }
                   ]
@@ -2573,10 +2605,40 @@
       },
       "AuthorizationCodeResolveRequest": {
         "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because unknown resolution fields could select different provider authorization material.",
+        "required": ["authorizationRequestId", "resourceVersion"],
         "properties": {
-          "authorizationRequestId": { "type": "string" },
-          "codeRef": { "type": "string" },
-          "resourceVersion": { "type": "string" }
+          "authorizationRequestId": { "type": "string", "format": "uuid" },
+          "resourceVersion": { "type": "string", "minLength": 1 }
+        }
+      },
+      "AuthorizationRequestAccepted": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because unknown acceptance fields could redirect a user or expose authorization state outside the fixed flow.",
+        "required": ["authorizationRequestId", "resourceVersion", "authorizationUrl", "expiresAt"],
+        "properties": {
+          "authorizationRequestId": { "type": "string", "format": "uuid" },
+          "resourceVersion": { "type": "string", "minLength": 1 },
+          "authorizationUrl": { "type": "string", "format": "uri" },
+          "expiresAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "EncryptedAuthorizationMaterial": {
+        "$ref": "#/components/schemas/ConnectionCreateRequest/properties/encryptedValue"
+      },
+      "AuthorizationCodeResolveResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because unknown handoff fields could change the subject or provider authorization material the backend receives.",
+        "required": ["authorizationRequestId", "connectionId", "subjectRef", "authorizationCode", "pkceVerifier"],
+        "properties": {
+          "authorizationRequestId": { "type": "string", "format": "uuid" },
+          "connectionId": { "type": "string", "minLength": 1 },
+          "subjectRef": { "type": "string", "minLength": 1 },
+          "authorizationCode": { "$ref": "#/components/schemas/EncryptedAuthorizationMaterial" },
+          "pkceVerifier": { "$ref": "#/components/schemas/EncryptedAuthorizationMaterial" }
         }
       },
       "BackendCreatedRunRequest": {

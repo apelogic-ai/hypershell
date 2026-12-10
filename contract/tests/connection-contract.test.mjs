@@ -375,3 +375,51 @@ test("a Governor's driver declares which systems it can verify, by name alone or
   assert.equal(described.properties.secretFields.items.type, "string");
   assert.match(described.properties.secretFields.description, /names only/u);
 });
+
+test("delegated authorization uses a backend declaration, PKCE S256 and a strict encrypted handoff", () => {
+  const kinds = schemas.RegistrationRequest.properties.capabilities.properties.connectionKinds;
+  const described = kinds.items.oneOf[1];
+  const authorization = described.properties.delegatedAuthorization;
+  assert.equal(authorization.additionalProperties, false);
+  assert.deepEqual([...authorization.required].sort(), ["authorizationEndpoint", "clientIdParameter", "scopes"]);
+  assert.equal(authorization.properties.authorizationEndpoint.format, "uri");
+  assert.equal(authorization.properties.clientIdParameter.pattern, "^[A-Za-z][A-Za-z0-9]{0,31}$");
+  assert.equal(authorization.properties.scopes.uniqueItems, true);
+  assert.equal(authorization.properties.queryParameters.additionalProperties.type, "string");
+
+  const start = openApi.paths["/api/v1/connections/{connection_id}/authorization-requests"].post;
+  assert.deepEqual(start.security, [{ PortalAccessToken: [] }]);
+  assert.ok(start.parameters.some((parameter) => parameter.$ref === "#/components/parameters/ActingUser"));
+  assert.ok(start.parameters.some((parameter) => parameter.$ref === "#/components/parameters/IdempotencyKey"));
+  assert.equal(start.responses["201"].content["application/json"].schema.$ref,
+    "#/components/schemas/AuthorizationRequestAccepted");
+  assert.match(start.description, /S256/u);
+
+  const accepted = schemas.AuthorizationRequestAccepted;
+  assert.equal(accepted.additionalProperties, false);
+  assert.deepEqual([...accepted.required].sort(), ["authorizationRequestId", "authorizationUrl", "expiresAt", "resourceVersion"]);
+  assert.equal(accepted.properties.authorizationUrl.format, "uri");
+
+  const callback = openApi.paths["/api/v1/oauth/callback"].get;
+  assert.deepEqual(callback.security, [{ AuthorizationState: [] }]);
+  assert.ok(callback.parameters.some((parameter) => parameter.$ref === "#/components/parameters/AuthorizationCode"));
+  assert.ok(callback.responses["303"]);
+  assert.match(callback.description, /HyperShell API.*S256/su);
+
+  const resolve = openApi.paths["/api/v1/governor/connections/{connection_id}/authorization-code:resolve"].post;
+  assert.equal(resolve.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/AuthorizationCodeResolveResponse");
+  const request = schemas.AuthorizationCodeResolveRequest;
+  assert.equal(request.additionalProperties, false);
+  assert.deepEqual([...request.required].sort(), ["authorizationRequestId", "resourceVersion"]);
+  const response = schemas.AuthorizationCodeResolveResponse;
+  assert.equal(response.additionalProperties, false);
+  assert.deepEqual([...response.required].sort(), [
+    "authorizationCode", "authorizationRequestId", "connectionId", "pkceVerifier", "subjectRef",
+  ]);
+  assert.equal(response.properties.authorizationCode.$ref, "#/components/schemas/EncryptedAuthorizationMaterial");
+  assert.equal(response.properties.pkceVerifier.$ref, "#/components/schemas/EncryptedAuthorizationMaterial");
+  assert.equal(schemas.EncryptedAuthorizationMaterial.$ref,
+    "#/components/schemas/ConnectionCreateRequest/properties/encryptedValue");
+  assert.equal(schemas.AuthorizationRequest.$ref, "./authorization-request.schema.json");
+});

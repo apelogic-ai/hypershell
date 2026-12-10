@@ -202,6 +202,38 @@ export const connectionStatusUpdates = pgTable("connection_status_updates", {
   createdAt: timestampWithTimezone("created_at").notNull().defaultNow(),
 });
 
+export const connectionAuthorizationRequests = pgTable("connection_authorization_requests", {
+  authorizationRequestId: uuid("authorization_request_id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  connectionId: text("connection_id").notNull().references(() => connections.connectionId),
+  backendId: text("backend_id").notNull().references(() => backendRegistrations.backendId),
+  subjectRef: uuid("subject_ref").notNull().references(() => endUsers.userId),
+  idempotencyKey: text("idempotency_key").notNull(),
+  requestDigest: bytea("request_digest").notNull(),
+  stateDigest: bytea("state_digest").notNull(),
+  resourceVersion: text("resource_version").notNull(),
+  resource: jsonb("resource").notNull(),
+  encryptionKey: jsonb("encryption_key").notNull(),
+  phase: text("phase").notNull(),
+  pkceVerifier: jsonb("pkce_verifier"),
+  authorizationCode: jsonb("authorization_code"),
+  authorizationCodeDigest: bytea("authorization_code_digest"),
+  authorizationUrl: text("authorization_url").notNull(),
+  expiresAt: timestampWithTimezone("expires_at").notNull(),
+  createdAt: timestampWithTimezone("created_at").notNull(),
+  updatedAt: timestampWithTimezone("updated_at").notNull(),
+}, (table) => [
+  unique("connection_authorization_requests_tenant_id_idempotency_key_key")
+    .on(table.tenantId, table.idempotencyKey),
+  unique("connection_authorization_requests_state_digest_key").on(table.stateDigest),
+  index("connection_authorization_requests_backend_idx").on(table.backendId, table.connectionId),
+  index("connection_authorization_requests_expiry_idx").on(table.expiresAt),
+  check("connection_authorization_requests_phase_check",
+    sql`${table.phase} = ANY (ARRAY['pending'::text, 'code-received'::text, 'completed'::text, 'cancelled'::text])`),
+  check("connection_authorization_requests_authorization_code_check",
+    sql`(${table.authorizationCode} IS NULL) = (${table.authorizationCodeDigest} IS NULL)`),
+]);
+
 export const agentConnections = pgTable("agent_connections", {
   tenantId: text("tenant_id").notNull(),
   agentId: text("agent_id").notNull(),
@@ -294,6 +326,7 @@ export const apiSchema = {
   inventoryReports,
   connections,
   connectionStatusUpdates,
+  connectionAuthorizationRequests,
   agentConnections,
   portalReadAudit,
   endUsers,

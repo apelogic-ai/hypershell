@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { constants, createDecipheriv, createHash, generateKeyPairSync, privateDecrypt, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 
 import { createLocalJWKSet, decodeJwt, exportJWK, SignJWT } from "jose";
+import canonicalize from "canonicalize";
 
 import { createApiApplication, hashSecret, type ApiApplication, type BackendResource } from "../src/api.ts";
 import type { IdentityProvider } from "../src/identity.ts";
@@ -170,7 +171,10 @@ async function insertBackend(tenantId: string, agentIds: string[]): Promise<stri
   return backendId;
 }
 
-async function insertProvisioningBackend(tenantId: string): Promise<{
+async function insertProvisioningBackend(
+  tenantId: string,
+  connectionKinds: unknown[] = [{ kind: "jira", modes: ["service"], secretFields: ["client_id", "client_secret"] }],
+): Promise<{
   backendId: string;
   credential: string;
   headers: Record<string, string>;
@@ -193,7 +197,7 @@ async function insertProvisioningBackend(tenantId: string): Promise<{
       }],
       capabilities: {
         supportedFeatures: ["connections"],
-        connectionKinds: [{ kind: "jira", modes: ["service"], secretFields: ["client_id", "client_secret"] }],
+        connectionKinds,
         runtimeContainment: { description: "Test isolation.", controls: [] },
         modelGateway: { kind: "test", spendLevel: "none" },
       },
@@ -237,8 +241,48 @@ function call(token: string, method: string, path: string, body?: unknown): Prom
 
 interface Connection {
   metadata: { id: string; generation?: number; resourceVersion?: string };
-  spec: { name: string; connectionKind: string; backendRef: { id: string }; authorization: { mode: string; subjectRef?: string }; credentialRef?: string };
+  spec: {
+    name: string;
+    connectionKind: string;
+    backendRef: { id: string };
+    authorization: { mode: string; subjectRef?: string; requestedScopes?: string[] };
+    credentialRef?: string;
+    parameters?: Record<string, string>;
+  };
   status: { phase?: string };
+}
+
+function openAuthorizationMaterial(
+  encrypted: ReturnType<typeof envelope>,
+  connection: Connection,
+): Record<string, string> {
+  const recipient = encrypted.recipients[0]!;
+  const dataKey = privateDecrypt({
+    key: provisioningKey.privateKey,
+    padding: constants.RSA_PKCS1_OAEP_PADDING,
+    oaepHash: "sha256",
+  }, Buffer.from(recipient.encapsulation, "base64url"));
+  const binding = canonicalize({
+    version: 2,
+    suite: encrypted.suite,
+    keyIds: encrypted.recipients.map((item) => item.keyId),
+    backendId: connection.spec.backendRef.id,
+    connectionKind: connection.spec.connectionKind,
+    name: connection.spec.name,
+    mode: connection.spec.authorization.mode,
+    issuedAt: encrypted.issuedAt,
+    subjectRef: connection.spec.authorization.subjectRef,
+    ...(connection.spec.parameters === undefined ? {} : { parameters: connection.spec.parameters }),
+  });
+  assert.ok(binding);
+  const ciphertext = Buffer.from(encrypted.ciphertext, "base64url");
+  const decipher = createDecipheriv("aes-256-gcm", dataKey, Buffer.from(encrypted.nonce, "base64url"));
+  decipher.setAAD(Buffer.from(binding));
+  decipher.setAuthTag(ciphertext.subarray(ciphertext.length - 16));
+  return JSON.parse(Buffer.concat([
+    decipher.update(ciphertext.subarray(0, ciphertext.length - 16)),
+    decipher.final(),
+  ]).toString("utf8")) as Record<string, string>;
 }
 
 async function create(token: string, body: Record<string, unknown>): Promise<Connection> {
@@ -775,6 +819,251 @@ test("the owner requests idempotent deletion only for an unbound connection of t
     SELECT encrypted_value FROM connections WHERE connection_id = ${connection.metadata.id}
   `;
   assert.equal(stored[0]?.encrypted_value, null, "a value waiting to be provisioned is discarded at once");
+});
+
+test("the named user starts one PKCE authorization and its backend resolves only encrypted code material", async () => {
+  const { owner, member } = await tenantPeople(tenants.one);
+  const backend = await insertProvisioningBackend(tenants.one, [{
+    kind: "jira",
+    modes: ["delegated"],
+    secretFields: ["client_secret"],
+    parameters: [{ name: "clientId", format: "text" }],
+    delegatedAuthorization: {
+      authorizationEndpoint: "https://provider.example.test/oauth/authorize",
+      clientIdParameter: "clientId",
+      scopes: ["work:read"],
+      queryParameters: { audience: "https://api.provider.example.test" },
+    },
+  }]);
+  const connection = await create(owner.token, {
+    backendId: backend.backendId,
+    connectionKind: "jira",
+    name: `delegated-${run}`,
+    parameters: { clientId: "customer-client" },
+    authorization: {
+      mode: "delegated",
+      subjectRef: member.userId,
+      requestedScopes: ["work:read"],
+    },
+  });
+  const start = (token: string, idempotencyKey?: string) => fetch(
+    `${baseUrl}/api/v1/connections/${connection.metadata.id}/authorization-requests`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-acting-user": String(decodeJwt(token).user_id),
+        ...(idempotencyKey === undefined ? {} : { "idempotency-key": idempotencyKey }),
+      },
+    },
+  );
+
+  assert.equal((await start(owner.token, `not-subject-${run}`)).status, 403, "the owner is not the delegated subject");
+  assert.equal((await start(member.token)).status, 400, "the idempotency key is required");
+  const first = await start(member.token, `authorize-${run}`);
+  assert.equal(first.status, 201, await first.clone().text());
+  const accepted = await first.json() as {
+    authorizationRequestId: string;
+    resourceVersion: string;
+    authorizationUrl: string;
+    expiresAt: string;
+  };
+  const replay = await start(member.token, `authorize-${run}`);
+  assert.equal(replay.status, 201);
+  assert.deepEqual(await replay.json(), accepted, "the same start is replayed byte for byte");
+
+  const authorizationUrl = new URL(accepted.authorizationUrl);
+  assert.equal(authorizationUrl.origin + authorizationUrl.pathname, "https://provider.example.test/oauth/authorize");
+  assert.equal(authorizationUrl.searchParams.get("response_type"), "code");
+  assert.equal(authorizationUrl.searchParams.get("client_id"), "customer-client");
+  assert.equal(authorizationUrl.searchParams.get("redirect_uri"), "https://api.example.test/api/v1/oauth/callback");
+  assert.equal(authorizationUrl.searchParams.get("scope"), "work:read");
+  assert.equal(authorizationUrl.searchParams.get("audience"), "https://api.provider.example.test");
+  assert.equal(authorizationUrl.searchParams.get("code_challenge_method"), "S256");
+  const challenge = authorizationUrl.searchParams.get("code_challenge");
+  const state = authorizationUrl.searchParams.get("state");
+  assert.match(challenge ?? "", /^[A-Za-z0-9_-]{43}$/u);
+  assert.match(state ?? "", /^[A-Za-z0-9_-]{43,}$/u);
+  assert.equal(accepted.authorizationUrl.includes("verifier"), false);
+  const storedStart = await sql<Array<{ authorization_url: string; state_digest: Buffer }>>`
+    SELECT authorization_url, state_digest FROM connection_authorization_requests
+    WHERE authorization_request_id = ${accepted.authorizationRequestId}
+  `;
+  assert.equal(storedStart[0]?.authorization_url.includes(state!), false, "readable callback state is not stored");
+  assert.deepEqual(storedStart[0]?.state_digest, createHash("sha256").update(state!).digest());
+
+  assert.equal((await fetch(`${baseUrl}/api/v1/oauth/callback?state=wrong&code=provider-code`, {
+    redirect: "manual",
+  })).status, 400);
+  await sql`
+    UPDATE backend_registrations
+    SET backend_resource = jsonb_set(
+      backend_resource,
+      '{spec,encryptionKeys}',
+      ${sql.json([{
+        keyId: "rotated-key", algorithm: "RSA-OAEP-256", suites: [SUITE], publicKeyJwk: rotatedProvisioningPublicJwk,
+      }])}
+    )
+    WHERE backend_id = ${backend.backendId}
+  `;
+  const callback = await fetch(`${baseUrl}/api/v1/oauth/callback?${new URLSearchParams({
+    state: state!, code: "provider-code",
+  })}`, { redirect: "manual" });
+  assert.equal(callback.status, 303, await callback.clone().text());
+  await sql`
+    UPDATE backend_registrations
+    SET backend_resource = jsonb_set(
+      backend_resource,
+      '{spec,encryptionKeys}',
+      ${sql.json([{
+        keyId: "provisioning-key", algorithm: "RSA-OAEP-256", suites: [SUITE], publicKeyJwk: provisioningPublicJwk,
+      }])}
+    )
+    WHERE backend_id = ${backend.backendId}
+  `;
+  const location = new URL(callback.headers.get("location")!, baseUrl);
+  assert.equal(location.pathname, "/api/v1/oauth/result");
+  assert.equal(location.searchParams.has("code"), false);
+  assert.equal((await fetch(`${baseUrl}/api/v1/oauth/callback?${new URLSearchParams({
+    state: state!, code: "changed-code",
+  })}`, { redirect: "manual" })).status, 409, "callback replay cannot replace the code");
+
+  const listed = await fetch(`${baseUrl}/api/v1/governor/resources?limit=100`, {
+    headers: { authorization: `Bearer ${backend.credential}`, ...backend.headers },
+  });
+  assert.equal(listed.status, 200, await listed.clone().text());
+  const ready = (await listed.json() as { items: Array<{
+    kind: string;
+    metadata: { id: string; resourceVersion: string };
+    spec: { connectionRef?: { id: string }; subjectRef?: string };
+    status: { phase?: string };
+  }> }).items.find((item) => item.kind === "AuthorizationRequest" && item.metadata.id === accepted.authorizationRequestId);
+  assert.ok(ready, "the normal Governor resource list says the authorization code is ready");
+  assert.equal(ready.status.phase, "CodeReceived");
+  assert.equal(ready.spec.connectionRef?.id, connection.metadata.id);
+  assert.equal(ready.spec.subjectRef, member.userId);
+  assert.notEqual(ready.metadata.resourceVersion, accepted.resourceVersion);
+
+  const resolve = (credentials: typeof backend, body: unknown) => fetch(
+    `${baseUrl}/api/v1/governor/connections/${connection.metadata.id}/authorization-code:resolve`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${credentials.credential}`,
+        ...credentials.headers,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    },
+  );
+  const resolved = await resolve(backend, {
+    authorizationRequestId: accepted.authorizationRequestId,
+    resourceVersion: ready.metadata.resourceVersion,
+  });
+  assert.equal(resolved.status, 200, await resolved.clone().text());
+  assert.equal(resolved.headers.get("cache-control"), "no-store");
+  const materials = await resolved.json() as {
+    authorizationRequestId: string;
+    connectionId: string;
+    subjectRef: string;
+    authorizationCode: ReturnType<typeof envelope>;
+    pkceVerifier: ReturnType<typeof envelope>;
+  };
+  assert.equal(materials.authorizationRequestId, accepted.authorizationRequestId);
+  assert.equal(materials.connectionId, connection.metadata.id);
+  assert.equal(materials.subjectRef, member.userId);
+  assert.equal(materials.authorizationCode.recipients[0]?.keyId, "provisioning-key",
+    "a key rotation between start and callback cannot split the encrypted verifier and code");
+  assert.equal(materials.pkceVerifier.recipients[0]?.keyId, "provisioning-key");
+  assert.deepEqual(openAuthorizationMaterial(materials.authorizationCode, connection), { authorizationCode: "provider-code" });
+  const { pkceVerifier } = openAuthorizationMaterial(materials.pkceVerifier, connection);
+  assert.match(pkceVerifier ?? "", /^[A-Za-z0-9_-]{43,128}$/u);
+  assert.equal(createHash("sha256").update(pkceVerifier!).digest("base64url"), challenge);
+  assert.notEqual(createHash("sha256").update(`${pkceVerifier}wrong`).digest("base64url"), challenge,
+    "a wrong verifier does not match the fixed S256 challenge");
+  assert.deepEqual(await (await resolve(backend, {
+    authorizationRequestId: accepted.authorizationRequestId,
+    resourceVersion: ready.metadata.resourceVersion,
+  })).json(), materials, "an identical backend retry gets the same encrypted material");
+  assert.equal((await resolve(backend, {
+    authorizationRequestId: accepted.authorizationRequestId,
+    resourceVersion: accepted.resourceVersion,
+  })).status, 409);
+
+  const otherBackend = await insertProvisioningBackend(tenants.one);
+  assert.equal((await resolve(otherBackend, {
+    authorizationRequestId: accepted.authorizationRequestId,
+    resourceVersion: ready.metadata.resourceVersion,
+  })).status, 404, "another backend cannot resolve the request");
+
+  const expiringStart = await start(member.token, `authorize-expiring-${run}`);
+  assert.equal(expiringStart.status, 201);
+  const expiring = await expiringStart.json() as typeof accepted;
+  const expiringState = new URL(expiring.authorizationUrl).searchParams.get("state")!;
+  assert.equal((await fetch(`${baseUrl}/api/v1/oauth/callback?${new URLSearchParams({
+    state: expiringState, code: "expiring-code",
+  })}`, { redirect: "manual" })).status, 303);
+  const expiringRows = await sql<Array<{ resource_version: string }>>`
+    UPDATE connection_authorization_requests
+    SET expires_at = ${new Date(Date.now() - 1_000)}
+    WHERE authorization_request_id = ${expiring.authorizationRequestId}
+    RETURNING resource_version
+  `;
+  assert.equal((await resolve(backend, {
+    authorizationRequestId: expiring.authorizationRequestId,
+    resourceVersion: expiringRows[0]!.resource_version,
+  })).status, 409, "expired material cannot be resolved");
+  const expired = await sql<Array<{ phase: string; pkce_verifier: unknown; authorization_code: unknown }>>`
+    SELECT phase, pkce_verifier, authorization_code FROM connection_authorization_requests
+    WHERE authorization_request_id = ${expiring.authorizationRequestId}
+  `;
+  assert.deepEqual(expired[0], { phase: "cancelled", pkce_verifier: null, authorization_code: null },
+    "expiry clears both protected values");
+
+  const active = await fetch(
+    `${baseUrl}/api/v1/governor/resources/Connection/${connection.metadata.id}/status`,
+    {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${backend.credential}`,
+        ...backend.headers,
+        "x-request-id": randomUUID(),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        updateId: randomUUID(),
+        resourceVersion: connection.metadata.resourceVersion,
+        status: {
+          observedGeneration: 1,
+          conditions: [],
+          phase: "Active",
+          credentialProviderRef: "provider/opaque",
+          targetRef: "target/opaque",
+        },
+      }),
+    },
+  );
+  assert.equal(active.status, 200, await active.clone().text());
+  const cleared = await sql<Array<{
+    phase: string;
+    pkce_verifier: unknown;
+    authorization_code: unknown;
+    authorization_code_digest: Buffer | null;
+  }>>`
+    SELECT phase, pkce_verifier, authorization_code, authorization_code_digest
+    FROM connection_authorization_requests
+    WHERE authorization_request_id = ${accepted.authorizationRequestId}
+  `;
+  assert.deepEqual(cleared[0], {
+    phase: "completed",
+    pkce_verifier: null,
+    authorization_code: null,
+    authorization_code_digest: null,
+  }, "an active connection keeps no authorization code or PKCE verifier");
+  assert.equal((await resolve(backend, {
+    authorizationRequestId: accepted.authorizationRequestId,
+    resourceVersion: ready.metadata.resourceVersion,
+  })).status, 409, "cleared authorization material cannot be resolved again");
 });
 
 test("another tenant's connections and agents are not found", async () => {
