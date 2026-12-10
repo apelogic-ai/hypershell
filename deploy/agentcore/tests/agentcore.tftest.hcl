@@ -3658,6 +3658,20 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
     error_message = "The provisioner's security group must allow HTTPS to its endpoints only, with no rule to any address range, and the endpoints HTTPS from the provisioner only."
   }
 
+  # AWS refuses a security group or rule description with any other character (an apostrophe, for one), and
+  # only at apply time. The existing-endpoint rules are checked in their own run below.
+  assert {
+    condition = alltrue([
+      for description in [
+        aws_security_group.connection_provisioner[0].description,
+        aws_security_group.connection_provisioner_endpoints[0].description,
+        aws_vpc_security_group_egress_rule.connection_provisioner_to_endpoints[0].description,
+        aws_vpc_security_group_ingress_rule.connection_provisioner_endpoints["own"].description,
+      ] : can(regex("^[a-zA-Z0-9. _\\-:/()#,@\\[\\]+=&;{}!$*]{1,255}$", description))
+    ])
+    error_message = "Every security group and rule description must use only the characters AWS allows: letters, digits, spaces and . _ - : / ( ) # , @ [ ] + = & ; { } ! $ *"
+  }
+
   # Nothing else in the install depends on the option: the other functions stay off any VPC.
   assert {
     condition = alltrue([
@@ -3690,6 +3704,16 @@ run "admits_the_provisioner_to_endpoints_the_vpc_already_has" {
       aws_vpc_security_group_egress_rule.connection_provisioner_to_existing_endpoint["kms"].cidr_ipv4 == null
     )
     error_message = "For a service the VPC already has an endpoint for, the module must create no second endpoint and only admit the provisioner to that endpoint's security group."
+  }
+
+  assert {
+    condition = alltrue([
+      for description in concat(
+        [for rule in aws_vpc_security_group_egress_rule.connection_provisioner_to_existing_endpoint : rule.description],
+        [for rule in aws_vpc_security_group_ingress_rule.connection_provisioner_existing_endpoint : rule.description],
+      ) : can(regex("^[a-zA-Z0-9. _\\-:/()#,@\\[\\]+=&;{}!$*]{1,255}$", description))
+    ])
+    error_message = "Every rule description must use only the characters AWS allows."
   }
 }
 

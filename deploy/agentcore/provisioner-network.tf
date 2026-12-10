@@ -107,7 +107,7 @@ resource "aws_security_group" "connection_provisioner_endpoints" {
   count = length(local.provisioner_created_endpoints) > 0 ? 1 : 0
 
   name        = "${local.names.connection_provisioner_function}-endpoints"
-  description = "The connection provisioner's AWS endpoints: HTTPS from the provisioner only."
+  description = "AWS endpoints of the connection provisioner: HTTPS from the provisioner only."
   vpc_id      = one(local.provisioner_vpc_ids)
   tags        = var.tags
 
@@ -127,7 +127,7 @@ resource "aws_vpc_security_group_egress_rule" "connection_provisioner_to_endpoin
   ip_protocol                  = "tcp"
   from_port                    = 443
   to_port                      = 443
-  description                  = "HTTPS to the provisioner's own endpoints."
+  description                  = "HTTPS to the endpoints of the connection provisioner."
   tags                         = var.tags
 }
 
