@@ -16,6 +16,7 @@ contract/governor/v0/*
 contract/governor/v0/vectors/*
 !contract/governor/v0/vectors/connection-value/
 contract/governor/v0/vectors/connection-value/*
+!contract/governor/v0/vectors/connection-value/suite-a-delegated.json
 !contract/governor/v0/vectors/connection-value/suite-a-parameters.json
 !contract/governor/v0/vectors/connection-value/test-only-private-key-4096.pem
 deploy
