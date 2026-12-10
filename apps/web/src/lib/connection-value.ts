@@ -27,6 +27,7 @@ export interface ConnectionValueInput {
   connectionKind: string;
   name: string;
   mode: string;
+  subjectRef?: string;
   parameters?: Record<string, string>;
   value: Record<string, string>;
   encryptionKeys: ConnectionEncryptionKey[];
@@ -80,6 +81,7 @@ export async function encryptConnectionValue(
     connectionKind: input.connectionKind,
     name: input.name,
     mode: input.mode,
+    ...(input.subjectRef === undefined ? {} : { subjectRef: input.subjectRef }),
     issuedAt,
     ...(input.parameters === undefined || Object.keys(input.parameters).length === 0
       ? {}

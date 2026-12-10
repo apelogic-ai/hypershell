@@ -981,6 +981,21 @@ function parametersMatchDeclaration(
   });
 }
 
+// A backend may offer several authorization modes for one system with different fields and parameters. Legacy
+// name-only declarations and object declarations without modes mean service mode only; delegated support is
+// always explicit.
+function connectionDeclarationFor(
+  declarations: ConnectionKinds | undefined,
+  kind: string,
+  mode: string,
+): ConnectionKinds[number] | undefined {
+  return declarations?.find((candidate) => {
+    if (typeof candidate === "string") return candidate === kind && mode === "service";
+    if (candidate.kind !== kind) return false;
+    return candidate.modes?.includes(mode) ?? mode === "service";
+  });
+}
+
 // The algorithms a published connection key may name, and the suites a key may be used in. A later algorithm
 // is added here with its key checks; a later suite is added to the contract's connection-value.json.
 const CONNECTION_KEY_ALGORITHMS = new Set(["RSA-OAEP-256"]);
@@ -2358,28 +2373,21 @@ class PortalStore {
       `;
       if (backends.length === 0) throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
       const backend = backends[0]!;
+      const declared = connectionDeclarationFor(
+        backend.backend_resource.spec?.capabilities?.connectionKinds,
+        input.connectionKind,
+        input.authorization.mode,
+      );
       if (input.encryptedValue !== undefined) {
-        // A delegated connection's value is bound to its user, and no backend can provision a delegated
-        // connection from a submitted value yet, so none is accepted or stored for one.
-        if (input.authorization.mode !== "service") {
-          throw new ApiError(400, "INVALID_REQUEST", "A value can be submitted only for a service connection.");
-        }
         if (!valueMatchesBackendKeys(input.encryptedValue, backend.backend_resource.spec?.encryptionKeys ?? [])) {
           throw new ApiError(400, "INVALID_REQUEST", "The encrypted value does not use a current key of the selected backend for its suite.");
         }
-        const declaredKind = backend.backend_resource.spec?.capabilities?.connectionKinds?.find((candidate) =>
-          typeof candidate === "string" ? candidate === input.connectionKind : candidate.kind === input.connectionKind
-        );
-        if (declaredKind === undefined ||
-          (typeof declaredKind !== "string" && declaredKind.modes !== undefined && !declaredKind.modes.includes(input.authorization.mode))) {
+        if (declared === undefined) {
           throw new ApiError(400, "INVALID_REQUEST", "The selected backend does not support this connection system and authorization mode.");
         }
       }
       // Parameters are checked against the backend's declaration whether or not a value comes with them: they
       // are what the backend will build the connection from.
-      const declared = backend.backend_resource.spec?.capabilities?.connectionKinds?.find((candidate) =>
-        typeof candidate === "string" ? candidate === input.connectionKind : candidate.kind === input.connectionKind
-      );
       const declaredParameters = declared === undefined || typeof declared === "string" ? [] : declared.parameters ?? [];
       if ((declared !== undefined || input.parameters !== undefined) &&
         !parametersMatchDeclaration(input.parameters, declaredParameters)) {
@@ -2497,8 +2505,10 @@ class PortalStore {
       if (["Revoking", "Revoked"].includes(connection.status.phase ?? "")) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "This connection is being removed.");
       }
-      const declared = row.backend_resource.spec.capabilities.connectionKinds?.find((candidate) =>
-        typeof candidate !== "string" && candidate.kind === connection.spec.connectionKind
+      const declared = connectionDeclarationFor(
+        row.backend_resource.spec.capabilities.connectionKinds,
+        connection.spec.connectionKind,
+        "delegated",
       );
       if (declared === undefined || typeof declared === "string" ||
         declared.modes?.includes("delegated") !== true || declared.delegatedAuthorization === undefined) {
