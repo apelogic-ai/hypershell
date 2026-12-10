@@ -1103,19 +1103,45 @@
         }
       }
     },
+    "/api/v1/connections/{connection_id}/authorization-requests/{authorization_request_id}:confirm": {
+      "post": {
+        "x-hypershell-stability": "internal",
+        "summary": "Confirm delegated authorization in the returning browser",
+        "description": "Requires the signed-in user named by the delegated Connection and the one-time value delivered only in the callback browser's URL fragment. A different signed-in user presenting that value cancels the parked code.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ConnectionId" },
+          { "$ref": "#/components/parameters/AuthorizationRequestId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/AuthorizationRequestConfirmRequest" } }
+          }
+        },
+        "responses": {
+          "204": { "description": "The encrypted authorization material is ready for the Connection's backend." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/oauth/callback": {
       "get": {
         "x-hypershell-stability": "internal",
         "summary": "Receive a provider authorization callback",
-        "description": "The provider always returns to the HyperShell API. Opaque callback state resolves the subject-bound authorization request, replay cannot replace the first provider code, and the code is paired with the request's PKCE S256 verifier only in encrypted backend delivery.",
+        "description": "The provider always returns to the HyperShell API. Opaque callback state resolves the subject-bound authorization request. A code is parked only as encrypted material, then the browser is redirected with a one-time confirmation value in the URL fragment. A provider error cancels the request without retaining protected material.",
         "parameters": [
-          { "$ref": "#/components/parameters/AuthorizationCode" }
+          { "$ref": "#/components/parameters/AuthorizationCode" },
+          { "$ref": "#/components/parameters/AuthorizationError" }
         ],
         "security": [
           { "AuthorizationState": [] }
         ],
         "responses": {
-          "303": { "description": "The browser is redirected to a fixed result page without the authorization code." },
+          "303": { "description": "The browser is redirected to a fixed result page without the authorization code. A successful callback carries only a one-time confirmation value in the URL fragment." },
           "default": { "$ref": "#/components/responses/Error" }
         }
       }
@@ -1601,9 +1627,22 @@
       "AuthorizationCode": {
         "name": "code",
         "in": "query",
-        "required": true,
+        "required": false,
         "schema": { "type": "string", "minLength": 1, "maxLength": 4096 },
-        "description": "The opaque provider code. It is never returned in a response or log."
+        "description": "The opaque provider code. It is never returned in a response or application log. Exactly one of code and error is required."
+      },
+      "AuthorizationError": {
+        "name": "error",
+        "in": "query",
+        "required": false,
+        "schema": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "description": "An opaque provider refusal. Its value is not stored or logged. Exactly one of code and error is required."
+      },
+      "AuthorizationRequestId": {
+        "name": "authorization_request_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
       },
       "ConnectionId": {
         "name": "connection_id",
@@ -2623,6 +2662,15 @@
           "resourceVersion": { "type": "string", "minLength": 1 },
           "authorizationUrl": { "type": "string", "format": "uri" },
           "expiresAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "AuthorizationRequestConfirmRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because unknown confirmation fields could release provider authorization material outside the returning subject's browser.",
+        "required": ["confirmationToken"],
+        "properties": {
+          "confirmationToken": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }
         }
       },
       "EncryptedAuthorizationMaterial": {

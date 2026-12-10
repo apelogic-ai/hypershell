@@ -26,7 +26,7 @@
         {
           "type": "object",
           "properties": {
-            "phase": { "type": "string", "minLength": 1, "description": "Known values are Pending, CodeReceived, Completed and Cancelled; consumers must handle unknown values." }
+            "phase": { "type": "string", "minLength": 1, "description": "Known values are Pending, AwaitingConfirmation, CodeReceived, Completed and Cancelled; consumers must handle unknown values." }
           }
         }
       ]

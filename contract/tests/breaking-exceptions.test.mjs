@@ -54,16 +54,15 @@ POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the request property \`resourceVersion\` became required
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the \`resourceVersion\` request property's minLength was set to \`1\`
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the \`authorizationRequestId\` request property \`format\` changed from \`none\` to \`uuid\`
-GET /api/v1/oauth/callback added the new required \`query\` request parameter \`code\`
 `;
 
 // The last four entries open a published connection key's algorithm and public key in the Backend document, so a
 // later algorithm needs no new contract version. No reader of those fields existed when they were opened.
 // The nine after those replace the first format of a submitted connection value, one RSA ciphertext of the whole
 // value that no backend could ever decrypt, with the version 2 envelope. No caller of the first format exists.
-// The last seven make the previously unimplemented delegated-authorization placeholders match the authenticated,
+// The last six make the previously unimplemented delegated-authorization placeholders match the authenticated,
 // subject-bound, resource-versioned lifecycle before a contract release or caller exists.
-test("the breaking-change exception is limited to 50 pre-release changes", async () => {
+test("the breaking-change exception is limited to 49 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",

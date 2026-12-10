@@ -50,4 +50,3 @@ POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the request property `resourceVersion` became required
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the `resourceVersion` request property's minLength was set to `1`
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the `authorizationRequestId` request property `format` changed from `none` to `uuid`
-GET /api/v1/oauth/callback added the new required `query` request parameter `code`

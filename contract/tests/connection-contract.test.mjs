@@ -403,8 +403,21 @@ test("delegated authorization uses a backend declaration, PKCE S256 and a strict
   const callback = openApi.paths["/api/v1/oauth/callback"].get;
   assert.deepEqual(callback.security, [{ AuthorizationState: [] }]);
   assert.ok(callback.parameters.some((parameter) => parameter.$ref === "#/components/parameters/AuthorizationCode"));
+  assert.ok(callback.parameters.some((parameter) => parameter.$ref === "#/components/parameters/AuthorizationError"));
+  assert.equal(openApi.components.parameters.AuthorizationCode.required, false);
+  assert.equal(openApi.components.parameters.AuthorizationError.required, false);
   assert.ok(callback.responses["303"]);
-  assert.match(callback.description, /HyperShell API.*S256/su);
+  assert.match(callback.description, /HyperShell API.*one-time confirmation/su);
+
+  const confirm = openApi.paths[
+    "/api/v1/connections/{connection_id}/authorization-requests/{authorization_request_id}:confirm"
+  ].post;
+  assert.deepEqual(confirm.security, [{ PortalAccessToken: [] }]);
+  assert.ok(confirm.parameters.some((parameter) => parameter.$ref === "#/components/parameters/ActingUser"));
+  assert.equal(confirm.requestBody.content["application/json"].schema.$ref,
+    "#/components/schemas/AuthorizationRequestConfirmRequest");
+  assert.equal(schemas.AuthorizationRequestConfirmRequest.additionalProperties, false);
+  assert.deepEqual(schemas.AuthorizationRequestConfirmRequest.required, ["confirmationToken"]);
 
   const resolve = openApi.paths["/api/v1/governor/connections/{connection_id}/authorization-code:resolve"].post;
   assert.equal(resolve.responses["200"].content["application/json"].schema.$ref,

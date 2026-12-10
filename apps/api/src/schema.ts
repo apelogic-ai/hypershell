@@ -215,6 +215,7 @@ export const connectionAuthorizationRequests = pgTable("connection_authorization
   resource: jsonb("resource").notNull(),
   encryptionKey: jsonb("encryption_key").notNull(),
   phase: text("phase").notNull(),
+  confirmationDigest: bytea("confirmation_digest"),
   pkceVerifier: jsonb("pkce_verifier"),
   authorizationCode: jsonb("authorization_code"),
   authorizationCodeDigest: bytea("authorization_code_digest"),
@@ -229,7 +230,7 @@ export const connectionAuthorizationRequests = pgTable("connection_authorization
   index("connection_authorization_requests_backend_idx").on(table.backendId, table.connectionId),
   index("connection_authorization_requests_expiry_idx").on(table.expiresAt),
   check("connection_authorization_requests_phase_check",
-    sql`${table.phase} = ANY (ARRAY['pending'::text, 'code-received'::text, 'completed'::text, 'cancelled'::text])`),
+    sql`${table.phase} = ANY (ARRAY['pending'::text, 'awaiting-confirmation'::text, 'code-received'::text, 'completed'::text, 'cancelled'::text])`),
   check("connection_authorization_requests_authorization_code_check",
     sql`(${table.authorizationCode} IS NULL) = (${table.authorizationCodeDigest} IS NULL)`),
 ]);

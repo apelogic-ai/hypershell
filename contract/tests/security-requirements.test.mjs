@@ -9,6 +9,7 @@ const openApi = JSON.parse(
 const requirements = [
   ["delete", "/api/v1/connections/{connection_id}", "PortalAccessToken"],
   ["post", "/api/v1/connections/{connection_id}/authorization-requests", "PortalAccessToken"],
+  ["post", "/api/v1/connections/{connection_id}/authorization-requests/{authorization_request_id}:confirm", "PortalAccessToken"],
   ["get", "/api/v1/oauth/callback", "AuthorizationState"],
   ["post", "/api/v1/runs/{run_id}/artifact-access-requests", "UserBearer"],
   ["post", "/api/v1/authority/flow-grants", "UserBearer"],

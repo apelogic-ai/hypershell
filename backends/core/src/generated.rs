@@ -641,7 +641,7 @@ pub struct AuthorizationRequestStatus {
     pub conditions: ::std::vec::Vec<Condition>,
     #[serde(rename = "observedGeneration")]
     pub observed_generation: u64,
-    #[doc = "Known values are Pending, CodeReceived, Completed and Cancelled; consumers must handle unknown values."]
+    #[doc = "Known values are Pending, AwaitingConfirmation, CodeReceived, Completed and Cancelled; consumers must handle unknown values."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub phase: ::std::option::Option<std::string::String>,
 }

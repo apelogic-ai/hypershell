@@ -1648,6 +1648,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/connections/{connection_id}/authorization-requests/{authorization_request_id}:confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm delegated authorization in the returning browser
+         * @description Requires the signed-in user named by the delegated Connection and the one-time value delivered only in the callback browser's URL fragment. A different signed-in user presenting that value cancels the parked code.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    connection_id: components["parameters"]["ConnectionId"];
+                    authorization_request_id: components["parameters"]["AuthorizationRequestId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AuthorizationRequestConfirmRequest"];
+                };
+            };
+            responses: {
+                /** @description The encrypted authorization material is ready for the Connection's backend. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/oauth/callback": {
         parameters: {
             query?: never;
@@ -1657,13 +1705,15 @@ export interface paths {
         };
         /**
          * Receive a provider authorization callback
-         * @description The provider always returns to the HyperShell API. Opaque callback state resolves the subject-bound authorization request, replay cannot replace the first provider code, and the code is paired with the request's PKCE S256 verifier only in encrypted backend delivery.
+         * @description The provider always returns to the HyperShell API. Opaque callback state resolves the subject-bound authorization request. A code is parked only as encrypted material, then the browser is redirected with a one-time confirmation value in the URL fragment. A provider error cancels the request without retaining protected material.
          */
         get: {
             parameters: {
-                query: {
-                    /** @description The opaque provider code. It is never returned in a response or log. */
-                    code: components["parameters"]["AuthorizationCode"];
+                query?: {
+                    /** @description The opaque provider code. It is never returned in a response or application log. Exactly one of code and error is required. */
+                    code?: components["parameters"]["AuthorizationCode"];
+                    /** @description An opaque provider refusal. Its value is not stored or logged. Exactly one of code and error is required. */
+                    error?: components["parameters"]["AuthorizationError"];
                 };
                 header?: never;
                 path?: never;
@@ -1671,7 +1721,7 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description The browser is redirected to a fixed result page without the authorization code. */
+                /** @description The browser is redirected to a fixed result page without the authorization code. A successful callback carries only a one-time confirmation value in the URL fragment. */
                 303: {
                     headers: {
                         [name: string]: unknown;
@@ -2673,6 +2723,10 @@ export interface components {
             authorizationUrl: string;
             /** Format: date-time */
             expiresAt: string;
+        };
+        /** @description Strict because unknown confirmation fields could release provider authorization material outside the returning subject's browser. */
+        AuthorizationRequestConfirmRequest: {
+            confirmationToken: string;
         };
         EncryptedAuthorizationMaterial: components["schemas"]["ConnectionCreateRequest"]["encryptedValue"];
         /** @description Strict because unknown handoff fields could change the subject or provider authorization material the backend receives. */
@@ -3843,7 +3897,7 @@ export interface components {
                 subjectRef: string;
             };
             status: components["schemas"]["resourceStatus"] & {
-                /** @description Known values are Pending, CodeReceived, Completed and Cancelled; consumers must handle unknown values. */
+                /** @description Known values are Pending, AwaitingConfirmation, CodeReceived, Completed and Cancelled; consumers must handle unknown values. */
                 phase?: string;
             };
         };
@@ -3939,8 +3993,11 @@ export interface components {
         ResourceId: string;
         RunId: string;
         ArtifactId: string;
-        /** @description The opaque provider code. It is never returned in a response or log. */
+        /** @description The opaque provider code. It is never returned in a response or application log. Exactly one of code and error is required. */
         AuthorizationCode: string;
+        /** @description An opaque provider refusal. Its value is not stored or logged. Exactly one of code and error is required. */
+        AuthorizationError: string;
+        AuthorizationRequestId: string;
         ConnectionId: string;
         EnrollmentId: string;
         RequestId: string;

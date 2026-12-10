@@ -28,6 +28,7 @@ writeFileSync(
 const providerKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const provisioningKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const provisioningPublicJwk = await exportJWK(provisioningKey.publicKey);
+const delegatedAuthorizationHmacKey = randomBytes(32);
 const rotatedProvisioningPublicJwk = await exportJWK(
   generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey,
 );
@@ -69,10 +70,11 @@ const providers: IdentityProvider[] = Object.values(tenants).map((tenantId) => (
 
 let application: ApiApplication;
 let baseUrl: string;
+let apiConfig: Parameters<typeof createApiApplication>[0];
 
 before(async () => {
   const jwks = createLocalJWKSet({ keys: [{ ...await exportJWK(providerKey.publicKey), kid: "provider-key" }] });
-  application = createApiApplication({
+  apiConfig = {
     ...integrationApiDatabase,
     leaseDurationSeconds: 90,
     authoritySigningPrivateKeyFile: authorityKeyFile,
@@ -88,11 +90,13 @@ before(async () => {
     portalTokenAudience: "portal-audience",
     portalTokenValidForSeconds: 300,
     publicOrigin: "https://api.example.test",
+    delegatedAuthorizationHmacKey,
     trustedIdentityProviders: providers,
     userTokenValidForSeconds: 300,
     identityProviderKeys: () => jwks,
     enrollmentTokenValidForSeconds: 900,
-  });
+  };
+  application = createApiApplication(apiConfig);
   await new Promise<void>((resolve, reject) => {
     application.server.once("error", reject);
     application.server.listen(0, "127.0.0.1", resolve);
@@ -860,6 +864,22 @@ test("the named user starts one PKCE authorization and its backend resolves only
 
   assert.equal((await start(owner.token, `not-subject-${run}`)).status, 403, "the owner is not the delegated subject");
   assert.equal((await start(member.token)).status, 400, "the idempotency key is required");
+  const configuredOrigin = apiConfig.publicOrigin;
+  delete apiConfig.publicOrigin;
+  try {
+    assert.equal((await start(member.token, `missing-origin-${run}`)).status, 503,
+      "delegated authorization never builds a callback from the request Host header");
+  } finally {
+    apiConfig.publicOrigin = configuredOrigin;
+  }
+  const configuredHmacKey = apiConfig.delegatedAuthorizationHmacKey;
+  delete apiConfig.delegatedAuthorizationHmacKey;
+  try {
+    assert.equal((await start(member.token, `missing-hmac-key-${run}`)).status, 503,
+      "delegated authorization requires its own HMAC key");
+  } finally {
+    apiConfig.delegatedAuthorizationHmacKey = configuredHmacKey;
+  }
   const first = await start(member.token, `authorize-${run}`);
   assert.equal(first.status, 201, await first.clone().text());
   const accepted = await first.json() as {
@@ -887,7 +907,7 @@ test("the named user starts one PKCE authorization and its backend resolves only
   assert.equal(accepted.authorizationUrl.includes("verifier"), false);
   const storedStart = await sql<Array<{ authorization_url: string; state_digest: Buffer }>>`
     SELECT authorization_url, state_digest FROM connection_authorization_requests
-    WHERE authorization_request_id = ${accepted.authorizationRequestId}
+    WHERE authorization_request_id = ${sql.uuid(accepted.authorizationRequestId)}
   `;
   assert.equal(storedStart[0]?.authorization_url.includes(state!), false, "readable callback state is not stored");
   assert.deepEqual(storedStart[0]?.state_digest, createHash("sha256").update(state!).digest());
@@ -910,6 +930,7 @@ test("the named user starts one PKCE authorization and its backend resolves only
     state: state!, code: "provider-code",
   })}`, { redirect: "manual" });
   assert.equal(callback.status, 303, await callback.clone().text());
+  assert.equal(callback.headers.get("referrer-policy"), "no-referrer");
   await sql`
     UPDATE backend_registrations
     SET backend_resource = jsonb_set(
@@ -924,13 +945,49 @@ test("the named user starts one PKCE authorization and its backend resolves only
   const location = new URL(callback.headers.get("location")!, baseUrl);
   assert.equal(location.pathname, "/api/v1/oauth/result");
   assert.equal(location.searchParams.has("code"), false);
+  const confirmation = new URLSearchParams(location.hash.slice(1));
+  assert.equal(confirmation.get("authorizationRequestId"), accepted.authorizationRequestId);
+  assert.match(confirmation.get("confirmationToken") ?? "", /^[A-Za-z0-9_-]{43}$/u);
+  const sameCallback = await fetch(`${baseUrl}/api/v1/oauth/callback?${new URLSearchParams({
+    state: state!, code: "provider-code",
+  })}`, { redirect: "manual" });
+  assert.equal(sameCallback.status, 303);
+  assert.equal(sameCallback.headers.get("location"), callback.headers.get("location"),
+    "an identical provider callback replays the same browser confirmation");
   assert.equal((await fetch(`${baseUrl}/api/v1/oauth/callback?${new URLSearchParams({
     state: state!, code: "changed-code",
   })}`, { redirect: "manual" })).status, 409, "callback replay cannot replace the code");
 
-  const listed = await fetch(`${baseUrl}/api/v1/governor/resources?limit=100`, {
+  const listReady = () => fetch(`${baseUrl}/api/v1/governor/resources?limit=100`, {
     headers: { authorization: `Bearer ${backend.credential}`, ...backend.headers },
   });
+  const parked = await listReady();
+  assert.equal(parked.status, 200, await parked.clone().text());
+  assert.equal((await parked.json() as { items: Array<{ metadata: { id: string } }> }).items.some(
+    (item) => item.metadata.id === accepted.authorizationRequestId
+  ), false, "a parked provider code is invisible to the Governor before subject confirmation");
+
+  const confirm = (token: string, requestId: string, confirmationToken: string) => fetch(
+    `${baseUrl}/api/v1/connections/${connection.metadata.id}/authorization-requests/${requestId}:confirm`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-acting-user": String(decodeJwt(token).user_id),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ confirmationToken }),
+    },
+  );
+  assert.equal((await confirm(member.token, accepted.authorizationRequestId, "A".repeat(43))).status, 409,
+    "a wrong browser confirmation value cannot release the code");
+  assert.equal((await confirm(
+    member.token,
+    accepted.authorizationRequestId,
+    confirmation.get("confirmationToken")!,
+  )).status, 204);
+
+  const listed = await listReady();
   assert.equal(listed.status, 200, await listed.clone().text());
   const ready = (await listed.json() as { items: Array<{
     kind: string;
@@ -996,17 +1053,69 @@ test("the named user starts one PKCE authorization and its backend resolves only
     resourceVersion: ready.metadata.resourceVersion,
   })).status, 404, "another backend cannot resolve the request");
 
+  const wrongBrowserStart = await start(member.token, `authorize-wrong-browser-${run}`);
+  assert.equal(wrongBrowserStart.status, 201);
+  const wrongBrowser = await wrongBrowserStart.json() as typeof accepted;
+  const wrongBrowserCallback = await fetch(`${baseUrl}/api/v1/oauth/callback?${new URLSearchParams({
+    state: new URL(wrongBrowser.authorizationUrl).searchParams.get("state")!, code: "other-user-code",
+  })}`, { redirect: "manual" });
+  assert.equal(wrongBrowserCallback.status, 303);
+  const wrongBrowserConfirmation = new URLSearchParams(
+    new URL(wrongBrowserCallback.headers.get("location")!, baseUrl).hash.slice(1),
+  );
+  assert.equal((await confirm(
+    owner.token,
+    wrongBrowser.authorizationRequestId,
+    wrongBrowserConfirmation.get("confirmationToken")!,
+  )).status, 403, "a callback completed in another signed-in user's browser is refused");
+  const refusedBrowser = await sql<Array<{
+    phase: string;
+    confirmation_digest: Buffer | null;
+    pkce_verifier: unknown;
+    authorization_code: unknown;
+  }>>`
+    SELECT phase, confirmation_digest, pkce_verifier, authorization_code
+    FROM connection_authorization_requests
+    WHERE authorization_request_id = ${sql.uuid(wrongBrowser.authorizationRequestId)}
+  `;
+  assert.deepEqual(refusedBrowser[0], {
+    phase: "cancelled", confirmation_digest: null, pkce_verifier: null, authorization_code: null,
+  }, "the wrong browser clears the parked code and verifier");
+
+  const declinedStart = await start(member.token, `authorize-declined-${run}`);
+  assert.equal(declinedStart.status, 201);
+  const declined = await declinedStart.json() as typeof accepted;
+  const declinedCallback = await fetch(`${baseUrl}/api/v1/oauth/callback?${new URLSearchParams({
+    state: new URL(declined.authorizationUrl).searchParams.get("state")!, error: "access_denied",
+  })}`, { redirect: "manual" });
+  assert.equal(declinedCallback.status, 303, await declinedCallback.clone().text());
+  const declinedStored = await sql<Array<{ phase: string; pkce_verifier: unknown; authorization_code: unknown }>>`
+    SELECT phase, pkce_verifier, authorization_code FROM connection_authorization_requests
+    WHERE authorization_request_id = ${sql.uuid(declined.authorizationRequestId)}
+  `;
+  assert.deepEqual(declinedStored[0], { phase: "cancelled", pkce_verifier: null, authorization_code: null },
+    "a provider refusal cancels the request instead of leaving it pending");
+
   const expiringStart = await start(member.token, `authorize-expiring-${run}`);
   assert.equal(expiringStart.status, 201);
   const expiring = await expiringStart.json() as typeof accepted;
   const expiringState = new URL(expiring.authorizationUrl).searchParams.get("state")!;
-  assert.equal((await fetch(`${baseUrl}/api/v1/oauth/callback?${new URLSearchParams({
+  const expiringCallback = await fetch(`${baseUrl}/api/v1/oauth/callback?${new URLSearchParams({
     state: expiringState, code: "expiring-code",
-  })}`, { redirect: "manual" })).status, 303);
+  })}`, { redirect: "manual" });
+  assert.equal(expiringCallback.status, 303);
+  const expiringConfirmation = new URLSearchParams(
+    new URL(expiringCallback.headers.get("location")!, baseUrl).hash.slice(1),
+  );
+  assert.equal((await confirm(
+    member.token,
+    expiring.authorizationRequestId,
+    expiringConfirmation.get("confirmationToken")!,
+  )).status, 204);
   const expiringRows = await sql<Array<{ resource_version: string }>>`
     UPDATE connection_authorization_requests
     SET expires_at = ${new Date(Date.now() - 1_000)}
-    WHERE authorization_request_id = ${expiring.authorizationRequestId}
+    WHERE authorization_request_id = ${sql.uuid(expiring.authorizationRequestId)}
     RETURNING resource_version
   `;
   assert.equal((await resolve(backend, {
@@ -1015,7 +1124,7 @@ test("the named user starts one PKCE authorization and its backend resolves only
   })).status, 409, "expired material cannot be resolved");
   const expired = await sql<Array<{ phase: string; pkce_verifier: unknown; authorization_code: unknown }>>`
     SELECT phase, pkce_verifier, authorization_code FROM connection_authorization_requests
-    WHERE authorization_request_id = ${expiring.authorizationRequestId}
+    WHERE authorization_request_id = ${sql.uuid(expiring.authorizationRequestId)}
   `;
   assert.deepEqual(expired[0], { phase: "cancelled", pkce_verifier: null, authorization_code: null },
     "expiry clears both protected values");
@@ -1052,7 +1161,7 @@ test("the named user starts one PKCE authorization and its backend resolves only
   }>>`
     SELECT phase, pkce_verifier, authorization_code, authorization_code_digest
     FROM connection_authorization_requests
-    WHERE authorization_request_id = ${accepted.authorizationRequestId}
+    WHERE authorization_request_id = ${sql.uuid(accepted.authorizationRequestId)}
   `;
   assert.deepEqual(cleared[0], {
     phase: "completed",

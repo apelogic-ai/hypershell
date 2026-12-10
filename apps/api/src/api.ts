@@ -3,6 +3,7 @@ import {
   createCipheriv,
   createHash,
   createHmac,
+  hkdfSync,
   createPrivateKey,
   createPublicKey,
   publicEncrypt,
@@ -87,6 +88,7 @@ export interface ApiConfig {
   database: DatabaseConfiguration;
   leaseDurationSeconds: number;
   publicOrigin?: string;
+  delegatedAuthorizationHmacKey?: Buffer;
   authoritySigningPrivateKeyFile: string;
   authoritySigningKeyId: string;
   authorityOverlapKeys?: Readonly<Record<string, unknown>>;
@@ -210,7 +212,8 @@ interface AuthorizationRequestRow {
   resource_version: string;
   resource: AuthorizationRequestResource;
   encryption_key: EncryptionKeys[number];
-  phase: "pending" | "code-received" | "completed" | "cancelled";
+  phase: "pending" | "awaiting-confirmation" | "code-received" | "completed" | "cancelled";
+  confirmation_digest: Buffer | null;
   pkce_verifier: EncryptedAuthorizationMaterial | null;
   authorization_code: EncryptedAuthorizationMaterial | null;
   authorization_code_digest: Buffer | null;
@@ -1156,14 +1159,48 @@ function encryptAuthorizationMaterial(
   };
 }
 
-// State is reproducible for an idempotent start response but never stored in readable form. The server signing
-// key is used only through this domain-separated HMAC; the database keeps its digest for callback lookup.
-function authorizationState(runtime: RunTokenRuntime, authorizationRequestId: string): string {
-  const signingKey = runtime.privateKey.export({ format: "der", type: "pkcs8" });
-  return createHmac("sha256", signingKey)
-    .update("hypershell-delegated-authorization-state-v1\0", "utf8")
+function authorizationHmacKey(key: Buffer, purpose: "state" | "confirmation"): Buffer {
+  return Buffer.from(hkdfSync(
+    "sha256",
+    key,
+    Buffer.from("hypershell-delegated-authorization-v1", "utf8"),
+    Buffer.from(purpose, "utf8"),
+    32,
+  ));
+}
+
+// State is reproducible for an idempotent start response but never stored in readable form. A purpose-derived
+// key keeps callback state separate from run-token signatures; the database keeps only the state's digest.
+function authorizationState(key: Buffer, authorizationRequestId: string): string {
+  return createHmac("sha256", authorizationHmacKey(key, "state"))
     .update(authorizationRequestId, "ascii")
     .digest("base64url");
+}
+
+// The callback-browser confirmation is reproducible only for the parked provider code. The starter knows the
+// request and state but not this purpose-derived result, and the database stores only its digest.
+function authorizationConfirmation(
+  key: Buffer,
+  authorizationRequestId: string,
+  codeDigest: Buffer,
+): string {
+  return createHmac("sha256", authorizationHmacKey(key, "confirmation"))
+    .update(authorizationRequestId, "ascii")
+    .update(codeDigest)
+    .digest("base64url");
+}
+
+function authorizationResult(
+  origin: string,
+  authorizationRequestId: string,
+  confirmationToken?: string,
+): string {
+  const result = new URL("/api/v1/oauth/result", origin);
+  result.hash = new URLSearchParams({
+    authorizationRequestId,
+    ...(confirmationToken === undefined ? { result: "cancelled" } : { confirmationToken }),
+  }).toString();
+  return result.toString();
 }
 
 function acceptedAuthorizationRequest(
@@ -2008,6 +2045,14 @@ class PortalStore {
     this.providerKeys = config.identityProviderKeys ?? remoteProviderKeys();
   }
 
+  private authorizationHmacKey(): Buffer {
+    const key = this.config.delegatedAuthorizationHmacKey;
+    if (key === undefined || key.length !== 32) {
+      throw new ApiError(503, "SERVICE_UNAVAILABLE", "Delegated authorization is not configured.");
+    }
+    return key;
+  }
+
   private authenticateClient(clientId: string, secret: string): PortalClient {
     const client = this.config.portalClients?.find((candidate) => candidate.clientId === clientId);
     const valid = verifySecret(secret, client?.secretDigest ?? defaultDigest);
@@ -2477,7 +2522,7 @@ class PortalStore {
       const previous = await transaction<AuthorizationRequestRow[]>`
         SELECT authorization_request_id, tenant_id, connection_id, backend_id, subject_ref,
                idempotency_key, request_digest, state_digest, resource_version, resource, encryption_key, phase,
-               pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
+               confirmation_digest, pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
                expires_at, created_at, updated_at
         FROM connection_authorization_requests
         WHERE tenant_id = ${identity.tenantId} AND idempotency_key = ${idempotencyKey}
@@ -2485,9 +2530,9 @@ class PortalStore {
       `;
       if (previous[0] !== undefined) {
         if (previous[0].connection_id === connectionId && equalDigest(previous[0].request_digest, digest)) {
-          const state = authorizationState(this.tokenRuntime, previous[0].authorization_request_id);
+          const state = authorizationState(this.authorizationHmacKey(), previous[0].authorization_request_id);
           if (!equalDigest(previous[0].state_digest, hashSecret(state))) {
-            throw new ApiError(409, "RESOURCE_CONFLICT", "This authorization request cannot be replayed after a signing-key change.");
+            throw new ApiError(409, "RESOURCE_CONFLICT", "This authorization request cannot be replayed after an authorization-key change.");
           }
           return acceptedAuthorizationRequest(previous[0], state);
         }
@@ -2498,7 +2543,7 @@ class PortalStore {
       const expiresAt = new Date(now.getTime() + 10 * 60 * 1_000);
       const authorizationRequestId = randomUUID();
       const resourceVersion = randomUUID();
-      const state = authorizationState(this.tokenRuntime, authorizationRequestId);
+      const state = authorizationState(this.authorizationHmacKey(), authorizationRequestId);
       const pkceVerifier = randomBytes(32).toString("base64url");
       const challenge = createHash("sha256").update(pkceVerifier, "ascii").digest("base64url");
       const redirectUri = `${origin}/api/v1/oauth/callback`;
@@ -2551,14 +2596,14 @@ class PortalStore {
         INSERT INTO connection_authorization_requests (
           authorization_request_id, tenant_id, connection_id, backend_id, subject_ref,
           idempotency_key, request_digest, state_digest, resource_version, resource, encryption_key, phase,
-          pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
+          confirmation_digest, pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
           expires_at, created_at, updated_at
         ) VALUES (
           ${transaction.uuid(authorizationRequestId)}, ${identity.tenantId}, ${connectionId},
           ${connection.spec.backendRef.id}, ${transaction.uuid(identity.userId)}, ${idempotencyKey},
           ${digest}, ${hashSecret(state)}, ${resourceVersion}, ${transaction.json(resource)},
           ${transaction.json(encryptionKey)}, 'pending',
-          ${transaction.json(protectedVerifier)}, null, null, ${authorizationUrlWithoutState},
+          null, ${transaction.json(protectedVerifier)}, null, null, ${authorizationUrlWithoutState},
           ${expiresAt}, ${now}, ${now}
         )
       `;
@@ -2567,15 +2612,22 @@ class PortalStore {
     });
   }
 
-  async receiveAuthorizationCode(state: string, code: string, resultOrigin: string): Promise<string> {
-    const outcome = await this.sql.begin(async (transaction): Promise<"expired" | "accepted"> => {
+  async receiveAuthorizationCallback(
+    state: string,
+    result: { code: string } | { error: true },
+    resultOrigin: string,
+  ): Promise<string> {
+    const outcome = await this.sql.begin(async (transaction): Promise<
+      { kind: "expired" } | { kind: "redirect"; location: string }
+    > => {
       const rows = await transaction<Array<AuthorizationRequestRow & {
         document: ConnectionResource;
       }>>`
         SELECT request.authorization_request_id, request.tenant_id, request.connection_id,
                request.backend_id, request.subject_ref, request.idempotency_key,
                request.request_digest, request.state_digest, request.resource_version,
-               request.resource, request.encryption_key, request.phase, request.pkce_verifier,
+               request.resource, request.encryption_key, request.phase, request.confirmation_digest,
+               request.pkce_verifier,
                request.authorization_code, request.authorization_code_digest, request.authorization_url,
                request.expires_at, request.created_at, request.updated_at,
                connection.document
@@ -2591,15 +2643,50 @@ class PortalStore {
       if (row.expires_at.getTime() <= Date.now()) {
         await transaction`
           UPDATE connection_authorization_requests
-          SET phase = 'cancelled', pkce_verifier = null, authorization_code = null,
+          SET phase = 'cancelled', confirmation_digest = null, pkce_verifier = null, authorization_code = null,
               authorization_code_digest = null, updated_at = ${new Date()}
           WHERE authorization_request_id = ${transaction.uuid(row.authorization_request_id)}
         `;
-        return "expired";
+        return { kind: "expired" };
       }
-      const codeDigest = hashSecret(code);
-      if (row.phase === "code-received" && row.authorization_code_digest !== null) {
-        if (equalDigest(row.authorization_code_digest, codeDigest)) return "accepted";
+      if ("error" in result) {
+        if (row.phase === "cancelled") {
+          return { kind: "redirect", location: authorizationResult(resultOrigin, row.authorization_request_id) };
+        }
+        if (row.phase !== "pending") {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "This authorization request is no longer active.");
+        }
+        const now = new Date();
+        const resourceVersion = randomUUID();
+        const resource: AuthorizationRequestResource = {
+          ...row.resource,
+          metadata: { ...row.resource.metadata, resourceVersion, updatedAt: now.toISOString() },
+          status: { ...row.resource.status, phase: "Cancelled" },
+        };
+        await transaction`
+          UPDATE connection_authorization_requests
+          SET resource_version = ${resourceVersion}, resource = ${transaction.json(resource)},
+              phase = 'cancelled', confirmation_digest = null, pkce_verifier = null,
+              authorization_code = null, authorization_code_digest = null, updated_at = ${now}
+          WHERE authorization_request_id = ${transaction.uuid(row.authorization_request_id)}
+        `;
+        return { kind: "redirect", location: authorizationResult(resultOrigin, row.authorization_request_id) };
+      }
+      const codeDigest = hashSecret(result.code);
+      const confirmationToken = authorizationConfirmation(
+        this.authorizationHmacKey(),
+        row.authorization_request_id,
+        codeDigest,
+      );
+      if (row.phase === "awaiting-confirmation" && row.authorization_code_digest !== null &&
+        row.confirmation_digest !== null) {
+        if (equalDigest(row.authorization_code_digest, codeDigest) &&
+          equalDigest(row.confirmation_digest, hashSecret(confirmationToken))) {
+          return {
+            kind: "redirect",
+            location: authorizationResult(resultOrigin, row.authorization_request_id, confirmationToken),
+          };
+        }
         throw new ApiError(409, "RESOURCE_CONFLICT", "The authorization callback was already completed with a different code.");
       }
       if (row.phase !== "pending" || row.pkce_verifier === null ||
@@ -2611,27 +2698,115 @@ class PortalStore {
       const resource: AuthorizationRequestResource = {
         ...row.resource,
         metadata: { ...row.resource.metadata, resourceVersion, updatedAt: now.toISOString() },
-        status: { ...row.resource.status, phase: "CodeReceived" },
+        status: { ...row.resource.status, phase: "AwaitingConfirmation" },
       };
       const protectedCode = encryptAuthorizationMaterial(
         row.document,
         row.encryption_key,
-        { authorizationCode: code },
+        { authorizationCode: result.code },
         now,
       );
       await transaction`
         UPDATE connection_authorization_requests
         SET resource_version = ${resourceVersion}, resource = ${transaction.json(resource)},
-            phase = 'code-received', authorization_code = ${transaction.json(protectedCode)},
+            phase = 'awaiting-confirmation', confirmation_digest = ${hashSecret(confirmationToken)},
+            authorization_code = ${transaction.json(protectedCode)},
             authorization_code_digest = ${codeDigest}, updated_at = ${now}
         WHERE authorization_request_id = ${transaction.uuid(row.authorization_request_id)}
       `;
-      return "accepted";
+      return {
+        kind: "redirect",
+        location: authorizationResult(resultOrigin, row.authorization_request_id, confirmationToken),
+      };
     });
-    if (outcome === "expired") {
+    if (outcome.kind === "expired") {
       throw new ApiError(400, "INVALID_REQUEST", "The authorization request has expired.");
     }
-    return `${resultOrigin}/api/v1/oauth/result`;
+    return outcome.location;
+  }
+
+  async confirmAuthorization(
+    identity: PortalIdentity & { userId: string },
+    connectionId: string,
+    authorizationRequestId: string,
+    value: unknown,
+  ): Promise<void> {
+    if (!UUID.test(authorizationRequestId)) {
+      throw new ApiError(400, "INVALID_REQUEST", "The authorization request ID must be a UUID.");
+    }
+    const input = record(value);
+    if (input === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The authorization confirmation must be an object.");
+    }
+    exactProperties(input, ["confirmationToken"], "authorization confirmation");
+    const confirmationToken = requiredString(input.confirmationToken, "confirmationToken");
+    if (!/^[A-Za-z0-9_-]{43}$/u.test(confirmationToken)) {
+      throw new ApiError(400, "INVALID_REQUEST", "The authorization confirmation value is not valid.");
+    }
+    const outcome = await this.sql.begin(async (transaction): Promise<"confirmed" | "expired" | "wrong-subject"> => {
+      const rows = await transaction<AuthorizationRequestRow[]>`
+        SELECT authorization_request_id, tenant_id, connection_id, backend_id, subject_ref,
+               idempotency_key, request_digest, state_digest, resource_version, resource, encryption_key, phase,
+               confirmation_digest, pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
+               expires_at, created_at, updated_at
+        FROM connection_authorization_requests
+        WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+          AND connection_id = ${connectionId}
+          AND tenant_id = ${identity.tenantId}
+        FOR UPDATE
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      const now = new Date();
+      if (row.expires_at.getTime() <= now.getTime()) {
+        await transaction`
+          UPDATE connection_authorization_requests
+          SET phase = 'cancelled', confirmation_digest = null, pkce_verifier = null,
+              authorization_code = null, authorization_code_digest = null, updated_at = ${now}
+          WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+        `;
+        return "expired";
+      }
+      if (row.phase !== "awaiting-confirmation" || row.confirmation_digest === null ||
+        row.pkce_verifier === null || row.authorization_code === null) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "This authorization request is not awaiting confirmation.");
+      }
+      if (!equalDigest(row.confirmation_digest, hashSecret(confirmationToken))) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The authorization confirmation value is not valid.");
+      }
+      if (row.subject_ref !== identity.userId) {
+        await transaction`
+          UPDATE connection_authorization_requests
+          SET phase = 'cancelled', confirmation_digest = null, pkce_verifier = null,
+              authorization_code = null, authorization_code_digest = null, updated_at = ${now}
+          WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+        `;
+        await this.audit(transaction, identity, "connections.authorization.refuse", connectionId);
+        return "wrong-subject";
+      }
+      const resourceVersion = randomUUID();
+      const resource: AuthorizationRequestResource = {
+        ...row.resource,
+        metadata: { ...row.resource.metadata, resourceVersion, updatedAt: now.toISOString() },
+        status: { ...row.resource.status, phase: "CodeReceived" },
+      };
+      await transaction`
+        UPDATE connection_authorization_requests
+        SET resource_version = ${resourceVersion}, resource = ${transaction.json(resource)},
+            phase = 'code-received', confirmation_digest = null, updated_at = ${now}
+        WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+      `;
+      await this.audit(transaction, identity, "connections.authorization.confirm", connectionId);
+      return "confirmed";
+    });
+    if (outcome === "expired") {
+      throw new ApiError(409, "RESOURCE_CONFLICT", "The authorization request has expired.");
+    }
+    if (outcome === "wrong-subject") {
+      throw new ApiError(403, "PERMISSION_DENIED", "Only the user named by this connection can confirm authorization.");
+    }
   }
 
   async resolveAuthorizationCode(
@@ -2658,7 +2833,8 @@ class PortalStore {
       const rows = await transaction<AuthorizationRequestRow[]>`
         SELECT authorization_request_id, tenant_id, connection_id, backend_id, subject_ref,
                idempotency_key, request_digest, state_digest, resource_version, resource, phase,
-               encryption_key, pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
+               encryption_key, confirmation_digest, pkce_verifier, authorization_code,
+               authorization_code_digest, authorization_url,
                expires_at, created_at, updated_at
         FROM connection_authorization_requests
         WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
@@ -2671,7 +2847,7 @@ class PortalStore {
       if (row.expires_at.getTime() <= Date.now()) {
         await transaction`
           UPDATE connection_authorization_requests
-          SET phase = 'cancelled', pkce_verifier = null, authorization_code = null,
+          SET phase = 'cancelled', confirmation_digest = null, pkce_verifier = null, authorization_code = null,
               authorization_code_digest = null, updated_at = ${new Date()}
           WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
         `;
@@ -2737,9 +2913,10 @@ class PortalStore {
       `;
       await transaction`
         UPDATE connection_authorization_requests
-        SET phase = 'cancelled', pkce_verifier = null, authorization_code = null,
+        SET phase = 'cancelled', confirmation_digest = null, pkce_verifier = null, authorization_code = null,
             authorization_code_digest = null, updated_at = ${now}
-        WHERE connection_id = ${connectionId} AND phase IN ('pending', 'code-received')
+        WHERE connection_id = ${connectionId}
+          AND phase IN ('pending', 'awaiting-confirmation', 'code-received')
       `;
       await this.audit(transaction, identity, "connections.delete", connectionId);
       return document;
@@ -2849,9 +3026,10 @@ class PortalStore {
         await transaction`
           UPDATE connection_authorization_requests
           SET phase = ${update.status.phase === "Active" ? "completed" : "cancelled"},
-              pkce_verifier = null, authorization_code = null,
+              confirmation_digest = null, pkce_verifier = null, authorization_code = null,
               authorization_code_digest = null, updated_at = ${now}
-          WHERE connection_id = ${connectionId} AND phase IN ('pending', 'code-received')
+          WHERE connection_id = ${connectionId}
+            AND phase IN ('pending', 'awaiting-confirmation', 'code-received')
         `;
       }
       await transaction`
@@ -3249,10 +3427,10 @@ class PortalStore {
       const now = new Date();
       await transaction`
         UPDATE connection_authorization_requests
-        SET phase = 'cancelled', pkce_verifier = null, authorization_code = null,
+        SET phase = 'cancelled', confirmation_digest = null, pkce_verifier = null, authorization_code = null,
             authorization_code_digest = null, updated_at = ${now}
         WHERE backend_id = ${backend.backend_id}
-          AND phase IN ('pending', 'code-received')
+          AND phase IN ('pending', 'awaiting-confirmation', 'code-received')
           AND expires_at <= ${now}
       `;
       const authorizationRequests = await transaction<Array<{ resource: AuthorizationRequestResource }>>`
@@ -4831,32 +5009,64 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         /^\/api\/v1\/connections\/([^/]+)\/authorization-requests$/,
       );
       if (authorizationStartMatch !== null && request.method === "POST") {
+        if (config.publicOrigin === undefined) {
+          throw new ApiError(503, "SERVICE_UNAVAILABLE", "Delegated authorization requires a configured public origin.");
+        }
         request.resume();
         sendJson(response, 201, await portal.startAuthorization(
           await portal.authenticateUser(request),
           decodeURIComponent(authorizationStartMatch[1]!),
           requiredHeader(request, "idempotency-key", "Idempotency-Key"),
-          config.publicOrigin ?? requestOrigin(request),
+          config.publicOrigin,
         ), { "cache-control": "no-store" });
         return;
       }
+      const authorizationConfirmMatch = url.pathname.match(
+        /^\/api\/v1\/connections\/([^/]+)\/authorization-requests\/([^/]+):confirm$/,
+      );
+      if (authorizationConfirmMatch !== null && request.method === "POST") {
+        await portal.confirmAuthorization(
+          await portal.authenticateUser(request),
+          decodeURIComponent(authorizationConfirmMatch[1]!),
+          decodeURIComponent(authorizationConfirmMatch[2]!),
+          await readJson(request),
+        );
+        response.writeHead(204, { "cache-control": "no-store" }).end();
+        return;
+      }
       if (url.pathname === "/api/v1/oauth/callback" && request.method === "GET") {
+        if (config.publicOrigin === undefined) {
+          throw new ApiError(503, "SERVICE_UNAVAILABLE", "Delegated authorization requires a configured public origin.");
+        }
         const states = url.searchParams.getAll("state");
         const codes = url.searchParams.getAll("code");
-        if (states.length !== 1 || codes.length !== 1 || !/^[A-Za-z0-9_-]{43,128}$/u.test(states[0]!) ||
-          codes[0]!.length === 0 || codes[0]!.length > 4096) {
+        const errors = url.searchParams.getAll("error");
+        const allowed = new Set(["state", "code", "error", "error_description", "error_uri"]);
+        const codeResult = codes.length === 1 && errors.length === 0 &&
+          codes[0]!.length > 0 && codes[0]!.length <= 4096;
+        const errorResult = errors.length === 1 && codes.length === 0 &&
+          errors[0]!.length > 0 && errors[0]!.length <= 256 &&
+          url.searchParams.getAll("error_description").every((item) => item.length <= 1024) &&
+          url.searchParams.getAll("error_uri").every((item) => item.length <= 2048);
+        if (states.length !== 1 || !/^[A-Za-z0-9_-]{43,128}$/u.test(states[0]!) ||
+          [...url.searchParams.keys()].some((name) => !allowed.has(name)) || (!codeResult && !errorResult)) {
           throw new ApiError(400, "INVALID_REQUEST", "The authorization callback is not valid.");
         }
-        const location = await portal.receiveAuthorizationCode(
+        const location = await portal.receiveAuthorizationCallback(
           states[0]!,
-          codes[0]!,
-          config.publicOrigin ?? requestOrigin(request),
+          codeResult ? { code: codes[0]! } : { error: true },
+          config.publicOrigin,
         );
-        response.writeHead(303, { location, "cache-control": "no-store" }).end();
+        response.writeHead(303, {
+          location,
+          "cache-control": "no-store",
+          pragma: "no-cache",
+          "referrer-policy": "no-referrer",
+        }).end();
         return;
       }
       if (url.pathname === "/api/v1/oauth/result" && request.method === "GET") {
-        response.writeHead(204, { "cache-control": "no-store" }).end();
+        response.writeHead(204, { "cache-control": "no-store", "referrer-policy": "no-referrer" }).end();
         return;
       }
       const agentConnectionsMatch = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)\/connections$/);
