@@ -416,6 +416,16 @@ impl HeartbeatReport {
         self
     }
 
+    /// Declares the systems the install can provision connections to now. Sent only with keys: without a key
+    /// no value can be submitted, so nothing is declared.
+    #[must_use]
+    pub fn with_connection_kinds(mut self, kinds: Vec<Value>) -> Self {
+        if self.encryption_keys.is_some() {
+            self.connection_kinds = Some(kinds);
+        }
+        self
+    }
+
     /// Keeps only the values that are set and non-empty.
     #[must_use]
     pub fn from_values(governor_version: Option<String>, profile: Option<String>) -> Self {

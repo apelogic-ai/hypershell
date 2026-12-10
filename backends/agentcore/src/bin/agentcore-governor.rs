@@ -18,8 +18,10 @@ use hypershell_agentcore::{
     },
     connection_provisioning::{
         HttpConnectionControl, KmsDataKeyUnwrapper, LambdaProvisioner, ProvisionOutcome,
-        ProvisionRequest, TEMPLATES, provision, sync_connections,
+        ProvisionRequest, provision, sync_connections,
     },
+    connection_recipe::{NoStore, Recipe, configured_recipes},
+    connection_store::AwsConnectionStore,
     connection_value::ValueLimits,
     discovery::{
         AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, HttpDiscoveryControl,
@@ -53,6 +55,10 @@ const GOVERNOR_VERSION_ENV: &str = "HYPERSHELL_GOVERNOR_VERSION";
 const GOVERNOR_PROFILE_ENV: &str = "HYPERSHELL_GOVERNOR_PROFILE";
 const CONNECTION_ENCRYPTION_KEYS_ENV: &str = "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS";
 const CONNECTION_PROVISIONER_FUNCTION_ENV: &str = "HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION";
+// The systems the install is set up to provision, as its deployment says; and where their resources go.
+const CONNECTION_RECIPES_ENV: &str = "HYPERSHELL_CONNECTION_RECIPES";
+const CONNECTION_GATEWAY_ID_ENV: &str = "HYPERSHELL_CONNECTION_GATEWAY_ID";
+const CONNECTION_NAME_PREFIX_ENV: &str = "HYPERSHELL_CONNECTION_NAME_PREFIX";
 const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
 const INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_INTERCEPTOR_ARN";
 const ADMISSION_INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_ADMISSION_INTERCEPTOR_ARN";
@@ -129,8 +135,37 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             .encryption_keys
             .unwrap_or_default();
         let unwrapper = KmsDataKeyUnwrapper::new(KmsClient::new(&sdk_config));
+        // Recipes need somewhere to make their resources. An install that names no gateway or prefix has
+        // none, whatever recipes it lists, and every request is answered "no template".
+        let target = env::var(CONNECTION_GATEWAY_ID_ENV)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .zip(
+                env::var(CONNECTION_NAME_PREFIX_ENV)
+                    .ok()
+                    .filter(|value| !value.is_empty()),
+            );
+        let recipes = match &target {
+            Some(_) => configured_recipes(env::var(CONNECTION_RECIPES_ENV).ok().as_deref()),
+            None => Vec::new(),
+        };
+        let setup = target.map(|(gateway_id, prefix)| {
+            let store = AwsConnectionStore::new(
+                SecretsClient::new(&sdk_config),
+                ControlClient::new(&sdk_config),
+                gateway_id,
+                prefix.clone(),
+            );
+            (store, prefix)
+        });
         return lambda_runtime::run(service_fn(move |event: LambdaEvent<ProvisionRequest>| {
-            invoke_provision(event.payload, keys.clone(), unwrapper.clone())
+            invoke_provision(
+                event.payload,
+                keys.clone(),
+                unwrapper.clone(),
+                recipes.clone(),
+                setup.clone(),
+            )
         }))
         .await;
     }
@@ -186,7 +221,20 @@ async fn main() -> Result<(), lambda_runtime::Error> {
                     env::var(GOVERNOR_VERSION_ENV).ok(),
                     env::var(GOVERNOR_PROFILE_ENV).ok(),
                 )
-                .with_connection_keys(env::var(CONNECTION_ENCRYPTION_KEYS_ENV).ok().as_deref()),
+                .with_connection_keys(env::var(CONNECTION_ENCRYPTION_KEYS_ENV).ok().as_deref())
+                // Declared only with a provisioner to hand values to.
+                .with_connection_kinds(
+                    env::var(CONNECTION_PROVISIONER_FUNCTION_ENV)
+                        .ok()
+                        .filter(|value| !value.is_empty())
+                        .map(|_| {
+                            configured_recipes(env::var(CONNECTION_RECIPES_ENV).ok().as_deref())
+                        })
+                        .unwrap_or_default()
+                        .iter()
+                        .map(Recipe::declaration)
+                        .collect(),
+                ),
             ),
             scanner,
             control: HttpDiscoveryControl::new(api_url.clone()),
@@ -351,18 +399,21 @@ async fn invoke_provision(
     request: ProvisionRequest,
     keys: Vec<PublishedEncryptionKey>,
     unwrapper: KmsDataKeyUnwrapper,
+    recipes: Vec<Recipe>,
+    setup: Option<(AwsConnectionStore, String)>,
 ) -> Result<ProvisionOutcome, lambda_runtime::Error> {
     let now = u64::try_from(jiff::Timestamp::now().as_second())
         .map_err(|_| io::Error::other("The clock is invalid."))?;
-    let outcome = provision(
-        &request,
-        now,
-        &ValueLimits::contract(),
-        &keys,
-        TEMPLATES,
-        &unwrapper,
-    )
-    .await;
+    let limits = ValueLimits::contract();
+    let outcome = match &setup {
+        Some((store, prefix)) => {
+            provision(
+                &request, now, &limits, &keys, &recipes, &unwrapper, store, prefix,
+            )
+            .await
+        }
+        None => provision(&request, now, &limits, &keys, &[], &unwrapper, &NoStore, "").await,
+    };
     println!("{}", outcome.log_line(&request.connection_id));
     Ok(outcome)
 }

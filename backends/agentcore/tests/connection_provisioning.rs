@@ -1,20 +1,32 @@
 //! The hand-off of a submitted connection value: what the provisioner decides, what renewal reports, and that
 //! neither side says anything about the value itself.
 
-use aws_lc_rs::rsa::{OAEP_SHA256_MGF1SHA256, OaepPrivateDecryptingKey, PrivateDecryptingKey};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use aws_lc_rs::{
+    aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
+    rsa::{OAEP_SHA256_MGF1SHA256, OaepPrivateDecryptingKey, PrivateDecryptingKey},
+};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use hypershell_agentcore::{
     aws::PublishedEncryptionKey,
     connection_provisioning::{
         ConnectionControl, ConnectionSyncError, HttpConnectionControl, KmsDataKeyUnwrapper,
         LambdaProvisioner, PendingConnection, ProvisionOutcome, ProvisionRequest, Provisioner,
-        TEMPLATES, WaitingValue, is_connection_id, provision, sync_connections, unwrap_error_for,
+        WaitingValue, is_connection_id, provision, sync_connections, unwrap_error_for,
     },
+    connection_recipe::{
+        ConnectionStore, JIRA_SERVICE, NoStore, RECIPES, Recipe, ResourceNames, StoreError,
+        configured_recipes, jira_read_schema,
+    },
+    connection_store::{AwsConnectionStore, store_error_for},
     connection_value::{
-        ConnectionSlot, DataKey, DataKeyUnwrapper, Refusal, Template, UnwrapError, ValueLimits,
+        ConnectionSlot, DataKey, DataKeyUnwrapper, Refusal, UnwrapError, ValueLimits,
     },
     startup::RegistrationSecret,
 };
+use hypershell_governor_core::{SecretString, authority::canonicalize_json};
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
@@ -31,11 +43,8 @@ const SERVICE: &str =
 const SERVICE_KEY: &str = include_str!(
     "../../../contract/governor/v0/vectors/connection-value/test-only-private-key.pem"
 );
-const EXAMPLE: Template = Template {
-    connection_kind: "example-system",
-    mode: "service",
-    secret_fields: &["clientId", "clientSecret"],
-};
+const CLOUD_ID: &str = "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
+const PREFIX: &str = "example";
 
 struct TestKey {
     asked: AtomicUsize,
@@ -93,239 +102,201 @@ struct Example {
     vector: Value,
 }
 
-fn example() -> Example {
+/// A value submitted for a Jira service connection, sealed here with the shared example's data key (so its
+/// recipient entry, which wraps that key, stays valid) and bound to this connection and its site.
+fn jira_request(plaintext: &Value, connection: Value) -> Example {
     let vector: Value = serde_json::from_str(SERVICE).expect("vector");
-    let binding = &vector["binding"];
+    let recipient = vector["encryptedValue"]["recipients"][0].clone();
+    let issued_at = vector["binding"]["issuedAt"].as_u64().expect("issuedAt");
+    let mut binding = json!({
+        "version": 2,
+        "suite": vector["binding"]["suite"],
+        "keyIds": [recipient["keyId"]],
+        "backendId": "backend-1",
+        "connectionKind": connection["connectionKind"],
+        "name": connection["name"],
+        "mode": connection["mode"],
+        "issuedAt": issued_at,
+    });
+    if let Some(parameters) = connection.get("parameters") {
+        binding["parameters"] = parameters.clone();
+    }
+    let data_key = URL_SAFE_NO_PAD
+        .decode(vector["dataKey"].as_str().expect("dataKey"))
+        .expect("key");
+    let nonce = [7_u8; 12];
+    let mut sealed = plaintext.to_string().into_bytes();
+    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &data_key).expect("data key"))
+        .seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(canonicalize_json(&binding).expect("canonical").as_bytes()),
+            &mut sealed,
+        )
+        .expect("seal");
     Example {
         request: serde_json::from_value(json!({
-            "backendId": binding["backendId"],
-            "connectionId": "connection-1",
-            "connection": {
-                "connectionKind": binding["connectionKind"],
-                "name": binding["name"],
-                "mode": binding["mode"],
+            "backendId": "backend-1",
+            "connectionId": "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01",
+            "connection": connection,
+            "encryptedValue": {
+                "format": "encrypted",
+                "version": 2,
+                "suite": vector["binding"]["suite"],
+                "issuedAt": issued_at,
+                "recipients": [recipient],
+                "nonce": URL_SAFE_NO_PAD.encode(nonce),
+                "ciphertext": URL_SAFE_NO_PAD.encode(sealed),
             },
-            "encryptedValue": vector["encryptedValue"],
         }))
         .expect("request"),
-        issued_at: binding["issuedAt"].as_u64().expect("issuedAt"),
+        issued_at,
         keys: vec![serde_json::from_value(vector["publicKey"].clone()).expect("key")],
         vector,
     }
+}
+
+fn jira_connection() -> Value {
+    json!({ "connectionKind": "jira", "name": "main", "mode": "service", "parameters": { "cloudId": CLOUD_ID } })
+}
+
+fn jira() -> Example {
+    jira_request(
+        &json!({ "clientId": "client-id-1", "clientSecret": "s3cr3t-never-shown" }),
+        jira_connection(),
+    )
+}
+
+fn example() -> Example {
+    jira()
+}
+
+/// A target as it was made: its name, the provider it uses, its document and its scopes.
+type MadeTarget = (String, String, String, Vec<String>);
+
+/// Stands in for AWS: remembers what exists, records every call, and can be told to fail one kind of call.
+#[derive(Default)]
+struct FakeStore {
+    calls: Mutex<Vec<String>>,
+    secrets: Mutex<Vec<(String, String)>>,
+    providers: Mutex<Vec<(String, String, String)>>,
+    targets: Mutex<Vec<MadeTarget>>,
+    fail: Mutex<Option<(&'static str, StoreError)>>,
+}
+
+impl FakeStore {
+    fn failing(call: &'static str, error: StoreError) -> Self {
+        let store = Self::default();
+        *store.fail.lock().expect("fail") = Some((call, error));
+        store
+    }
+
+    fn heal(&self) {
+        *self.fail.lock().expect("fail") = None;
+    }
+
+    fn step(&self, call: &'static str, detail: &str) -> Result<(), StoreError> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(format!("{call} {detail}"));
+        match *self.fail.lock().expect("fail") {
+            Some((failing, error)) if failing == call => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+impl ConnectionStore for FakeStore {
+    async fn put_secret(&self, name: &str, value: &SecretString) -> Result<String, StoreError> {
+        self.step("put_secret", name)?;
+        let mut secrets = self.secrets.lock().expect("secrets");
+        secrets.retain(|(existing, _)| existing != name);
+        secrets.push((name.to_owned(), value.expose().to_owned()));
+        Ok(format!("secret-ref:{name}"))
+    }
+
+    async fn find_provider(&self, name: &str) -> Result<Option<String>, StoreError> {
+        self.step("find_provider", name)?;
+        Ok(self
+            .providers
+            .lock()
+            .expect("providers")
+            .iter()
+            .find(|(existing, _, _)| existing == name)
+            .map(|(existing, _, _)| format!("provider-ref:{existing}")))
+    }
+
+    async fn create_provider(
+        &self,
+        name: &str,
+        client_id: &str,
+        secret_ref: &str,
+    ) -> Result<String, StoreError> {
+        self.step("create_provider", name)?;
+        self.providers.lock().expect("providers").push((
+            name.to_owned(),
+            client_id.to_owned(),
+            secret_ref.to_owned(),
+        ));
+        Ok(format!("provider-ref:{name}"))
+    }
+
+    async fn find_target(&self, name: &str) -> Result<Option<String>, StoreError> {
+        self.step("find_target", name)?;
+        Ok(self
+            .targets
+            .lock()
+            .expect("targets")
+            .iter()
+            .find(|(existing, _, _, _)| existing == name)
+            .map(|(existing, _, _, _)| format!("target-ref:{existing}")))
+    }
+
+    async fn create_target(
+        &self,
+        name: &str,
+        provider_ref: &str,
+        schema: &str,
+        scopes: &[&str],
+    ) -> Result<String, StoreError> {
+        self.step("create_target", name)?;
+        self.targets.lock().expect("targets").push((
+            name.to_owned(),
+            provider_ref.to_owned(),
+            schema.to_owned(),
+            scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+        ));
+        Ok(format!("target-ref:{name}"))
+    }
+}
+
+async fn run(
+    example: &Example,
+    recipes: &[Recipe],
+    key: &TestKey,
+    store: &impl ConnectionStore,
+) -> ProvisionOutcome {
+    provision(
+        &example.request,
+        example.issued_at,
+        &ValueLimits::contract(),
+        &example.keys,
+        recipes,
+        key,
+        store,
+        PREFIX,
+    )
+    .await
 }
 
 fn failed(refusal: Refusal) -> ProvisionOutcome {
     ProvisionOutcome::Failed {
         reason: refusal.reason().to_owned(),
     }
-}
-
-#[tokio::test]
-async fn this_governor_has_no_template_so_no_value_is_opened() {
-    let example = example();
-    let key = TestKey::new();
-    assert!(TEMPLATES.is_empty());
-    let outcome = provision(
-        &example.request,
-        example.issued_at,
-        &ValueLimits::contract(),
-        &example.keys,
-        TEMPLATES,
-        &key,
-    )
-    .await;
-    assert_eq!(outcome, failed(Refusal::NoTemplate));
-    assert_eq!(key.asked.load(Ordering::SeqCst), 0);
-
-    // A template for the system in another mode is not a template for this connection.
-    let other_mode = Template {
-        mode: "delegated",
-        ..EXAMPLE
-    };
-    let outcome = provision(
-        &example.request,
-        example.issued_at,
-        &ValueLimits::contract(),
-        &example.keys,
-        &[other_mode],
-        &key,
-    )
-    .await;
-    assert_eq!(outcome, failed(Refusal::NoTemplate));
-    assert_eq!(key.asked.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn with_a_template_the_value_is_opened_checked_and_still_creates_nothing() {
-    let example = example();
-    let limits = ValueLimits::contract();
-
-    let key = TestKey::new();
-    let outcome = provision(
-        &example.request,
-        example.issued_at,
-        &limits,
-        &example.keys,
-        &[EXAMPLE],
-        &key,
-    )
-    .await;
-    assert_eq!(outcome, failed(Refusal::NoTemplate));
-    assert_eq!(key.asked.load(Ordering::SeqCst), 1);
-
-    // The value's fields are not exactly the template's.
-    let narrower = Template {
-        secret_fields: &["clientId"],
-        ..EXAMPLE
-    };
-    let outcome = provision(
-        &example.request,
-        example.issued_at,
-        &limits,
-        &example.keys,
-        &[narrower],
-        &TestKey::new(),
-    )
-    .await;
-    assert_eq!(outcome, failed(Refusal::WrongFields));
-
-    // Stale on this clock: refused with its reason, and the key service is not asked.
-    let key = TestKey::new();
-    let late = example.issued_at + limits.freshness_seconds + limits.clock_tolerance_seconds + 1;
-    let outcome = provision(
-        &example.request,
-        late,
-        &limits,
-        &example.keys,
-        &[EXAMPLE],
-        &key,
-    )
-    .await;
-    assert_eq!(outcome, failed(Refusal::Expired));
-    assert_eq!(key.asked.load(Ordering::SeqCst), 0);
-
-    // Delivered for another connection name.
-    let mut renamed = example.request.clone();
-    renamed.connection.name.push_str("-other");
-    let outcome = provision(
-        &renamed,
-        example.issued_at,
-        &limits,
-        &example.keys,
-        &[EXAMPLE],
-        &TestKey::new(),
-    )
-    .await;
-    assert_eq!(outcome, failed(Refusal::CannotOpen));
-
-    // The key service being down is not the value's fault.
-    let down = TestKey {
-        asked: AtomicUsize::new(0),
-        unavailable: true,
-        unusable: false,
-    };
-    let outcome = provision(
-        &example.request,
-        example.issued_at,
-        &limits,
-        &example.keys,
-        &[EXAMPLE],
-        &down,
-    )
-    .await;
-    assert_eq!(outcome, ProvisionOutcome::Retry);
-}
-
-#[test]
-fn a_request_cannot_choose_anything_but_the_connection() {
-    let example = example();
-    let valid = serde_json::to_value(&example.request).expect("request");
-    assert!(serde_json::from_value::<ProvisionRequest>(valid.clone()).is_ok());
-    for (place, member) in [
-        ("", "gatewayId"),
-        ("", "scopes"),
-        ("", "resourceName"),
-        ("", "template"),
-        ("/connection", "gatewayId"),
-        ("/connection", "scopes"),
-        ("/connection", "targetName"),
-        ("/encryptedValue", "plaintext"),
-    ] {
-        let mut request = valid.clone();
-        request.pointer_mut(place).expect("place")[member] = json!("chosen-by-the-caller");
-        assert!(
-            serde_json::from_value::<ProvisionRequest>(request).is_err(),
-            "{place} {member}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn what_the_provisioner_says_and_logs_carries_nothing_of_the_value() {
-    let example = example();
-    let plaintext: Value =
-        serde_json::from_str(example.vector["plaintext"].as_str().expect("plaintext"))
-            .expect("json");
-    let secrets = plaintext
-        .as_object()
-        .expect("object")
-        .values()
-        .map(|value| value.as_str().expect("text").to_owned());
-    let envelope = &example.vector["encryptedValue"];
-    let forbidden = secrets
-        .chain([
-            example.vector["dataKey"]
-                .as_str()
-                .expect("dataKey")
-                .to_owned(),
-            envelope["ciphertext"]
-                .as_str()
-                .expect("ciphertext")
-                .to_owned(),
-            envelope["nonce"].as_str().expect("nonce").to_owned(),
-            envelope["recipients"][0]["encapsulation"]
-                .as_str()
-                .expect("encapsulation")
-                .to_owned(),
-        ])
-        .collect::<Vec<_>>();
-    let limits = ValueLimits::contract();
-    let narrower = Template {
-        secret_fields: &["clientId"],
-        ..EXAMPLE
-    };
-    for templates in [&[][..], &[EXAMPLE][..], &[narrower][..]] {
-        let outcome = provision(
-            &example.request,
-            example.issued_at,
-            &limits,
-            &example.keys,
-            templates,
-            &TestKey::new(),
-        )
-        .await;
-        let said = format!(
-            "{} {} {outcome:?} {:?}",
-            serde_json::to_string(&outcome).expect("answer"),
-            outcome.log_line(&example.request.connection_id),
-            example.request,
-        );
-        for value in &forbidden {
-            assert!(
-                !said.contains(value.as_str()),
-                "the provisioner's output carries part of the value"
-            );
-        }
-        assert!(said.contains("connection=connection-1 outcome=failed"));
-    }
-    assert_eq!(
-        serde_json::to_value(ProvisionOutcome::Retry).expect("answer"),
-        json!({ "outcome": "retry" })
-    );
-    assert_eq!(
-        serde_json::to_value(failed(Refusal::NoTemplate)).expect("answer"),
-        json!({ "outcome": "failed", "reason": "This backend cannot set up connections to this system." })
-    );
 }
 
 fn registration() -> RegistrationSecret {
@@ -367,6 +338,7 @@ impl ConnectionControl for FakeControl {
             "later",
             "down",
             "not-an-envelope",
+            "ready",
         ]
         .into_iter()
         .map(pending)
@@ -399,6 +371,21 @@ impl ConnectionControl for FakeControl {
             .push((connection.id.clone(), reason.to_owned()));
         Ok(())
     }
+
+    async fn report_active(
+        &self,
+        _: &RegistrationSecret,
+        connection: &PendingConnection,
+        credential_provider_ref: &str,
+        target_ref: &str,
+        _: &str,
+    ) -> Result<(), ConnectionSyncError> {
+        self.reported.lock().expect("reported").push((
+            connection.id.clone(),
+            format!("active {credential_provider_ref} {target_ref}"),
+        ));
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -417,6 +404,10 @@ impl Provisioner for FakeProvisioner {
                 reason: "A plain reason.".to_owned(),
             }),
             "later" => Ok(ProvisionOutcome::Retry),
+            "ready" => Ok(ProvisionOutcome::Provisioned {
+                credential_provider_ref: "provider-1".to_owned(),
+                target_ref: "target-1".to_owned(),
+            }),
             _ => Err(ConnectionSyncError),
         }
     }
@@ -442,7 +433,7 @@ async fn renewal_hands_over_each_waiting_value_and_reports_only_a_final_answer()
             .iter()
             .map(|request| request.connection_id.as_str())
             .collect::<Vec<_>>(),
-        ["refused", "later", "down"]
+        ["refused", "later", "down", "ready"]
     );
     // The backend is the one this Governor registered as, and the connection is as the control plane listed it.
     assert!(asked.iter().all(
@@ -458,6 +449,8 @@ async fn renewal_hands_over_each_waiting_value_and_reports_only_a_final_answer()
                 "not-an-envelope".to_owned(),
                 "The submitted value is not a valid encrypted value. Enter it again.".to_owned()
             ),
+            // What was set up is reported with its two references, and nothing else about it.
+            ("ready".to_owned(), "active provider-1 target-1".to_owned()),
         ]
     );
 }
@@ -678,35 +671,442 @@ fn each_side_and_its_deployment_policy_share_the_exact_action_set() {
         manifest["renewal"],
         json!(LambdaProvisioner::required_iam_actions())
     );
+    assert_eq!(
+        manifest["recipe"],
+        json!(AwsConnectionStore::required_iam_actions())
+    );
+    // Nothing a recipe is given can remove or read back what it made.
+    for action in AwsConnectionStore::required_iam_actions() {
+        assert!(
+            !action.contains("Delete") && !action.contains("GetSecretValue"),
+            "{action}"
+        );
+    }
 }
 
 #[tokio::test]
-async fn a_key_this_backend_may_not_use_is_said_plainly_and_not_retried_into_expiry() {
-    let example = example();
-    let refused = TestKey {
+async fn a_jira_service_connection_is_set_up_from_its_recipe_and_nothing_else() {
+    let example = jira();
+    let key = TestKey::new();
+    let store = FakeStore::default();
+    let outcome = run(&example, RECIPES, &key, &store).await;
+
+    let names = ResourceNames::for_connection(PREFIX, &example.request.connection_id);
+    assert_eq!(
+        outcome,
+        ProvisionOutcome::Provisioned {
+            credential_provider_ref: format!("provider-ref:{}", names.provider),
+            target_ref: format!("target-ref:{}", names.target),
+        }
+    );
+    // In order: the secret, then the provider (looked for first), then the target (looked for first).
+    assert_eq!(
+        store.calls(),
+        [
+            format!("put_secret {}", names.secret),
+            format!("find_provider {}", names.provider),
+            format!("create_provider {}", names.provider),
+            format!("find_target {}", names.target),
+            format!("create_target {}", names.target),
+        ]
+    );
+    // The secret store holds only the client secret; the provider gets the client ID and a reference to it.
+    assert_eq!(
+        *store.secrets.lock().expect("secrets"),
+        [(
+            names.secret.clone(),
+            r#"{"client_secret":"s3cr3t-never-shown"}"#.to_owned()
+        )]
+    );
+    assert_eq!(
+        *store.providers.lock().expect("providers"),
+        [(
+            names.provider.clone(),
+            "client-id-1".to_owned(),
+            format!("secret-ref:{}", names.secret)
+        )]
+    );
+    let targets = store.targets.lock().expect("targets");
+    assert_eq!(targets[0].1, format!("provider-ref:{}", names.provider));
+    assert_eq!(targets[0].3, ["read:jira-work"]);
+    assert_eq!(targets[0].2, jira_read_schema(CLOUD_ID));
+    // Names come from the install's prefix and the connection's ID: no word of the request is in them.
+    assert_eq!(
+        names,
+        ResourceNames::for_connection(PREFIX, "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01")
+    );
+    assert_ne!(
+        names,
+        ResourceNames::for_connection(PREFIX, "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e02")
+    );
+    for name in [&names.secret, &names.provider, &names.target] {
+        assert!(
+            !name.contains("main") && !name.contains("jira") && !name.contains(CLOUD_ID),
+            "{name}"
+        );
+    }
+    assert!(
+        names.secret.starts_with("example/connections/")
+            && names.provider.starts_with("example-connection-")
+    );
+}
+
+#[test]
+fn the_jira_target_reads_work_items_and_does_nothing_else() {
+    let schema: Value = serde_json::from_str(&jira_read_schema(CLOUD_ID)).expect("schema");
+    let mut operations = schema["paths"]
+        .as_object()
+        .expect("paths")
+        .iter()
+        .flat_map(|(path, methods)| {
+            methods
+                .as_object()
+                .expect("methods")
+                .iter()
+                .map(move |(method, operation)| {
+                    format!(
+                        "{method} {path} {}",
+                        operation["operationId"].as_str().expect("operationId")
+                    )
+                })
+        })
+        .collect::<Vec<_>>();
+    operations.sort();
+    assert_eq!(
+        operations,
+        [
+            "get /rest/api/3/issue/{issueIdOrKey} getIssue",
+            "get /rest/api/3/search/jql searchIssues"
+        ]
+    );
+    assert_eq!(
+        schema["servers"],
+        json!([{ "url": format!("https://api.atlassian.com/ex/jira/{CLOUD_ID}") }])
+    );
+    assert_eq!(schema["openapi"], "3.0.1");
+}
+
+#[tokio::test]
+async fn a_second_attempt_adopts_what_the_first_one_made() {
+    let example = jira();
+    let names = ResourceNames::for_connection(PREFIX, &example.request.connection_id);
+
+    // The target could not be created: nothing is reported, and it is worth another pass.
+    let store = FakeStore::failing("create_target", StoreError::Unavailable);
+    assert_eq!(
+        run(&example, RECIPES, &TestKey::new(), &store).await,
+        ProvisionOutcome::Retry
+    );
+    assert_eq!(store.providers.lock().expect("providers").len(), 1);
+    assert!(store.targets.lock().expect("targets").is_empty());
+
+    // The next pass finds the provider, makes only the target, and stores the secret under the same name.
+    store.heal();
+    store.calls.lock().expect("calls").clear();
+    let outcome = run(&example, RECIPES, &TestKey::new(), &store).await;
+    assert!(matches!(outcome, ProvisionOutcome::Provisioned { .. }));
+    assert_eq!(
+        store.calls(),
+        [
+            format!("put_secret {}", names.secret),
+            format!("find_provider {}", names.provider),
+            format!("find_target {}", names.target),
+            format!("create_target {}", names.target),
+        ]
+    );
+    assert_eq!(store.providers.lock().expect("providers").len(), 1);
+    assert_eq!(store.secrets.lock().expect("secrets").len(), 1);
+
+    // A third pass, with everything there, makes nothing and answers the same references.
+    store.calls.lock().expect("calls").clear();
+    assert_eq!(
+        run(&example, RECIPES, &TestKey::new(), &store).await,
+        outcome
+    );
+    assert!(!store.calls().iter().any(|call| call.starts_with("create_")));
+}
+
+#[tokio::test]
+async fn each_kind_of_failure_ends_as_a_retry_or_a_fixed_plain_reason() {
+    let example = jira();
+    for call in [
+        "put_secret",
+        "find_provider",
+        "create_provider",
+        "find_target",
+        "create_target",
+    ] {
+        for (error, expected) in [
+            (StoreError::Unavailable, ProvisionOutcome::Retry),
+            (StoreError::NotAllowed, failed(Refusal::NotAllowed)),
+            (StoreError::Refused, failed(Refusal::CannotSetUp)),
+        ] {
+            let store = FakeStore::failing(call, error);
+            assert_eq!(
+                run(&example, RECIPES, &TestKey::new(), &store).await,
+                expected,
+                "{call} {error:?}"
+            );
+        }
+    }
+    // By the service's error code alone.
+    for code in ["AccessDeniedException", "UnauthorizedException"] {
+        assert_eq!(
+            store_error_for(Some(code)),
+            StoreError::NotAllowed,
+            "{code}"
+        );
+    }
+    for code in [
+        "ValidationException",
+        "ServiceQuotaExceededException",
+        "ResourceNotFoundException",
+    ] {
+        assert_eq!(store_error_for(Some(code)), StoreError::Refused, "{code}");
+    }
+    for code in [
+        Some("ThrottlingException"),
+        Some("InternalServerException"),
+        Some("ConflictException"),
+        Some("SomethingNew"),
+        None,
+    ] {
+        assert_eq!(store_error_for(code), StoreError::Unavailable, "{code:?}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_opened_or_made_for_a_connection_the_recipe_does_not_fit() {
+    // No recipe for the system, or for the mode: the key service is not asked and nothing is made.
+    for connection in [
+        json!({ "connectionKind": "slack", "name": "main", "mode": "service", "parameters": { "cloudId": CLOUD_ID } }),
+        json!({ "connectionKind": "jira", "name": "main", "mode": "delegated", "subjectRef": "user-1", "parameters": { "cloudId": CLOUD_ID } }),
+    ] {
+        let example = jira_request(&json!({ "clientId": "a", "clientSecret": "b" }), connection);
+        let (key, store) = (TestKey::new(), FakeStore::default());
+        assert_eq!(
+            run(&example, RECIPES, &key, &store).await,
+            failed(Refusal::NoTemplate)
+        );
+        assert_eq!(
+            (key.asked.load(Ordering::SeqCst), store.calls().len()),
+            (0, 0)
+        );
+    }
+    // An install that lists no recipe has none, whatever this Governor knows.
+    let (key, store) = (TestKey::new(), FakeStore::default());
+    assert_eq!(
+        run(&jira(), &configured_recipes(None), &key, &store).await,
+        failed(Refusal::NoTemplate)
+    );
+    assert_eq!(configured_recipes(Some("jira")), [JIRA_SERVICE]);
+    assert_eq!(configured_recipes(Some("slack, github")), []);
+
+    // The site is checked by the recipe itself, before any key is asked for: missing, extra, or not a UUID.
+    for parameters in [
+        json!({}),
+        json!({ "cloudId": "my-site" }),
+        json!({ "cloudId": "3F2B8C1E-5D4A-4B6F-9A7E-0C1D2E3F4A5B" }),
+        json!({ "cloudId": format!("{CLOUD_ID}/../other") }),
+        json!({ "cloudId": CLOUD_ID, "extra": "x" }),
+        json!({ "siteId": CLOUD_ID }),
+    ] {
+        let example = jira_request(
+            &json!({ "clientId": "a", "clientSecret": "b" }),
+            json!({ "connectionKind": "jira", "name": "main", "mode": "service", "parameters": parameters }),
+        );
+        let (key, store) = (TestKey::new(), FakeStore::default());
+        assert_eq!(
+            run(&example, RECIPES, &key, &store).await,
+            failed(Refusal::WrongParameters),
+            "{parameters}"
+        );
+        assert_eq!(
+            (key.asked.load(Ordering::SeqCst), store.calls().len()),
+            (0, 0)
+        );
+    }
+
+    // The value must have exactly the recipe's fields: it is opened, and nothing is made.
+    for plaintext in [
+        json!({ "clientId": "a" }),
+        json!({ "clientId": "a", "clientSecret": "b", "apiToken": "c" }),
+        json!({ "email": "a", "apiToken": "b" }),
+    ] {
+        let example = jira_request(&plaintext, jira_connection());
+        let (key, store) = (TestKey::new(), FakeStore::default());
+        assert_eq!(
+            run(&example, RECIPES, &key, &store).await,
+            failed(Refusal::WrongFields),
+            "{plaintext}"
+        );
+        assert_eq!(
+            (key.asked.load(Ordering::SeqCst), store.calls().len()),
+            (1, 0)
+        );
+    }
+
+    // Stale on this clock, a key the backend may not use, a key service that is down: nothing is made.
+    let mut late = jira();
+    late.issued_at += 1200 + 120 + 1;
+    let store = FakeStore::default();
+    assert_eq!(
+        run(&late, RECIPES, &TestKey::new(), &store).await,
+        failed(Refusal::Expired)
+    );
+    let unusable = TestKey {
         asked: AtomicUsize::new(0),
         unavailable: false,
         unusable: true,
     };
-    let outcome = provision(
-        &example.request,
-        example.issued_at,
-        &ValueLimits::contract(),
-        &example.keys,
-        &[EXAMPLE],
-        &refused,
-    )
-    .await;
     assert_eq!(
-        outcome,
-        ProvisionOutcome::Failed {
-            reason:
-                "This backend's key for connection values cannot be used. Ask the backend's operator."
-                    .to_owned()
-        }
+        run(&jira(), RECIPES, &unusable, &store).await,
+        failed(Refusal::KeyUnusable)
     );
+    let down = TestKey {
+        asked: AtomicUsize::new(0),
+        unavailable: true,
+        unusable: false,
+    };
+    assert_eq!(
+        run(&jira(), RECIPES, &down, &store).await,
+        ProvisionOutcome::Retry
+    );
+    assert!(store.calls().is_empty());
 
-    // By the key service's error code alone; its message is never read.
+    // A provisioner with nowhere to make resources says it is not allowed to, and makes nothing.
+    assert_eq!(
+        run(&jira(), RECIPES, &TestKey::new(), &NoStore).await,
+        failed(Refusal::NotAllowed)
+    );
+}
+
+#[test]
+fn a_request_cannot_choose_anything_but_the_connection() {
+    let valid = serde_json::to_value(&jira().request).expect("request");
+    assert!(serde_json::from_value::<ProvisionRequest>(valid.clone()).is_ok());
+    for (place, member) in [
+        ("", "gatewayId"),
+        ("", "scopes"),
+        ("", "resourceName"),
+        ("", "template"),
+        ("/connection", "gatewayId"),
+        ("/connection", "scopes"),
+        ("/connection", "targetName"),
+        ("/encryptedValue", "plaintext"),
+    ] {
+        let mut request = valid.clone();
+        request.pointer_mut(place).expect("place")[member] = json!("chosen-by-the-caller");
+        assert!(
+            serde_json::from_value::<ProvisionRequest>(request).is_err(),
+            "{place} {member}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn what_the_provisioner_says_and_logs_carries_nothing_of_the_value() {
+    let example = jira();
+    let envelope =
+        serde_json::to_value(&example.request).expect("request")["encryptedValue"].clone();
+    let forbidden = [
+        "s3cr3t-never-shown".to_owned(),
+        "client-id-1".to_owned(),
+        example.vector["dataKey"]
+            .as_str()
+            .expect("dataKey")
+            .to_owned(),
+        envelope["ciphertext"]
+            .as_str()
+            .expect("ciphertext")
+            .to_owned(),
+        envelope["recipients"][0]["encapsulation"]
+            .as_str()
+            .expect("encapsulation")
+            .to_owned(),
+    ];
+    let failing = FakeStore::failing("create_provider", StoreError::Refused);
+    for (store, expected) in [
+        (&FakeStore::default(), "outcome=provisioned"),
+        (&failing, "outcome=failed"),
+    ] {
+        let outcome = run(&example, RECIPES, &TestKey::new(), store).await;
+        let said = format!(
+            "{} {} {outcome:?} {:?}",
+            serde_json::to_string(&outcome).expect("answer"),
+            outcome.log_line(&example.request.connection_id),
+            example.request,
+        );
+        for value in &forbidden {
+            assert!(
+                !said.contains(value.as_str()),
+                "the provisioner's output carries part of the value"
+            );
+        }
+        assert!(said.contains(expected), "{said}");
+    }
+    // The answer's shape, exactly.
+    assert_eq!(
+        serde_json::to_value(ProvisionOutcome::Retry).expect("answer"),
+        json!({ "outcome": "retry" })
+    );
+    assert_eq!(
+        serde_json::to_value(ProvisionOutcome::Provisioned {
+            credential_provider_ref: "p".to_owned(),
+            target_ref: "t".to_owned(),
+        })
+        .expect("answer"),
+        json!({ "outcome": "provisioned", "credentialProviderRef": "p", "targetRef": "t" })
+    );
+    // The line the provisioner logs names the connection and the outcome, not the references.
+    let line = ProvisionOutcome::Provisioned {
+        credential_provider_ref: "p-ref".to_owned(),
+        target_ref: "t-ref".to_owned(),
+    }
+    .log_line("connection-1");
+    assert_eq!(line, "connection=connection-1 outcome=provisioned");
+}
+
+#[tokio::test]
+async fn an_id_that_is_not_shaped_like_one_reaches_no_log_line_and_no_resource() {
+    let forged = "connection-1 outcome=provisioned\nconnection=other outcome=failed";
+    for id in [
+        "connection-1",
+        "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01",
+        "a.b:c-d",
+    ] {
+        assert!(is_connection_id(id), "{id}");
+    }
+    let long = "a".repeat(129);
+    for id in ["", forged, "a b", "a/b", "a\tb", "caf\u{e9}", long.as_str()] {
+        assert!(!is_connection_id(id), "{id:?}");
+    }
+    let mut example = jira();
+    example.request.connection_id = forged.to_owned();
+    let (key, store) = (TestKey::new(), FakeStore::default());
+    let outcome = run(&example, RECIPES, &key, &store).await;
+    assert_eq!(outcome, failed(Refusal::Malformed));
+    assert_eq!(
+        (key.asked.load(Ordering::SeqCst), store.calls().len()),
+        (0, 0)
+    );
+    let line = outcome.log_line(forged);
+    assert_eq!(line.lines().count(), 1);
+    assert!(line.starts_with("connection=<invalid> outcome=failed"));
+    let listed = json!({
+        "kind": "Connection",
+        "metadata": { "id": forged, "generation": 1, "resourceVersion": "v" },
+        "spec": { "connectionKind": "jira", "name": "main", "authorization": { "mode": "service" } },
+        "status": { "phase": "Unverified" },
+    });
+    assert_eq!(
+        PendingConnection::from_resource(listed.as_object().expect("object")),
+        None
+    );
+}
+
+#[test]
+fn key_service_failures_are_sorted_by_code() {
     for code in [
         "AccessDeniedException",
         "DisabledException",
@@ -726,8 +1126,6 @@ async fn a_key_this_backend_may_not_use_is_said_plainly_and_not_retried_into_exp
     for code in [
         Some("ThrottlingException"),
         Some("KMSInternalException"),
-        Some("KeyUnavailableException"),
-        Some("DependencyTimeoutException"),
         Some("SomethingNew"),
         None,
     ] {
@@ -735,48 +1133,15 @@ async fn a_key_this_backend_may_not_use_is_said_plainly_and_not_retried_into_exp
     }
 }
 
-#[tokio::test]
-async fn an_id_that_is_not_shaped_like_one_reaches_no_log_line() {
-    let forged = "connection-1 outcome=provisioned\nconnection=other outcome=failed";
-    for id in [
-        "connection-1",
-        "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01",
-        "a.b:c_d".replace('_', "-").as_str(),
-    ] {
-        assert!(is_connection_id(id), "{id}");
-    }
-    let long = "a".repeat(129);
-    for id in ["", forged, "a b", "a/b", "a\tb", "caf\u{e9}", long.as_str()] {
-        assert!(!is_connection_id(id), "{id:?}");
-    }
-
-    let mut example = example();
-    example.request.connection_id = forged.to_owned();
-    let key = TestKey::new();
-    let outcome = provision(
-        &example.request,
-        example.issued_at,
-        &ValueLimits::contract(),
-        &example.keys,
-        &[EXAMPLE],
-        &key,
-    )
-    .await;
-    assert_eq!(outcome, failed(Refusal::Malformed));
-    assert_eq!(key.asked.load(Ordering::SeqCst), 0);
-    let line = outcome.log_line(forged);
-    assert_eq!(line.lines().count(), 1);
-    assert!(line.starts_with("connection=<invalid> outcome=failed"));
-
-    // Renewal does not take such a connection from the list at all.
-    let listed = json!({
-        "kind": "Connection",
-        "metadata": { "id": forged, "generation": 1, "resourceVersion": "v" },
-        "spec": { "connectionKind": "jira", "name": "main", "authorization": { "mode": "service" } },
-        "status": { "phase": "Unverified" },
-    });
+#[test]
+fn the_heartbeat_declares_the_recipe_by_names_only() {
     assert_eq!(
-        PendingConnection::from_resource(listed.as_object().expect("object")),
-        None
+        JIRA_SERVICE.declaration(),
+        json!({
+            "kind": "jira",
+            "modes": ["service"],
+            "secretFields": ["clientId", "clientSecret"],
+            "parameters": [{ "name": "cloudId", "description": "The Jira site's cloud ID.", "format": "uuid" }],
+        })
     );
 }

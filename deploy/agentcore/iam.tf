@@ -140,6 +140,21 @@ locals {
   tool_function_arn        = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.tool_function}"
   runtime_log_group_arn    = local.create_install_runtime ? "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${local.names.runtime}-*" : ""
 
+  # What a connection recipe makes, by the names the provisioner derives: the install's prefix, then a part of
+  # a hash of the connection's ID (backends/agentcore/src/connection_recipe.rs). The tool gateway's role reads
+  # the same secrets and providers when a governed run calls a connection's tool.
+  connection_arn_prefix                        = "arn:${data.aws_partition.current.partition}"
+  connection_account                           = "${var.aws_region}:${data.aws_caller_identity.current.account_id}"
+  connection_secret_arn_pattern                = "${local.connection_arn_prefix}:secretsmanager:${local.connection_account}:secret:${var.name_prefix}/connections/*"
+  connection_token_vault_arn                   = "${local.connection_arn_prefix}:bedrock-agentcore:${local.connection_account}:token-vault/default"
+  connection_provider_arn_pattern              = "${local.connection_token_vault_arn}/oauth2credentialprovider/${var.name_prefix}-connection-*"
+  connection_gateway_arn_pattern               = var.discovery_only ? "" : "${local.connection_arn_prefix}:bedrock-agentcore:${local.connection_account}:gateway/${local.names.gateway}-*"
+  connection_workload_directory_arn            = "${local.connection_arn_prefix}:bedrock-agentcore:${local.connection_account}:workload-identity-directory/default"
+  connection_gateway_workload_identity_pattern = var.discovery_only ? "" : "${local.connection_workload_directory_arn}/workload-identity/${local.names.gateway}-*"
+  # The systems this module sets the install up to provision. The Governor has the recipes; the install lists
+  # the ones its permissions cover.
+  connection_recipes = "jira"
+
   # Renewal's permission to invoke the provisioner names the function by this ARN.
   connection_provisioner_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.connection_provisioner_function}"
 
@@ -440,7 +455,53 @@ locals {
             StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" }
           }
         },
-        ], local.provisioner_network_enabled ? [{
+        ],
+        # What a recipe makes: a secret under the install's own path, a credential provider under the install's
+        # own name, and a target on the install's one tool gateway. No delete, and no reading a secret back.
+        [
+          {
+            Effect = "Allow"
+            Action = [
+              "secretsmanager:CreateSecret",
+              "secretsmanager:PutSecretValue",
+              "secretsmanager:DescribeSecret",
+              "secretsmanager:TagResource",
+            ]
+            Resource = [local.connection_secret_arn_pattern]
+          },
+          {
+            Effect   = "Allow"
+            Action   = ["bedrock-agentcore:CreateOauth2CredentialProvider", "bedrock-agentcore:TagResource"]
+            Resource = [local.connection_provider_arn_pattern, local.connection_token_vault_arn]
+            Condition = {
+              StringEquals = { "aws:RequestTag/hypershell-install" = var.name_prefix }
+            }
+          },
+          {
+            Effect   = "Allow"
+            Action   = ["bedrock-agentcore:GetOauth2CredentialProvider"]
+            Resource = [local.connection_provider_arn_pattern]
+          },
+          {
+            Effect   = "Allow"
+            Action   = ["bedrock-agentcore:GetTokenVault"]
+            Resource = [local.connection_token_vault_arn]
+          },
+          {
+            Effect = "Allow"
+            Action = ["bedrock-agentcore:CreateGatewayTarget"]
+            # The install's one tool gateway, by its name: its ARN ends in an ID AWS adds, and naming the
+            # resource itself here would make the gateway and this policy depend on each other.
+            Resource = [local.connection_gateway_arn_pattern]
+          },
+          {
+            # AWS defines listing a gateway's targets without a resource.
+            Effect   = "Allow"
+            Action   = ["bedrock-agentcore:ListGatewayTargets"]
+            Resource = ["*"]
+          },
+        ],
+        local.provisioner_network_enabled ? [{
           # What Lambda needs to attach a function to a VPC. AWS defines these on every resource.
           Effect = "Allow"
           Action = [
@@ -456,14 +517,38 @@ locals {
     }
 
     gateway = {
-      statements = [{
+      statements = concat([{
         Effect = "Allow"
         Action = ["lambda:InvokeFunction"]
         Resource = [
           local.interceptor_alias_arn,
           local.tool_function_arn,
         ]
-      }]
+        }],
+        # To call a connection's tool the gateway gets a token for it: its own workload token, then the
+        # provider's token, for which AgentCore reads the provider's client secret as the gateway.
+        [
+          {
+            Effect   = "Allow"
+            Action   = ["bedrock-agentcore:GetWorkloadAccessToken"]
+            Resource = [local.connection_workload_directory_arn, local.connection_gateway_workload_identity_pattern]
+          },
+          {
+            Effect = "Allow"
+            Action = ["bedrock-agentcore:GetResourceOauth2Token"]
+            Resource = [
+              local.connection_token_vault_arn,
+              local.connection_provider_arn_pattern,
+              local.connection_workload_directory_arn,
+              local.connection_gateway_workload_identity_pattern,
+            ]
+          },
+          {
+            Effect   = "Allow"
+            Action   = ["secretsmanager:GetSecretValue"]
+            Resource = [local.connection_secret_arn_pattern]
+          },
+      ])
     }
 
     entry_gateway = {

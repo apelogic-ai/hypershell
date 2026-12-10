@@ -19,20 +19,20 @@ use url::Url;
 
 use crate::{
     aws::PublishedEncryptionKey,
+    connection_recipe::{
+        ConnectionStore, Provisioned, Recipe, ResourceNames, SetupError, set_up_jira_service,
+    },
     connection_value::{
-        ConnectionSlot, DataKey, DataKeyUnwrapper, EncryptedValue, OpenError, Refusal, Template,
-        UnwrapError, ValueLimits, open_value,
+        ConnectionSlot, DataKey, DataKeyUnwrapper, EncryptedValue, OpenError, Refusal, UnwrapError,
+        ValueLimits, open_value,
     },
     startup::RegistrationSecret,
 };
 
 const UNVERIFIED_PHASE: &str = "Unverified";
 const FAILED_PHASE: &str = "Failed";
+const ACTIVE_PHASE: &str = "Active";
 const KMS_RSA_OAEP_SHA256: &str = "RSA-OAEP-256";
-
-/// The systems this Governor can set up, by fixed recipe. Empty until the first system's recipe ships, so every
-/// value is answered "no template" without the key service being asked.
-pub const TEMPLATES: &[Template] = &[];
 
 /// What renewal hands the provisioner. Unknown members are refused, so nothing but the connection's identity
 /// and its encrypted value can be asked for.
@@ -45,11 +45,23 @@ pub struct ProvisionRequest {
     pub encrypted_value: EncryptedValue,
 }
 
-/// What the provisioner answers: a plain reason, or that it is worth asking again. Never any part of the value.
+/// What the provisioner answers: the references of what it set up, a plain reason, or that it is worth asking
+/// again. Never any part of the value.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "outcome", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "outcome",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum ProvisionOutcome {
-    Failed { reason: String },
+    Provisioned {
+        credential_provider_ref: String,
+        target_ref: String,
+    },
+    Failed {
+        reason: String,
+    },
     Retry,
 }
 
@@ -70,6 +82,8 @@ impl ProvisionOutcome {
             "<invalid>"
         };
         match self {
+            // The references are names of the backend's own resources; they are reported, not logged.
+            Self::Provisioned { .. } => format!("connection={connection_id} outcome=provisioned"),
             Self::Failed { reason } => {
                 format!("connection={connection_id} outcome=failed reason={reason:?}")
             }
@@ -110,25 +124,33 @@ pub fn unwrap_error_for(code: Option<&str>) -> UnwrapError {
 
 /// The provisioner's whole decision for one request.
 ///
-/// The system's template is looked up first, so a value for a system this Governor cannot set up is never
-/// opened. Then the value is opened for exactly this connection and must carry exactly the template's fields.
+/// The recipe is looked up first, so a value for a system this Governor cannot set up is never opened, and the
+/// connection's parameters are checked against the recipe before any key is asked for. Then the value is
+/// opened for exactly this connection and must carry exactly the recipe's fields. Only then is anything made.
+/// `name_prefix` is the install's; with the connection's ID it gives every resource its name.
+#[allow(clippy::too_many_arguments)]
 pub async fn provision(
     request: &ProvisionRequest,
     now: u64,
     limits: &ValueLimits,
     keys: &[PublishedEncryptionKey],
-    templates: &[Template],
+    recipes: &[Recipe],
     unwrapper: &impl DataKeyUnwrapper,
+    store: &impl ConnectionStore,
+    name_prefix: &str,
 ) -> ProvisionOutcome {
     if !is_connection_id(&request.connection_id) {
         return ProvisionOutcome::refused(Refusal::Malformed);
     }
-    let Some(template) = templates.iter().find(|template| {
-        template.connection_kind == request.connection.connection_kind
-            && template.mode == request.connection.mode
+    let Some(recipe) = recipes.iter().find(|recipe| {
+        recipe.template.connection_kind == request.connection.connection_kind
+            && recipe.template.mode == request.connection.mode
     }) else {
         return ProvisionOutcome::refused(Refusal::NoTemplate);
     };
+    if !recipe.accepts_parameters(&request.connection.parameters) {
+        return ProvisionOutcome::refused(Refusal::WrongParameters);
+    }
     let fields = match open_value(
         &request.encrypted_value,
         &request.backend_id,
@@ -144,11 +166,21 @@ pub async fn provision(
         Err(OpenError::Refused(refusal)) => return ProvisionOutcome::refused(refusal),
         Err(OpenError::TryAgain) => return ProvisionOutcome::Retry,
     };
-    if !template.accepts(&fields) {
+    if !recipe.template.accepts(&fields) {
         return ProvisionOutcome::refused(Refusal::WrongFields);
     }
-    // No template creates anything yet: the opened value is dropped, and wiped, here.
-    ProvisionOutcome::refused(Refusal::NoTemplate)
+    let names = ResourceNames::for_connection(name_prefix, &request.connection_id);
+    match set_up_jira_service(store, &names, &request.connection.parameters, fields).await {
+        Ok(Provisioned {
+            credential_provider_ref,
+            target_ref,
+        }) => ProvisionOutcome::Provisioned {
+            credential_provider_ref,
+            target_ref,
+        },
+        Err(SetupError::Refused(refusal)) => ProvisionOutcome::refused(refusal),
+        Err(SetupError::TryAgain) => ProvisionOutcome::Retry,
+    }
 }
 
 /// Unwraps data keys with the install's connection key in KMS. The private key never leaves KMS.
@@ -277,6 +309,16 @@ pub trait ConnectionControl: Send + Sync {
         reason: &str,
         now: &str,
     ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
+
+    /// Reports the connection as set up, with the opaque references of what the backend made for it.
+    fn report_active(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &PendingConnection,
+        credential_provider_ref: &str,
+        target_ref: &str,
+        now: &str,
+    ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
 }
 
 /// What the control plane holds for a connection that is waiting.
@@ -335,6 +377,21 @@ pub async fn sync_connections(
                 })
                 .await?;
             match outcome {
+                ProvisionOutcome::Provisioned {
+                    credential_provider_ref,
+                    target_ref,
+                } => {
+                    control
+                        .report_active(
+                            registration,
+                            &connection,
+                            &credential_provider_ref,
+                            &target_ref,
+                            now,
+                        )
+                        .await?;
+                    Ok("active")
+                }
                 ProvisionOutcome::Failed { reason } => {
                     control
                         .report_failed(registration, &connection, &reason, now)
@@ -543,6 +600,62 @@ impl ConnectionControl for HttpConnectionControl {
         reason: &str,
         now: &str,
     ) -> Result<(), ConnectionSyncError> {
+        self.put_status(
+            registration,
+            connection,
+            "failed",
+            json!({
+                "observedGeneration": connection.generation,
+                "phase": FAILED_PHASE,
+                "conditions": [{
+                    "type": "Provisioned",
+                    "status": "False",
+                    "reason": reason,
+                    "lastTransitionTime": now,
+                }],
+            }),
+        )
+        .await
+    }
+
+    async fn report_active(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &PendingConnection,
+        credential_provider_ref: &str,
+        target_ref: &str,
+        now: &str,
+    ) -> Result<(), ConnectionSyncError> {
+        self.put_status(
+            registration,
+            connection,
+            "active",
+            json!({
+                "observedGeneration": connection.generation,
+                "phase": ACTIVE_PHASE,
+                "credentialProviderRef": credential_provider_ref,
+                "targetRef": target_ref,
+                "conditions": [{
+                    "type": "Provisioned",
+                    "status": "True",
+                    "reason": "The connection is set up.",
+                    "lastTransitionTime": now,
+                }],
+            }),
+        )
+        .await
+    }
+}
+
+impl HttpConnectionControl {
+    // The same result for the same version of the connection is the same update, however often it is sent.
+    async fn put_status(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &PendingConnection,
+        result: &str,
+        status: Value,
+    ) -> Result<(), ConnectionSyncError> {
         let url = self.url(&[
             "api",
             "v1",
@@ -552,22 +665,12 @@ impl ConnectionControl for HttpConnectionControl {
             &connection.id,
             "status",
         ])?;
-        // The same result for the same version of the connection is the same update, however often it is sent.
-        let update_id = format!("{}-{}-failed", connection.id, connection.resource_version);
+        let update_id = format!("{}-{}-{result}", connection.id, connection.resource_version);
         let response = Self::authenticated(self.client.put(url), registration, update_id.clone())
             .json(&json!({
                 "updateId": update_id,
                 "resourceVersion": connection.resource_version,
-                "status": {
-                    "observedGeneration": connection.generation,
-                    "phase": FAILED_PHASE,
-                    "conditions": [{
-                        "type": "Provisioned",
-                        "status": "False",
-                        "reason": reason,
-                        "lastTransitionTime": now,
-                    }],
-                },
+                "status": status,
             }))
             .send()
             .await

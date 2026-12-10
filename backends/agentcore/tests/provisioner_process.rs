@@ -186,3 +186,184 @@ fn the_deployed_provisioner_writes_and_answers_nothing_of_a_value() {
         );
     }
 }
+
+/// Serves the Lambda runtime API for one event, and, on the same port, a stand-in for AWS: the key service
+/// unwraps to the given data key, and every other service refuses the call as not allowed. Returns the
+/// address, the runtime answers and the AWS calls it saw (by target or path).
+fn runtime_and_aws(
+    event: Value,
+    data_key_base64: String,
+) -> (
+    std::net::SocketAddr,
+    mpsc::Receiver<String>,
+    mpsc::Receiver<String>,
+) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+    let address = listener.local_addr().expect("address");
+    let (answers, answered) = mpsc::channel::<String>();
+    let (calls, called) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        let mut event = Some(event);
+        let mut parked = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let request = read_request(&mut stream);
+            let lower = request.to_ascii_lowercase();
+            let reply = |stream: &mut std::net::TcpStream, status: &str, kind: &str, body: &str| {
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                        .as_bytes(),
+                );
+            };
+            if request.starts_with("GET /2018-06-01/runtime/invocation/next") {
+                let Some(event) = event.take() else {
+                    parked.push(stream);
+                    continue;
+                };
+                let body = event.to_string();
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nLambda-Runtime-Aws-Request-Id: request-0\r\nLambda-Runtime-Deadline-Ms: 9999999999999\r\nLambda-Runtime-Invoked-Function-Arn: arn:aws:lambda:us-east-2:000000000000:function:example\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            } else if request.starts_with("POST /2018-06-01/runtime/") {
+                reply(&mut stream, "202 Accepted", "application/json", "");
+                let _ = answers.send(request);
+            } else if lower.contains("x-amz-target: trentservice.decrypt") {
+                let _ = calls.send("kms:Decrypt".to_owned());
+                let body = json!({ "KeyId": "test-only-key", "Plaintext": data_key_base64, "EncryptionAlgorithm": "RSAES_OAEP_SHA_256" });
+                reply(
+                    &mut stream,
+                    "200 OK",
+                    "application/x-amz-json-1.1",
+                    &body.to_string(),
+                );
+            } else {
+                let target = lower
+                    .lines()
+                    .find_map(|line| line.strip_prefix("x-amz-target: ").map(str::to_owned))
+                    .unwrap_or_else(|| request.lines().next().unwrap_or_default().to_owned());
+                let _ = calls.send(target);
+                reply(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/x-amz-json-1.1",
+                    r#"{"__type":"AccessDeniedException","Message":"not allowed, and this text must not travel"}"#,
+                );
+            }
+        }
+    });
+    (address, answered, called)
+}
+
+#[test]
+fn a_value_opened_by_the_deployed_provisioner_leaves_it_only_for_the_secret_store() {
+    use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+    use base64::{
+        Engine as _,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    };
+    use hypershell_governor_core::authority::canonicalize_json;
+
+    // A value for a Jira service connection, sealed with the shared example's data key.
+    let vector: Value = serde_json::from_str(SERVICE).expect("vector");
+    let recipient = vector["encryptedValue"]["recipients"][0].clone();
+    let data_key = URL_SAFE_NO_PAD
+        .decode(vector["dataKey"].as_str().expect("dataKey"))
+        .expect("key");
+    let issued_at = u64::try_from(jiff::Timestamp::now().as_second()).expect("clock");
+    let cloud_id = "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
+    let binding = json!({
+        "version": 2, "suite": vector["binding"]["suite"], "keyIds": [recipient["keyId"]],
+        "backendId": "backend-1", "connectionKind": "jira", "name": "main", "mode": "service",
+        "issuedAt": issued_at, "parameters": { "cloudId": cloud_id },
+    });
+    let mut sealed =
+        br#"{"clientId":"client-id-in-the-clear","clientSecret":"s3cr3t-never-shown"}"#.to_vec();
+    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &data_key).expect("data key"))
+        .seal_in_place_append_tag(
+            Nonce::assume_unique_for_key([9; 12]),
+            Aad::from(canonicalize_json(&binding).expect("canonical").as_bytes()),
+            &mut sealed,
+        )
+        .expect("seal");
+    let event = json!({
+        "backendId": "backend-1",
+        "connectionId": "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01",
+        "connection": { "connectionKind": "jira", "name": "main", "mode": "service", "parameters": { "cloudId": cloud_id } },
+        "encryptedValue": {
+            "format": "encrypted", "version": 2, "suite": vector["binding"]["suite"], "issuedAt": issued_at,
+            "recipients": [recipient], "nonce": URL_SAFE_NO_PAD.encode([9_u8; 12]), "ciphertext": URL_SAFE_NO_PAD.encode(&sealed),
+        },
+    });
+    let (address, answered, called) = runtime_and_aws(event, STANDARD.encode(&data_key));
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agentcore-governor"))
+        .env_clear()
+        .env("AWS_LAMBDA_RUNTIME_API", address.to_string())
+        .env("AWS_LAMBDA_FUNCTION_NAME", "example")
+        .env("AWS_LAMBDA_FUNCTION_VERSION", "1")
+        .env("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "256")
+        .env("AWS_LAMBDA_LOG_GROUP_NAME", "example")
+        .env("AWS_LAMBDA_LOG_STREAM_NAME", "example")
+        .env("AWS_REGION", "us-east-2")
+        .env("AWS_ACCESS_KEY_ID", "none")
+        .env("AWS_SECRET_ACCESS_KEY", "none")
+        .env("AWS_EC2_METADATA_DISABLED", "true")
+        // Every AWS call of the process goes to the stand-in.
+        .env("AWS_ENDPOINT_URL", format!("http://{address}"))
+        .env("AWS_MAX_ATTEMPTS", "1")
+        .env("HYPERSHELL_GOVERNOR_MODE", "provision")
+        .env(
+            "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS",
+            json!([vector["publicKey"]]).to_string(),
+        )
+        .env("HYPERSHELL_CONNECTION_RECIPES", "jira")
+        .env("HYPERSHELL_CONNECTION_GATEWAY_ID", "example-gateway")
+        .env("HYPERSHELL_CONNECTION_NAME_PREFIX", "example")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the Governor binary starts");
+    let answer = answered
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the provisioner answers");
+    child.kill().expect("stop");
+    let output = child.wait_with_output().expect("output");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let calls = called.try_iter().collect::<Vec<_>>();
+
+    // The value was really opened (the key service was asked) and the recipe went on to its first step, the
+    // secret store, which refused: the answer is the fixed reason for that, not the service's text.
+    assert_eq!(
+        calls,
+        ["kms:Decrypt", "secretsmanager.createsecret"],
+        "{stdout}\n{stderr}"
+    );
+    assert!(answer.ends_with(
+        r#"{"outcome":"failed","reason":"This backend is not allowed to set up connections. Ask the backend's operator."}"#
+    ), "{answer}");
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            r#"connection=7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01 outcome=failed reason="This backend is not allowed to set up connections. Ask the backend's operator.""#
+        ]
+    );
+    let everything = format!("{stdout}\n{stderr}\n{answer}");
+    for forbidden in [
+        "s3cr3t-never-shown",
+        "client-id-in-the-clear",
+        "this text must not travel",
+        vector["dataKey"].as_str().expect("dataKey"),
+        &STANDARD.encode(&data_key),
+        &URL_SAFE_NO_PAD.encode(&sealed),
+    ] {
+        assert!(
+            !everything.contains(forbidden),
+            "the provisioner's output carries part of the value or of a service's answer"
+        );
+    }
+}

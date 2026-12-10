@@ -1,4 +1,16 @@
 {
   "provisioner": ["kms:Decrypt"],
-  "renewal": ["lambda:InvokeFunction"]
+  "renewal": ["lambda:InvokeFunction"],
+  "recipe": [
+    "secretsmanager:CreateSecret",
+    "secretsmanager:PutSecretValue",
+    "secretsmanager:DescribeSecret",
+    "secretsmanager:TagResource",
+    "bedrock-agentcore:CreateOauth2CredentialProvider",
+    "bedrock-agentcore:GetOauth2CredentialProvider",
+    "bedrock-agentcore:TagResource",
+    "bedrock-agentcore:GetTokenVault",
+    "bedrock-agentcore:CreateGatewayTarget",
+    "bedrock-agentcore:ListGatewayTargets"
+  ]
 }
