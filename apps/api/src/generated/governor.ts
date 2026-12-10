@@ -2175,8 +2175,12 @@ export interface components {
             connectionKind: string;
             /** @description Unique among the tenant's connections to the same system, and never changes. */
             name: string;
+            /** @description The non-secret values this connection's system needs, by the names its backend declares for the system, such as the site a connection reaches. Never a credential: they are stored and returned with the connection. They are part of what a submitted value is bound to. */
+            parameters?: {
+                [key: string]: string;
+            };
             displayName?: string;
-            /** @description Strict because the browser-encrypted envelope must not admit a plaintext credential field. Version 2: a random data key encrypts the value, and each recipient entry protects that data key for one of the backend's published keys. The value is bound through the authenticated data, which is the RFC 8785 canonical JSON of an object with the members version, suite, keyIds (the recipients' key names in order), backendId, connectionKind, name, mode (the connection's authorization mode), issuedAt and, only when the mode is delegated, subjectRef (the user the connection acts for). It therefore decrypts only for that backend, that connection slot, that mode and, when delegated, that user, and only while it is fresh. The limits, the freshness window and the suite parameters are in connection-value.json. A value is accepted only for a service connection until a backend can provision a delegated one from a submitted value. Omitted by clients that create connection metadata before collecting a credential. */
+            /** @description Strict because the browser-encrypted envelope must not admit a plaintext credential field. Version 2: a random data key encrypts the value, and each recipient entry protects that data key for one of the backend's published keys. The value is bound through the authenticated data, which is the RFC 8785 canonical JSON of an object with the members version, suite, keyIds (the recipients' key names in order), backendId, connectionKind, name, mode (the connection's authorization mode), issuedAt, only when the mode is delegated, subjectRef (the user the connection acts for) and, only when the connection has parameters, parameters (the request's parameters object). It therefore decrypts only for that backend, that connection slot, that mode, those parameters and, when delegated, that user, and only while it is fresh. The limits, the freshness window and the suite parameters are in connection-value.json. A value is accepted only for a service connection until a backend can provision a delegated one from a submitted value. Omitted by clients that create connection metadata before collecting a credential. */
             encryptedValue?: {
                 /** @constant */
                 format: "encrypted";
@@ -2434,6 +2438,14 @@ export interface components {
                     modes?: string[];
                     /** @description The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values. */
                     secretFields?: string[];
+                    /** @description The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential. */
+                    parameters?: {
+                        name: string;
+                        /** @description What the value is, for the person who enters it. */
+                        description?: string;
+                        /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
+                        format?: string;
+                    }[];
                 })[];
                 webhookSources?: unknown[];
                 toolEnforcement?: {
@@ -3079,6 +3091,10 @@ export interface components {
                 connectionKind: string;
                 /** @description Names this connection among the tenant's connections to the same system: unique per tenant and connectionKind, so several connections to one system stay apart. It never changes once the connection exists; agents bind to the connection by its ID. */
                 name: string;
+                /** @description The non-secret values this connection's system needs, by the names its backend declares for the system, such as the site a connection reaches. Never a credential: they are stored and returned with the connection. They are part of what a submitted value is bound to. */
+                parameters?: {
+                    [key: string]: string;
+                };
                 backendRef: components["schemas"]["strictObjectReference"];
                 /** @description Opaque reference into the backend secret store; never a credential value. */
                 credentialRef?: string;
@@ -3167,6 +3183,14 @@ export interface components {
                         modes?: string[];
                         /** @description Field names only; never values. */
                         secretFields?: string[];
+                        /** @description The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential. */
+                        parameters?: {
+                            name: string;
+                            /** @description What the value is, for the person who enters it. */
+                            description?: string;
+                            /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
+                            format?: string;
+                        }[];
                     })[];
                 };
             };
@@ -3235,6 +3259,14 @@ export interface components {
             modes?: string[];
             /** @description Field names only; never values. */
             secretFields?: string[];
+            /** @description The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential. */
+            parameters?: {
+                name: string;
+                /** @description What the value is, for the person who enters it. */
+                description?: string;
+                /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
+                format?: string;
+            }[];
         };
         /** InventoryReport */
         "inventory-report.schema": {

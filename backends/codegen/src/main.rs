@@ -140,6 +140,17 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .and_then(Value::as_object_mut)
         .ok_or("connection status schema is missing")?
         .remove("allOf");
+    // Parameter names and values are plain text to the Governor; the control plane enforces their shapes.
+    strip_text_rules(
+        connection
+            .pointer_mut("/properties/spec/properties/parameters")
+            .ok_or("connection parameters schema is missing")?,
+    );
+    strip_text_rules(
+        backend
+            .pointer_mut("/properties/spec/properties/capabilities/properties/connectionKinds")
+            .ok_or("backend connection kinds schema is missing")?,
+    );
     let mut agent_inventory: Value =
         read_json(&contract_directory.join("agent-inventory.schema.json"))?;
     let mut discovery_request: Value =
@@ -159,6 +170,13 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
             .get(*name)
             .ok_or_else(|| format!("OpenAPI schema {name} is missing"))?
             .clone();
+        if *name == "RegistrationRequest" {
+            strip_text_rules(
+                schema
+                    .pointer_mut("/properties/capabilities/properties/connectionKinds")
+                    .ok_or("registration connection kinds schema is missing")?,
+            );
+        }
         if *name == "ConnectionStatusUpdate" {
             // The API validates this conditional pair; typify does not support
             // if/then schemas, while both fields remain available to producers.
@@ -421,6 +439,20 @@ const HELD_RUN_DEFINITIONS: &[(&str, &str)] = &[
     ("quantity", "HeldRunQuantity"),
     ("set", "HeldRunSet"),
 ];
+
+/// Removes the rules on text (`pattern`, `propertyNames`) anywhere under a schema, so typify models the text
+/// as plain strings instead of generating a regex dependency.
+fn strip_text_rules(value: &mut Value) {
+    match value {
+        Value::Object(members) => {
+            members.remove("pattern");
+            members.remove("propertyNames");
+            members.values_mut().for_each(strip_text_rules);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_text_rules),
+        _ => {}
+    }
+}
 
 fn rewrite_held_run_references(value: &mut Value) {
     for (source, target) in HELD_RUN_DEFINITIONS {

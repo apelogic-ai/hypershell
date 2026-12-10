@@ -26,6 +26,8 @@ const SERVICE_KEY: &str = include_str!(
 );
 const DELEGATED: &str =
     include_str!("../../../contract/governor/v0/vectors/connection-value/suite-a-delegated.json");
+const PARAMETERS: &str =
+    include_str!("../../../contract/governor/v0/vectors/connection-value/suite-a-parameters.json");
 const DELEGATED_KEY: &str = include_str!(
     "../../../contract/governor/v0/vectors/connection-value/test-only-private-key-4096.pem"
 );
@@ -115,6 +117,10 @@ fn case(document: &str) -> Case {
                 .get("subjectRef")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            parameters: binding
+                .get("parameters")
+                .map(|parameters| serde_json::from_value(parameters.clone()).expect("parameters"))
+                .unwrap_or_default(),
         },
         issued_at: binding["issuedAt"].as_u64().expect("issuedAt"),
         keys: vec![serde_json::from_value(vector["publicKey"].clone()).expect("published key")],
@@ -196,6 +202,53 @@ async fn the_shared_service_example_opens_to_its_fields() {
         .collect::<Vec<_>>();
     assert_eq!(fields, expected);
     assert_eq!(key.asked(), 1);
+}
+
+#[tokio::test]
+async fn parameters_are_part_of_what_a_value_is_bound_to() {
+    let case = case(PARAMETERS);
+    assert_eq!(case.slot.parameters.len(), 2);
+    let key = TestKey::new(DELEGATED_KEY);
+    assert!(open(&case, case.issued_at, &key).await.is_ok());
+
+    // Another site, a parameter left out, one added, or none at all: the value does not open.
+    for change in ["changed", "removed", "added", "none"] {
+        let mut other = self::case(PARAMETERS);
+        match change {
+            "changed" => {
+                other
+                    .slot
+                    .parameters
+                    .insert("siteId".to_owned(), "another-site".to_owned());
+            }
+            "removed" => {
+                other.slot.parameters.remove("region");
+            }
+            "added" => {
+                other
+                    .slot
+                    .parameters
+                    .insert("extra".to_owned(), "x".to_owned());
+            }
+            _ => other.slot.parameters.clear(),
+        }
+        assert_eq!(
+            refusal(&other, other.issued_at, &TestKey::new(DELEGATED_KEY)).await,
+            Refusal::CannotOpen,
+            "{change}"
+        );
+    }
+
+    // And a value made for a connection without parameters does not open under one that has them.
+    let mut service = self::case(SERVICE);
+    service
+        .slot
+        .parameters
+        .insert("siteId".to_owned(), "a-site".to_owned());
+    assert_eq!(
+        refusal(&service, service.issued_at, &TestKey::new(SERVICE_KEY)).await,
+        Refusal::CannotOpen
+    );
 }
 
 #[tokio::test]

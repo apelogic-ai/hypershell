@@ -688,6 +688,33 @@ test("a heartbeat publishes the backend's connection keys and kinds, and a later
   assert.equal(cleared.spec.capabilities.connectionKinds, undefined);
 });
 
+test("a heartbeat declares a system's non-secret parameters by name and format, and a malformed declaration is refused", async () => {
+  const { credential, response } = await registerBackend();
+  const keyId = "0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f";
+  const publish = (parameters: unknown) => heartbeat(credential, response, {}, JSON.stringify({
+    encryptionKeys: [publishedKey(keyId)],
+    connectionKinds: [{ ...jiraKind, parameters }],
+  }));
+  const parameters = [{ name: "siteId", description: "The Jira site.", format: "uuid" }, { name: "label" }];
+  assert.equal((await publish(parameters)).status, 200);
+  const backend = (await (await readBackend(credential, response)).json()) as BackendResource;
+  assert.deepEqual(backend.spec.capabilities.connectionKinds, [{ ...jiraKind, parameters }]);
+
+  for (const [what, bad] of [
+    ["not a list", { siteId: "uuid" }],
+    ["an entry that is not an object", ["siteId"]],
+    ["no name", [{ format: "uuid" }]],
+    ["a name with punctuation", [{ name: "site-id" }]],
+    ["the same name twice", [{ name: "siteId" }, { name: "siteId" }]],
+    ["a description over 256 characters", [{ name: "siteId", description: "x".repeat(257) }]],
+    ["more than eight", Array.from({ length: 9 }, (_, index) => ({ name: `p${index}` }))],
+  ] as const) {
+    assert.equal((await publish(bad)).status, 400, what);
+  }
+  const unchanged = (await (await readBackend(credential, response)).json()) as BackendResource;
+  assert.deepEqual(unchanged.spec.capabilities.connectionKinds, [{ ...jiraKind, parameters }]);
+});
+
 test("a heartbeat from a Governor that never published keeps the kinds it registered with", async () => {
   const { credential, response, request } = await registerBackend();
   assert.equal((await heartbeat(credential, response, {}, JSON.stringify({ governorVersion: "0.1.5" }))).status, 200);

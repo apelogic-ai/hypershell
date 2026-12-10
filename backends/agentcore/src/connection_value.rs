@@ -57,6 +57,9 @@ pub struct ConnectionSlot {
     pub mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject_ref: Option<String>,
+    /// The non-secret values the connection's system needs, such as the site it reaches. Part of the binding.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, String>,
 }
 
 /// The submitted envelope. Unknown members are refused: nothing but the envelope travels with it.
@@ -216,7 +219,8 @@ impl fmt::Debug for SecretFields {
 }
 
 /// The authenticated data for a value: the RFC 8785 canonical JSON of what it is bound to. A delegated
-/// connection's user is a member; a service connection has none.
+/// connection's user is a member; a service connection has none. A connection's parameters are a member when
+/// it has any.
 fn authenticated_data(
     value: &EncryptedValue,
     backend_id: &str,
@@ -234,6 +238,9 @@ fn authenticated_data(
     });
     if let Some(subject) = &slot.subject_ref {
         binding["subjectRef"] = Value::String(subject.clone());
+    }
+    if !slot.parameters.is_empty() {
+        binding["parameters"] = json!(slot.parameters);
     }
     canonicalize_json(&binding).map_err(|_| Refusal::Malformed)
 }

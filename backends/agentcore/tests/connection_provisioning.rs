@@ -345,6 +345,7 @@ fn pending(id: &str) -> PendingConnection {
             name: "main".to_owned(),
             mode: "service".to_owned(),
             subject_ref: None,
+            parameters: Default::default(),
         },
     }
 }
@@ -490,9 +491,24 @@ fn only_an_unverified_connection_is_waiting() {
                 name: "main".to_owned(),
                 mode: "delegated".to_owned(),
                 subject_ref: Some("user-1".to_owned()),
+                parameters: Default::default(),
             },
         })
     );
+    // Parameters come with the connection as text by name; anything else and the connection is not taken.
+    let mut with_parameters = resource("Connection", "Unverified");
+    with_parameters["spec"]["parameters"] = json!({ "siteId": "site-1" });
+    assert_eq!(
+        read(with_parameters.clone())
+            .expect("pending")
+            .slot
+            .parameters,
+        [("siteId".to_owned(), "site-1".to_owned())]
+            .into_iter()
+            .collect()
+    );
+    with_parameters["spec"]["parameters"] = json!({ "siteId": 7 });
+    assert_eq!(read(with_parameters), None);
     for phase in ["Active", "Failed", "Revoked", "SomethingNew"] {
         assert_eq!(read(resource("Connection", phase)), None, "{phase}");
     }

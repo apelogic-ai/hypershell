@@ -642,6 +642,9 @@ pub enum BackendSpecCapabilitiesConnectionKindsItem {
         kind: std::string::String,
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         modes: ::std::option::Option<::std::vec::Vec<std::string::String>>,
+        #[doc = "The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential."]
+        #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+        parameters: ::std::vec::Vec<BackendSpecCapabilitiesConnectionKindsItemObjectParametersItem>,
         #[doc = "Field names only; never values."]
         #[serde(
             rename = "secretFields",
@@ -653,6 +656,85 @@ pub enum BackendSpecCapabilitiesConnectionKindsItem {
 impl ::std::convert::From<std::string::String> for BackendSpecCapabilitiesConnectionKindsItem {
     fn from(value: std::string::String) -> Self {
         Self::String(value)
+    }
+}
+#[doc = "`BackendSpecCapabilitiesConnectionKindsItemObjectParametersItem`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct BackendSpecCapabilitiesConnectionKindsItemObjectParametersItem {
+    #[doc = "What the value is, for the person who enters it."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub description: ::std::option::Option<
+        BackendSpecCapabilitiesConnectionKindsItemObjectParametersItemDescription,
+    >,
+    #[doc = "The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub format: ::std::option::Option<std::string::String>,
+    pub name: ::std::string::String,
+}
+#[doc = "What the value is, for the person who enters it."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct BackendSpecCapabilitiesConnectionKindsItemObjectParametersItemDescription(
+    ::std::string::String,
+);
+impl ::std::ops::Deref
+    for BackendSpecCapabilitiesConnectionKindsItemObjectParametersItemDescription
+{
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<BackendSpecCapabilitiesConnectionKindsItemObjectParametersItemDescription>
+    for ::std::string::String
+{
+    fn from(
+        value: BackendSpecCapabilitiesConnectionKindsItemObjectParametersItemDescription,
+    ) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr
+    for BackendSpecCapabilitiesConnectionKindsItemObjectParametersItemDescription
+{
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 256usize {
+            return Err("longer than 256 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str>
+    for BackendSpecCapabilitiesConnectionKindsItemObjectParametersItemDescription
+{
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for BackendSpecCapabilitiesConnectionKindsItemObjectParametersItemDescription
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de>
+    for BackendSpecCapabilitiesConnectionKindsItemObjectParametersItemDescription
+{
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "The driver the Governor runs, as its registration reported it."]
@@ -778,6 +860,13 @@ pub struct ConnectionSpec {
     pub display_name: ::std::string::String,
     #[doc = "Names this connection among the tenant's connections to the same system: unique per tenant and connectionKind, so several connections to one system stay apart. It never changes once the connection exists; agents bind to the connection by its ID."]
     pub name: ::std::string::String,
+    #[doc = "The non-secret values this connection's system needs, by the names its backend declares for the system, such as the site a connection reaches. Never a credential: they are stored and returned with the connection. They are part of what a submitted value is bound to."]
+    #[serde(
+        default,
+        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+    )]
+    pub parameters:
+        ::std::collections::HashMap<::std::string::String, ConnectionSpecParametersValue>,
 }
 #[doc = "Strict because unknown authorization fields could change delegated access."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -796,6 +885,59 @@ pub struct ConnectionSpecAuthorization {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub subject_ref: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`ConnectionSpecParametersValue`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct ConnectionSpecParametersValue(::std::string::String);
+impl ::std::ops::Deref for ConnectionSpecParametersValue {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<ConnectionSpecParametersValue> for ::std::string::String {
+    fn from(value: ConnectionSpecParametersValue) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for ConnectionSpecParametersValue {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 256usize {
+            return Err("longer than 256 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for ConnectionSpecParametersValue {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConnectionSpecParametersValue {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ConnectionSpecParametersValue {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 #[doc = "`ConnectionStatus`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -930,7 +1072,7 @@ pub struct EncryptedConnectionValue {
     #[serde(rename = "encryptedValue")]
     pub encrypted_value: EncryptedConnectionValueEncryptedValue,
 }
-#[doc = "Strict because the browser-encrypted envelope must not admit a plaintext credential field. Version 2: a random data key encrypts the value, and each recipient entry protects that data key for one of the backend's published keys. The value is bound through the authenticated data, which is the RFC 8785 canonical JSON of an object with the members version, suite, keyIds (the recipients' key names in order), backendId, connectionKind, name, mode (the connection's authorization mode), issuedAt and, only when the mode is delegated, subjectRef (the user the connection acts for). It therefore decrypts only for that backend, that connection slot, that mode and, when delegated, that user, and only while it is fresh. The limits, the freshness window and the suite parameters are in connection-value.json. A value is accepted only for a service connection until a backend can provision a delegated one from a submitted value. Omitted by clients that create connection metadata before collecting a credential."]
+#[doc = "Strict because the browser-encrypted envelope must not admit a plaintext credential field. Version 2: a random data key encrypts the value, and each recipient entry protects that data key for one of the backend's published keys. The value is bound through the authenticated data, which is the RFC 8785 canonical JSON of an object with the members version, suite, keyIds (the recipients' key names in order), backendId, connectionKind, name, mode (the connection's authorization mode), issuedAt, only when the mode is delegated, subjectRef (the user the connection acts for) and, only when the connection has parameters, parameters (the request's parameters object). It therefore decrypts only for that backend, that connection slot, that mode, those parameters and, when delegated, that user, and only while it is fresh. The limits, the freshness window and the suite parameters are in connection-value.json. A value is accepted only for a service connection until a backend can provision a delegated one from a submitted value. Omitted by clients that create connection metadata before collecting a credential."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct EncryptedConnectionValueEncryptedValue {
@@ -1506,6 +1648,10 @@ pub enum RegistrationRequestCapabilitiesConnectionKindsItem {
         #[doc = "The authorization modes the driver supports for this system, such as service and delegated."]
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         modes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+        #[doc = "The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential."]
+        #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+        parameters:
+            ::std::vec::Vec<RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItem>,
         #[doc = "The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values."]
         #[serde(
             rename = "secretFields",
@@ -1519,6 +1665,87 @@ impl ::std::convert::From<std::string::String>
 {
     fn from(value: std::string::String) -> Self {
         Self::String(value)
+    }
+}
+#[doc = "`RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItem`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItem {
+    #[doc = "What the value is, for the person who enters it."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub description: ::std::option::Option<
+        RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItemDescription,
+    >,
+    #[doc = "The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub format: ::std::option::Option<std::string::String>,
+    pub name: ::std::string::String,
+}
+#[doc = "What the value is, for the person who enters it."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItemDescription(
+    ::std::string::String,
+);
+impl ::std::ops::Deref
+    for RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItemDescription
+{
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl
+    ::std::convert::From<
+        RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItemDescription,
+    > for ::std::string::String
+{
+    fn from(
+        value: RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItemDescription,
+    ) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr
+    for RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItemDescription
+{
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 256usize {
+            return Err("longer than 256 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str>
+    for RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItemDescription
+{
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItemDescription
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de>
+    for RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItemDescription
+{
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "`RegistrationRequestCapabilitiesDriver`"]

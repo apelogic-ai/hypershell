@@ -200,10 +200,11 @@ suite is a new name, not a new format.
 
 A value is bound to where and when it may be used. Its authenticated data
 covers the format version, the suite, the key names, the backend, the
-connection's system, name and mode, the time it was encrypted and, for a
-delegated connection, the user it acts for. A value therefore opens only for
-that backend and that connection slot, a delegated value only under its own
-user's connection, and changing any of these, including the time, makes it
+connection's system, name and mode, the time it was encrypted, for a
+delegated connection the user it acts for, and the connection's parameters
+when it has any. A value therefore opens only for that backend and that
+connection slot, a delegated value only under its own user's connection, and
+changing any of these, including the time or a parameter, makes it
 unreadable. Until a backend can provision a delegated connection from a
 submitted value, a value is accepted only for a service connection. The time comes from the
 submitting device's own clock. The control plane refuses a value that is
@@ -244,6 +245,26 @@ function's code or configuration, or pass its role to another function, can
 decrypt submitted values; and "only renewal invokes the provisioner" is true
 of the roles this install creates, not of every principal in the account.
 Guarding those permissions is the account's job.
+
+Some systems need a value that is not secret besides the secret: which site
+of the system a connection reaches, for example. A backend declares these per
+system as parameters, each with a name and a named format (`uuid`, or plain
+`text`; an unknown format is held to the rules for text). The format is a name
+and never an expression supplied by the backend, so the control plane
+evaluates nothing a backend wrote. A connection request must carry exactly the
+declared parameters, each in its format; the control plane refuses anything
+else and stores them with the connection, where the person and the backend
+both read them. Because they are part of the authenticated data, a value
+entered for one site cannot be delivered under another. They are never
+secret, and a backend's recipe checks them again before it uses them, since
+they are the only text from a request that reaches a resource it creates.
+
+What the control plane cannot check is that a parameter is true: a well-formed
+site identifier that is not the person's site gives a connection that is set
+up and then fails when used. The backend does not call the system to check
+either, so that the part that holds a decrypted secret reaches nothing but its
+own cloud provider. Resolving the identifier from the site's address, where
+the person enters it, is the place to prevent the mistake.
 
 What this does not prevent: the binding names the connection's slot (backend,
 system and name), not a single connection, because the device does not yet know

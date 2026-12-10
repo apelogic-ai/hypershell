@@ -14,7 +14,7 @@ use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use reqwest::{Client as HttpClient, RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::{error::Error, fmt, future::Future};
+use std::{collections::BTreeMap, error::Error, fmt, future::Future};
 use url::Url;
 
 use crate::{
@@ -231,6 +231,15 @@ impl PendingConnection {
                 name: text(spec.get("name"))?,
                 mode: text(authorization.get("mode"))?,
                 subject_ref: text(authorization.get("subjectRef")),
+                // Text by name; a connection whose parameters are anything else is not taken.
+                parameters: match spec.get("parameters") {
+                    None => BTreeMap::new(),
+                    Some(parameters) => parameters
+                        .as_object()?
+                        .iter()
+                        .map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+                        .collect::<Option<_>>()?,
+                },
             },
         })
     }
