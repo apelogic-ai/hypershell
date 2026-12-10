@@ -1015,7 +1015,7 @@ pub struct ConnectionStatus {
     pub credential_provider_ref: ::std::option::Option<std::string::String>,
     #[serde(rename = "observedGeneration")]
     pub observed_generation: u64,
-    #[doc = "Known values are Unverified (no credential has been verified yet), Active and Revoked; consumers must handle unknown values."]
+    #[doc = "Known values are Unverified (no credential has been verified yet), Active, Revoking while backend resources are being removed, and Revoked after removal; consumers must handle unknown values."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub phase: ::std::option::Option<std::string::String>,
     #[doc = "Opaque backend reference to the provisioned target."]
@@ -1052,6 +1052,7 @@ pub struct ConnectionStatusUpdateStatus {
     pub credential_provider_ref: ::std::option::Option<std::string::String>,
     #[serde(rename = "observedGeneration")]
     pub observed_generation: u64,
+    #[doc = "Includes Revoking while backend resources are being removed and Revoked only after removal completes."]
     pub phase: std::string::String,
     #[serde(
         rename = "targetRef",
