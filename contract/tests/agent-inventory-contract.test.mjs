@@ -30,6 +30,7 @@ const findingCodes = [
   "runtime.resource-policy.unrestricted",
   "runtime.network.public",
   "runtime.network.evidence-missing",
+  "connection.provisioner.network.open",
   "gateway.policy-enforcement.log-only",
   "gateway.policy-enforcement.evidence-missing",
   "policy.enforcement.log-only",

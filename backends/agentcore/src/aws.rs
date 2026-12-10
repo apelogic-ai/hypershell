@@ -361,6 +361,9 @@ pub struct HeartbeatReport {
     /// ships.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_kinds: Option<Vec<Value>>,
+    /// How the connection provisioner can reach the network, as the install reports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_provisioner_network: Option<String>,
 }
 
 /// One public key as the install's configuration states it. The algorithm and the key are data: nothing here
@@ -423,6 +426,15 @@ impl HeartbeatReport {
         if self.encryption_keys.is_some() {
             self.connection_kinds = Some(kinds);
         }
+        self
+    }
+
+    /// Adds the install's current connection-provisioner network mode when one was configured.
+    #[must_use]
+    pub fn with_connection_provisioner_network(mut self, configured: Option<&str>) -> Self {
+        self.connection_provisioner_network = configured
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
         self
     }
 

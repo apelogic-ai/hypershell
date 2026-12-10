@@ -2342,6 +2342,12 @@
             "type": "array",
             "description": "The systems the backend can provision connections to now, in the shape of the Backend capability of the same name. A heartbeat that omits the field leaves the backend with none.",
             "items": { "$ref": "./backend.schema.json#/properties/spec/properties/capabilities/properties/connectionKinds/items" }
+        },
+        "connectionProvisionerNetwork": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "How the function that sets up connections can reach the network. Known values are open, no-route, and no-route-with-dns-firewall; consumers must handle unknown values. A heartbeat that omits the field leaves the backend with no current report."
           }
         }
       },

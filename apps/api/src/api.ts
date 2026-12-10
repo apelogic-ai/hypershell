@@ -1088,12 +1088,13 @@ export interface HeartbeatReport {
   profile?: string;
   encryptionKeys?: EncryptionKeys;
   connectionKinds?: ConnectionKinds;
+  connectionProvisionerNetwork?: string;
 }
 
 export function heartbeatReport(body: unknown): HeartbeatReport {
   const input = body === undefined ? {} : record(body);
   if (input === undefined) throw new ApiError(400, "INVALID_REQUEST", "The heartbeat body must be an object.");
-  const field = (name: "governorVersion" | "profile") => {
+  const field = (name: "governorVersion" | "profile" | "connectionProvisionerNetwork") => {
     const value = input[name];
     if (value === undefined) return {};
     if (typeof value !== "string" || value.length === 0 || value.length > 64 || /[\u0000-\u001f\u007f]/u.test(value)) {
@@ -1106,22 +1107,30 @@ export function heartbeatReport(body: unknown): HeartbeatReport {
     ...field("profile"),
     ...(input.encryptionKeys === undefined ? {} : { encryptionKeys: encryptionKeyList(input.encryptionKeys, "encryptionKeys", true) }),
     ...(input.connectionKinds === undefined ? {} : { connectionKinds: connectionKindList(input.connectionKinds) }),
+    ...field("connectionProvisionerNetwork"),
   };
 }
 
 // The Backend spec with what the latest heartbeat published. A heartbeat is the only source of connection keys,
-// and of connection kinds once a Governor has sent one: what it omits is removed.
+// and of connection kinds and provisioner network once a Governor has sent one: what it omits is removed.
 function specWithPublication(
   spec: BackendResource["spec"],
-  report: Pick<HeartbeatReport, "encryptionKeys" | "connectionKinds">,
+  report: Pick<HeartbeatReport, "encryptionKeys" | "connectionKinds" | "connectionProvisionerNetwork">,
 ): BackendResource["spec"] {
   const { encryptionKeys: _keys, ...rest } = spec;
-  const { connectionKinds: _kinds, ...capabilities } = spec.capabilities;
+  const {
+    connectionKinds: _kinds,
+    connectionProvisionerNetwork: _network,
+    ...capabilities
+  } = spec.capabilities;
   return {
     ...rest,
     capabilities: {
       ...capabilities,
       ...(report.connectionKinds === undefined ? {} : { connectionKinds: report.connectionKinds }),
+      ...(report.connectionProvisionerNetwork === undefined
+        ? {}
+        : { connectionProvisionerNetwork: report.connectionProvisionerNetwork }),
     },
     ...(report.encryptionKeys === undefined ? {} : { encryptionKeys: report.encryptionKeys }),
   };
@@ -1452,11 +1461,15 @@ async function registerWithCredential(
   const published = current.connection_publication_at === null ? undefined : {
     encryptionKeys: current.backend_resource.spec.encryptionKeys,
     connectionKinds: current.backend_resource.spec.capabilities.connectionKinds,
+    connectionProvisionerNetwork: current.backend_resource.spec.capabilities.connectionProvisionerNetwork,
   };
   const registeredSpec = backendSpec(request, current.backend_id);
   const spec = published === undefined ? registeredSpec : specWithPublication(registeredSpec, {
     ...(published.encryptionKeys === undefined ? {} : { encryptionKeys: published.encryptionKeys }),
     ...(published.connectionKinds === undefined ? {} : { connectionKinds: published.connectionKinds }),
+    ...(published.connectionProvisionerNetwork === undefined
+      ? {}
+      : { connectionProvisionerNetwork: published.connectionProvisionerNetwork }),
   });
   const generation =
     canonicalJson(current.backend_resource.spec) === canonicalJson(spec)
@@ -1596,9 +1609,10 @@ class RegistrationStore {
             governor_profile = ${report.profile ?? null}
         WHERE backend_id = ${backend.backend_id}
       `;
-      // The same holds for the connection keys and kinds in the Backend document. A registration's own kinds
-      // stay until a heartbeat has published something; a document that does not change keeps its version.
-      const publishes = report.encryptionKeys !== undefined || report.connectionKinds !== undefined;
+      // The same holds for connection keys, kinds, and provisioner network in the Backend document. A
+      // registration's own kinds stay until a heartbeat publishes something; an unchanged document keeps its version.
+      const publishes = report.encryptionKeys !== undefined || report.connectionKinds !== undefined ||
+        report.connectionProvisionerNetwork !== undefined;
       if (publishes || backend.connection_publication_at !== null) {
         const current = backend.backend_resource;
         const spec = specWithPublication(current.spec, report);

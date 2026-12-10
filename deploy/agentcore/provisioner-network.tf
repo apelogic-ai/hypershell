@@ -63,6 +63,14 @@ locals {
     own = one(aws_security_group.connection_provisioner[*].id)
   } : { for id in local.provisioner_network.security_group_ids : id => id }
   provisioner_vpc_ids = distinct([for subnet in data.aws_subnet.connection_provisioner : subnet.vpc_id])
+  provisioner_dns_firewall = (
+    local.provisioner_network_enabled && local.private_network_enabled &&
+    length(local.provisioner_vpc_ids) == 1 && contains(local.provisioner_vpc_ids, local.private_network.vpc_id)
+  )
+  provisioner_network_capability = (
+    !local.provisioner_network_enabled ? "open" :
+    local.provisioner_dns_firewall ? "no-route-with-dns-firewall" : "no-route"
+  )
   # Only requests made as the provisioner's role pass an endpoint, so credentials brought in from elsewhere
   # cannot use it to reach another account.
   provisioner_endpoint_policy = local.provisioner_network_enabled ? jsonencode({

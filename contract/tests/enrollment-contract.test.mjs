@@ -91,7 +91,13 @@ test("a heartbeat may say which Governor version and profile is running, and old
   assert.equal(request.type, "object");
   assert.equal(request.required, undefined, "every field is optional");
   assert.notEqual(request.additionalProperties, false, "fields added later are ignored, not refused");
-  assert.deepEqual(Object.keys(request.properties), ["governorVersion", "profile", "encryptionKeys", "connectionKinds"]);
+  assert.deepEqual(Object.keys(request.properties), [
+    "governorVersion",
+    "profile",
+    "encryptionKeys",
+    "connectionKinds",
+    "connectionProvisionerNetwork",
+  ]);
   assert.equal(request.properties.profile.enum, undefined, "profile is an open value set");
   assert.match(request.properties.profile.description, /discovery.*governance/u);
 });
@@ -119,6 +125,10 @@ test("a heartbeat publishes the backend's connection keys as data, with an open 
     schemas.HeartbeatRequest.properties.connectionKinds.items.$ref,
     "./backend.schema.json#/properties/spec/properties/capabilities/properties/connectionKinds/items",
   );
+  const provisionerNetwork = schemas.HeartbeatRequest.properties.connectionProvisionerNetwork;
+  assert.equal(provisionerNetwork.type, "string");
+  assert.equal(provisionerNetwork.enum, undefined, "the network capability is an open value set");
+  assert.match(provisionerNetwork.description, /open.*no-route.*no-route-with-dns-firewall/u);
 });
 
 test("the backend list reports what each backend's Governor last said about its version and profile", () => {
@@ -155,6 +165,7 @@ test("a backend publishes only public encryption keys, with the algorithm open a
   assert.match(keys.items.properties.algorithm.description, /RSA-OAEP-256/u);
   assert.match(keys.items.properties.algorithm.description, /ignore/u, "readers skip a key they do not know");
   assert.ok(backend.properties.spec.properties.capabilities.properties.connectionKinds);
+  assert.ok(backend.properties.spec.properties.capabilities.properties.connectionProvisionerNetwork);
 
   const example = JSON.parse(await readFile(new URL("examples/backend.valid.json", contract), "utf8"));
   const withKeys = (encryptionKeys) => ({ ...example, spec: { ...example.spec, encryptionKeys } });

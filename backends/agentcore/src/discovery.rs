@@ -43,6 +43,7 @@ pub const RUNTIME_RESOURCE_POLICY_UNRESTRICTED: &str = "runtime.resource-policy.
 pub const RUNTIME_NETWORK_PUBLIC: &str = "runtime.network.public";
 pub const RUNTIME_NETWORK_EVIDENCE_MISSING: &str = "runtime.network.evidence-missing";
 pub const RUNTIME_NETWORK_SHARED_GOVERNED_VPC: &str = "runtime.network.shared-governed-vpc";
+pub const CONNECTION_PROVISIONER_NETWORK_OPEN: &str = "connection.provisioner.network.open";
 pub const GATEWAY_POLICY_ENFORCEMENT_LOG_ONLY: &str = "gateway.policy-enforcement.log-only";
 pub const GATEWAY_POLICY_ENFORCEMENT_EVIDENCE_MISSING: &str =
     "gateway.policy-enforcement.evidence-missing";
@@ -898,6 +899,7 @@ pub struct AwsDiscoveryScanner {
     iam_client: IamClient,
     lambda_client: LambdaClient,
     private_network: Option<PrivateNetworkDiscovery>,
+    connection_provisioner_network: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1342,7 +1344,14 @@ impl AwsDiscoveryScanner {
             iam_client,
             lambda_client,
             private_network: None,
+            connection_provisioner_network: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_connection_provisioner_network(mut self, network: Option<&str>) -> Self {
+        self.connection_provisioner_network = network.map(ToOwned::to_owned);
+        self
     }
 
     #[must_use]
@@ -1402,6 +1411,11 @@ impl AwsDiscoveryScanner {
         let mut runtime_gateway_roles: HashMap<String, Vec<(String, String)>> = HashMap::new();
         let mut runtime_governance = HashMap::new();
         let mut supplemental_findings = Vec::new();
+        if let Some(finding) =
+            connection_provisioner_network_finding(self.connection_provisioner_network.as_deref())
+        {
+            supplemental_findings.push(finding);
+        }
         let mut shared_private_network_runtimes = Vec::new();
         for runtime in scan_stage(self.list_runtimes().await, "listing AgentCore runtimes")? {
             let details = scan_stage(
@@ -3715,6 +3729,17 @@ fn public_network_finding(
     }
 }
 
+fn connection_provisioner_network_finding(network: Option<&str>) -> Option<AgentInventoryFinding> {
+    (network == Some("open")).then(|| {
+        finding(
+            "network",
+            CONNECTION_PROVISIONER_NETWORK_OPEN,
+            "inventory".to_owned(),
+            json!({ "network": "open" }),
+        )
+    })
+}
+
 fn policy_enforcement_finding(
     policy_arn: &str,
     enforcement_mode: Option<&str>,
@@ -5298,6 +5323,22 @@ mod tests {
         assert_eq!(finding.code, RUNTIME_NETWORK_PUBLIC);
         assert_eq!(finding.resource_ref, RUNTIME_ARN);
         assert_eq!(finding.evidence.get("networkMode"), Some(&json!("PUBLIC")));
+    }
+
+    #[test]
+    fn open_connection_provisioner_network_produces_a_backend_finding() {
+        let finding = connection_provisioner_network_finding(Some("open")).expect("finding");
+
+        assert_eq!(finding.topic, "network");
+        assert_eq!(finding.code, CONNECTION_PROVISIONER_NETWORK_OPEN);
+        assert_eq!(finding.resource_ref, "inventory");
+        assert_eq!(finding.evidence.get("network"), Some(&json!("open")));
+        assert!(connection_provisioner_network_finding(Some("no-route")).is_none());
+        assert!(
+            connection_provisioner_network_finding(Some("no-route-with-dns-firewall")).is_none()
+        );
+        assert!(connection_provisioner_network_finding(Some("a-later-mode")).is_none());
+        assert!(connection_provisioner_network_finding(None).is_none());
     }
 
     #[test]

@@ -121,10 +121,7 @@ output "connection_provisioner" {
       local.provisioner_own_security_group ? "endpoints-only" : "operator-managed"
     )
     # Whether this module's DNS firewall guards the VPC the provisioner is in.
-    dns_firewall = (
-      local.provisioner_network_enabled && local.private_network_enabled &&
-      length(local.provisioner_vpc_ids) == 1 && contains(local.provisioner_vpc_ids, local.private_network.vpc_id)
-    )
-    endpoints = { for service, endpoint in aws_vpc_endpoint.connection_provisioner : service => endpoint.id }
+    dns_firewall = local.provisioner_dns_firewall
+    endpoints    = { for service, endpoint in aws_vpc_endpoint.connection_provisioner : service => endpoint.id }
   }
 }

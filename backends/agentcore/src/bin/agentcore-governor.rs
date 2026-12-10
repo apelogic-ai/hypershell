@@ -55,6 +55,7 @@ const GOVERNOR_VERSION_ENV: &str = "HYPERSHELL_GOVERNOR_VERSION";
 const GOVERNOR_PROFILE_ENV: &str = "HYPERSHELL_GOVERNOR_PROFILE";
 const CONNECTION_ENCRYPTION_KEYS_ENV: &str = "HYPERSHELL_CONNECTION_ENCRYPTION_KEYS";
 const CONNECTION_PROVISIONER_FUNCTION_ENV: &str = "HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION";
+const CONNECTION_PROVISIONER_NETWORK_ENV: &str = "HYPERSHELL_CONNECTION_PROVISIONER_NETWORK";
 // The systems the install is set up to provision, as its deployment says; and where their resources go.
 const CONNECTION_RECIPES_ENV: &str = "HYPERSHELL_CONNECTION_RECIPES";
 const CONNECTION_GATEWAY_ID_ENV: &str = "HYPERSHELL_CONNECTION_GATEWAY_ID";
@@ -206,12 +207,16 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             ControlClient::new(&sdk_config),
             expected_admission_interceptor_arn.as_deref(),
         )?;
+        let connection_provisioner_network = env::var(CONNECTION_PROVISIONER_NETWORK_ENV)
+            .ok()
+            .filter(|value| !value.is_empty());
         let mut scanner = AwsDiscoveryScanner::new(
             ControlClient::new(&sdk_config),
             LambdaClient::new(&sdk_config),
             IamClient::new(&sdk_config),
             BedrockClient::new(&sdk_config),
-        );
+        )
+        .with_connection_provisioner_network(connection_provisioner_network.as_deref());
         if let Some(private_network) = renewal_private_network()? {
             scanner = scanner.with_private_network(private_network, Ec2Client::new(&sdk_config));
         }
@@ -234,7 +239,8 @@ async fn main() -> Result<(), lambda_runtime::Error> {
                         .iter()
                         .map(Recipe::declaration)
                         .collect(),
-                ),
+                )
+                .with_connection_provisioner_network(connection_provisioner_network.as_deref()),
             ),
             scanner,
             control: HttpDiscoveryControl::new(api_url.clone()),
