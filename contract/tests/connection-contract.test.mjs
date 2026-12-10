@@ -174,6 +174,21 @@ test("creating a connection may carry only a strict browser-encrypted value", as
     "a service connection never names a user");
   assert.equal(validate({ ...body, authorization: { mode: "delegated" } }), false, "a delegated one always does");
   assert.equal(validate({ ...body, authorization: { mode: "delegated", subjectRef: "user-1" } }), true);
+  // Parameters are short printable text by plain names: never an object, a number, a line break or a long value.
+  assert.equal(validate({ ...body, parameters: { siteId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b", label: "main site" } }), true, JSON.stringify(validate.errors));
+  for (const parameters of [
+    { siteId: 7 },
+    { siteId: "" },
+    { siteId: { nested: "x" } },
+    { siteId: "line\nbreak" },
+    { siteId: "x".repeat(257) },
+    { "site-id": "x" },
+    { "1site": "x" },
+    Object.fromEntries(Array.from({ length: 9 }, (_, index) => [`p${index}`, "x"])),
+    ["siteId"],
+  ]) {
+    assert.equal(validate({ ...body, parameters }), false, `parameters ${JSON.stringify(parameters).slice(0, 40)} are refused`);
+  }
 });
 
 test("the size limit is one contract number, and the schema's ciphertext limit follows from it", () => {
