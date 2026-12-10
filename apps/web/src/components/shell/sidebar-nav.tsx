@@ -15,7 +15,13 @@ const GROUPS = [
       { label: "Approvals", href: "/held-runs" },
     ],
   },
-  { label: "Tenant", items: [{ label: "Backends", href: "/backends" }] },
+  {
+    label: "Tenant",
+    items: [
+      { label: "Connections", href: "/connections" },
+      { label: "Backends", href: "/backends" },
+    ],
+  },
 ] as const;
 
 function isCurrent(pathname: string, href: string): boolean {

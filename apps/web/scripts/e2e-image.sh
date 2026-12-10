@@ -13,10 +13,10 @@ cleanup() {
 trap cleanup EXIT
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=api.example.test" \
-  -addext "subjectAltName=DNS:api.example.test,IP:127.0.0.1" \
+  -addext "subjectAltName=DNS:api.example.test,DNS:example-team.atlassian.net,IP:127.0.0.1" \
   -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
 chmod 644 "$work/cert.pem"
-FIXTURE_HOST=0.0.0.0 FIXTURE_TLS_KEY="$work/key.pem" FIXTURE_TLS_CERT="$work/cert.pem" FIXTURE_DELAY_MS=0 FIXTURE_STEP_MS=3600000 \
+FIXTURE_HOST=0.0.0.0 FIXTURE_TLS_KEY="$work/key.pem" FIXTURE_TLS_CERT="$work/cert.pem" FIXTURE_DELAY_MS=0 FIXTURE_STEP_MS=3600000 FIXTURE_JIRA_PORT=443 \
   node dev/fixture-api.mjs &
 fixture_pid=$!
 
@@ -25,6 +25,7 @@ secret="$(head -c 32 /dev/urandom | base64)"
 # behind the CDN; the API is the fixture, trusted through the throwaway certificate.
 docker run -d --rm --name "$container" -p 3000:3000 \
   --add-host api.example.test:host-gateway \
+  --add-host example-team.atlassian.net:host-gateway \
   -v "$work/cert.pem:/certs/fixture.pem:ro" -e NODE_EXTRA_CA_CERTS=/certs/fixture.pem \
   -e WEB_APP_ORIGIN=https://localhost:3000 \
   -e WEB_API_BASE_URL=https://api.example.test:8443 \
