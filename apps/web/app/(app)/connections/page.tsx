@@ -16,18 +16,19 @@ import type { Session } from "@/lib/session.ts";
 import { userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
 
-import { createConnection, deleteConnection } from "./actions";
+import { createConnection, deleteConnection, startAuthorization } from "./actions";
 
 export const dynamic = "force-dynamic";
 const RETURN_PATH = "/connections";
 
 async function ConnectionsSection({ session, selectedBackendId }: { session: Session; selectedBackendId?: string }) {
+  const config = readWebConfig();
   let backends: ConnectionsBackendList;
   let connections: ConnectionList;
   try {
     [backends, connections] = await Promise.all([
-      userApiRequest<ConnectionsBackendList>(readWebConfig(), session, "/api/v1/backends"),
-      userApiRequest<ConnectionList>(readWebConfig(), session, "/api/v1/connections"),
+      userApiRequest<ConnectionsBackendList>(config, session, "/api/v1/backends"),
+      userApiRequest<ConnectionList>(config, session, "/api/v1/connections"),
     ]);
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={RETURN_PATH} />;
@@ -39,6 +40,10 @@ async function ConnectionsSection({ session, selectedBackendId }: { session: Ses
     connections={connections}
     createConnection={createConnection}
     deleteConnection={deleteConnection}
+    startAuthorization={startAuthorization}
+    delegatedConnectionsEnabled={config.delegatedConnectionsEnabled}
+    canManageConnections={session.role === "admin"}
+    currentUserLabel={session.name?.trim() || session.email?.trim() || undefined}
   />;
 }
 

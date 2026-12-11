@@ -16,6 +16,7 @@ export interface ConnectionKindDeclaration {
   modes: string[];
   secretFields: string[];
   parameters: ConnectionParameter[];
+  delegatedAuthorization?: { owner: "backend"; scopes: string[] };
 }
 interface ConnectionsBackend {
   metadata: { id: string };
@@ -24,7 +25,8 @@ interface ConnectionsBackend {
     encryptionKeys?: ConnectionEncryptionKey[];
     capabilities?: {
       connectionKinds?: Array<
-        string | (Omit<ConnectionKindDeclaration, "modes" | "secretFields" | "parameters"> & Partial<Pick<ConnectionKindDeclaration, "modes" | "secretFields" | "parameters">>)
+        string | (Omit<ConnectionKindDeclaration, "modes" | "secretFields" | "parameters" | "delegatedAuthorization"> &
+          Partial<Pick<ConnectionKindDeclaration, "modes" | "secretFields" | "parameters" | "delegatedAuthorization">>)
       >;
     };
   };
@@ -68,9 +70,11 @@ export interface CreateConnectionInput {
   parameters: Record<string, string>;
   encryptedValue: EncryptedConnectionValue;
 }
-export interface ConnectionRequestBody extends Omit<CreateConnectionInput, "mode"> {
-  authorization: { mode: "service" };
-}
+export type ConnectionRequestBody = Omit<CreateConnectionInput, "mode"> & {
+  authorization:
+    | { mode: "service" }
+    | { mode: "delegated"; subjectRef: string; requestedScopes: string[] };
+};
 
 export function systemName(kind: string): string {
   const words = kind
@@ -96,6 +100,12 @@ export function connectionBackends(list: ConnectionsBackendList, now = Date.now(
               modes: item.modes ?? [],
               secretFields: item.secretFields ?? [],
               parameters: item.parameters ?? [],
+              ...(item.delegatedAuthorization?.owner === "backend" &&
+              Array.isArray(item.delegatedAuthorization.scopes) &&
+              item.delegatedAuthorization.scopes.length > 0 &&
+              item.delegatedAuthorization.scopes.every((scope) => typeof scope === "string" && PRINTABLE.test(scope))
+                ? { delegatedAuthorization: { owner: "backend" as const, scopes: [...item.delegatedAuthorization.scopes] } }
+                : {}),
             },
       ),
       encryptionKeys: backend.spec?.encryptionKeys?.filter(isSupportedEncryptionKey) ?? [],
@@ -127,16 +137,22 @@ function parametersMatch(given: Record<string, string>, declared: ConnectionPara
   );
 }
 
-export function connectionRequestBody(input: CreateConnectionInput, list: ConnectionsBackendList): ConnectionRequestBody | undefined {
+export function connectionRequestBody(
+  input: CreateConnectionInput,
+  list: ConnectionsBackendList,
+  subjectRef?: string,
+): ConnectionRequestBody | undefined {
   const backend = connectionBackends(list).find(({ id }) => id === input?.backendId);
-  const declaration = backend?.kinds.find(({ kind, modes }) => kind === input?.connectionKind && modes.includes("service"));
+  const declaration = backend?.kinds.find(({ kind, modes }) => kind === input?.connectionKind && modes.includes(input?.mode));
   const value = input?.encryptedValue;
   const recipient = value?.recipients?.[0];
   const displayName = typeof input?.displayName === "string" ? input.displayName.trim() : "";
   if (
     !backend ||
     !declaration ||
-    input.mode !== "service" ||
+    (input.mode !== "service" && input.mode !== "delegated") ||
+    (input.mode === "delegated" &&
+      (!isConnectionId(subjectRef) || declaration.delegatedAuthorization?.owner !== "backend")) ||
     declaration.secretFields.length === 0 ||
     backend.encryptionKeys.length === 0 ||
     typeof input.name !== "string" ||
@@ -177,6 +193,12 @@ export function connectionRequestBody(input: CreateConnectionInput, list: Connec
       nonce: value.nonce,
       ciphertext: value.ciphertext,
     },
-    authorization: { mode: "service" },
+    authorization: input.mode === "service"
+      ? { mode: "service" }
+      : {
+          mode: "delegated",
+          subjectRef: subjectRef!,
+          requestedScopes: [...declaration.delegatedAuthorization!.scopes],
+        },
   };
 }

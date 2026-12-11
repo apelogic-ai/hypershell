@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { encryptConnectionValue } from "@/lib/connection-value.ts";
+import { DELEGATED_AUTHORIZATION_STORAGE_KEY, serializeDelegatedAuthorizationState } from "@/lib/delegated-authorization.ts";
 import {
   connectionName,
   systemName,
@@ -20,12 +21,19 @@ import styles from "./connections.module.css";
 
 export type CreateConnectionResult = { kind: "created"; name: string; phase?: string } | { kind: "refused"; message: string };
 export type DeleteConnectionResult = { kind: "accepted"; phase?: string } | { kind: "refused"; message: string };
+export type StartAuthorizationResult =
+  | { kind: "accepted"; connectionId: string; authorizationRequestId: string }
+  | { kind: "refused"; message: string };
 interface ConnectionsProps {
   backends: ConnectionBackend[];
   selectedBackendId?: string;
   connections: ConnectionList;
   createConnection(input: CreateConnectionInput): Promise<CreateConnectionResult>;
   deleteConnection(id: string): Promise<DeleteConnectionResult>;
+  startAuthorization?(connectionId: string): Promise<StartAuthorizationResult>;
+  delegatedConnectionsEnabled?: boolean;
+  canManageConnections?: boolean;
+  currentUserLabel?: string;
   pollMs?: number;
 }
 
@@ -33,7 +41,8 @@ const fieldLabel = (name: string) => {
   const words = name
     .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
     .replace(/[-_]+/gu, " ")
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/\bid\b/gu, "ID");
   return `${words[0]?.toUpperCase() ?? ""}${words.slice(1)}`;
 };
 const phaseStatus = (phase?: string) =>
@@ -45,6 +54,8 @@ const phaseStatus = (phase?: string) =>
         ? { label: "Deleting", tone: "neutral" as const }
         : phase === "Revoked"
           ? { label: "Deleted", tone: "neutral" as const }
+          : phase === "AwaitingAuthorization"
+            ? { label: "Ready to connect", tone: "neutral" as const }
           : phase === "Provisioning" || phase === "Unverified"
             ? { label: "Pending", tone: "neutral" as const }
             : { label: phase || "Pending", tone: "neutral" as const };
@@ -60,7 +71,18 @@ const reason = (connection: ConnectionSummary) => {
   return undefined;
 };
 
-export function Connections({ backends, selectedBackendId, connections, createConnection, deleteConnection, pollMs = 3_000 }: ConnectionsProps) {
+export function Connections({
+  backends,
+  selectedBackendId,
+  connections,
+  createConnection,
+  deleteConnection,
+  startAuthorization,
+  delegatedConnectionsEnabled = false,
+  canManageConnections = false,
+  currentUserLabel,
+  pollMs = 3_000,
+}: ConnectionsProps) {
   const router = useRouter();
   const selected = selectedBackendId === undefined ? backends[0] : backends.find(({ id }) => id === selectedBackendId);
   const [, startRefresh] = useTransition();
@@ -69,6 +91,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
   );
   const [picker, setPicker] = useState(false);
   const [kind, setKind] = useState<ConnectionKindDeclaration>();
+  const [authorizationMode, setAuthorizationMode] = useState<"service" | "delegated">("service");
   const [values, setValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string>();
@@ -85,11 +108,13 @@ export function Connections({ backends, selectedBackendId, connections, createCo
   const delegatedKinds = backend.kinds.filter(({ modes }) => modes.includes("delegated"));
   const serviceKinds = backend.kinds.filter(({ modes, secretFields }) => modes.includes("service") && secretFields.length > 0 && backend.encryptionKeys.length > 0);
   const userRows = scoped.filter(({ spec }) => spec.authorization.mode === "delegated");
+  const shownDelegatedKinds = delegatedConnectionsEnabled || userRows.length > 0 ? delegatedKinds : [];
   const serviceRows = scoped.filter(({ spec }) => spec.authorization.mode === "service");
   const close = () => {
     if (!pending) {
       setPicker(false);
       setKind(undefined);
+      setAuthorizationMode("service");
       setValues({});
       setMessage(undefined);
     }
@@ -109,7 +134,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
         backendId: backend.id,
         connectionKind: kind.kind,
         name,
-        mode: "service",
+        mode: authorizationMode,
         parameters,
         value: secret,
         encryptionKeys: backend.encryptionKeys,
@@ -117,7 +142,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
       const result = await createConnection({
         backendId: backend.id,
         connectionKind: kind.kind,
-        mode: "service",
+        mode: authorizationMode,
         name,
         displayName,
         parameters,
@@ -131,7 +156,13 @@ export function Connections({ backends, selectedBackendId, connections, createCo
       setKind(undefined);
       setPicker(false);
       const status = phaseStatus(result.phase);
-      setMessage(status.label === "Pending" ? `${result.name} added. Waiting for the backend to set it up.` : `${result.name} added · ${status.label}`);
+      setMessage(
+        authorizationMode === "delegated"
+          ? `${result.name} saved.`
+          : status.label === "Pending"
+            ? `${result.name} added. Waiting for the backend to set it up.`
+            : `${result.name} added · ${status.label}`,
+      );
       router.refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "The account could not be added. Try again.");
@@ -147,6 +178,28 @@ export function Connections({ backends, selectedBackendId, connections, createCo
     setConfirming(undefined);
     setMessage(result.kind === "accepted" ? "Connection deletion started." : result.message);
     router.refresh();
+  }
+
+  async function connect(connection: ConnectionSummary) {
+    if (!delegatedConnectionsEnabled || startAuthorization === undefined) return;
+    setPending(true);
+    setMessage(undefined);
+    const result = await startAuthorization(connection.metadata.id);
+    setPending(false);
+    if (result.kind === "refused") {
+      setMessage(result.message);
+      return;
+    }
+    try {
+      sessionStorage.setItem(DELEGATED_AUTHORIZATION_STORAGE_KEY, serializeDelegatedAuthorizationState({
+        backendId: backend.id,
+        connectionId: result.connectionId,
+        authorizationRequestId: result.authorizationRequestId,
+      }));
+      router.push("/connections/authorize");
+    } catch {
+      setMessage("That authorization request could not be opened. Try again.");
+    }
   }
 
   return (
@@ -167,9 +220,21 @@ export function Connections({ backends, selectedBackendId, connections, createCo
         </p>
       ) : (
         <>
-          {delegatedKinds.length > 0 || userRows.length > 0 ? (
+          {shownDelegatedKinds.length > 0 ? (
             <AccountsSection title="User accounts" count={userRows.length}>
-              <UserAccountsTable kinds={delegatedKinds} rows={userRows} />
+              <UserAccountsTable
+                kinds={shownDelegatedKinds}
+                rows={userRows}
+                canManageConnections={canManageConnections}
+                connectEnabled={delegatedConnectionsEnabled}
+                currentUserLabel={currentUserLabel}
+                pending={pending}
+                onConnect={(connection) => void connect(connection)}
+                onSetup={(item) => {
+                  setAuthorizationMode("delegated");
+                  setKind(item);
+                }}
+              />
             </AccountsSection>
           ) : null}
           <AccountsSection
@@ -215,6 +280,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
                 variant="outline"
                 onClick={() => {
                   setPicker(false);
+                  setAuthorizationMode("service");
                   setKind(item);
                 }}
               >
@@ -239,14 +305,27 @@ export function Connections({ backends, selectedBackendId, connections, createCo
           {kind ? (
             <form className="grid gap-4" onSubmit={(event) => void submit(event)}>
               <DialogHeader>
-                <DialogTitle>Add {systemName(kind.kind)} account</DialogTitle>
-                <DialogDescription>The secret is encrypted in this browser and cannot be read back.</DialogDescription>
+                <DialogTitle>
+                  {authorizationMode === "delegated" ? `Set up ${systemName(kind.kind)} OAuth app` : `Add ${systemName(kind.kind)} account`}
+                </DialogTitle>
+                <DialogDescription>
+                  The secret is encrypted in this browser and cannot be read back.
+                </DialogDescription>
               </DialogHeader>
-              <Field label="Name" value={values.displayName ?? ""} onChange={(value) => setValues((current) => ({ ...current, displayName: value }))} />
+              <Field
+                hint={authorizationMode === "delegated" ? "A label for this OAuth app on the Connections page." : undefined}
+                label="Name"
+                value={values.displayName ?? ""}
+                onChange={(value) => setValues((current) => ({ ...current, displayName: value }))}
+              />
               {kind.parameters.map((item) => (
                 <Field
                   key={item.name}
-                  label={item.description || fieldLabel(item.name)}
+                  label={
+                    authorizationMode === "delegated" && item.name === "cloudId"
+                      ? `${systemName(kind.kind)} cloud ID`
+                      : item.description || fieldLabel(item.name)
+                  }
                   value={values[`parameter:${item.name}`] ?? ""}
                   onChange={(value) =>
                     setValues((current) => ({
@@ -280,7 +359,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
                   Cancel
                 </Button>
                 <Button disabled={pending} type="submit">
-                  {pending ? "Adding…" : "Add account"}
+                  {pending ? "Saving…" : authorizationMode === "delegated" ? "Save OAuth app" : "Add account"}
                 </Button>
               </DialogFooter>
             </form>
@@ -379,14 +458,31 @@ function StatusBadge({ phase, empty = false }: { phase?: string; empty?: boolean
   );
 }
 
-function UserAccountsTable({ kinds, rows }: { kinds: ConnectionKindDeclaration[]; rows: ConnectionSummary[] }) {
+function UserAccountsTable({
+  kinds,
+  rows,
+  canManageConnections,
+  connectEnabled,
+  currentUserLabel,
+  pending,
+  onConnect,
+  onSetup,
+}: {
+  kinds: ConnectionKindDeclaration[];
+  rows: ConnectionSummary[];
+  canManageConnections: boolean;
+  connectEnabled: boolean;
+  currentUserLabel?: string;
+  pending: boolean;
+  onConnect(connection: ConnectionSummary): void;
+  onSetup(kind: ConnectionKindDeclaration): void;
+}) {
   return (
     <table aria-label="User accounts" className={styles.table}>
       <thead>
         <tr>
           <th>System</th>
           <th>Signed in as</th>
-          <th>Agent</th>
           <th>Status</th>
           <th><span className="sr-only">Action</span></th>
         </tr>
@@ -395,17 +491,32 @@ function UserAccountsTable({ kinds, rows }: { kinds: ConnectionKindDeclaration[]
         {kinds.map((kind) => {
           const connection = rows.find(({ spec }) => spec.connectionKind === kind.kind);
           const system = systemName(kind.kind);
+          const canSetUp = connectEnabled && canManageConnections && kind.secretFields.length > 0 && kind.delegatedAuthorization?.owner === "backend";
+          const canConnect = connection?.status.phase === "AwaitingAuthorization" || connection?.status.phase === "Active";
           return (
             <tr key={kind.kind}>
               <td data-label="System"><SystemCell system={system} /></td>
-              <td data-label="Signed in as">{connection?.spec.authorization.subjectRef ?? "-"}</td>
-              <td data-label="Agent">-</td>
+              <td data-label="Signed in as">
+                {connection?.status.phase === "Active" ? currentUserLabel ?? "Connected account" : "Not connected yet"}
+              </td>
               <td data-label="Status"><StatusBadge empty={!connection} phase={connection?.status.phase} /></td>
               <td className={styles.rowActions}>
-                <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                  <span className="text-xs text-muted-foreground">Coming soon</span>
-                  <Button aria-label={`Connect ${system}`} disabled>Connect</Button>
-                </span>
+                {connection ? (
+                  <span className="inline-grid justify-items-end gap-1">
+                    <Button
+                      aria-label={`${connection.status.phase === "Active" ? "Reconnect" : "Connect"} ${system}`}
+                      disabled={!connectEnabled || !canConnect || pending}
+                      onClick={() => onConnect(connection)}
+                    >
+                      {connection.status.phase === "Active" ? "Reconnect" : "Connect"}
+                    </Button>
+                    {!connectEnabled ? <span className="text-xs text-muted-foreground">Connect is not enabled yet.</span> : null}
+                  </span>
+                ) : canSetUp ? (
+                  <Button aria-label={`Set up ${system} OAuth app`} onClick={() => onSetup(kind)}>Set up OAuth app</Button>
+                ) : (
+                  <span className="text-xs text-muted-foreground">Owner setup required.</span>
+                )}
               </td>
             </tr>
           );
@@ -492,11 +603,34 @@ function ServiceAccountsTable({
     </table>
   );
 }
-function Field({ label, value, onChange, secret = false }: { label: string; value: string; onChange(value: string): void; secret?: boolean }) {
+function Field({
+  label,
+  value,
+  onChange,
+  hint,
+  secret = false,
+}: {
+  label: string;
+  value: string;
+  onChange(value: string): void;
+  hint?: string;
+  secret?: boolean;
+}) {
+  const inputId = useId();
+  const hintId = `${inputId}-hint`;
   return (
-    <label className="grid gap-1.5 text-sm font-semibold">
-      {label}
-      <Input required autoComplete={secret ? "new-password" : "off"} type={secret ? "password" : "text"} value={value} onChange={(event) => onChange(event.target.value)} />
-    </label>
+    <div className="grid gap-1.5 text-sm">
+      <label className="font-semibold" htmlFor={inputId}>{label}</label>
+      {hint ? <span className="text-xs text-muted-foreground" id={hintId}>{hint}</span> : null}
+      <Input
+        required
+        aria-describedby={hint ? hintId : undefined}
+        autoComplete="off"
+        id={inputId}
+        type={secret ? "password" : "text"}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </div>
   );
 }
