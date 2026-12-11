@@ -2,18 +2,17 @@
 
 import { readWebConfig } from "@/lib/config.ts";
 import {
+  connectionRequestBody,
   isConnectionId,
-  jiraConnectionRequestBody,
-  type CreateJiraConnectionInput,
+  type ConnectionsBackendList,
+  type CreateConnectionInput,
 } from "@/lib/connections.ts";
-import { JiraSiteAddressError, resolveJiraCloudId } from "@/lib/jira-site.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { currentUserSession } from "@/lib/user-session.ts";
 
 import type {
-  CreateJiraConnectionResult,
+  CreateConnectionResult,
   DeleteConnectionResult,
-  ResolveJiraSiteResult,
 } from "@/components/v3/connections";
 
 export async function deleteConnection(connectionId: string): Promise<DeleteConnectionResult> {
@@ -42,26 +41,16 @@ export async function deleteConnection(connectionId: string): Promise<DeleteConn
   }
 }
 
-export async function resolveJiraSiteAddress(address: string): Promise<ResolveJiraSiteResult> {
-  if (await currentUserSession() === undefined) {
-    return { kind: "refused", message: "Sign in again, then try adding the connection." };
-  }
-  try {
-    return { kind: "resolved", cloudId: await resolveJiraCloudId(address) };
-  } catch (error) {
-    return {
-      kind: "refused",
-      message: error instanceof JiraSiteAddressError
-        ? error.message
-        : "That Jira site could not be found. Check the address and try again.",
-    };
-  }
-}
-
-export async function createJiraConnection(input: CreateJiraConnectionInput): Promise<CreateJiraConnectionResult> {
+export async function createConnection(input: CreateConnectionInput): Promise<CreateConnectionResult> {
   const session = await currentUserSession();
   if (session === undefined) return { kind: "refused", message: "Sign in again, then try adding the connection." };
-  const requestBody = jiraConnectionRequestBody(input);
+  let backends: ConnectionsBackendList;
+  try {
+    backends = await userApiRequest<ConnectionsBackendList>(readWebConfig(), session, "/api/v1/backends");
+  } catch {
+    return { kind: "refused", message: "The backend could not be checked. Try again." };
+  }
+  const requestBody = connectionRequestBody(input, backends);
   if (requestBody === undefined) return { kind: "refused", message: "Check the connection details and try again." };
 
   try {
@@ -82,8 +71,8 @@ export async function createJiraConnection(input: CreateJiraConnectionInput): Pr
       return { kind: "refused", message: "Only the organization owner can add a connection." };
     }
     if (error instanceof UserApiError && error.status === 409) {
-      return { kind: "refused", message: "A Jira connection with this name already exists." };
+      return { kind: "refused", message: "An account with this name already exists for that system." };
     }
-    return { kind: "refused", message: "Jira connection could not be added. Check the details and try again." };
+    return { kind: "refused", message: "The account could not be added. Check the details and try again." };
   }
 }

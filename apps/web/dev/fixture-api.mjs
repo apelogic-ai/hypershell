@@ -10,7 +10,7 @@
 //                         --experimental-https` creates; the fixture waits for them
 //   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
 //   FIXTURE_STEP_MS       time per enrollment step (registered, online, discovered); default 10000
-// POST /__state?backends=empty|one&enrollment=pending|registered|online|discovered&inventory=reported|callers|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
+// POST /__state?backends=empty|one|two&connections=reset|existing|failed&enrollment=pending|registered|online|discovered&inventory=reported|callers|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
 // sets what it returns.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -170,7 +170,7 @@ function enrollmentState() {
 }
 
 function backendList() {
-  const items = state.backends === "empty" ? [] : [production];
+  const items = state.backends === "empty" ? [] : state.backends === "two" ? [production, staging] : [production];
   const enrolled = enrollmentState();
   if (enrolled && enrolled !== "pending") items.push(staging);
   return {
@@ -183,9 +183,9 @@ function backendList() {
         encryptionKeys: [connectionVector.publicKey],
         capabilities: {
           driver: { kind: "agentcore" },
-          connectionKinds: [{
+          connectionKinds: backend.id === staging.id ? [] : [{
             kind: "jira",
-            modes: ["service"],
+            modes: ["service", "delegated"],
             secretFields: ["clientId", "clientSecret"],
             parameters: [{ name: "cloudId", description: "The Jira site's cloud ID.", format: "uuid" }],
           }],
@@ -266,6 +266,10 @@ async function handle(request, response) {
         state.connections = "existing";
         state.connectionDeletionStarted = false;
       }
+      if (key === "connections" && value === "failed") {
+        state.connections = "failed";
+        state.connectionDeletionStarted = false;
+      }
       if (key === "scans" && value === "reset") {
         scans.splice(0, scans.length - 1);
         state.scanStart = "accepted";
@@ -310,7 +314,7 @@ async function handle(request, response) {
         backendRef: { id: production.id },
         authorization: { mode: "service" },
       },
-      status: { observedGeneration: 1, conditions: [], phase },
+      status: { observedGeneration: 1, conditions: phase === "Failed" ? [{ reason: "ProviderRefused", message: "The account was refused." }] : [], phase },
     });
     return state.connections === "existing"
       ? send(200, {
@@ -320,7 +324,9 @@ async function handle(request, response) {
           ],
           inUseConnectionIds: [boundConnectionId],
         })
-      : send(200, { items: [], inUseConnectionIds: [] });
+      : state.connections === "failed"
+        ? send(200, { items: [connection(deletableConnectionId, "Work items", "Failed")], inUseConnectionIds: [] })
+        : send(200, { items: [], inUseConnectionIds: [] });
   }
   if (route === "POST /api/v1/connections") {
     const requestBody = JSON.parse(await body(request) || "{}");

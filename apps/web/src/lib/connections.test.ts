@@ -1,13 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  connectionName,
-  jiraConnectionRequestBody,
-  jiraProviders,
-  type ConnectionsBackendList,
-  type CreateJiraConnectionInput,
-} from "./connections.ts";
+import { connectionBackends, connectionName, connectionRequestBody, systemName, type ConnectionsBackendList, type CreateConnectionInput } from "./connections.ts";
 
 const key = {
   keyId: "connection-key-v1",
@@ -15,39 +9,45 @@ const key = {
   suites: ["RSA-OAEP-256+A256GCM"],
   publicKeyJwk: { kty: "RSA", n: "public-modulus", e: "AQAB" },
 };
+const list: ConnectionsBackendList = {
+  items: [
+    {
+      metadata: { id: "ready" },
+      spec: {
+        displayName: "fallback",
+        encryptionKeys: [key],
+        capabilities: {
+          connectionKinds: [
+            {
+              kind: "work-tracker",
+              modes: ["service"],
+              secretFields: ["clientId", "clientSecret"],
+              parameters: [{ name: "siteId", format: "uuid" }],
+            },
+            { kind: "source-code", modes: ["delegated"], parameters: [] },
+            "future-system",
+          ],
+        },
+      },
+    },
+    {
+      metadata: { id: "empty" },
+      spec: { displayName: "Empty", capabilities: { connectionKinds: [] } },
+    },
+  ],
+  identities: [{ backendId: "ready", backendIdentity: "Production" }],
+};
 
-test("Jira cards come only from a backend's complete supported declaration", () => {
-  const list: ConnectionsBackendList = {
-    items: [
-      {
-        metadata: { id: "ready" },
-        spec: {
-          displayName: "ready",
-          encryptionKeys: [key],
-          capabilities: { connectionKinds: [{
-            kind: "jira",
-            modes: ["service"],
-            secretFields: ["clientId", "clientSecret"],
-            parameters: [{ name: "cloudId", format: "uuid" }],
-          }] },
-        },
-      },
-      {
-        metadata: { id: "missing-key" },
-        spec: { displayName: "missing-key", capabilities: { connectionKinds: [{ kind: "jira", modes: ["service"] }] } },
-      },
-      {
-        metadata: { id: "future-shape" },
-        spec: {
-          displayName: "future-shape",
-          encryptionKeys: [{ ...key, algorithm: "future" }],
-          capabilities: { connectionKinds: ["jira"] },
-        },
-      },
-    ],
-    identities: [{ backendId: "ready", backendIdentity: "Production" }],
-  };
-  assert.deepEqual(jiraProviders(list), [{ backendId: "ready", backendName: "Production", encryptionKeys: [key] }]);
+test("backends and systems come only from each backend declaration", () => {
+  const backends = connectionBackends(list);
+  assert.equal(backends[0]?.name, "Production");
+  assert.deepEqual(
+    backends[0]?.kinds.map(({ kind }) => kind),
+    ["work-tracker", "source-code", "future-system"],
+  );
+  assert.deepEqual(backends[0]?.encryptionKeys, [key]);
+  assert.deepEqual(backends[1]?.kinds, []);
+  assert.equal(systemName("work-tracker"), "Work tracker");
 });
 
 test("connection names are stable contract slugs", () => {
@@ -56,45 +56,69 @@ test("connection names are stable contract slugs", () => {
   assert.throws(() => connectionName("!!!"), /name/i);
 });
 
-test("the server request is reconstructed without unknown or plaintext fields", () => {
+test("the server rebuilds only a declared service request and strips plaintext extras", () => {
   const input = {
-    backendId: "backend-1",
+    backendId: "ready",
+    connectionKind: "work-tracker",
+    mode: "service",
     name: "work-items",
     displayName: " Work items ",
-    cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b",
+    parameters: { siteId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
     encryptedValue: {
       format: "encrypted",
       version: 2,
       issuedAt: 1_796_817_600,
       suite: "RSA-OAEP-256+A256GCM",
-      recipients: [{ keyId: "connection-key-v1", algorithm: "RSA-OAEP-256", encapsulation: "wrapped" }],
+      recipients: [
+        {
+          keyId: "connection-key-v1",
+          algorithm: "RSA-OAEP-256",
+          encapsulation: "wrapped",
+        },
+      ],
       nonce: "nonce",
       ciphertext: "ciphertext",
-      plaintext: { clientId: "must-not-pass", clientSecret: "must-not-pass" },
+      plaintext: { clientSecret: "must-not-pass" },
     },
     clientSecret: "must-not-pass",
-  } as unknown as CreateJiraConnectionInput;
-  const body = jiraConnectionRequestBody(input);
+  } as unknown as CreateConnectionInput;
+  const body = connectionRequestBody(input, list);
   assert.deepEqual(body, {
-    backendId: "backend-1",
-    connectionKind: "jira",
+    backendId: "ready",
+    connectionKind: "work-tracker",
     name: "work-items",
     displayName: "Work items",
-    parameters: { cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
+    parameters: { siteId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
     encryptedValue: {
       format: "encrypted",
       version: 2,
       issuedAt: 1_796_817_600,
       suite: "RSA-OAEP-256+A256GCM",
-      recipients: [{ keyId: "connection-key-v1", algorithm: "RSA-OAEP-256", encapsulation: "wrapped" }],
+      recipients: [
+        {
+          keyId: "connection-key-v1",
+          algorithm: "RSA-OAEP-256",
+          encapsulation: "wrapped",
+        },
+      ],
       nonce: "nonce",
       ciphertext: "ciphertext",
     },
     authorization: { mode: "service" },
   });
   assert.doesNotMatch(JSON.stringify(body), /must-not-pass/u);
-  assert.equal(jiraConnectionRequestBody({
-    ...input,
-    encryptedValue: { ...input.encryptedValue, recipients: undefined },
-  } as unknown as CreateJiraConnectionInput), undefined);
+  assert.equal(connectionRequestBody({ ...input, connectionKind: "undeclared" } as CreateConnectionInput, list), undefined);
+  assert.equal(connectionRequestBody({ ...input, mode: "delegated" } as CreateConnectionInput, list), undefined);
+  assert.equal(connectionRequestBody({ ...input, backendId: "foreign" } as CreateConnectionInput, list), undefined);
+  assert.equal(connectionRequestBody({ ...input, parameters: {} } as CreateConnectionInput, list), undefined);
+  assert.equal(
+    connectionRequestBody(
+      {
+        ...input,
+        parameters: { siteId: "not-a-uuid" },
+      } as CreateConnectionInput,
+      list,
+    ),
+    undefined,
+  );
 });

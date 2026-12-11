@@ -1,144 +1,209 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-
-import type { ConnectionList, CreateJiraConnectionInput } from "@/lib/connections.ts";
-
+import type { ConnectionBackend, ConnectionList, CreateConnectionInput } from "@/lib/connections.ts";
 import { Connections } from "./connections";
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/connection-value.ts", () => ({
   encryptConnectionValue: vi.fn(async () => ({
     format: "encrypted",
     version: 2,
     issuedAt: 1_796_817_600,
     suite: "RSA-OAEP-256+A256GCM",
-    recipients: [{ keyId: "connection-key-v1", algorithm: "RSA-OAEP-256", encapsulation: "wrapped" }],
+    recipients: [
+      {
+        keyId: "connection-key-v1",
+        algorithm: "RSA-OAEP-256",
+        encapsulation: "wrapped",
+      },
+    ],
     nonce: "nonce",
     ciphertext: "ciphertext",
   })),
 }));
-
-const provider = {
-  backendId: "backend-1",
-  backendName: "Production",
-  encryptionKeys: [{
-    keyId: "connection-key-v1",
-    algorithm: "RSA-OAEP-256",
-    suites: ["RSA-OAEP-256+A256GCM"],
-    publicKeyJwk: { kty: "RSA", n: "public", e: "AQAB" },
-  }],
+const backend: ConnectionBackend = {
+  id: "backend-1",
+  name: "Production",
+  encryptionKeys: [
+    {
+      keyId: "connection-key-v1",
+      algorithm: "RSA-OAEP-256",
+      suites: ["RSA-OAEP-256+A256GCM"],
+      publicKeyJwk: { kty: "RSA", n: "public", e: "AQAB" },
+    },
+  ],
+  kinds: [
+    {
+      kind: "work-tracker",
+      modes: ["service"],
+      secretFields: ["clientId", "clientSecret"],
+      parameters: [{ name: "siteId", description: "Site ID", format: "uuid" }],
+    },
+    {
+      kind: "source-code",
+      modes: ["delegated"],
+      secretFields: [],
+      parameters: [],
+    },
+  ],
 };
-
-const existing: ConnectionList = {
+const connections: ConnectionList = {
   items: [
     {
       metadata: { id: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
-      spec: { displayName: "Work items", connectionKind: "jira", backendRef: { id: "backend-1" } },
-      status: { phase: "Active" },
-    },
-    {
-      metadata: { id: "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
-      spec: { displayName: "Release notes", connectionKind: "jira", backendRef: { id: "backend-1" } },
-      status: { phase: "Active" },
+      spec: {
+        name: "work",
+        displayName: "Work items",
+        connectionKind: "work-tracker",
+        backendRef: { id: "backend-1" },
+        authorization: { mode: "service" },
+      },
+      status: {
+        phase: "Failed",
+        conditions: [{ message: "The account was refused." }],
+      },
     },
   ],
-  inUseConnectionIds: ["4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b"],
 };
 
 describe("Connections", () => {
-  it("confirms once and keeps the deletion result in place", async () => {
-    const user = userEvent.setup();
-    const deleteConnection = vi.fn(async () => ({ kind: "accepted" as const, phase: "Revoking" }));
-    render(<Connections
-      providers={[provider]}
-      connections={existing}
-      resolveSite={vi.fn()}
-      createConnection={vi.fn()}
-      deleteConnection={deleteConnection}
-    />);
-
-    const card = screen.getByText("Work items").closest("div[data-slot='card']") as HTMLElement;
-    await user.click(within(card).getByRole("button", { name: "Delete" }));
-    expect(within(card).getByText("Delete Work items?")).toBeInTheDocument();
-    expect(deleteConnection).not.toHaveBeenCalled();
-    await user.click(within(card).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(deleteConnection).toHaveBeenCalledWith("3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b"));
-    expect(within(card).getByText("Connection deletion started.")).toBeInTheDocument();
+  it("shows backend-scoped user and service account tables with delegated Connect coming soon", () => {
+    render(<Connections backends={[backend]} selectedBackendId="backend-1" connections={connections} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
+    expect(screen.getByLabelText("Backend")).toHaveValue("backend-1");
+    expect(screen.getByRole("region", { name: "User accounts" })).toHaveTextContent("Source code");
+    expect(within(screen.getByRole("region", { name: "User accounts" })).getByRole("button", { name: "Connect Source code" })).toBeDisabled();
+    expect(screen.getByText("Coming soon")).toBeVisible();
+    const service = screen.getByRole("region", { name: "Service accounts" });
+    expect(service).toHaveTextContent("Work items");
+    expect(service).toHaveTextContent("Failed");
+    expect(service).toHaveTextContent("The account was refused.");
   });
 
-  it("disables deletion with one reason when agents use the connection", () => {
-    const deleteConnection = vi.fn();
-    render(<Connections
-      providers={[provider]}
-      connections={existing}
-      resolveSite={vi.fn()}
-      createConnection={vi.fn()}
-      deleteConnection={deleteConnection}
-    />);
-
-    const card = screen.getByText("Release notes").closest("div[data-slot='card']") as HTMLElement;
-    expect(within(card).getByRole("button", { name: "Delete" })).toBeDisabled();
-    expect(within(card).getByText("Agents are using this connection.")).toBeInTheDocument();
-    expect(deleteConnection).not.toHaveBeenCalled();
-  });
-
-  it("adds Jira in place without passing plaintext to the server action", async () => {
+  it("adds a declared service account through a write-only generated form", async () => {
     const user = userEvent.setup();
-    const resolveSite = vi.fn(async () => ({ kind: "resolved" as const, cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" }));
-    const createConnection = vi.fn(async (_input: CreateJiraConnectionInput) => ({
+    const createConnection = vi.fn(async (_input: CreateConnectionInput) => ({
       kind: "created" as const,
       name: "Work items",
-      phase: "Unverified",
+      phase: "Provisioning",
     }));
-    render(<Connections
-      providers={[provider]}
-      connections={{ items: [] }}
-      resolveSite={resolveSite}
-      createConnection={createConnection}
-      deleteConnection={vi.fn()}
-    />);
-
-    expect(screen.getByRole("heading", { name: "Jira" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Add" }));
+    render(<Connections backends={[backend]} selectedBackendId="backend-1" connections={{ items: [] }} createConnection={createConnection} deleteConnection={vi.fn()} />);
+    await user.click(within(screen.getByRole("region", { name: "Service accounts" })).getByRole("button", { name: "Add account" }));
+    await user.click(screen.getByRole("button", { name: "Work tracker" }));
     await user.type(screen.getByLabelText("Name"), "Work items");
-    await user.type(screen.getByLabelText("Jira site address"), "https://example-team.atlassian.net");
-    await user.type(screen.getByLabelText("Client ID"), "browser-client-id");
-    await user.type(screen.getByLabelText("Client secret"), "browser-client-secret");
-    await user.click(screen.getByRole("button", { name: "Add connection" }));
-
+    await user.type(screen.getByLabelText("Site ID"), "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
+    await user.type(screen.getByLabelText("Client id"), "browser-id");
+    await user.type(screen.getByLabelText("Client secret"), "browser-secret");
+    expect(screen.getByLabelText("Client secret")).toHaveAttribute("type", "password");
+    await user.click(within(screen.getByRole("dialog", { name: "Add Work tracker account" })).getByRole("button", { name: "Add account" }));
     await waitFor(() => expect(createConnection).toHaveBeenCalledTimes(1));
-    expect(resolveSite).toHaveBeenCalledWith("https://example-team.atlassian.net");
-    const sent = createConnection.mock.calls[0]![0];
-    expect(sent).toMatchObject({
-      backendId: "backend-1",
-      name: "work-items",
-      displayName: "Work items",
-      cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b",
-      encryptedValue: { ciphertext: "ciphertext" },
-    });
-    expect(JSON.stringify(sent)).not.toContain("browser-client-id");
-    expect(JSON.stringify(sent)).not.toContain("browser-client-secret");
-    expect(screen.getByText("Jira connection added.")).toBeInTheDocument();
-    expect(screen.getByText("Work items · Setting up")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Jira" })).toBeInTheDocument();
+    expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
+    expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
   });
 
-  it("keeps a plain refusal in the form", async () => {
+  it("does not offer an add action for an empty backend", () => {
+    render(
+      <Connections
+        backends={[{ ...backend, id: "empty", kinds: [], encryptionKeys: [] }]}
+        selectedBackendId="empty"
+        connections={{ items: [] }}
+        createConnection={vi.fn()}
+        deleteConnection={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("This backend has not declared any connection systems.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
+  });
+
+  it("refuses a backend outside the fetched list instead of falling back to another backend", () => {
+    render(<Connections backends={[backend]} selectedBackendId="foreign" connections={{ items: [] }} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
+    expect(screen.getByText("This backend is not connected to your organization.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
+  });
+
+  it("does not offer an incomplete service declaration without a secret or encryption key", () => {
+    const incomplete = {
+      ...backend,
+      kinds: [
+        {
+          kind: "work-tracker",
+          modes: ["service"],
+          secretFields: [],
+          parameters: [],
+        },
+      ],
+      encryptionKeys: [],
+    };
+    render(<Connections backends={[incomplete]} connections={{ items: [] }} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
+    expect(screen.getByRole("region", { name: "Service accounts" })).not.toHaveTextContent("Add account");
+  });
+
+  it("shows an unknown backend phase as neutral plain text", () => {
+    const future = {
+      ...connections,
+      items: [
+        {
+          ...connections.items[0]!,
+          status: { phase: "AwaitingProvider", conditions: [] },
+        },
+      ],
+    };
+    render(<Connections backends={[backend]} connections={future} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
+    expect(screen.getByText("AwaitingProvider")).toBeVisible();
+  });
+
+  it("explains why an account in use cannot be deleted", () => {
+    render(
+      <Connections
+        backends={[backend]}
+        connections={{
+          ...connections,
+          inUseConnectionIds: [connections.items[0]!.metadata.id],
+        }}
+        createConnection={vi.fn()}
+        deleteConnection={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Agents are using this connection.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+  });
+
+  it("confirms once and keeps a deletion refusal on the page", async () => {
     const user = userEvent.setup();
-    render(<Connections
-      providers={[provider]}
-      connections={{ items: [] }}
-      resolveSite={async () => ({ kind: "refused", message: "Enter a Jira site address such as https://example.atlassian.net." })}
-      createConnection={vi.fn()}
-      deleteConnection={vi.fn()}
-    />);
-    await user.click(screen.getByRole("button", { name: "Add" }));
+    const deleteConnection = vi.fn(async () => ({
+      kind: "refused" as const,
+      message: "Agents are using this connection.",
+    }));
+    render(<Connections backends={[backend]} connections={connections} createConnection={vi.fn()} deleteConnection={deleteConnection} />);
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.getByText("Delete Work items?")).toBeVisible();
+    expect(deleteConnection).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteConnection).toHaveBeenCalledWith(connections.items[0]!.metadata.id));
+    expect(screen.getByText("Agents are using this connection.")).toBeVisible();
+  });
+
+  it("keeps a plain add refusal in the generated form", async () => {
+    const user = userEvent.setup();
+    render(
+      <Connections
+        backends={[backend]}
+        connections={{ items: [] }}
+        createConnection={async () => ({
+          kind: "refused",
+          message: "Check the connection details and try again.",
+        })}
+        deleteConnection={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await user.click(screen.getByRole("button", { name: "Work tracker" }));
     await user.type(screen.getByLabelText("Name"), "Work items");
-    await user.type(screen.getByLabelText("Jira site address"), "https://wrong.example");
-    await user.type(screen.getByLabelText("Client ID"), "id");
-    await user.type(screen.getByLabelText("Client secret"), "secret");
-    await user.click(screen.getByRole("button", { name: "Add connection" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Enter a Jira site address");
-    expect(screen.getByLabelText("Jira site address")).toHaveValue("https://wrong.example");
+    await user.type(screen.getByLabelText("Site ID"), "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
+    await user.type(screen.getByLabelText("Client id"), "browser-id");
+    await user.type(screen.getByLabelText("Client secret"), "browser-secret");
+    await user.click(within(screen.getByRole("dialog", { name: "Add Work tracker account" })).getByRole("button", { name: "Add account" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Check the connection details and try again.");
+    expect(screen.getByLabelText("Name")).toHaveValue("Work items");
   });
 });

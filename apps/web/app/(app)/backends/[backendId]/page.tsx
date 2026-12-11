@@ -1,4 +1,5 @@
 import { cache, Suspense } from "react";
+import Link from "next/link";
 
 import { Page } from "@/components/page.tsx";
 import { SectionBoundary } from "@/components/section-boundary.tsx";
@@ -14,6 +15,7 @@ import {
 import { BackendFindings } from "@/components/v3/backend-findings";
 import { BackendMap } from "@/components/v3/backend-map";
 import { PageHeader } from "@/components/v3/page-header";
+import { Button } from "@/components/ui/button";
 import { ScanNow } from "@/components/v3/scan-now";
 import {
   activeScan,
@@ -114,7 +116,8 @@ async function BackendHeader({ session, backendId, returnPath }: SectionProps) {
         title={backend.row.name}
         back={{ href: "/backends", label: "← Backends" }}
         badges={<BackendBadges kind={backend.row.kind} profile={backend.row.profile} heard={backend.row.lastHeartbeatAt !== undefined} />}
-        actions={
+        actions={<div className="flex items-center gap-2">
+          <Button asChild variant="outline"><Link href={`/connections?backend=${encodeURIComponent(backendId)}`}>Connections</Link></Button>
           <ScanNow
             backendId={backendId}
             activeRequestId={activeRequestId}
@@ -122,7 +125,7 @@ async function BackendHeader({ session, backendId, returnPath }: SectionProps) {
             start={startScan}
             progress={scanProgress}
           />
-        }
+        </div>}
       />
       <p className="m-0 font-mono text-xs text-muted-foreground">Backend ID {backendId}</p>
     </div>
