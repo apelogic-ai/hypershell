@@ -33,6 +33,7 @@ interface ConnectionsProps {
   startAuthorization?(connectionId: string): Promise<StartAuthorizationResult>;
   delegatedConnectionsEnabled?: boolean;
   canManageConnections?: boolean;
+  currentUserLabel?: string;
   pollMs?: number;
 }
 
@@ -78,6 +79,7 @@ export function Connections({
   startAuthorization,
   delegatedConnectionsEnabled = false,
   canManageConnections = false,
+  currentUserLabel,
   pollMs = 3_000,
 }: ConnectionsProps) {
   const router = useRouter();
@@ -105,6 +107,7 @@ export function Connections({
   const delegatedKinds = backend.kinds.filter(({ modes }) => modes.includes("delegated"));
   const serviceKinds = backend.kinds.filter(({ modes, secretFields }) => modes.includes("service") && secretFields.length > 0 && backend.encryptionKeys.length > 0);
   const userRows = scoped.filter(({ spec }) => spec.authorization.mode === "delegated");
+  const shownDelegatedKinds = delegatedConnectionsEnabled || userRows.length > 0 ? delegatedKinds : [];
   const serviceRows = scoped.filter(({ spec }) => spec.authorization.mode === "service");
   const close = () => {
     if (!pending) {
@@ -152,7 +155,13 @@ export function Connections({
       setKind(undefined);
       setPicker(false);
       const status = phaseStatus(result.phase);
-      setMessage(status.label === "Pending" ? `${result.name} added. Waiting for the backend to set it up.` : `${result.name} added · ${status.label}`);
+      setMessage(
+        authorizationMode === "delegated"
+          ? `${result.name} saved.`
+          : status.label === "Pending"
+            ? `${result.name} added. Waiting for the backend to set it up.`
+            : `${result.name} added · ${status.label}`,
+      );
       router.refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "The account could not be added. Try again.");
@@ -210,13 +219,14 @@ export function Connections({
         </p>
       ) : (
         <>
-          {delegatedKinds.length > 0 || userRows.length > 0 ? (
+          {shownDelegatedKinds.length > 0 ? (
             <AccountsSection title="User accounts" count={userRows.length}>
               <UserAccountsTable
-                kinds={delegatedKinds}
+                kinds={shownDelegatedKinds}
                 rows={userRows}
                 canManageConnections={canManageConnections}
                 connectEnabled={delegatedConnectionsEnabled}
+                currentUserLabel={currentUserLabel}
                 pending={pending}
                 onConnect={(connection) => void connect(connection)}
                 onSetup={(item) => {
@@ -443,6 +453,7 @@ function UserAccountsTable({
   rows,
   canManageConnections,
   connectEnabled,
+  currentUserLabel,
   pending,
   onConnect,
   onSetup,
@@ -451,6 +462,7 @@ function UserAccountsTable({
   rows: ConnectionSummary[];
   canManageConnections: boolean;
   connectEnabled: boolean;
+  currentUserLabel?: string;
   pending: boolean;
   onConnect(connection: ConnectionSummary): void;
   onSetup(kind: ConnectionKindDeclaration): void;
@@ -461,7 +473,6 @@ function UserAccountsTable({
         <tr>
           <th>System</th>
           <th>Signed in as</th>
-          <th>Agent</th>
           <th>Status</th>
           <th><span className="sr-only">Action</span></th>
         </tr>
@@ -470,13 +481,12 @@ function UserAccountsTable({
         {kinds.map((kind) => {
           const connection = rows.find(({ spec }) => spec.connectionKind === kind.kind);
           const system = systemName(kind.kind);
-          const canSetUp = canManageConnections && kind.secretFields.length > 0 && kind.delegatedAuthorization?.owner === "backend";
+          const canSetUp = connectEnabled && canManageConnections && kind.secretFields.length > 0 && kind.delegatedAuthorization?.owner === "backend";
           const canConnect = connection?.status.phase === "AwaitingAuthorization" || connection?.status.phase === "Active";
           return (
             <tr key={kind.kind}>
               <td data-label="System"><SystemCell system={system} /></td>
-              <td data-label="Signed in as">{connection?.spec.authorization.subjectRef ?? "-"}</td>
-              <td data-label="Agent">-</td>
+              <td data-label="Signed in as">{connection ? currentUserLabel ?? "Connected account" : "Not connected yet"}</td>
               <td data-label="Status"><StatusBadge empty={!connection} phase={connection?.status.phase} /></td>
               <td className={styles.rowActions}>
                 {connection ? (

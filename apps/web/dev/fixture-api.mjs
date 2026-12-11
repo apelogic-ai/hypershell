@@ -10,7 +10,7 @@
 //                         --experimental-https` creates; the fixture waits for them
 //   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
 //   FIXTURE_STEP_MS       time per enrollment step (registered, online, discovered); default 10000
-// POST /__state?backends=empty|one|two&connections=reset|existing|pending|failed&enrollment=pending|registered|online|discovered&inventory=reported|callers|harness|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
+// POST /__state?backends=empty|one|two&connections=reset|existing|pending|failed|delegated&authorization=waiting|success|different&enrollment=pending|registered|online|discovered&inventory=reported|callers|harness|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
 // sets what it returns.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -270,6 +270,7 @@ const state = {
   connections: "empty",
   connectionDeletionStarted: false,
   delegatedConnection: undefined,
+  authorizationOutcome: "waiting",
 };
 const codes = new Map();
 
@@ -373,6 +374,7 @@ async function handle(request, response) {
         state.connections = "empty";
         state.connectionDeletionStarted = false;
         state.delegatedConnection = undefined;
+        state.authorizationOutcome = "waiting";
       }
       if (key === "connections" && value === "existing") {
         state.connections = "existing";
@@ -386,6 +388,11 @@ async function handle(request, response) {
         state.connections = "failed";
         state.connectionDeletionStarted = false;
       }
+      if (key === "connections" && value === "delegated") {
+        state.connections = "delegated";
+        state.delegatedConnection = { displayName: "Jira OAuth app" };
+      }
+      if (key === "authorization") state.authorizationOutcome = value;
       if (key === "scans" && value === "reset") {
         scans.splice(0, scans.length - 1);
         state.scanStart = "accepted";
@@ -498,6 +505,26 @@ async function handle(request, response) {
     return response.end();
   }
   const connection = url.pathname.match(/^\/api\/v1\/connections\/([^/]+)$/u);
+  if (connection && request.method === "GET") {
+    const id = decodeURIComponent(connection[1]);
+    if (id !== delegatedConnectionId || state.connections !== "delegated") return send(404, { reason: "Not found." });
+    const failed = state.authorizationOutcome === "different";
+    const phase = state.authorizationOutcome === "success" ? "Active" : failed ? "Failed" : "AwaitingAuthorization";
+    return send(200, {
+      metadata: { id },
+      spec: {
+        displayName: state.delegatedConnection?.displayName ?? "Jira OAuth app",
+        connectionKind: "jira",
+        name: "jira-oauth-app",
+        backendRef: { id: production.id },
+        authorization: { mode: "delegated", subjectRef: user.id },
+      },
+      status: {
+        phase,
+        conditions: failed ? [{ message: "You approved with a different account than the one you signed in with" }] : [],
+      },
+    });
+  }
   if (connection && request.method === "DELETE") {
     const id = decodeURIComponent(connection[1]);
     if (id === boundConnectionId) return send(409, { reason: "This connection cannot be deleted because agents are using it." });

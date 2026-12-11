@@ -24,6 +24,10 @@ export type ReadAuthorizationResult =
   | { kind: "redirect"; authorizationUrl: string }
   | { kind: "refused"; message: string };
 export type ConfirmAuthorizationResult = { kind: "confirmed" } | { kind: "refused"; message: string };
+export type ConnectionAuthorizationOutcome =
+  | { kind: "waiting" }
+  | { kind: "connected" }
+  | { kind: "refused"; message: string };
 
 function delegatedConnectionsEnabled(): boolean {
   return readWebConfig().delegatedConnectionsEnabled;
@@ -56,6 +60,9 @@ export async function deleteConnection(connectionId: string): Promise<DeleteConn
 }
 
 export async function createConnection(input: CreateConnectionInput): Promise<CreateConnectionResult> {
+  if (input?.mode === "delegated" && !delegatedConnectionsEnabled()) {
+    return { kind: "refused", message: "Connect is not enabled yet." };
+  }
   const session = await currentUserSession();
   if (session === undefined) return { kind: "refused", message: "Sign in again, then try adding the connection." };
   if (input?.mode === "delegated" && session.role !== "admin") {
@@ -91,6 +98,31 @@ export async function createConnection(input: CreateConnectionInput): Promise<Cr
       return { kind: "refused", message: "An account with this name already exists for that system." };
     }
     return { kind: "refused", message: "The account could not be added. Check the details and try again." };
+  }
+}
+
+export async function readConnectionAuthorizationOutcome(connectionId: string): Promise<ConnectionAuthorizationOutcome> {
+  if (!delegatedConnectionsEnabled()) return { kind: "refused", message: "Connect is not enabled yet." };
+  const session = await currentUserSession();
+  if (session === undefined) return { kind: "refused", message: "Sign in again, then try connecting the account." };
+  if (!isConnectionId(connectionId)) return { kind: "refused", message: "That account could not be checked." };
+  try {
+    const connection = await userApiRequest<{
+      status?: { phase?: string; conditions?: Array<{ message?: string; reason?: string }> };
+    }>(readWebConfig(), session, `/api/v1/connections/${encodeURIComponent(connectionId)}`);
+    if (connection.status?.phase === "Active") return { kind: "connected" };
+    if (connection.status?.phase === "Failed") {
+      const conditions = connection.status.conditions ?? [];
+      const terminal = [...conditions].reverse().find(({ message, reason }) => message || reason);
+      return {
+        kind: "refused",
+        message: terminal?.message ?? terminal?.reason ?? "The account could not be connected. Try again.",
+      };
+    }
+    return { kind: "waiting" };
+  } catch (error) {
+    if (error instanceof UserSignInRequired) return { kind: "refused", message: "Sign in again, then try connecting the account." };
+    return { kind: "refused", message: "The connected account could not be checked. Try again." };
   }
 }
 

@@ -81,12 +81,19 @@ describe("Connections", () => {
 
   it("matches the account-card tables for declared user and service systems", async () => {
     const user = userEvent.setup();
-    render(<Connections backends={[backend]} selectedBackendId="backend-1" connections={connections} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
+    render(<Connections
+      backends={[backend]}
+      selectedBackendId="backend-1"
+      connections={connections}
+      delegatedConnectionsEnabled
+      createConnection={vi.fn()}
+      deleteConnection={vi.fn()}
+    />);
     expect(screen.getByRole("combobox", { name: "Backend" })).toHaveTextContent("Production");
     const users = screen.getByRole("region", { name: "User accounts" });
     expect(within(users).getByRole("columnheader", { name: "System" })).toBeVisible();
     expect(within(users).getByRole("columnheader", { name: "Signed in as" })).toBeVisible();
-    expect(within(users).getByRole("columnheader", { name: "Agent" })).toBeVisible();
+    expect(within(users).queryByRole("columnheader", { name: "Agent" })).toBeNull();
     const delegated = within(users).getByRole("row", { name: /Source code/u });
     expect(delegated).toHaveTextContent("Not connected");
     expect(delegated).not.toHaveTextContent("Pending");
@@ -117,6 +124,7 @@ describe("Connections", () => {
         backends={[backend]}
         connections={{ items: [] }}
         canManageConnections
+        delegatedConnectionsEnabled
         createConnection={createConnection}
         deleteConnection={vi.fn()}
       />,
@@ -130,6 +138,22 @@ describe("Connections", () => {
     expect(createConnection.mock.calls[0]![0].mode).toBe("delegated");
     expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
     expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
+    expect(screen.getByText("Source code OAuth saved.")).toBeVisible();
+  });
+
+  it("hides delegated setup while the feature flag is off", () => {
+    render(
+      <Connections
+        backends={[backend]}
+        connections={{ items: [] }}
+        canManageConnections
+        delegatedConnectionsEnabled={false}
+        createConnection={vi.fn()}
+        deleteConnection={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("region", { name: "User accounts" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Set up Source code OAuth app" })).toBeNull();
   });
 
   it("keeps Connect disabled until the feature flag is enabled", () => {
@@ -156,6 +180,8 @@ describe("Connections", () => {
     );
     expect(screen.getByRole("button", { name: "Connect Source code" })).toBeDisabled();
     expect(screen.getByText("Connect is not enabled yet.")).toBeVisible();
+    expect(screen.getByText("Connected account")).toBeVisible();
+    expect(screen.queryByText("person-one")).toBeNull();
   });
 
   it("stores only opaque IDs and opens the fixed waiting route", async () => {

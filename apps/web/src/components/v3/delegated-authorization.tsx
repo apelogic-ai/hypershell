@@ -14,6 +14,10 @@ type ReadAuthorizationResult =
   | { kind: "redirect"; authorizationUrl: string }
   | { kind: "refused"; message: string };
 type ConfirmAuthorizationResult = { kind: "confirmed" } | { kind: "refused"; message: string };
+type ConnectionAuthorizationOutcome =
+  | { kind: "waiting" }
+  | { kind: "connected" }
+  | { kind: "refused"; message: string };
 
 export function AuthorizationWaiting({
   readAuthorization,
@@ -55,31 +59,61 @@ export function AuthorizationWaiting({
 
 export function AuthorizationResult({
   confirmAuthorization,
+  readConnectionOutcome,
+  pollMs = 1_000,
+  returnMs = 1_500,
 }: {
   confirmAuthorization(connectionId: string, requestId: string, sessionUri: string): Promise<ConfirmAuthorizationResult>;
+  readConnectionOutcome(connectionId: string): Promise<ConnectionAuthorizationOutcome>;
+  pollMs?: number;
+  returnMs?: number;
 }) {
   const router = useRouter();
   const [message, setMessage] = useState("Finishing the connection…");
 
   useEffect(() => {
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const state = delegatedAuthorizationState(sessionStorage.getItem(DELEGATED_AUTHORIZATION_STORAGE_KEY));
     const sessionUri = readReturnedSessionId(new URLSearchParams(globalThis.location.search));
     if (state === undefined || sessionUri === undefined) {
       setMessage("This authorization return is missing or invalid. Return to Connections and try again.");
       return () => { active = false; };
     }
-    void confirmAuthorization(state.connectionId, state.authorizationRequestId, sessionUri).then((result) => {
+    const checkOutcome = async () => {
+      const outcome = await readConnectionOutcome(state.connectionId);
+      if (!active) return;
+      if (outcome.kind === "waiting") {
+        timer = setTimeout(() => void checkOutcome(), pollMs);
+        return;
+      }
+      if (outcome.kind === "refused") {
+        setMessage(outcome.message);
+        return;
+      }
+      sessionStorage.removeItem(DELEGATED_AUTHORIZATION_STORAGE_KEY);
+      setMessage("Account connected. Returning to Connections…");
+      timer = setTimeout(
+        () => router.replace(`/connections?backend=${encodeURIComponent(state.backendId)}`),
+        returnMs,
+      );
+    };
+    const finish = async () => {
+      const result = await confirmAuthorization(state.connectionId, state.authorizationRequestId, sessionUri);
       if (!active) return;
       if (result.kind === "refused") {
         setMessage(result.message);
         return;
       }
-      sessionStorage.removeItem(DELEGATED_AUTHORIZATION_STORAGE_KEY);
-      router.replace(`/connections?backend=${encodeURIComponent(state.backendId)}`);
-    });
-    return () => { active = false; };
-  }, [confirmAuthorization, router]);
+      setMessage("Checking the connected account…");
+      await checkOutcome();
+    };
+    void finish();
+    return () => {
+      active = false;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [confirmAuthorization, pollMs, readConnectionOutcome, returnMs, router]);
 
   return <p aria-live="polite" className="m-0 text-sm text-muted-foreground">{message}</p>;
 }

@@ -43,6 +43,7 @@ async function ConnectionsSection({ session, selectedBackendId }: { session: Ses
     startAuthorization={startAuthorization}
     delegatedConnectionsEnabled={config.delegatedConnectionsEnabled}
     canManageConnections={session.role === "admin"}
+    currentUserLabel={session.name?.trim() || session.email?.trim() || undefined}
   />;
 }
 
