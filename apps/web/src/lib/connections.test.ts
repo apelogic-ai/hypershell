@@ -36,17 +36,23 @@ const list: ConnectionsBackendList = {
     },
   ],
   identities: [{ backendId: "ready", backendIdentity: "Production" }],
+  heartbeats: [{ backendId: "ready", lastHeartbeatAt: "2026-12-10T11:57:00Z" }],
 };
 
 test("backends and systems come only from each backend declaration", () => {
-  const backends = connectionBackends(list);
+  const backends = connectionBackends(list, Date.parse("2026-12-10T12:00:00Z"));
   assert.equal(backends[0]?.name, "Production");
+  assert.deepEqual(backends[0]?.lastHeartbeat, {
+    at: "2026-12-10T11:57:00Z",
+    ago: "3 min ago",
+  });
   assert.deepEqual(
     backends[0]?.kinds.map(({ kind }) => kind),
     ["work-tracker", "source-code", "future-system"],
   );
   assert.deepEqual(backends[0]?.encryptionKeys, [key]);
   assert.deepEqual(backends[1]?.kinds, []);
+  assert.equal(backends[1]?.lastHeartbeat, undefined);
   assert.equal(systemName("work-tracker"), "Work tracker");
 });
 
