@@ -436,6 +436,7 @@ resource "aws_lambda_function" "governor_renewal" {
       }, var.connection_authorization == null ? {} : {
       HYPERSHELL_CONNECTION_AUTHORIZATION_RETURN_URL = var.connection_authorization.return_url
       HYPERSHELL_CONNECTION_AUTHORIZATION_WORKLOAD   = aws_bedrockagentcore_workload_identity.connection_authorization[0].name
+      HYPERSHELL_CONNECTION_NAME_PREFIX              = var.name_prefix
     })
   }
 

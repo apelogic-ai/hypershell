@@ -13,10 +13,12 @@ use std::{collections::BTreeMap, error::Error, fmt, future::Future};
 use url::Url;
 
 use crate::connection_recipe::{Recipe, TargetGrant};
+use crate::connection_store::AwsConnectionProviderCleanup;
 use crate::startup::RegistrationSecret;
 
 pub const DIFFERENT_ACCOUNT_REASON: &str =
     "You approved with a different account than the one you signed in with";
+pub const MISSING_EMAIL_REASON: &str = "The account's email could not be read";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthorizationRequest {
@@ -211,6 +213,11 @@ pub trait AuthorizationVault: Send + Sync {
         subject_ref: &str,
         session_uri: &str,
     ) -> impl Future<Output = Result<(), AuthorizationError>> + Send;
+
+    fn delete_provider(
+        &self,
+        credential_provider_ref: &str,
+    ) -> impl Future<Output = Result<(), AuthorizationError>> + Send;
 }
 
 pub trait ConsenterVerifier: Send + Sync {
@@ -334,16 +341,31 @@ pub async fn advance_authorization(
         {
             Ok(started) => AuthorizationOutcome::AwaitingConfirmation(started),
             Err(AuthorizationError::Unavailable) => AuthorizationOutcome::Retry,
-            Err(AuthorizationError::Refused) => AuthorizationOutcome::Failed {
-                reason: "The provider refused to start authorization.".to_owned(),
-            },
+            Err(AuthorizationError::Refused) => {
+                failed_after_provider_cleanup(
+                    work,
+                    vault,
+                    "The provider refused to start authorization.",
+                )
+                .await
+            }
         };
     }
     let Some(session_uri) = work.request.session_uri.as_deref() else {
-        return AuthorizationOutcome::Failed {
-            reason: DIFFERENT_ACCOUNT_REASON.to_owned(),
-        };
+        return failed_after_provider_cleanup(work, vault, DIFFERENT_ACCOUNT_REASON).await;
     };
+    match vault.complete(&work.request.subject_ref, session_uri).await {
+        Ok(()) => {}
+        Err(AuthorizationError::Unavailable) => return AuthorizationOutcome::Retry,
+        Err(AuthorizationError::Refused) => {
+            return failed_after_provider_cleanup(
+                work,
+                vault,
+                "The provider refused to complete authorization.",
+            )
+            .await;
+        }
+    }
     let access_token = match vault
         .access_token(
             &work.request.subject_ref,
@@ -357,9 +379,7 @@ pub async fn advance_authorization(
         Ok(token) => token,
         Err(AuthorizationError::Unavailable) => return AuthorizationOutcome::Retry,
         Err(AuthorizationError::Refused) => {
-            return AuthorizationOutcome::Failed {
-                reason: DIFFERENT_ACCOUNT_REASON.to_owned(),
-            };
+            return failed_after_provider_cleanup(work, vault, DIFFERENT_ACCOUNT_REASON).await;
         }
     };
     let vendor_email = match verifier
@@ -368,25 +388,38 @@ pub async fn advance_authorization(
     {
         Ok(email) => email,
         Err(AuthorizationError::Unavailable) => return AuthorizationOutcome::Retry,
-        Err(AuthorizationError::Refused) => None,
+        Err(AuthorizationError::Refused) => {
+            drop(access_token);
+            return failed_after_provider_cleanup(work, vault, DIFFERENT_ACCOUNT_REASON).await;
+        }
     };
-    let matches = vendor_email.is_some_and(|email| {
-        email
-            .trim()
-            .eq_ignore_ascii_case(work.request.subject_email.trim())
-    });
+    let Some(vendor_email) = vendor_email else {
+        drop(access_token);
+        return failed_after_provider_cleanup(work, vault, MISSING_EMAIL_REASON).await;
+    };
+    let matches = vendor_email
+        .trim()
+        .eq_ignore_ascii_case(work.request.subject_email.trim());
     drop(access_token);
     if !matches {
-        return AuthorizationOutcome::Failed {
-            reason: DIFFERENT_ACCOUNT_REASON.to_owned(),
-        };
+        return failed_after_provider_cleanup(work, vault, DIFFERENT_ACCOUNT_REASON).await;
     }
-    match vault.complete(&work.request.subject_ref, session_uri).await {
-        Ok(()) => AuthorizationOutcome::Active,
-        Err(AuthorizationError::Unavailable) => AuthorizationOutcome::Retry,
-        Err(AuthorizationError::Refused) => AuthorizationOutcome::Failed {
-            reason: "The provider refused to complete authorization.".to_owned(),
+    AuthorizationOutcome::Active
+}
+
+async fn failed_after_provider_cleanup(
+    work: &AuthorizationWork,
+    vault: &impl AuthorizationVault,
+    reason: &str,
+) -> AuthorizationOutcome {
+    match vault
+        .delete_provider(&work.connection.credential_provider_ref)
+        .await
+    {
+        Ok(()) => AuthorizationOutcome::Failed {
+            reason: reason.to_owned(),
         },
+        Err(_) => AuthorizationOutcome::Retry,
     }
 }
 
@@ -422,14 +455,20 @@ fn agentcore_error(code: Option<&str>) -> AuthorizationError {
 #[derive(Clone)]
 pub struct AgentCoreAuthorizationVault {
     client: AgentCoreClient,
+    cleanup: AwsConnectionProviderCleanup,
     workload_name: String,
 }
 
 impl AgentCoreAuthorizationVault {
     #[must_use]
-    pub fn new(client: AgentCoreClient, workload_name: impl Into<String>) -> Self {
+    pub fn new(
+        client: AgentCoreClient,
+        cleanup: AwsConnectionProviderCleanup,
+        workload_name: impl Into<String>,
+    ) -> Self {
         Self {
             client,
+            cleanup,
             workload_name: workload_name.into(),
         }
     }
@@ -563,6 +602,16 @@ impl AuthorizationVault for AgentCoreAuthorizationVault {
                         .and_then(|service| service.meta().code()),
                 )
             })
+    }
+
+    async fn delete_provider(
+        &self,
+        credential_provider_ref: &str,
+    ) -> Result<(), AuthorizationError> {
+        self.cleanup
+            .delete_provider(credential_provider_ref)
+            .await
+            .map_err(|_| AuthorizationError::Unavailable)
     }
 }
 

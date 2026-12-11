@@ -21,7 +21,7 @@ use hypershell_agentcore::{
         ProvisionerRequest, delete_connection, provision, sync_connections,
     },
     connection_recipe::{NoStore, Recipe, configured_recipes, connection_declarations},
-    connection_store::AwsConnectionStore,
+    connection_store::{AwsConnectionProviderCleanup, AwsConnectionStore},
     connection_value::ValueLimits,
     delegated_authorization::{
         AgentCoreAuthorizationVault, HttpAuthorizationControl, HttpConsenterVerifier,
@@ -287,10 +287,16 @@ async fn main() -> Result<(), lambda_runtime::Error> {
                 }),
             authorization: connection_authorization_workload
                 .zip(connection_authorization_return_url)
-                .map(|(workload, return_url)| RenewalAuthorization {
+                .zip(
+                    env::var(CONNECTION_NAME_PREFIX_ENV)
+                        .ok()
+                        .filter(|value| !value.is_empty()),
+                )
+                .map(|((workload, return_url), prefix)| RenewalAuthorization {
                     control: HttpAuthorizationControl::new(api_url.clone()),
                     vault: AgentCoreAuthorizationVault::new(
                         RuntimeClient::new(&sdk_config),
+                        AwsConnectionProviderCleanup::new(ControlClient::new(&sdk_config), prefix),
                         workload,
                     ),
                     verifier: HttpConsenterVerifier::new(),

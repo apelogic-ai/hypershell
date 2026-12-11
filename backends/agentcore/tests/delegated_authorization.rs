@@ -1,13 +1,15 @@
 use hypershell_agentcore::{
     connection_recipe::JIRA_DELEGATED,
+    connection_store::AwsConnectionProviderCleanup,
     delegated_authorization::{
-        AuthorizationError, AuthorizationOutcome, AuthorizationPhase, AuthorizationRequest,
-        AuthorizationVault, AuthorizationWork, ConsentStart, ConsenterVerifier,
-        DIFFERENT_ACCOUNT_REASON, DelegatedConnection, advance_authorization,
+        AgentCoreAuthorizationVault, AuthorizationError, AuthorizationOutcome, AuthorizationPhase,
+        AuthorizationRequest, AuthorizationVault, AuthorizationWork, ConsentStart,
+        ConsenterVerifier, DIFFERENT_ACCOUNT_REASON, DelegatedConnection, MISSING_EMAIL_REASON,
+        advance_authorization,
     },
 };
 use hypershell_governor_core::SecretString;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Mutex};
 
 const TOKEN: &str = "provider-token-must-never-escape";
@@ -48,6 +50,8 @@ struct FakeVault {
     started: Mutex<usize>,
     issued: Mutex<usize>,
     completed: Mutex<Vec<(String, String)>>,
+    deleted: Mutex<Vec<String>>,
+    delete_fail: bool,
 }
 
 impl AuthorizationVault for FakeVault {
@@ -73,6 +77,10 @@ impl AuthorizationVault for FakeVault {
         _: &str,
         _: &str,
     ) -> Result<SecretString, AuthorizationError> {
+        assert!(
+            !self.completed.lock().expect("completed").is_empty(),
+            "the consent session must be completed before its token is requested"
+        );
         *self.issued.lock().expect("issued") += 1;
         Ok(SecretString::new(TOKEN.to_owned()))
     }
@@ -86,6 +94,20 @@ impl AuthorizationVault for FakeVault {
             .lock()
             .expect("completed")
             .push((subject_ref.to_owned(), session_uri.to_owned()));
+        Ok(())
+    }
+
+    async fn delete_provider(
+        &self,
+        credential_provider_ref: &str,
+    ) -> Result<(), AuthorizationError> {
+        if self.delete_fail {
+            return Err(AuthorizationError::Unavailable);
+        }
+        self.deleted
+            .lock()
+            .expect("deleted")
+            .push(credential_provider_ref.to_owned());
         Ok(())
     }
 }
@@ -129,7 +151,7 @@ async fn pending_consent_publishes_only_the_url_and_session_reference() {
 }
 
 #[tokio::test]
-async fn a_trimmed_case_insensitive_email_match_completes_only_after_verification() {
+async fn consent_is_completed_before_a_trimmed_case_insensitive_email_match_activates() {
     let vault = FakeVault::default();
     let outcome = advance_authorization(
         &work(AuthorizationPhase::Confirmed),
@@ -143,11 +165,15 @@ async fn a_trimmed_case_insensitive_email_match_completes_only_after_verificatio
         *vault.completed.lock().expect("completed"),
         [("user-1".to_owned(), SESSION.to_owned())]
     );
+    assert!(vault.deleted.lock().expect("deleted").is_empty());
 }
 
 #[tokio::test]
-async fn a_different_or_missing_vendor_email_discards_the_token_and_never_completes() {
-    for vendor_email in [Some("other@example.com"), None] {
+async fn a_different_or_missing_vendor_email_deletes_the_provider_before_failure() {
+    for (vendor_email, reason) in [
+        (Some("other@example.com"), DIFFERENT_ACCOUNT_REASON),
+        (None, MISSING_EMAIL_REASON),
+    ] {
         let vault = FakeVault::default();
         let outcome = advance_authorization(
             &work(AuthorizationPhase::Confirmed),
@@ -159,10 +185,17 @@ async fn a_different_or_missing_vendor_email_discards_the_token_and_never_comple
         assert_eq!(
             outcome,
             AuthorizationOutcome::Failed {
-                reason: DIFFERENT_ACCOUNT_REASON.to_owned()
+                reason: reason.to_owned()
             }
         );
-        assert!(vault.completed.lock().expect("completed").is_empty());
+        assert_eq!(
+            *vault.completed.lock().expect("completed"),
+            [("user-1".to_owned(), SESSION.to_owned())]
+        );
+        assert_eq!(
+            *vault.deleted.lock().expect("deleted"),
+            ["provider-ref".to_owned()]
+        );
         let logged = outcome.log_line("request-1");
         for private in [
             TOKEN,
@@ -178,6 +211,27 @@ async fn a_different_or_missing_vendor_email_discards_the_token_and_never_comple
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_provider_delete_failure_retries_without_activating_or_failing() {
+    let vault = FakeVault {
+        delete_fail: true,
+        ..FakeVault::default()
+    };
+    let outcome = advance_authorization(
+        &work(AuthorizationPhase::Confirmed),
+        &vault,
+        &FakeVerifier(Some("other@example.com")),
+        "https://portal.example.test/result",
+    )
+    .await;
+
+    assert_eq!(outcome, AuthorizationOutcome::Retry);
+    assert_eq!(
+        *vault.completed.lock().expect("completed"),
+        [("user-1".to_owned(), SESSION.to_owned())]
+    );
 }
 
 #[test]
@@ -253,5 +307,21 @@ fn terminal_or_malformed_requests_are_not_replayed() {
         )
         .is_empty(),
         "a terminal connection cannot request or complete vault work"
+    );
+}
+
+#[test]
+fn authorization_and_cleanup_share_the_deployments_exact_action_sets() {
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../deploy/agentcore/connection-authorization-actions.json"
+    ))
+    .expect("connection authorization action manifest");
+    assert_eq!(
+        manifest["vault"],
+        json!(AgentCoreAuthorizationVault::required_iam_actions())
+    );
+    assert_eq!(
+        manifest["cleanup"],
+        json!(AwsConnectionProviderCleanup::required_iam_actions())
     );
 }

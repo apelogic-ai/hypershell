@@ -3,6 +3,7 @@ locals {
   entry_gateway_update_actions = jsondecode(file("${path.module}/entry-gateway-update-actions.json"))
   renewal_authority_actions    = jsondecode(file("${path.module}/renewal-authority-actions.json"))
   connection_provisioning      = jsondecode(file("${path.module}/connection-provisioning-actions.json"))
+  connection_authorization     = jsondecode(file("${path.module}/connection-authorization-actions.json"))
   create_install_runtime       = !var.discovery_only && var.runtime != null
   install_runtime_endpoint     = "DEFAULT"
   existing_governed_runtimes = {
@@ -363,18 +364,24 @@ locals {
         var.discovery_only || var.connection_authorization == null ? [] : [
           {
             Effect   = "Allow"
-            Action   = ["bedrock-agentcore:GetWorkloadAccessTokenForUserId"]
+            Action   = [local.connection_authorization.vault[0]]
             Resource = [local.connection_workload_directory_arn, local.connection_authorization_workload_arn]
           },
           {
             Effect = "Allow"
-            Action = ["bedrock-agentcore:GetResourceOauth2Token", "bedrock-agentcore:CompleteResourceTokenAuth"]
+            Action = slice(local.connection_authorization.vault, 1, 3)
             Resource = [
               local.connection_token_vault_arn,
               local.connection_provider_arn_pattern,
               local.connection_workload_directory_arn,
               local.connection_authorization_workload_arn,
             ]
+          },
+          {
+            # A refused consent is terminal only after its connection-specific provider and bound token are gone.
+            Effect   = "Allow"
+            Action   = local.connection_authorization.cleanup
+            Resource = [local.connection_token_vault_arn, local.connection_provider_arn_pattern]
           },
         ],
         local.governor_credential_kms_key_arn == null ? [] : [{

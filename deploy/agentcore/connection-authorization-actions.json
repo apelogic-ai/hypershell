@@ -1,0 +1,12 @@
+{
+  "vault": [
+    "bedrock-agentcore:GetWorkloadAccessTokenForUserId",
+    "bedrock-agentcore:GetResourceOauth2Token",
+    "bedrock-agentcore:CompleteResourceTokenAuth"
+  ],
+  "cleanup": [
+    "bedrock-agentcore:GetOauth2CredentialProvider",
+    "bedrock-agentcore:ListTagsForResource",
+    "bedrock-agentcore:DeleteOauth2CredentialProvider"
+  ]
+}
