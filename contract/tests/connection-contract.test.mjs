@@ -464,6 +464,7 @@ test("a vault backend owns delegated consent without exposing tokens to HyperShe
   assert.equal(status.authorizationUrl.format, "uri");
   assert.equal(status.sessionUri.type, "string");
   assert.match(status.sessionUri.description, /opaque/u);
+  assert.match(status.sessionUri.description, /never by the subject read/u);
   assert.doesNotMatch(JSON.stringify(status), /access.?token|refresh.?token|authorization.?code/iu);
 
   const requestPath = "/api/v1/connections/{connection_id}/authorization-requests/{authorization_request_id}";
@@ -475,9 +476,10 @@ test("a vault backend owns delegated consent without exposing tokens to HyperShe
     "#/components/schemas/AuthorizationRequest");
 
   const confirm = schemas.AuthorizationRequestConfirmRequest;
-  const backendConfirmation = confirm.oneOf.find((candidate) => candidate.required?.length === 0);
-  assert.ok(backendConfirmation, "backend consent confirmation needs no provider material or browser secret");
+  const backendConfirmation = confirm.oneOf.find((candidate) => candidate.required?.includes("sessionUri"));
+  assert.ok(backendConfirmation, "backend consent confirmation requires the returned consent session");
   assert.equal(backendConfirmation.additionalProperties, false);
+  assert.deepEqual(backendConfirmation.required, ["sessionUri"]);
 
   const statusUpdate = schemas.AuthorizationRequestStatusUpdate;
   assert.equal(statusUpdate.additionalProperties, false);

@@ -29,7 +29,7 @@
           "properties": {
             "phase": { "type": "string", "minLength": 1, "description": "Known values are Pending, AwaitingConfirmation, Confirmed, CodeReceived, Completed and Cancelled; consumers must handle unknown values." },
             "authorizationUrl": { "type": "string", "format": "uri", "description": "The backend vault's authorization URL. It is present only while this request is waiting for the person." },
-            "sessionUri": { "type": "string", "minLength": 1, "maxLength": 2048, "description": "The backend vault's opaque consent-session reference. It is not a credential or provider token." }
+            "sessionUri": { "type": "string", "minLength": 1, "maxLength": 2048, "description": "The backend vault's opaque consent-session reference. It is returned only to the backend and the consent browser, never by the subject read." }
           }
         }
       ]

@@ -2834,13 +2834,20 @@ class PortalStore {
         return "expired";
       }
       if (row.resource.spec.consentOwner === "backend") {
-        exactProperties(input, [], "authorization confirmation");
+        exactProperties(input, ["sessionUri"], "authorization confirmation");
+        const sessionUri = requiredString(input.sessionUri, "sessionUri");
+        if (sessionUri.length > 2048) {
+          throw new ApiError(400, "INVALID_REQUEST", "The consent-session value is longer than 2048 characters.");
+        }
         if (row.subject_ref !== identity.userId) {
           await this.audit(transaction, identity, "connections.authorization.refuse", connectionId);
           return "wrong-subject";
         }
         if (row.phase !== "awaiting-confirmation" || row.resource.status.sessionUri === undefined) {
           throw new ApiError(409, "RESOURCE_CONFLICT", "This authorization request is not awaiting confirmation.");
+        }
+        if (!equalDigest(hashSecret(row.resource.status.sessionUri), hashSecret(sessionUri))) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The consent-session value is not valid.");
         }
         const resourceVersion = randomUUID();
         const resource: AuthorizationRequestResource = {
@@ -2930,7 +2937,8 @@ class PortalStore {
       if (row.subject_ref !== identity.userId) {
         throw new ApiError(403, "PERMISSION_DENIED", "Only the user named by this connection can read authorization.");
       }
-      return row.resource;
+      const { sessionUri: _sessionUri, ...status } = row.resource.status;
+      return { ...row.resource, status };
     });
   }
 

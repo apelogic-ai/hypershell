@@ -2719,9 +2719,11 @@
           {
             "type": "object",
             "additionalProperties": false,
-            "description": "Strict because backend-owned consent confirmation carries no browser or provider material.",
-            "required": [],
-            "properties": {}
+            "description": "Strict because a backend-owned request accepts only the consent-session value returned to the browser after provider consent.",
+            "required": ["sessionUri"],
+            "properties": {
+              "sessionUri": { "type": "string", "minLength": 1, "maxLength": 2048 }
+            }
           }
         ]
       },

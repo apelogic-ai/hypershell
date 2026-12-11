@@ -656,14 +656,14 @@ pub struct AuthorizationRequestStatus {
     #[doc = "Known values are Pending, AwaitingConfirmation, Confirmed, CodeReceived, Completed and Cancelled; consumers must handle unknown values."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub phase: ::std::option::Option<std::string::String>,
-    #[doc = "The backend vault's opaque consent-session reference. It is not a credential or provider token."]
+    #[doc = "The backend vault's opaque consent-session reference. It is returned only to the backend and the consent browser, never by the subject read."]
     #[serde(
         rename = "sessionUri",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub session_uri: ::std::option::Option<AuthorizationRequestStatusSessionUri>,
 }
-#[doc = "The backend vault's opaque consent-session reference. It is not a credential or provider token."]
+#[doc = "The backend vault's opaque consent-session reference. It is returned only to the backend and the consent browser, never by the subject read."]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
 pub struct AuthorizationRequestStatusSessionUri(::std::string::String);

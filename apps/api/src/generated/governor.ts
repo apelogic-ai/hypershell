@@ -2777,7 +2777,9 @@ export interface components {
         /** @description Strict because unknown confirmation fields could release provider authorization material outside the returning subject's browser. */
         AuthorizationRequestConfirmRequest: {
             confirmationToken: string;
-        } | Record<string, never>;
+        } | {
+            sessionUri: string;
+        };
         /** @description Strict because a vault backend may publish only the browser URL and opaque consent-session reference; credentials and provider callback material are never accepted. */
         AuthorizationRequestStatusUpdate: {
             updateId: string;
@@ -3645,7 +3647,7 @@ export interface components {
                  * @description The backend vault's authorization URL. It is present only while this request is waiting for the person.
                  */
                 authorizationUrl?: string;
-                /** @description The backend vault's opaque consent-session reference. It is not a credential or provider token. */
+                /** @description The backend vault's opaque consent-session reference. It is returned only to the backend and the consent browser, never by the subject read. */
                 sessionUri?: string;
             };
         };

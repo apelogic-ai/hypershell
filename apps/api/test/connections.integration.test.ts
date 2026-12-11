@@ -1197,7 +1197,14 @@ test("the named user starts one PKCE authorization and its backend resolves only
   })).status, 409, "cleared authorization material cannot be resolved again");
 });
 
-test("a vault backend owns consent while HyperShell binds confirmation to the same user", async () => {
+test("a vault backend owns consent while HyperShell binds confirmation to the same user", async (t) => {
+  const logLines: string[] = [];
+  t.mock.method(console, "log", (...values: unknown[]) => {
+    logLines.push(values.map(String).join(" "));
+  });
+  t.mock.method(console, "error", (...values: unknown[]) => {
+    logLines.push(values.map(String).join(" "));
+  });
   const { owner, member } = await tenantPeople(tenants.one);
   const backend = await insertProvisioningBackend(tenants.one, [{
     kind: "vault-system",
@@ -1266,6 +1273,9 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
     },
   );
   const sensitive = "must-never-enter-hypershell";
+  const consentSessionA = "urn:example:consent-session-a";
+  const consentSessionB = "urn:example:consent-session-b";
+  const authorizationUrl = "https://vault.example.test/authorize";
   assert.equal((await report({
     updateId: randomUUID(),
     resourceVersion: pending!.metadata.resourceVersion,
@@ -1273,8 +1283,8 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
       observedGeneration: 1,
       conditions: [],
       phase: "AwaitingConfirmation",
-      authorizationUrl: "https://vault.example.test/authorize",
-      sessionUri: "urn:example:consent-session",
+      authorizationUrl,
+      sessionUri: consentSessionA,
       accessToken: sensitive,
     },
   })).status, 400, "the neutral bridge refuses token-shaped status fields");
@@ -1286,8 +1296,8 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
       observedGeneration: 1,
       conditions: [],
       phase: "AwaitingConfirmation",
-      authorizationUrl: "https://vault.example.test/authorize",
-      sessionUri: "urn:example:consent-session",
+      authorizationUrl,
+      sessionUri: consentSessionA,
     },
   };
   const otherBackend = await insertProvisioningBackend(tenants.one, [{
@@ -1319,10 +1329,34 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
   assert.equal((await read(owner.token)).status, 403, "another signed-in user cannot inspect the consent session");
   const subjectRead = await read(member.token);
   assert.equal(subjectRead.status, 200, await subjectRead.clone().text());
-  assert.deepEqual((await subjectRead.json() as { status: unknown }).status, waiting.status);
+  const visibleStatus = (await subjectRead.json() as {
+    status: { authorizationUrl?: string; phase?: string; sessionUri?: string };
+  }).status;
+  assert.equal(visibleStatus.phase, "AwaitingConfirmation");
+  assert.equal(visibleStatus.authorizationUrl, authorizationUrl);
+  assert.equal(visibleStatus.sessionUri, undefined, "the subject cannot read the consent-session value before return");
 
-  const confirm = (token: string) => call(token, "POST",
-    `/api/v1/connections/${connection.metadata.id}/authorization-requests/${accepted.authorizationRequestId}:confirm`, {});
+  const confirm = (token: string, requestId: string, body: unknown) => call(token, "POST",
+    `/api/v1/connections/${connection.metadata.id}/authorization-requests/${requestId}:confirm`, body);
+  const secondStarted = await start(member.token, `vault-browser-b-${run}`);
+  assert.equal(secondStarted.status, 201, await secondStarted.clone().text());
+  const secondAccepted = await secondStarted.json() as typeof accepted;
+  const secondPending = (await (await list()).json() as { items: Array<{
+    metadata: { id: string; resourceVersion: string };
+  }> }).items.find((item) => item.metadata.id === secondAccepted.authorizationRequestId);
+  assert.ok(secondPending);
+  const secondReported = await report({
+    updateId: randomUUID(),
+    resourceVersion: secondPending.metadata.resourceVersion,
+    status: {
+      observedGeneration: 1,
+      conditions: [],
+      phase: "AwaitingConfirmation",
+      authorizationUrl,
+      sessionUri: consentSessionB,
+    },
+  }, backend, secondAccepted.authorizationRequestId);
+  assert.equal(secondReported.status, 200, await secondReported.clone().text());
   const otherConnection = await create(owner.token, {
     backendId: backend.backendId,
     connectionKind: "vault-system",
@@ -1337,36 +1371,55 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
     `/api/v1/connections/${otherConnection.metadata.id}/authorization-requests/${accepted.authorizationRequestId}`)).status,
   404, "another connection cannot inspect the consent session");
   assert.equal((await call(member.token, "POST",
-    `/api/v1/connections/${otherConnection.metadata.id}/authorization-requests/${accepted.authorizationRequestId}:confirm`, {})).status,
+    `/api/v1/connections/${otherConnection.metadata.id}/authorization-requests/${accepted.authorizationRequestId}:confirm`,
+    { sessionUri: consentSessionA })).status,
   404, "another connection cannot complete the consent session");
-  assert.equal((await confirm(owner.token)).status, 403, "only the request's user can confirm it");
-  assert.equal((await confirm(member.token)).status, 204);
-  assert.equal((await confirm(member.token)).status, 409, "confirmation is one-use");
+  assert.equal((await confirm(member.token, accepted.authorizationRequestId, {})).status, 400,
+    "the subject cannot confirm without the value returned to the consent browser");
+  assert.equal((await confirm(member.token, accepted.authorizationRequestId,
+    { sessionUri: "urn:example:wrong-session" })).status, 409,
+  "a wrong returned consent-session value is refused");
+  assert.equal((await confirm(member.token, secondAccepted.authorizationRequestId,
+    { sessionUri: consentSessionA })).status, 409,
+  "one consent browser cannot confirm another authorization request");
+  assert.equal((await confirm(owner.token, accepted.authorizationRequestId, { sessionUri: consentSessionA })).status, 403,
+    "only the request's user can confirm it");
+  assert.equal((await confirm(member.token, accepted.authorizationRequestId, { sessionUri: consentSessionA })).status, 204);
+  assert.equal((await confirm(member.token, accepted.authorizationRequestId, { sessionUri: consentSessionA })).status, 409,
+    "confirmation is one-use");
 
   const confirmed = (await (await list()).json() as { items: Array<{
     metadata: { id: string };
     status: { phase?: string; sessionUri?: string };
   }> }).items.find((item) => item.metadata.id === accepted.authorizationRequestId);
   assert.equal(confirmed?.status.phase, "Confirmed");
-  assert.equal(confirmed?.status.sessionUri, "urn:example:consent-session");
+  assert.equal(confirmed?.status.sessionUri, consentSessionA);
 
   const stored = await sql<Array<{
     state_digest: Buffer | null;
+    confirmation_digest: Buffer | null;
     encryption_key: unknown;
     pkce_verifier: unknown;
     authorization_code: unknown;
     resource: unknown;
   }>>`
-    SELECT state_digest, encryption_key, pkce_verifier, authorization_code, resource
+    SELECT state_digest, confirmation_digest, encryption_key, pkce_verifier, authorization_code, resource
     FROM connection_authorization_requests
     WHERE authorization_request_id = ${sql.uuid(accepted.authorizationRequestId)}
   `;
   assert.deepEqual({
     state_digest: stored[0]?.state_digest,
+    confirmation_digest: stored[0]?.confirmation_digest,
     encryption_key: stored[0]?.encryption_key,
     pkce_verifier: stored[0]?.pkce_verifier,
     authorization_code: stored[0]?.authorization_code,
-  }, { state_digest: null, encryption_key: null, pkce_verifier: null, authorization_code: null });
+  }, {
+    state_digest: null,
+    confirmation_digest: null,
+    encryption_key: null,
+    pkce_verifier: null,
+    authorization_code: null,
+  });
   assert.equal(JSON.stringify(stored[0]?.resource).includes(sensitive), false,
     "a refused token-shaped field is absent from storage");
 
@@ -1384,8 +1437,14 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
   }, backend, expiredAccepted.authorizationRequestId)).status, 409,
   "an expired vault session cannot accept a backend update");
   assert.equal((await call(member.token, "POST",
-    `/api/v1/connections/${connection.metadata.id}/authorization-requests/${expiredAccepted.authorizationRequestId}:confirm`, {})).status,
+    `/api/v1/connections/${connection.metadata.id}/authorization-requests/${expiredAccepted.authorizationRequestId}:confirm`,
+    { sessionUri: consentSessionA })).status,
   409, "an expired vault session cannot be confirmed");
+
+  const logged = logLines.join("\n");
+  for (const providerMaterial of [sensitive, authorizationUrl, consentSessionA, consentSessionB]) {
+    assert.equal(logged.includes(providerMaterial), false, "provider authorization material reached the log");
+  }
 });
 
 test("another tenant's connections and agents are not found", async () => {
