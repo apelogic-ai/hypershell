@@ -214,12 +214,14 @@ describe("backend detail", () => {
       "Agent can be started outside the governed entry pointWhy it matters: Callers can start this agent without going through the governed entry point.",
       "High",
     ]);
-    expect(rows[0]?.[3]).toContain("Govern this");
-    expect(rows[0]?.[3]).toContain("Control-plane steps");
-    expect(rows[0]?.[3]).toContain("Customer steps");
-    expect(rows[0]?.[3]).toContain("Test steps");
-    expect(rows[0]?.[3]).toContain("Scan now");
-    expect(rows[1]).toEqual([
+    expect(rows[0]?.[3]).toBe("Restrict the agent's resource policy to the governed entry gateway.");
+    expect(rows[1]).toHaveLength(1);
+    expect(rows[1]?.[0]).toContain("Govern this");
+    expect(rows[1]?.[0]).toContain("What HyperShell does");
+    expect(rows[1]?.[0]).toContain("What you do");
+    expect(rows[1]?.[0]).toContain("How to check");
+    expect(rows[1]?.[0]).toContain("Scan now");
+    expect(rows[2]).toEqual([
       "Whole backendBackend",
       "future.finding.codeWhy it matters: This finding is not described by this version of HyperShell.",
       "Needs review",
@@ -269,10 +271,11 @@ describe("backend detail", () => {
 
     const plans = screen.getAllByText("Govern this");
     expect(plans).toHaveLength(3);
+    expect(plans[0]?.closest("details")).toHaveClass("[overflow-wrap:anywhere]");
     expect(screen.getByText("Managed support")).toBeInTheDocument();
-    expect(screen.getAllByText("Control-plane steps")).toHaveLength(3);
-    expect(screen.getAllByText("Customer steps")).toHaveLength(3);
-    expect(screen.getAllByText("Test steps")).toHaveLength(3);
+    expect(screen.getAllByText("What HyperShell does")).toHaveLength(3);
+    expect(screen.getAllByText("What you do")).toHaveLength(3);
+    expect(screen.getAllByText("How to check")).toHaveLength(3);
     expect(screen.getAllByText(/starts stay ungoverned/u)).toHaveLength(2);
     expect(screen.getByText(/tools-1/u)).toBeInTheDocument();
     expect(screen.queryByText(/module "runtime_closure"/u)).toBeNull();

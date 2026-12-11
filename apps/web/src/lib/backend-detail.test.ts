@@ -32,6 +32,7 @@ import {
   scanOutcome,
   SCAN_WAIT_MINUTES,
   governancePlan,
+  findingGovernancePlan,
   type DiscoveryRequestItem,
 } from "./backend-detail.ts";
 
@@ -195,6 +196,7 @@ test("each known finding code reads as a plain sentence, and a new code shows as
     "runtime.resource-policy.unrestricted",
     "runtime.network.public",
     "runtime.network.evidence-missing",
+    "runtime.network.shared-governed-vpc",
     "connection.provisioner.network.open",
     "gateway.policy-enforcement.log-only",
     "gateway.policy-enforcement.evidence-missing",
@@ -228,9 +230,13 @@ test("each known finding code reads as a plain sentence, and a new code shows as
     findingGuidance("gateway.interceptor.unapproved", "discovery").whatToDo,
     "Expected while this backend is discovery only. Switch it to governance to put HyperShell's check in front of it.",
   );
+  assert.equal(
+    findingGuidance("gateway.interceptor.unapproved", "governance").whatToDo,
+    "Add the approved HyperShell request check to this gateway.",
+  );
 });
 
-test("the three current governance gaps have data-driven control-plane, customer and proof steps", () => {
+test("confirmed governance findings have data-driven HyperShell, customer and proof steps", () => {
   for (const [element, code, context] of [
     ["gateway", "gateway.interceptor.unapproved", {
       resourceName: "entry",
@@ -249,6 +255,39 @@ test("the three current governance gaps have data-driven control-plane, customer
       resourceId: "harness-1",
       resourceArn: "arn:example:harness/harness-1",
       relatedGateways: [{ name: "tools", id: "gateway-2", arn: "arn:example:gateway/gateway-2" }],
+    }],
+    ["gateway", "gateway.authorizer.none", {
+      resourceName: "tools",
+      resourceId: "gateway-2",
+      resourceArn: "arn:example:gateway/gateway-2",
+      expectedInterceptorArn: "arn:example:lambda/tools:live",
+    }],
+    ["runtime", "runtime.network.public", {
+      resourceName: "Support agent",
+      resourceId: "runtime-1",
+      resourceArn: "arn:example:runtime/runtime-1",
+    }],
+    ["backend", "connection.provisioner.network.open", {
+      resourceName: "this backend",
+      resourceId: "inventory",
+      resourceArn: "inventory",
+    }],
+    ["gateway", "gateway.policy-enforcement.log-only", {
+      resourceName: "tools",
+      resourceId: "gateway-2",
+      resourceArn: "arn:example:gateway/gateway-2",
+      relatedPolicies: [{ name: "Gateway policy", id: "policy-1", arn: "arn:example:policy/policy-1" }],
+    }],
+    ["policy", "policy.enforcement.log-only", {
+      resourceName: "policy-1",
+      resourceId: "policy-1",
+      resourceArn: "arn:example:policy/policy-1",
+    }],
+    ["network", "runtime.network.shared-governed-vpc", {
+      resourceName: "vpc-1",
+      resourceId: "vpc-1",
+      resourceArn: "vpc-1",
+      relatedResources: [{ name: "Other runtime", id: "other-1", arn: "arn:example:runtime/other-1" }],
     }],
   ] as const) {
     const plan = governancePlan(element, code, context);
@@ -270,6 +309,23 @@ test("the three current governance gaps have data-driven control-plane, customer
     governancePlan("runtime", "runtime.resource-policy.unrestricted", context),
   );
   assert.equal(governancePlan("runtime", "future-gap", context), undefined);
+});
+
+test("evidence-missing findings do not invent a remediation plan", () => {
+  const context = { resourceName: "Support agent", resourceId: "runtime-1", resourceArn: "arn:example:runtime/runtime-1" };
+  assert.equal(governancePlan("runtime", "runtime.network.evidence-missing", context), undefined);
+  assert.equal(governancePlan("policy", "policy.enforcement.evidence-missing", context), undefined);
+  assert.equal(governancePlan("backend", "inventory.evidence-missing", context), undefined);
+});
+
+test("a standalone policy finding selects its plan from the finding code and reported ARN", () => {
+  const plan = findingGovernancePlan(inventory, {
+    code: "policy.enforcement.log-only",
+    resourceRef: "arn:example:policy/standalone-policy",
+    evidence: { enforcementMode: "LOG_ONLY" },
+  });
+  assert.ok(plan);
+  assert.match(plan.customer.map((step) => step.instruction).join(" "), /arn:example:policy\/standalone-policy/u);
 });
 
 test("managed harness guidance is honest that starts stay ungoverned and governs only tool calls", () => {

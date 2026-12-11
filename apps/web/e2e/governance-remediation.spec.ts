@@ -14,22 +14,31 @@ test("Findings expands definitive steps using only discovered resource values", 
   await page.goto(`${PRODUCTION}?tab=findings`);
   const findings = page.getByRole("table", { name: "Findings" });
 
-  const runtime = findings.getByRole("row").filter({ hasText: "Customer support agent" });
-  await runtime.locator("summary").click();
-  await expect(runtime.getByText("Control-plane steps")).toBeVisible();
-  await expect(runtime.getByText("Customer steps")).toBeVisible();
-  await expect(runtime.getByText("Test steps")).toBeVisible();
-  await expect(runtime).toContainText("support-agent-x1y2");
-  await expect(runtime).toContainText("arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/support-agent-x1y2");
-  await expect(runtime).toContainText("support-entry-k2");
-  await expect(runtime.getByTestId("code-fragment")).toContainText("terraform plan");
-  await expect(runtime).not.toContainText('module "runtime_closure"');
+  const runtime = findings.getByRole("row", { name: /^Customer support agent Agent/ });
+  const runtimePlan = runtime.locator("+ [role='row'][data-row-kind='detail']");
+  await runtimePlan.locator("summary").click();
+  await expect(runtimePlan.getByText("What HyperShell does")).toBeVisible();
+  await expect(runtimePlan.getByText("What you do")).toBeVisible();
+  await expect(runtimePlan.getByText("How to check")).toBeVisible();
+  await expect(runtimePlan).toContainText("support-agent-x1y2");
+  await expect(runtimePlan).toContainText("arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/support-agent-x1y2");
+  await expect(runtimePlan).toContainText("support-entry-k2");
+  await expect(runtimePlan.getByTestId("code-fragment")).toContainText("terraform plan");
+  await expect(runtimePlan).not.toContainText('module "runtime_closure"');
 
   const gateway = findings.getByRole("row", { name: /^support-entry Gateway/ });
-  await gateway.locator("summary").click();
-  await expect(gateway).toContainText("support-entry-k2");
-  await expect(gateway).toContainText("arn:aws:lambda:us-east-1:000000000000:function:hypershell-admission:live");
-  await expect(gateway).toContainText("Scan now");
+  const gatewayPlan = gateway.locator("+ [role='row'][data-row-kind='detail']");
+  await gatewayPlan.locator("summary").click();
+  await expect(gatewayPlan).toContainText("support-entry-k2");
+  await expect(gatewayPlan).toContainText("arn:aws:lambda:us-east-1:000000000000:function:hypershell-admission:live");
+  await expect(gatewayPlan).toContainText("Scan now");
+
+  const unsignedGateway = findings.getByRole("row", { name: /^ticket-tools Gateway Gateway accepts calls with no sign-in check/ });
+  const unsignedGatewayPlan = unsignedGateway.locator("+ [role='row'][data-row-kind='detail']");
+  await unsignedGatewayPlan.locator("summary").click();
+  await expect(unsignedGatewayPlan).toContainText("ticket-tools-m7");
+  await expect(unsignedGatewayPlan).toContainText("arn:aws:lambda:us-east-1:000000000000:function:hypershell-tools:live");
+  await expect(unsignedGatewayPlan).toContainText("sign-in type is not None");
 
   if (screenshotDirectory !== undefined) {
     await page.screenshot({ path: join(screenshotDirectory, "desktop-govern-this.png"), fullPage: true });
@@ -46,7 +55,7 @@ test("a managed harness governs its tools while starts stay ungoverned", async (
   const panel = page.getByRole("complementary", { name: "Managed ticket triage details" });
   await panel.locator("summary").click();
 
-  await expect(panel.getByText("Control-plane steps")).toBeVisible();
+  await expect(panel.getByText("What HyperShell does")).toBeVisible();
   await expect(panel).toContainText("starts stay ungoverned");
   await expect(panel).toContainText("managed-triage-h3");
   await expect(panel).toContainText("ticket-tools-m7");
