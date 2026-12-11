@@ -340,6 +340,48 @@ fn healthy_tool_and_entry_gateways_do_not_produce_interceptor_findings() {
     assert!(inventory.findings.is_empty());
 }
 
+#[test]
+fn approved_admission_interceptor_handles_an_entry_gateway_without_an_authorizer() {
+    let mut inventory = inventory(true);
+    let runtime_arn = inventory.runtimes[0].agent_runtime_arn.clone();
+    let mut entry = inventory.gateways[0].clone();
+    entry.gateway_arn = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/entry".to_owned();
+    entry.gateway_id = "entry".to_owned();
+    entry.name = "entry-gateway".to_owned();
+    entry.authorizer_type = "NONE".to_owned();
+    link_entry_target(&mut entry.targets[0], &runtime_arn);
+    entry.interceptors[0].lambda_arn = EXPECTED_ADMISSION_INTERCEPTOR.to_owned();
+    inventory.gateways.push(entry);
+
+    evaluate_findings(&mut inventory, &expected_interceptors());
+
+    assert!(inventory.findings.is_empty());
+}
+
+#[test]
+fn entry_gateway_with_a_foreign_interceptor_and_no_authorizer_still_produces_both_findings() {
+    let mut inventory = inventory(true);
+    let runtime_arn = inventory.runtimes[0].agent_runtime_arn.clone();
+    link_entry_target(&mut inventory.gateways[0].targets[0], &runtime_arn);
+    inventory.gateways[0].authorizer_type = "NONE".to_owned();
+    inventory.gateways[0].interceptors[0].lambda_arn =
+        "arn:aws:lambda:us-west-2:123456789012:function:foreign:live".to_owned();
+
+    evaluate_findings(&mut inventory, &expected_interceptors());
+
+    assert_eq!(
+        inventory
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<std::collections::HashSet<_>>(),
+        std::collections::HashSet::from([
+            "gateway.authorizer.none",
+            "gateway.interceptor.unapproved",
+        ])
+    );
+}
+
 fn link_entry_target(target: &mut AgentInventoryGatewayTarget, runtime_arn: &str) {
     target.target_type = "AGENTCORE_RUNTIME".to_owned();
     target.detail = Some(

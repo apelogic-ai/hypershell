@@ -2936,8 +2936,10 @@ fn evaluate_findings_with_policy_reasons(
         }
     }
     for gateway in &inventory.gateways {
-        let expected_interceptor_arn =
-            expected_interceptors.for_entry_gateway(gateway_targets_runtime(gateway));
+        let entry_gateway = gateway_targets_runtime(gateway);
+        let expected_interceptor_arn = expected_interceptors.for_entry_gateway(entry_gateway);
+        let expected_request_interceptor_present =
+            has_expected_request_interceptor(&gateway.interceptors, expected_interceptor_arn);
         let configured_interceptors = gateway
             .interceptors
             .iter()
@@ -2948,7 +2950,7 @@ fn evaluate_findings_with_policy_reasons(
                 })
             })
             .collect::<Vec<_>>();
-        if !has_expected_request_interceptor(&gateway.interceptors, expected_interceptor_arn) {
+        if !expected_request_interceptor_present {
             findings.push(finding(
                 "upgrades",
                 GATEWAY_INTERCEPTOR_UNAPPROVED,
@@ -2959,7 +2961,9 @@ fn evaluate_findings_with_policy_reasons(
                 }),
             ));
         }
-        if gateway.authorizer_type == "NONE" {
+        if gateway.authorizer_type == "NONE"
+            && !(entry_gateway && expected_request_interceptor_present)
+        {
             findings.push(finding(
                 "entry",
                 GATEWAY_AUTHORIZER_NONE,

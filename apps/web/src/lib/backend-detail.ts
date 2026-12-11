@@ -294,24 +294,101 @@ export function targetToolsText(target: InventoryGatewayTarget): string | undefi
   return target.toolCount === undefined ? undefined : plural(target.toolCount, "tool");
 }
 
-// Plain titles for the finding codes the inventory contract defines. A code added later shows as it is.
-const FINDING_TITLES: Readonly<Record<string, string>> = {
-  "gateway.interceptor.unapproved": "Gateway has no approved HyperShell interceptor",
-  "gateway.authorizer.none": "Gateway accepts calls with no sign-in check",
-  "runtime.resource-policy.unrestricted": "Agent can be started outside the governed entry point",
-  "runtime.network.public": "Agent runtime uses public networking",
-  "runtime.network.evidence-missing": "Agent runtime network settings weren't reported",
-  "connection.provisioner.network.open": "Connection setup can reach the public internet",
-  "gateway.policy-enforcement.log-only": "Gateway policy engine only logs, it doesn't block",
-  "gateway.policy-enforcement.evidence-missing": "Gateway policy enforcement wasn't reported",
-  "policy.enforcement.log-only": "Policy engine only logs, it doesn't block",
-  "policy.enforcement.evidence-missing": "Policy engine enforcement wasn't reported",
-  "inventory.evidence-missing": "Part of the inventory couldn't be read",
+export interface FindingGuidance {
+  title: string;
+  severity: Chip;
+  why: string;
+  whatToDo: string;
+}
+
+// The reader-facing meaning and next step for every finding the current inventory contract defines.
+const FINDING_CATALOGUE: Readonly<Record<string, FindingGuidance>> = {
+  "gateway.interceptor.unapproved": {
+    title: "Gateway has no approved HyperShell interceptor",
+    severity: { label: "Medium", tone: "warn" },
+    why: "HyperShell's check is not in front of calls to this gateway.",
+    whatToDo: "Restore the approved HyperShell interceptor on requests to this gateway.",
+  },
+  "gateway.authorizer.none": {
+    title: "Gateway accepts calls with no sign-in check",
+    severity: { label: "High", tone: "bad" },
+    why: "Anyone who can reach this gateway can use it.",
+    whatToDo: "Turn on a sign-in check (JWT or IAM), or put HyperShell's check in front.",
+  },
+  "runtime.resource-policy.unrestricted": {
+    title: "Agent can be started outside the governed entry point",
+    severity: { label: "High", tone: "bad" },
+    why: "Callers can start this agent without going through the governed entry point.",
+    whatToDo: "Restrict the agent's resource policy to the governed entry gateway.",
+  },
+  "runtime.network.public": {
+    title: "Agent runtime uses public networking",
+    severity: { label: "Medium", tone: "warn" },
+    why: "The agent can send and receive traffic outside a private network boundary.",
+    whatToDo: "Run the agent in the governed VPC and restrict its security groups.",
+  },
+  "runtime.network.evidence-missing": {
+    title: "Agent runtime network settings weren't reported",
+    severity: { label: "Needs review", tone: "mute" },
+    why: "HyperShell cannot tell whether the agent uses a private network boundary.",
+    whatToDo: "Run another scan after the runtime reports its network settings.",
+  },
+  "connection.provisioner.network.open": {
+    title: "Connection setup can reach the public internet",
+    severity: { label: "High", tone: "bad" },
+    why: "Connection setup can send traffic to destinations outside the governed network.",
+    whatToDo: "Route setup through the governed network path and restrict outbound access.",
+  },
+  "gateway.policy-enforcement.log-only": {
+    title: "Gateway policy engine only logs, it doesn't block",
+    severity: { label: "High", tone: "bad" },
+    why: "Policy violations are recorded but calls are still allowed.",
+    whatToDo: "Set the gateway policy engine to enforce.",
+  },
+  "gateway.policy-enforcement.evidence-missing": {
+    title: "Gateway policy enforcement wasn't reported",
+    severity: { label: "Needs review", tone: "mute" },
+    why: "HyperShell cannot tell whether this gateway blocks policy violations.",
+    whatToDo: "Run another scan after the gateway reports its policy enforcement mode.",
+  },
+  "policy.enforcement.log-only": {
+    title: "Policy engine only logs, it doesn't block",
+    severity: { label: "High", tone: "bad" },
+    why: "Policy violations are recorded but calls are still allowed.",
+    whatToDo: "Set the policy engine to enforce.",
+  },
+  "policy.enforcement.evidence-missing": {
+    title: "Policy engine enforcement wasn't reported",
+    severity: { label: "Needs review", tone: "mute" },
+    why: "HyperShell cannot tell whether this policy engine blocks violations.",
+    whatToDo: "Run another scan after the policy engine reports its enforcement mode.",
+  },
+  "inventory.evidence-missing": {
+    title: "Part of the inventory couldn't be read",
+    severity: { label: "Needs review", tone: "mute" },
+    why: "HyperShell could not assess every resource in this scan.",
+    whatToDo: "Fix the reported inventory read problem and run another scan.",
+  },
 };
 
+export function findingGuidance(code: string | undefined, profile: string | undefined): FindingGuidance {
+  const known = code === undefined ? undefined : FINDING_CATALOGUE[code];
+  const guidance = known ?? {
+    title: code ?? "Unnamed finding",
+    severity: { label: "Needs review", tone: "mute" },
+    why: "This finding is not described by this version of HyperShell.",
+    whatToDo: "Review the resource and update HyperShell for the latest guidance.",
+  } satisfies FindingGuidance;
+  return code === "gateway.interceptor.unapproved" && profile === "discovery"
+    ? {
+        ...guidance,
+        whatToDo: "Expected while this backend is discovery only. Switch it to governance to put HyperShell's check in front of it.",
+      }
+    : guidance;
+}
+
 export function findingTitle(code: string | undefined): string {
-  if (code === undefined) return "Unnamed finding";
-  return FINDING_TITLES[code] ?? code;
+  return findingGuidance(code, undefined).title;
 }
 
 const FINDING_TOPICS: Readonly<Record<string, string>> = {
@@ -335,6 +412,47 @@ export function findingResourceText(inventory: BackendInventoryView["inventory"]
   const gateway = inventory.gateways.find((item) => item.gatewayArn === resourceRef);
   if (gateway) return gateway.name;
   return resourceRef.split(/[/:]/u).filter((part) => part !== "").at(-1) ?? resourceRef;
+}
+
+export interface FindingResource {
+  label: string;
+  type: "Agent" | "Gateway" | "Backend" | "Resource";
+  href: string;
+}
+
+export function findingResource(
+  inventory: BackendInventoryView["inventory"],
+  resourceRef: string,
+  backendId: string,
+): FindingResource {
+  const runtime = inventory.runtimes.find((item) => item.agentRuntimeArn === resourceRef);
+  if (runtime) {
+    return {
+      label: runtime.agentRuntimeName ?? runtime.agentRuntimeId,
+      type: "Agent",
+      href: `/agents/${encodeURIComponent(runtime.agentRuntimeId)}`,
+    };
+  }
+  const gateway = inventory.gateways.find((item) => item.gatewayArn === resourceRef);
+  if (gateway) {
+    return {
+      label: gateway.name,
+      type: "Gateway",
+      href: `/backends/${encodeURIComponent(backendId)}?tab=map`,
+    };
+  }
+  if (resourceRef === "inventory") {
+    return {
+      label: "Whole backend",
+      type: "Backend",
+      href: `/backends/${encodeURIComponent(backendId)}?tab=inventory`,
+    };
+  }
+  return {
+    label: findingResourceText(inventory, resourceRef),
+    type: "Resource",
+    href: `/backends/${encodeURIComponent(backendId)}?tab=inventory`,
+  };
 }
 
 // Whether a tool target's calls are checked, from what discovery reported about its gateway: checked only when the
