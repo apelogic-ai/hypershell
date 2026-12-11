@@ -3104,6 +3104,11 @@ export interface components {
             targetType: string;
             targetArn?: string;
         };
+        gatewayCaller: {
+            /** @description Known kinds are iamPrincipal, jwtAudience, and jwtClient; consumers must handle unknown kinds. */
+            kind: string;
+            value: string;
+        };
         gatewayTargetDetail: {
             /** @description Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds. */
             kind: string;
@@ -3125,6 +3130,13 @@ export interface components {
             lambdaArn?: string;
             /** @description Plain-language evidence when the slot is unknown. */
             reason?: string;
+        };
+        /** @description Who may invoke the gateway, as far as its inbound authorizer and resource policy state it. Identity policies elsewhere in the account are not read. */
+        gatewayCallers: {
+            /** @description Known evaluations are listed (the subjects name the exact IAM-principal or JWT selectors the gateway states), open (the gateway authorizer admits callers without an exact list), and unknown (the configuration or policy could not be read exactly); consumers must handle unknown evaluations. */
+            evaluation: string;
+            /** @description Exact caller selectors stated by the gateway. Empty unless the evaluation is listed. */
+            subjects: components["schemas"]["gatewayCaller"][];
         };
         gatewayTarget: {
             targetId: string;
@@ -3177,6 +3189,7 @@ export interface components {
             name: string;
             status: string;
             authorizerType: string;
+            callers?: components["schemas"]["gatewayCallers"];
             targets: components["schemas"]["gatewayTarget"][];
             interceptors: components["schemas"]["gatewayInterceptor"][];
             interceptorSlots?: components["schemas"]["gatewayInterceptorSlots"];
@@ -3371,6 +3384,18 @@ export interface components {
                     /** @description The gateway whose role this is, when the route is entryGateway. */
                     gatewayArn?: string;
                 };
+                /** @description Who may invoke the gateway, as far as its inbound authorizer and resource policy state it. Identity policies elsewhere in the account are not read. */
+                gatewayCallers: {
+                    /** @description Known evaluations are listed (the subjects name the exact IAM-principal or JWT selectors the gateway states), open (the gateway authorizer admits callers without an exact list), and unknown (the configuration or policy could not be read exactly); consumers must handle unknown evaluations. */
+                    evaluation: string;
+                    /** @description Exact caller selectors stated by the gateway. Empty unless the evaluation is listed. */
+                    subjects: components["schemas"]["gatewayCaller"][];
+                };
+                gatewayCaller: {
+                    /** @description Known kinds are iamPrincipal, jwtAudience, and jwtClient; consumers must handle unknown kinds. */
+                    kind: string;
+                    value: string;
+                };
                 gatewayTargetDetail: {
                     /** @description Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds. */
                     kind: string;
@@ -3420,6 +3445,7 @@ export interface components {
                     name: string;
                     status: string;
                     authorizerType: string;
+                    callers?: components["schemas"]["gatewayCallers"];
                     targets: components["schemas"]["gatewayTarget"][];
                     interceptors: components["schemas"]["gatewayInterceptor"][];
                     interceptorSlots?: components["schemas"]["gatewayInterceptorSlots"];

@@ -144,11 +144,19 @@ function productionInventory() {
         {
           gatewayArn: arn("gateway", "support-entry-k2"), gatewayId: "support-entry-k2", name: "support-entry", status: "READY",
           authorizerType: "CUSTOM_JWT", interceptors: [],
+          ...(state.inventory === "callers" ? { callers: {
+            evaluation: "listed",
+            subjects: [
+              { kind: "jwtAudience", value: "support-portal" },
+              { kind: "jwtClient", value: "support-console" },
+            ],
+          } } : {}),
           targets: [{ targetId: "rt1", name: "support-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: support.agentRuntimeArn } }],
         },
         {
           gatewayArn: arn("gateway", "triage-entry-p4"), gatewayId: "triage-entry-p4", name: "triage-entry", status: "READY",
           authorizerType: "CUSTOM_JWT", interceptors: [{ interceptionPoints: ["REQUEST"], lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:check" }],
+          ...(state.inventory === "callers" ? { callers: { evaluation: "unknown", subjects: [] } } : {}),
           ...(state.inventory === "harness" ? { interceptorSlots: {
             request: {
               classification: "customer",

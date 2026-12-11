@@ -216,15 +216,19 @@ test("the map shows who can call each agent directly and which tool gateway it u
   await setFixture("backends=one&inventory=callers&scans=reset");
   await page.goto(PRODUCTION);
   const canvas = page.getByTestId("backend-map-canvas");
-  await expect(canvas).toContainText("Callers2");
+  await expect(canvas).toContainText("Callers5");
   await expect(canvas).toContainText("Entry gateways2");
-  await expect(canvas.locator(".react-flow__node")).toHaveCount(9);
-  // Four as before, two direct callers, and the one agent-to-tool-gateway path a configuration states.
-  await expect(canvas.locator(".react-flow__edge")).toHaveCount(7);
+  await expect(canvas.locator(".react-flow__node")).toHaveCount(12);
+  // Four as before, two direct callers, three entry-gateway callers, and the one agent-to-tool-gateway path.
+  await expect(canvas.locator(".react-flow__edge")).toHaveCount(10);
   const anyone = canvas.getByRole("button", { name: "Caller Any principal this account's IAM allows" });
   const operator = canvas.getByRole("button", { name: "Caller on-call-operator" });
+  const audience = canvas.getByRole("button", { name: "Caller support-portal" });
+  const unknown = canvas.getByRole("button", { name: "Caller Unknown" });
   await expect(anyone).toBeVisible();
   await expect(operator).toBeVisible();
+  await expect(audience).toContainText("JWT audience");
+  await expect(unknown).toContainText("Who may enter triage-entry");
   // The stand-in's whole sentence is readable on the card: it wraps instead of being cut off.
   const anyoneTitle = anyone.getByText("Any principal this account's IAM allows", { exact: true });
   await expect(anyoneTitle).toBeVisible();
@@ -232,6 +236,12 @@ test("the map shows who can call each agent directly and which tool gateway it u
     element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
   // The entry gateway's own role is the gateway's path, not a caller.
   await expect(canvas.getByRole("button", { name: /Caller triage-entry/u })).toHaveCount(0);
+  await canvas.getByRole("button", { name: "Entry gateway support-entry" }).click();
+  await expect(page.getByRole("complementary", { name: "support-entry details" })).toContainText("Who can callsupport-portal, support-console");
+  await page.getByRole("complementary", { name: "support-entry details" }).getByRole("button", { name: "Close" }).click();
+  await canvas.getByRole("button", { name: "Entry gateway triage-entry" }).click();
+  await expect(page.getByRole("complementary", { name: "triage-entry details" })).toContainText("Who can callUnknown");
+  await page.getByRole("complementary", { name: "triage-entry details" }).getByRole("button", { name: "Close" }).click();
   // The layout settles after load (placement, then fit), so these are retried until it has.
   await expect(async () => {
     const centers = await Promise.all([
@@ -582,7 +592,9 @@ test.describe("at phone width", () => {
     await page.goto(PRODUCTION);
     const mobile = page.getByTestId("backend-map-mobile");
     await expect(mobile.getByRole("region").first()).toHaveAccessibleName("Callers");
-    await expect(mobile.getByRole("region", { name: "Callers" }).getByRole("button")).toHaveCount(2);
+    await expect(mobile.getByRole("region", { name: "Callers" }).getByRole("button")).toHaveCount(5);
+    await expect(mobile.getByRole("button", { name: "Caller support-portal" })).toContainText("JWT audience");
+    await expect(mobile.getByRole("button", { name: "Caller Unknown" })).toContainText("Who may enter triage-entry");
     const sentence = mobile.getByText("Any principal this account's IAM allows", { exact: true });
     expect(await sentence.evaluate((element) =>
       element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);

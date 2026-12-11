@@ -464,6 +464,7 @@ fn inventory(healthy: bool) -> AgentInventory {
             name: "example-gateway".to_owned(),
             status: "READY".to_owned(),
             authorizer_type: if healthy { "CUSTOM_JWT" } else { "NONE" }.to_owned(),
+            callers: None,
             targets: vec![AgentInventoryGatewayTarget {
                 target_id: "example-target".to_owned(),
                 name: "example-target".to_owned(),
@@ -500,6 +501,7 @@ fn base_scan_events(
     targets_response: &str,
     target_response: &str,
     harness_events: Vec<ReplayEvent>,
+    entry_gateway: bool,
 ) -> Vec<ReplayEvent> {
     let mut events = vec![
         event("POST", "/runtimes", "", fixture("runtimes-1.json")),
@@ -557,6 +559,16 @@ fn base_scan_events(
             "",
             target_response,
         ),
+    ]);
+    if entry_gateway {
+        events.push(event(
+            "GET",
+            "/resourcepolicy/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3A123456789012%3Agateway%2Fexample",
+            "",
+            fixture("gateway-resource-policy.json"),
+        ));
+    }
+    events.extend([
         event("GET", "/gateways/tools", "", fixture("gateway-tools.json")),
         event(
             "GET",
@@ -642,6 +654,7 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
         fixture("targets-1.json"),
         fixture("target.json"),
         empty_harness_events(),
+        true,
     );
     events.extend([
         service_error_event_with_body(
@@ -805,6 +818,13 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
                 "name": "example-gateway",
                 "status": "READY",
                 "authorizerType": "CUSTOM_JWT",
+                "callers": {
+                    "evaluation": "listed",
+                    "subjects": [
+                        { "kind": "jwtAudience", "value": "runtime-audience" },
+                        { "kind": "jwtClient", "value": "entry-client" }
+                    ]
+                },
                 "targets": [{
                     "targetId": "example-target",
                     "name": "example-target",
@@ -996,6 +1016,7 @@ async fn sdk_scan_normalizes_and_paginates_additional_resource_evidence() {
         fixture("targets-1.json"),
         fixture("target-credential.json"),
         empty_harness_events(),
+        true,
     );
     events.extend([
         event(
@@ -1240,9 +1261,15 @@ async fn scan_with_target_and_bedrock_catalog_events(
     targets_response: &str,
     target_response: &str,
     harness_events: Vec<ReplayEvent>,
+    entry_gateway: bool,
     bedrock_events: Vec<ReplayEvent>,
 ) -> AgentInventory {
-    let mut events = base_scan_events(targets_response, target_response, harness_events);
+    let mut events = base_scan_events(
+        targets_response,
+        target_response,
+        harness_events,
+        entry_gateway,
+    );
     events.extend([
         service_error_event_with_body(
             "POST",
@@ -1318,6 +1345,7 @@ async fn scan_with_bedrock_catalog_events(bedrock_events: Vec<ReplayEvent>) -> A
         fixture("targets-1.json"),
         fixture("target.json"),
         empty_harness_events(),
+        true,
         bedrock_events,
     )
     .await
@@ -1381,6 +1409,7 @@ async fn harness_inventory_paginates_and_reports_only_safe_references() {
         fixture("targets-1.json"),
         fixture("target.json"),
         harness_events,
+        true,
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",
@@ -1476,6 +1505,7 @@ async fn unreadable_harness_surface_is_empty_with_exact_evidence_and_scan_surviv
             "GET",
             "https://control.invalid/harnesses",
         )],
+        true,
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",
@@ -1497,6 +1527,7 @@ async fn unreadable_harness_surface_is_empty_with_exact_evidence_and_scan_surviv
             event("GET", "/harnesses/known", "", fixture("harness-known.json")),
             service_error_event("GET", "https://control.invalid/harnesses/known/endpoints"),
         ],
+        true,
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",
@@ -1533,6 +1564,7 @@ async fn passthrough_target_links_the_exact_runtime_from_the_same_scan() {
         fixture("targets-passthrough.json"),
         fixture("target-passthrough.json"),
         empty_harness_events(),
+        true,
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",
@@ -1608,6 +1640,7 @@ async fn passthrough_target_must_match_runtime_identity_exactly() {
             fixture("targets-passthrough.json"),
             &target_response,
             empty_harness_events(),
+            false,
             vec![service_error_event(
                 "GET",
                 "https://bedrock.invalid/foundation-models",
@@ -1943,6 +1976,9 @@ fn fixture(name: &str) -> &'static str {
         "endpoints-1.json" => include_str!("fixtures/discovery/endpoints-1.json"),
         "endpoints-2.json" => include_str!("fixtures/discovery/endpoints-2.json"),
         "resource-policy.json" => include_str!("fixtures/discovery/resource-policy.json"),
+        "gateway-resource-policy.json" => {
+            include_str!("fixtures/discovery/gateway-resource-policy.json")
+        }
         "harnesses-empty.json" => include_str!("fixtures/discovery/harnesses-empty.json"),
         "harnesses-1.json" => include_str!("fixtures/discovery/harnesses-1.json"),
         "harnesses-2.json" => include_str!("fixtures/discovery/harnesses-2.json"),
@@ -2778,6 +2814,7 @@ async fn a_lambda_target_with_inline_tools_reports_its_tool_count() {
         fixture("targets-1.json"),
         &target,
         empty_harness_events(),
+        false,
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",

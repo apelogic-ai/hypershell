@@ -275,6 +275,8 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ("finding", "AgentInventoryFinding"),
         ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
+        ("gatewayCaller", "AgentInventoryGatewayCaller"),
+        ("gatewayCallers", "AgentInventoryGatewayCallers"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
         (
             "gatewayInterceptorSlot",
@@ -537,6 +539,8 @@ fn rewrite_inventory_references(value: &mut Value) {
         ("finding", "AgentInventoryFinding"),
         ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
+        ("gatewayCaller", "AgentInventoryGatewayCaller"),
+        ("gatewayCallers", "AgentInventoryGatewayCallers"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
         (
             "gatewayInterceptorSlot",
@@ -693,6 +697,8 @@ mod tests {
             "AgentInventoryFinding",
             "AgentInventoryGovernanceGap",
             "AgentInventoryGateway",
+            "AgentInventoryGatewayCaller",
+            "AgentInventoryGatewayCallers",
             "AgentInventoryGatewayInterceptor",
             "AgentInventoryGatewayInterceptorSlot",
             "AgentInventoryGatewayInterceptorSlots",

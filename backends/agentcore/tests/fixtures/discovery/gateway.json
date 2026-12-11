@@ -12,7 +12,8 @@
   "authorizerConfiguration": {
     "customJWTAuthorizer": {
       "discoveryUrl": "https://tokens.example.invalid/.well-known/openid-configuration",
-      "allowedAudience": ["runtime-audience"]
+      "allowedAudience": ["runtime-audience"],
+      "allowedClients": ["entry-client"]
     }
   },
   "interceptorConfigurations": [

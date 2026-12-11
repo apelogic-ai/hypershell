@@ -19,7 +19,8 @@ use aws_sdk_iam::Client as IamClient;
 use aws_sdk_lambda::Client as LambdaClient;
 use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryAgentCoreResource, AgentInventoryCredentialProvider,
-    AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
+    AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayCaller,
+    AgentInventoryGatewayCallers, AgentInventoryGatewayInterceptor,
     AgentInventoryGatewayInterceptorSlot, AgentInventoryGatewayInterceptorSlots,
     AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget,
     AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap, AgentInventoryHarness,
@@ -1728,6 +1729,14 @@ impl AwsDiscoveryScanner {
                 })
                 .collect::<Vec<_>>();
             let entry_gateway = !targets.runtime_arns.is_empty();
+            let gateway_resource_policy = if entry_gateway {
+                scan_stage(
+                    self.resource_policy_document(details.gateway_arn()).await,
+                    "reading an AgentCore entry-gateway resource policy",
+                )?
+            } else {
+                None
+            };
             gateway_urls.push((
                 details.gateway_url().map(str::to_owned),
                 details.gateway_arn().to_owned(),
@@ -1800,6 +1809,14 @@ impl AwsDiscoveryScanner {
                 name: details.name().to_owned(),
                 status: details.status().as_str().to_owned(),
                 authorizer_type: details.authorizer_type().as_str().to_owned(),
+                callers: entry_gateway.then(|| {
+                    gateway_callers(
+                        gateway_resource_policy.as_deref(),
+                        details.gateway_arn(),
+                        details.authorizer_type().as_str(),
+                        details.authorizer_configuration(),
+                    )
+                }),
                 targets: targets.inventory,
                 interceptor_slots: Some(interceptor_slots),
                 interceptors,
@@ -3614,66 +3631,10 @@ fn runtime_callers(
         "CUSTOM_JWT" => CALLERS_TOKEN_ONLY,
         _ => return callers(CALLERS_UNKNOWN, Vec::new()),
     };
-    let Some(policy) = policy.filter(|policy| !policy.is_empty()) else {
-        return callers(unbounded, Vec::new());
-    };
-    let statements = serde_json::from_str::<Value>(policy)
-        .ok()
-        .and_then(|policy| policy.get("Statement").cloned())
-        .map(|statements| {
-            statements
-                .as_array()
-                .cloned()
-                .unwrap_or_else(|| vec![statements])
-        })
-        .unwrap_or_default();
-    if statements.is_empty()
-        || !statements.iter().all(statement_is_unambiguous)
-        || statements.iter().any(statement_is_deny_with_not_action)
-    {
-        return callers(CALLERS_UNKNOWN, Vec::new());
-    }
-    // A denial of invocation that names its principals another way isn't read here.
-    if statements.iter().any(|statement| {
-        statement.get("NotPrincipal").is_some()
-            && statement_is_deny(statement)
-            && statement_action_allows_runtime_invocation(statement)
-            && statement_resource_covers_runtime(statement, runtime_arn)
-    }) {
-        return callers(CALLERS_UNKNOWN, Vec::new());
-    }
-    // Only a denial of the whole invoke family bounds callers: one that leaves another invoke action open
-    // neither closes the runtime nor removes a caller, so no list can be stated.
-    if statements.iter().any(|statement| {
-        statement_is_partial_caller_deny(statement)
-            && statement_resource_covers_runtime(statement, runtime_arn)
-    }) {
-        return callers(CALLERS_UNKNOWN, Vec::new());
-    }
-    // A principal must be excepted by every denial that covers the runtime, so the lists intersect.
-    let mut listed: Option<std::collections::BTreeSet<String>> = None;
-    for statement in statements.iter().filter(|statement| {
-        statement_is_unlisted_caller_deny(statement)
-            && statement_resource_covers_runtime(statement, runtime_arn)
-    }) {
-        let excepted = match statement.get("Condition") {
-            None => std::collections::BTreeSet::new(),
-            Some(condition) if !condition_is_bounded_principal_exception_list(condition) => {
-                return callers(CALLERS_UNKNOWN, Vec::new());
-            }
-            Some(condition) => match excepted_principal_arns(condition) {
-                Some(excepted) => excepted,
-                // An exception for a whole account or organization names no principals: IAM decides there.
-                None => continue,
-            },
-        };
-        listed = Some(match listed {
-            Some(listed) => listed.intersection(&excepted).cloned().collect(),
-            None => excepted,
-        });
-    }
-    let Some(listed) = listed else {
-        return callers(unbounded, Vec::new());
+    let listed = match iam_caller_boundary(policy, runtime_arn, RUNTIME_INVOCATION_ACTIONS) {
+        IamCallerBoundary::Open => return callers(unbounded, Vec::new()),
+        IamCallerBoundary::Unknown => return callers(CALLERS_UNKNOWN, Vec::new()),
+        IamCallerBoundary::Listed(listed) => listed,
     };
     // A token runtime refuses IAM callers, and nothing shows that a denial keyed on IAM principals binds token
     // holders, so its principal list can't be stated.
@@ -3704,6 +3665,191 @@ fn runtime_callers(
     )
 }
 
+// Who may enter a gateway, using only the gateway's inbound authorizer and its own resource policy. IAM callers
+// are named only when a deny of InvokeGateway closes the resource to every principal except an exact ARN list.
+// JWT audiences and clients are selectors from the authorizer, not identities inferred from tokens.
+fn gateway_callers(
+    policy: Option<&str>,
+    gateway_arn: &str,
+    authorizer_type: &str,
+    authorizer: Option<&AuthorizerConfiguration>,
+) -> AgentInventoryGatewayCallers {
+    let callers = |evaluation: &str, subjects| AgentInventoryGatewayCallers {
+        evaluation: evaluation.to_owned(),
+        subjects,
+    };
+    if authorizer_type == "NONE" {
+        return callers(CALLERS_OPEN, Vec::new());
+    }
+    if authorizer_type == "CUSTOM_JWT" {
+        let Some(jwt) =
+            authorizer.and_then(|authorizer| authorizer.as_custom_jwt_authorizer().ok())
+        else {
+            return callers(CALLERS_UNKNOWN, Vec::new());
+        };
+        let mut subjects = std::collections::BTreeSet::new();
+        subjects.extend(
+            jwt.allowed_audience()
+                .iter()
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .map(|value| ("jwtAudience", value.to_owned())),
+        );
+        subjects.extend(
+            jwt.allowed_clients()
+                .iter()
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .map(|value| ("jwtClient", value.to_owned())),
+        );
+        if subjects.is_empty() {
+            return callers(CALLERS_UNKNOWN, Vec::new());
+        }
+        return callers(
+            CALLERS_LISTED,
+            subjects
+                .into_iter()
+                .map(|(kind, value)| AgentInventoryGatewayCaller {
+                    kind: kind.to_owned(),
+                    value,
+                })
+                .collect(),
+        );
+    }
+    if authorizer_type != "AWS_IAM" {
+        return callers(CALLERS_UNKNOWN, Vec::new());
+    }
+    let listed =
+        match iam_caller_boundary(policy, gateway_arn, &["bedrock-agentcore:InvokeGateway"]) {
+            IamCallerBoundary::Open => return callers(CALLERS_OPEN, Vec::new()),
+            IamCallerBoundary::Unknown => return callers(CALLERS_UNKNOWN, Vec::new()),
+            IamCallerBoundary::Listed(listed) => listed,
+        };
+    callers(
+        CALLERS_LISTED,
+        listed
+            .into_iter()
+            .map(|value| AgentInventoryGatewayCaller {
+                kind: "iamPrincipal".to_owned(),
+                value,
+            })
+            .collect(),
+    )
+}
+
+enum IamCallerBoundary {
+    Listed(std::collections::BTreeSet<String>),
+    Open,
+    Unknown,
+}
+
+fn iam_caller_boundary(
+    policy: Option<&str>,
+    resource_arn: &str,
+    required_actions: &[&str],
+) -> IamCallerBoundary {
+    let Some(policy) = policy.filter(|policy| !policy.is_empty()) else {
+        return IamCallerBoundary::Open;
+    };
+    let statements = serde_json::from_str::<Value>(policy)
+        .ok()
+        .and_then(|policy| policy.get("Statement").cloned())
+        .map(|statements| {
+            statements
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![statements])
+        })
+        .unwrap_or_default();
+    if statements.is_empty()
+        || !statements.iter().all(statement_is_unambiguous)
+        || statements.iter().any(statement_is_deny_with_not_action)
+        || statements.iter().any(|statement| {
+            statement.get("NotPrincipal").is_some()
+                && statement_is_deny(statement)
+                && statement_action_allows(statement, required_actions)
+                && statement_resource_covers_runtime(statement, resource_arn)
+        })
+        || statements.iter().any(|statement| {
+            statement_is_partial_caller_deny_for(statement, required_actions)
+                && statement_resource_covers_runtime(statement, resource_arn)
+        })
+    {
+        return IamCallerBoundary::Unknown;
+    }
+    let mut listed: Option<std::collections::BTreeSet<String>> = None;
+    for statement in statements.iter().filter(|statement| {
+        statement_is_unlisted_caller_deny_for(statement, required_actions)
+            && statement_resource_covers_runtime(statement, resource_arn)
+    }) {
+        let excepted = match statement.get("Condition") {
+            None => std::collections::BTreeSet::new(),
+            Some(condition) if !condition_is_bounded_principal_exception_list(condition) => {
+                return IamCallerBoundary::Unknown;
+            }
+            Some(condition) => match excepted_principal_arns(condition) {
+                Some(excepted) => excepted,
+                // An exception for a whole account or organization names no principals: IAM decides there.
+                None => continue,
+            },
+        };
+        listed = Some(match listed {
+            Some(listed) => listed.intersection(&excepted).cloned().collect(),
+            None => excepted,
+        });
+    }
+    listed.map_or(IamCallerBoundary::Open, IamCallerBoundary::Listed)
+}
+
+fn value_matches_action(value: &Value, required: &str) -> bool {
+    match value {
+        Value::String(pattern) => iam_action_matches(pattern, required),
+        Value::Array(patterns) => patterns
+            .iter()
+            .any(|pattern| value_matches_action(pattern, required)),
+        _ => false,
+    }
+}
+
+fn value_covers_actions(value: &Value, required_actions: &[&str]) -> bool {
+    required_actions
+        .iter()
+        .all(|required| value_matches_action(value, required))
+}
+
+fn value_allows_any_action(value: &Value, required_actions: &[&str]) -> bool {
+    required_actions
+        .iter()
+        .any(|required| value_matches_action(value, required))
+}
+
+fn statement_action_allows(statement: &Value, required_actions: &[&str]) -> bool {
+    if let Some(action) = statement.get("Action") {
+        return value_allows_any_action(action, required_actions);
+    }
+    statement
+        .get("NotAction")
+        .is_some_and(|action| !value_allows_any_action(action, required_actions))
+}
+
+fn statement_is_unlisted_caller_deny_for(statement: &Value, required_actions: &[&str]) -> bool {
+    statement_is_deny(statement)
+        && statement
+            .get("Action")
+            .is_some_and(|action| value_covers_actions(action, required_actions))
+        && statement.get("NotAction").is_none()
+        && statement.get("Principal").is_some_and(principal_allows_all)
+}
+
+fn statement_is_partial_caller_deny_for(statement: &Value, required_actions: &[&str]) -> bool {
+    statement_is_deny(statement)
+        && statement.get("Action").is_some_and(|action| {
+            value_allows_any_action(action, required_actions)
+                && !value_covers_actions(action, required_actions)
+        })
+        && statement.get("Principal").is_some_and(principal_allows_all)
+}
+
 fn statement_is_deny(statement: &Value) -> bool {
     statement
         .get("Effect")
@@ -3721,23 +3867,6 @@ const RUNTIME_INVOCATION_ACTIONS: &[&str] = &[
     "bedrock-agentcore:InvokeAgentRuntimeWithWebSocketStream",
     "bedrock-agentcore:InvokeAgentRuntimeWithWebSocketStreamForUser",
 ];
-
-fn value_matches_runtime_invocation_action(value: &Value, required: &str) -> bool {
-    match value {
-        Value::String(pattern) => iam_action_matches(pattern, required),
-        Value::Array(patterns) => patterns
-            .iter()
-            .any(|pattern| value_matches_runtime_invocation_action(pattern, required)),
-        _ => false,
-    }
-}
-
-// Whether these action patterns together match every currently documented way to start or enter a runtime.
-fn value_covers_runtime_invocation_family(value: &Value) -> bool {
-    RUNTIME_INVOCATION_ACTIONS
-        .iter()
-        .all(|required| value_matches_runtime_invocation_action(value, required))
-}
 
 // The principal ARNs a bounded exception list names, or None when any of its keys excepts a whole account or
 // organization instead.
@@ -3809,22 +3938,7 @@ fn statement_allows_unrestricted_runtime_invocation(statement: &Value) -> bool {
 // A denial that closes the runtime to unlisted callers must cover the whole invoke action family: one that
 // names only the base action leaves the others (running a command in a session, for one) open.
 fn statement_is_unlisted_caller_deny(statement: &Value) -> bool {
-    statement_is_deny(statement)
-        && statement
-            .get("Action")
-            .is_some_and(value_covers_runtime_invocation_family)
-        && statement.get("NotAction").is_none()
-        && statement.get("Principal").is_some_and(principal_allows_all)
-}
-
-// A denial for every principal that touches invocation but covers less than the whole invoke action family.
-fn statement_is_partial_caller_deny(statement: &Value) -> bool {
-    statement_is_deny(statement)
-        && statement.get("Action").is_some_and(|action| {
-            value_allows_runtime_invocation(action)
-                && !value_covers_runtime_invocation_family(action)
-        })
-        && statement.get("Principal").is_some_and(principal_allows_all)
+    statement_is_unlisted_caller_deny_for(statement, RUNTIME_INVOCATION_ACTIONS)
 }
 
 fn statement_is_deny_with_not_action(statement: &Value) -> bool {
@@ -3836,12 +3950,7 @@ fn statement_is_deny_with_not_action(statement: &Value) -> bool {
 }
 
 fn statement_action_allows_runtime_invocation(statement: &Value) -> bool {
-    if let Some(action) = statement.get("Action") {
-        return value_allows_runtime_invocation(action);
-    }
-    statement
-        .get("NotAction")
-        .is_some_and(|action| !value_allows_runtime_invocation(action))
+    statement_action_allows(statement, RUNTIME_INVOCATION_ACTIONS)
 }
 
 fn statement_is_unambiguous(statement: &Value) -> bool {
@@ -3891,12 +4000,6 @@ fn principal_values_are_explicit(principals: &Value) -> bool {
         }
         _ => false,
     }
-}
-
-fn value_allows_runtime_invocation(value: &Value) -> bool {
-    RUNTIME_INVOCATION_ACTIONS
-        .iter()
-        .any(|required| value_matches_runtime_invocation_action(value, required))
 }
 
 fn iam_action_matches(pattern: &str, action: &str) -> bool {
@@ -6793,6 +6896,76 @@ mod tests {
         let other = callers(Some(&policy), "UNKNOWN");
         assert_eq!(other.evaluation, "unknown");
         assert!(other.principals.is_empty());
+    }
+
+    fn gateway_subjects(callers: &AgentInventoryGatewayCallers) -> Vec<(&str, &str)> {
+        callers
+            .subjects
+            .iter()
+            .map(|subject| (subject.kind.as_str(), subject.value.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn gateway_callers_list_the_exact_iam_principals_excepted_from_the_boundary() {
+        let policy = json!({ "Statement": [{
+            "Effect": "Deny",
+            "Action": "bedrock-agentcore:InvokeGateway",
+            "Principal": "*",
+            "Resource": ENTRY_GATEWAY,
+            "Condition": { "ArnNotEquals": { "aws:PrincipalArn": [OTHER_ROLE, ENTRY_ROLE] } }
+        }] });
+
+        let callers = gateway_callers(Some(&policy.to_string()), ENTRY_GATEWAY, "AWS_IAM", None);
+
+        assert_eq!(callers.evaluation, "listed");
+        assert_eq!(
+            gateway_subjects(&callers),
+            [("iamPrincipal", ENTRY_ROLE), ("iamPrincipal", OTHER_ROLE)]
+        );
+    }
+
+    #[test]
+    fn gateway_callers_list_jwt_audiences_and_clients_from_the_inbound_authorizer() {
+        let jwt = control_types::CustomJwtAuthorizerConfiguration::builder()
+            .discovery_url("https://issuer.example.invalid/.well-known/openid-configuration")
+            .allowed_audience("example-audience")
+            .allowed_audience("example-audience")
+            .allowed_clients("example-client")
+            .build()
+            .expect("JWT authorizer");
+        let authorizer = AuthorizerConfiguration::CustomJwtAuthorizer(jwt);
+
+        let callers = gateway_callers(None, ENTRY_GATEWAY, "CUSTOM_JWT", Some(&authorizer));
+
+        assert_eq!(callers.evaluation, "listed");
+        assert_eq!(
+            gateway_subjects(&callers),
+            [
+                ("jwtAudience", "example-audience"),
+                ("jwtClient", "example-client"),
+            ]
+        );
+    }
+
+    #[test]
+    fn gateway_callers_never_guess_when_the_policy_or_authorizer_is_not_exact() {
+        let open_iam = gateway_callers(None, ENTRY_GATEWAY, "AWS_IAM", None);
+        assert_eq!(open_iam.evaluation, "open");
+        assert!(open_iam.subjects.is_empty());
+
+        let open_none = gateway_callers(None, ENTRY_GATEWAY, "NONE", None);
+        assert_eq!(open_none.evaluation, "open");
+        assert!(open_none.subjects.is_empty());
+
+        for callers in [
+            gateway_callers(Some("not json"), ENTRY_GATEWAY, "AWS_IAM", None),
+            gateway_callers(None, ENTRY_GATEWAY, "CUSTOM_JWT", None),
+            gateway_callers(None, ENTRY_GATEWAY, "AUTHENTICATE_ONLY", None),
+        ] {
+            assert_eq!(callers.evaluation, "unknown");
+            assert!(callers.subjects.is_empty());
+        }
     }
 
     #[test]

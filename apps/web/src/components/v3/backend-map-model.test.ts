@@ -158,6 +158,45 @@ describe("backend map model", () => {
     expect(model.edges.some((edge) => edge.source === gatewayArn("tools-checked"))).toBe(false);
   });
 
+  it("draws the reported inbound callers to each entry gateway and says Unknown plainly", () => {
+    const facts = view();
+    facts.inventory.gateways[0]!.callers = {
+      evaluation: "listed",
+      subjects: [
+        { kind: "iamPrincipal", value: "arn:example:iam::role/team/operator" },
+        { kind: "jwtAudience", value: "runtime-audience" },
+        { kind: "jwtClient", value: "entry-client" },
+      ],
+    };
+    facts.inventory.gateways[1]!.callers = { evaluation: "unknown", subjects: [] };
+
+    const model = buildBackendMapModel(facts);
+
+    expect(model.columns.map(({ label, nodeIds }) => [label, nodeIds.length])).toEqual([
+      ["Callers", 4],
+      ["Entry gateways", 2],
+      ["Agents", 2],
+      ["Tool gateways", 2],
+      ["Tool targets", 2],
+    ]);
+    expect(model.nodes.filter((node) => node.kind === "caller").map(({ title, sub, gap }) => [title, sub, gap])).toEqual([
+      ["operator", "arn:example:iam::role/team/operator", false],
+      ["runtime-audience", "JWT audience", false],
+      ["entry-client", "JWT client", false],
+      ["Unknown", "Who may enter entry-bypass", false],
+    ]);
+    expect(model.edges.filter((edge) => edge.source.startsWith("gateway-caller:")).map(({ source, target }) => [source, target])).toEqual([
+      ["gateway-caller:iamPrincipal:arn:example:iam::role/team/operator", gatewayArn("entry-checked")],
+      ["gateway-caller:jwtAudience:runtime-audience", gatewayArn("entry-checked")],
+      ["gateway-caller:jwtClient:entry-client", gatewayArn("entry-checked")],
+      [`gateway-caller:unknown:${gatewayArn("entry-bypass")}`, gatewayArn("entry-bypass")],
+    ]);
+    const checkedFacts = Object.fromEntries(model.nodeById[gatewayArn("entry-checked")]!.facts.map(({ label, value }) => [label, value]));
+    const unknownFacts = Object.fromEntries(model.nodeById[gatewayArn("entry-bypass")]!.facts.map(({ label, value }) => [label, value]));
+    expect(checkedFacts["Who can call"]).toBe("operator, runtime-audience, entry-client");
+    expect(unknownFacts["Who can call"]).toBe("Unknown");
+  });
+
   it("draws direct callers and agent-to-tool-gateway paths only from reported facts", () => {
     const facts = view();
     const [checked, bypass] = facts.inventory.runtimes;

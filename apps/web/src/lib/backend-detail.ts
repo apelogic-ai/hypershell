@@ -72,6 +72,8 @@ export interface InventoryGateway {
   name: string;
   status?: string;
   authorizerType?: string;
+  // Who may enter the gateway, from its inbound authorizer and resource policy. Absent from older reports.
+  callers?: { evaluation: string; subjects: Array<{ kind: string; value: string }> };
   targets: InventoryGatewayTarget[];
   interceptors?: unknown[];
   // A Governor's safe projection of the two gateway interceptor positions. Absent from older reports.
