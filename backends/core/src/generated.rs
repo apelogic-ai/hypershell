@@ -1,4 +1,6 @@
 // Generated from contract/governor/v0. Do not edit by hand.
+// JSON Schema oneOf produces string-or-object enums whose variants intentionally differ in size.
+#![allow(clippy::large_enum_variant)]
 #[doc = "`AgentInventory`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventory {
