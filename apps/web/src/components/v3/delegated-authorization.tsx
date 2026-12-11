@@ -68,7 +68,7 @@ export function AuthorizationResult({
   pollMs?: number;
   returnMs?: number;
 }) {
-  const router = useRouter();
+  const { replace } = useRouter();
   const [message, setMessage] = useState("Finishing the connection…");
 
   useEffect(() => {
@@ -94,7 +94,7 @@ export function AuthorizationResult({
       sessionStorage.removeItem(DELEGATED_AUTHORIZATION_STORAGE_KEY);
       setMessage("Account connected. Returning to Connections…");
       timer = setTimeout(
-        () => router.replace(`/connections?backend=${encodeURIComponent(state.backendId)}`),
+        () => replace(`/connections?backend=${encodeURIComponent(state.backendId)}`),
         returnMs,
       );
     };
@@ -113,7 +113,7 @@ export function AuthorizationResult({
       active = false;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [confirmAuthorization, pollMs, readConnectionOutcome, returnMs, router]);
+  }, [confirmAuthorization, pollMs, readConnectionOutcome, replace, returnMs]);
 
   return <p aria-live="polite" className="m-0 text-sm text-muted-foreground">{message}</p>;
 }
