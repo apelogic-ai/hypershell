@@ -5,7 +5,8 @@ import type { ConnectionBackend, ConnectionList, CreateConnectionInput } from "@
 import { Connections } from "./connections";
 
 const refresh = vi.fn();
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
+const push = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh, push }) }));
 vi.mock("@/lib/connection-value.ts", () => ({
   encryptConnectionValue: vi.fn(async () => ({
     format: "encrypted",
@@ -45,8 +46,9 @@ const backend: ConnectionBackend = {
     {
       kind: "source-code",
       modes: ["delegated"],
-      secretFields: [],
+      secretFields: ["clientId", "clientSecret"],
       parameters: [],
+      delegatedAuthorization: { owner: "backend", scopes: ["repo:read"] },
     },
   ],
 };
@@ -70,22 +72,32 @@ const connections: ConnectionList = {
 };
 
 describe("Connections", () => {
-  beforeEach(() => refresh.mockClear());
+  beforeEach(() => {
+    refresh.mockClear();
+    push.mockClear();
+    sessionStorage.clear();
+  });
   afterEach(() => vi.useRealTimers());
 
   it("matches the account-card tables for declared user and service systems", async () => {
     const user = userEvent.setup();
-    render(<Connections backends={[backend]} selectedBackendId="backend-1" connections={connections} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
+    render(<Connections
+      backends={[backend]}
+      selectedBackendId="backend-1"
+      connections={connections}
+      delegatedConnectionsEnabled
+      createConnection={vi.fn()}
+      deleteConnection={vi.fn()}
+    />);
     expect(screen.getByRole("combobox", { name: "Backend" })).toHaveTextContent("Production");
     const users = screen.getByRole("region", { name: "User accounts" });
     expect(within(users).getByRole("columnheader", { name: "System" })).toBeVisible();
     expect(within(users).getByRole("columnheader", { name: "Signed in as" })).toBeVisible();
-    expect(within(users).getByRole("columnheader", { name: "Agent" })).toBeVisible();
+    expect(within(users).queryByRole("columnheader", { name: "Agent" })).toBeNull();
     const delegated = within(users).getByRole("row", { name: /Source code/u });
     expect(delegated).toHaveTextContent("Not connected");
     expect(delegated).not.toHaveTextContent("Pending");
-    expect(delegated).toHaveTextContent("Coming soon");
-    expect(within(users).getByRole("button", { name: "Connect Source code" })).toBeDisabled();
+    expect(within(users).queryByRole("button", { name: "Set up Source code OAuth app" })).toBeNull();
     expect(within(users).getByText("S", { selector: "span" })).toBeVisible();
     const service = screen.getByRole("region", { name: "Service accounts" });
     expect(service).toHaveTextContent("Tenant admins");
@@ -100,6 +112,117 @@ describe("Connections", () => {
     expect(within(users).queryByRole("table")).toBeNull();
   });
 
+  it("lets an admin enter a delegated OAuth app through the shared write-only encryption path", async () => {
+    const user = userEvent.setup();
+    const createConnection = vi.fn(async (_input: CreateConnectionInput) => ({
+      kind: "created" as const,
+      name: "Source code OAuth",
+      phase: "Provisioning",
+    }));
+    render(
+      <Connections
+        backends={[backend]}
+        connections={{ items: [] }}
+        canManageConnections
+        delegatedConnectionsEnabled
+        createConnection={createConnection}
+        deleteConnection={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Set up Source code OAuth app" }));
+    expect(screen.getByText("A label for this OAuth app on the Connections page.")).toBeVisible();
+    expect(screen.getByLabelText("Client ID")).toBeVisible();
+    expect(screen.getByLabelText("Client secret")).toHaveAttribute("type", "password");
+    expect(screen.getByLabelText("Client secret")).toHaveAttribute("autocomplete", "off");
+    await user.type(screen.getByLabelText("Name"), "Source code OAuth");
+    await user.type(screen.getByLabelText("Client ID"), "browser-id");
+    await user.type(screen.getByLabelText("Client secret"), "browser-secret");
+    await user.click(screen.getByRole("button", { name: "Save OAuth app" }));
+    await waitFor(() => expect(createConnection).toHaveBeenCalledTimes(1));
+    expect(createConnection.mock.calls[0]![0].mode).toBe("delegated");
+    expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
+    expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
+    expect(screen.getByText("Source code OAuth saved.")).toBeVisible();
+  });
+
+  it("hides delegated setup while the feature flag is off", () => {
+    render(
+      <Connections
+        backends={[backend]}
+        connections={{ items: [] }}
+        canManageConnections
+        delegatedConnectionsEnabled={false}
+        createConnection={vi.fn()}
+        deleteConnection={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("region", { name: "User accounts" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Set up Source code OAuth app" })).toBeNull();
+  });
+
+  it("keeps Connect disabled until the feature flag is enabled", () => {
+    const delegated = {
+      metadata: { id: "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5c" },
+      spec: {
+        name: "source-code-oauth",
+        displayName: "Source code OAuth",
+        connectionKind: "source-code",
+        backendRef: { id: "backend-1" },
+        authorization: { mode: "delegated", subjectRef: "person-one" },
+      },
+      status: { phase: "AwaitingAuthorization", conditions: [] },
+    };
+    render(
+      <Connections
+        backends={[backend]}
+        connections={{ items: [delegated] }}
+        createConnection={vi.fn()}
+        deleteConnection={vi.fn()}
+        delegatedConnectionsEnabled={false}
+        startAuthorization={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Connect Source code" })).toBeDisabled();
+    expect(screen.getByText("Connect is not enabled yet.")).toBeVisible();
+    expect(screen.getByText("Not connected yet")).toBeVisible();
+    expect(screen.queryByText("person-one")).toBeNull();
+  });
+
+  it("stores only opaque IDs and opens the fixed waiting route", async () => {
+    const user = userEvent.setup();
+    const backendId = "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
+    const connectionId = "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5c";
+    const authorizationRequestId = "5f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5d";
+    const delegated = {
+      metadata: { id: connectionId },
+      spec: {
+        name: "source-code-oauth",
+        displayName: "Source code OAuth",
+        connectionKind: "source-code",
+        backendRef: { id: backendId },
+        authorization: { mode: "delegated", subjectRef: "person-one" },
+      },
+      status: { phase: "AwaitingAuthorization", conditions: [] },
+    };
+    const startAuthorization = vi.fn(async () => ({ kind: "accepted" as const, connectionId, authorizationRequestId }));
+    render(
+      <Connections
+        backends={[{ ...backend, id: backendId }]}
+        connections={{ items: [delegated] }}
+        createConnection={vi.fn()}
+        deleteConnection={vi.fn()}
+        delegatedConnectionsEnabled
+        startAuthorization={startAuthorization}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Connect Source code" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/connections/authorize"));
+    const stored = JSON.stringify(sessionStorage);
+    expect(stored).toContain(connectionId);
+    expect(stored).toContain(authorizationRequestId);
+    expect(stored).not.toMatch(/token|secret|sessionUri/u);
+  });
+
   it("adds a declared service account through a write-only generated form", async () => {
     const user = userEvent.setup();
     const createConnection = vi.fn(async (_input: CreateConnectionInput) => ({
@@ -112,7 +235,7 @@ describe("Connections", () => {
     await user.click(screen.getByRole("button", { name: "Work tracker" }));
     await user.type(screen.getByLabelText("Name"), "Work items");
     await user.type(screen.getByLabelText("Site ID"), "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
-    await user.type(screen.getByLabelText("Client id"), "browser-id");
+    await user.type(screen.getByLabelText("Client ID"), "browser-id");
     await user.type(screen.getByLabelText("Client secret"), "browser-secret");
     expect(screen.getByLabelText("Client secret")).toHaveAttribute("type", "password");
     await user.click(within(screen.getByRole("dialog", { name: "Add Work tracker account" })).getByRole("button", { name: "Add account" }));
@@ -268,7 +391,7 @@ describe("Connections", () => {
     await user.click(screen.getByRole("button", { name: "Work tracker" }));
     await user.type(screen.getByLabelText("Name"), "Work items");
     await user.type(screen.getByLabelText("Site ID"), "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
-    await user.type(screen.getByLabelText("Client id"), "browser-id");
+    await user.type(screen.getByLabelText("Client ID"), "browser-id");
     await user.type(screen.getByLabelText("Client secret"), "browser-secret");
     await user.click(within(screen.getByRole("dialog", { name: "Add Work tracker account" })).getByRole("button", { name: "Add account" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Check the connection details and try again.");

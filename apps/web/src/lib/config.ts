@@ -17,6 +17,7 @@ export interface WebConfig {
   portalClientSecret: string;
   sessionSecret: Buffer;
   sessionTtlSeconds: number;
+  delegatedConnectionsEnabled: boolean;
   providers: readonly WebProvider[];
   governorPackage?: GovernorPackage;
 }
@@ -142,6 +143,10 @@ export function readWebConfig(environment: Environment = process.env): WebConfig
   if (!Number.isInteger(ttl) || ttl < 60 || ttl > 86_400) {
     throw new Error("WEB_SESSION_TTL_SECONDS must be an integer from 60 through 86400.");
   }
+  const delegatedConnections = environment.WEB_DELEGATED_CONNECTIONS_ENABLED ?? "false";
+  if (delegatedConnections !== "true" && delegatedConnections !== "false") {
+    throw new Error("WEB_DELEGATED_CONNECTIONS_ENABLED must be true or false.");
+  }
   return {
     appOrigin: httpsOrigin(required(environment, "WEB_APP_ORIGIN"), "WEB_APP_ORIGIN"),
     apiBaseUrl: httpsOrigin(required(environment, "WEB_API_BASE_URL"), "WEB_API_BASE_URL"),
@@ -149,6 +154,7 @@ export function readWebConfig(environment: Environment = process.env): WebConfig
     portalClientSecret: required(environment, "WEB_PORTAL_CLIENT_SECRET"),
     sessionSecret,
     sessionTtlSeconds: ttl,
+    delegatedConnectionsEnabled: delegatedConnections === "true",
     providers: providers(required(environment, "WEB_IDENTITY_PROVIDERS_JSON")),
     ...(() => {
       const governorPackage = readGovernorPackage(environment);

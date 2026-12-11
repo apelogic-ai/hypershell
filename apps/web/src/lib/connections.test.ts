@@ -24,7 +24,13 @@ const list: ConnectionsBackendList = {
               secretFields: ["clientId", "clientSecret"],
               parameters: [{ name: "siteId", format: "uuid" }],
             },
-            { kind: "source-code", modes: ["delegated"], parameters: [] },
+            {
+              kind: "source-code",
+              modes: ["delegated"],
+              secretFields: ["clientId", "clientSecret"],
+              parameters: [],
+              delegatedAuthorization: { owner: "backend", scopes: ["repo:read", "user:read"] },
+            },
             "future-system",
           ],
         },
@@ -51,9 +57,49 @@ test("backends and systems come only from each backend declaration", () => {
     ["work-tracker", "source-code", "future-system"],
   );
   assert.deepEqual(backends[0]?.encryptionKeys, [key]);
+  assert.deepEqual(backends[0]?.kinds[1]?.delegatedAuthorization, {
+    owner: "backend",
+    scopes: ["repo:read", "user:read"],
+  });
   assert.deepEqual(backends[1]?.kinds, []);
   assert.equal(backends[1]?.lastHeartbeat, undefined);
   assert.equal(systemName("work-tracker"), "Work tracker");
+});
+
+test("the server derives delegated subject and scopes and strips client authority", () => {
+  const input = {
+    backendId: "ready",
+    connectionKind: "source-code",
+    mode: "delegated",
+    name: "source-code-oauth",
+    displayName: " Source code OAuth ",
+    parameters: {},
+    encryptedValue: {
+      format: "encrypted",
+      version: 2,
+      issuedAt: 1_796_817_600,
+      suite: "RSA-OAEP-256+A256GCM",
+      recipients: [{
+        keyId: "connection-key-v1",
+        algorithm: "RSA-OAEP-256",
+        encapsulation: "wrapped",
+      }],
+      nonce: "nonce",
+      ciphertext: "ciphertext",
+    },
+    subjectRef: "attacker-selected-subject",
+    requestedScopes: ["admin"],
+  } as unknown as CreateConnectionInput;
+  const subjectRef = "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
+  const body = connectionRequestBody(input, list, subjectRef);
+  assert.deepEqual(body?.authorization, {
+    mode: "delegated",
+    subjectRef,
+    requestedScopes: ["repo:read", "user:read"],
+  });
+  assert.doesNotMatch(JSON.stringify(body), /attacker-selected-subject|admin/u);
+  assert.equal(connectionRequestBody(input, list), undefined);
+  assert.equal(connectionRequestBody(input, list, "not-a-uuid"), undefined);
 });
 
 test("connection names are stable contract slugs", () => {

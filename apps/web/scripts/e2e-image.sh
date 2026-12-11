@@ -59,6 +59,7 @@ docker run -d --rm --name "$container" --network "$network" -p 3000:3000 \
   -e WEB_PORTAL_CLIENT_ID=e2e-client \
   -e WEB_PORTAL_CLIENT_SECRET=e2e-secret \
   -e WEB_SESSION_SECRET="$secret" \
+  -e WEB_DELEGATED_CONNECTIONS_ENABLED=true \
   -e 'WEB_IDENTITY_PROVIDERS_JSON=[{"id":"smoke","label":"Okta","issuer":"https://directory.example.test","clientId":"smoke"}]' \
   -e WEB_GOVERNOR_PACKAGE_VERSION=v0.1.3 \
   -e WEB_GOVERNOR_PACKAGE_SHA256=9f24a87fced98e1430862a5ae2174575a26f4c4b9415b6d1e798f462d81b47c9 \

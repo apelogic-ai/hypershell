@@ -1,6 +1,16 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import {
+  DELEGATED_AUTHORIZATION_STORAGE_KEY,
+  serializeDelegatedAuthorizationState,
+} from "../src/lib/delegated-authorization.ts";
 import { connectionRequest, setFixture, signIn } from "./session.ts";
+
+const delegatedState = serializeDelegatedAuthorizationState({
+  backendId: "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01",
+  connectionId: "5f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b",
+  authorizationRequestId: "6f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b",
+});
 
 const expectNoPageOverflow = async (page: Page) => {
   const layout = await page.evaluate(() => ({
@@ -65,6 +75,60 @@ async function addConnection(page: Page) {
   expect(JSON.stringify(request)).not.toContain("browser-client-secret");
 }
 
+async function setUpDelegatedConnection(page: Page) {
+  await page.goto("/connections");
+  const users = page.getByRole("region", { name: "User accounts" });
+  await users.getByRole("button", { name: "Set up Jira OAuth app" }).click();
+  const dialog = page.getByRole("dialog", { name: "Set up Jira OAuth app" });
+  await expect(dialog).toBeVisible();
+  await page.evaluate(async () => {
+    await Promise.all(document.getAnimations().map(async (animation) => {
+      try { await animation.finished; } catch { /* A cancelled animation is already finished for evidence. */ }
+    }));
+  });
+  await expect(dialog).toHaveCSS("opacity", "1");
+  if (process.env.WEB_E2E_SCREENSHOTS === "1") {
+    const size = page.viewportSize()?.width === 400 ? "phone" : "desktop";
+    await page.screenshot({
+      path: `e2e/screenshots/connections-oauth-app-form-${size}.png`,
+      animations: "disabled",
+      fullPage: true,
+    });
+  }
+  await expect(page.getByText("A label for this OAuth app on the Connections page.")).toBeVisible();
+  await expect(page.getByLabel("Client secret")).toHaveAttribute("type", "password");
+  await expect(page.getByLabel("Client secret")).toHaveAttribute("autocomplete", "off");
+  await page.getByLabel("Name").fill("Jira OAuth app");
+  await page.getByLabel("Jira cloud ID").fill("3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
+  await page.getByLabel("Client ID").fill("browser-client-id");
+  await page.getByLabel("Client secret").fill("browser-client-secret");
+  await page.getByRole("button", { name: "Save OAuth app" }).click();
+  await expect(page.getByText("Jira OAuth app saved.")).toBeVisible();
+  await expect(users.getByRole("button", { name: "Connect Jira" })).toBeEnabled();
+  const request = await connectionRequest();
+  expect(request).toMatchObject({
+    backendId: "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01",
+    connectionKind: "jira",
+    authorization: {
+      mode: "delegated",
+      subjectRef: "3b2a1c0d-0000-4000-8000-000000000001",
+      requestedScopes: ["read:jira-work", "read:jira-user"],
+    },
+  });
+  expect(JSON.stringify(request)).not.toContain("browser-client-id");
+  expect(JSON.stringify(request)).not.toContain("browser-client-secret");
+}
+
+async function openAuthorizationResult(page: Page, outcome: "success" | "different") {
+  await setFixture(`connections=delegated&authorization=${outcome}`);
+  await page.goto("/connections");
+  await page.evaluate(
+    ({ key, value }) => sessionStorage.setItem(key, value),
+    { key: DELEGATED_AUTHORIZATION_STORAGE_KEY, value: delegatedState },
+  );
+  await page.goto("/connections/result?session_id=urn%3Aexample%3Areturned");
+}
+
 async function deleteConnection(page: Page) {
   await setFixture("connections=existing");
   await page.goto("/connections");
@@ -98,6 +162,18 @@ test.describe("at desktop width", () => {
   test("an unbound connection is deleted after one confirmation", async ({ page }) => {
     await deleteConnection(page);
   });
+
+  test("an admin sets up a write-only OAuth app and starts Connect", async ({ page }) => {
+    await setUpDelegatedConnection(page);
+    await page.getByRole("button", { name: "Connect Jira" }).click();
+    await expect(page).toHaveURL(/\/connections\/authorize$/u);
+    await expect(page.getByText("Preparing the secure sign-in link…")).toBeVisible();
+    if (process.env.WEB_E2E_SCREENSHOTS === "1") {
+      await page.screenshot({ path: "e2e/screenshots/connections-authorization-waiting-desktop.png", fullPage: true });
+      await page.goto("/connections");
+      await page.screenshot({ path: "e2e/screenshots/connections-delegated-desktop.png", fullPage: true });
+    }
+  });
 });
 
 test.describe("at phone width", () => {
@@ -108,6 +184,21 @@ test.describe("at phone width", () => {
 
   test("connection deletion stays compact and in place", async ({ page }) => {
     await deleteConnection(page);
+  });
+
+  test("delegated OAuth setup stays compact", async ({ page }) => {
+    await setUpDelegatedConnection(page);
+    await expectNoPageOverflow(page);
+    if (process.env.WEB_E2E_SCREENSHOTS === "1") {
+      await page.screenshot({ path: "e2e/screenshots/connections-delegated-phone.png", fullPage: true });
+    }
+    await page.getByRole("button", { name: "Connect Jira" }).click();
+    await expect(page).toHaveURL(/\/connections\/authorize$/u);
+    await expect(page.getByText("Preparing the secure sign-in link…")).toBeVisible();
+    await expectNoPageOverflow(page);
+    if (process.env.WEB_E2E_SCREENSHOTS === "1") {
+      await page.screenshot({ path: "e2e/screenshots/connections-authorization-waiting-phone.png", fullPage: true });
+    }
   });
 });
 
@@ -131,7 +222,7 @@ for (const viewport of [
       await setFixture("backends=one&connections=failed");
       await page.goto("/connections");
       const users = page.getByRole("region", { name: "User accounts" });
-      await expect(users.getByRole("button", { name: "Connect Jira" })).toBeDisabled();
+      await expect(users.getByRole("button", { name: "Set up Jira OAuth app" })).toBeEnabled();
       const services = page.getByRole("region", { name: "Service accounts" });
       if (viewport.name === "desktop") {
         await expect(users.getByRole("columnheader", { name: "Signed in as" })).toBeVisible();
@@ -159,6 +250,31 @@ for (const viewport of [
           path: `e2e/screenshots/connections-pending-${viewport.name}.png`,
           fullPage: true,
         });
+    });
+    test("shows a successful delegated authorization result", async ({ page }) => {
+      await openAuthorizationResult(page, "success");
+      await expect(page.getByText("Account connected. Returning to Connections…")).toBeVisible();
+      await expectNoPageOverflow(page);
+      if (process.env.WEB_E2E_SCREENSHOTS === "1") {
+        await page.screenshot({
+          path: `e2e/screenshots/connections-authorization-success-${viewport.name}.png`,
+          fullPage: true,
+        });
+      }
+    });
+    test("shows the different-account authorization result", async ({ page }) => {
+      await openAuthorizationResult(page, "different");
+      await expect(page.getByText(
+        "You approved with a different account than the one you signed in with. Sign in to Jira with the same work email you use for HyperShell, then try again.",
+      )).toBeVisible();
+      await expect(page.getByRole("link", { name: "Return to Connections" })).toBeVisible();
+      await expectNoPageOverflow(page);
+      if (process.env.WEB_E2E_SCREENSHOTS === "1") {
+        await page.screenshot({
+          path: `e2e/screenshots/connections-authorization-different-account-${viewport.name}.png`,
+          fullPage: true,
+        });
+      }
     });
   });
 }
