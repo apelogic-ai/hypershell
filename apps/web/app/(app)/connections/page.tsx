@@ -8,7 +8,7 @@ import { Connections } from "@/components/v3/connections";
 import { PageHeader } from "@/components/v3/page-header";
 import { readWebConfig } from "@/lib/config.ts";
 import {
-  jiraProviders,
+  connectionBackends,
   type ConnectionList,
   type ConnectionsBackendList,
 } from "@/lib/connections.ts";
@@ -16,12 +16,12 @@ import type { Session } from "@/lib/session.ts";
 import { userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
 
-import { createJiraConnection, deleteConnection, resolveJiraSiteAddress } from "./actions";
+import { createConnection, deleteConnection } from "./actions";
 
 export const dynamic = "force-dynamic";
 const RETURN_PATH = "/connections";
 
-async function ConnectionsSection({ session }: { session: Session }) {
+async function ConnectionsSection({ session, selectedBackendId }: { session: Session; selectedBackendId?: string }) {
   let backends: ConnectionsBackendList;
   let connections: ConnectionList;
   try {
@@ -34,22 +34,24 @@ async function ConnectionsSection({ session }: { session: Session }) {
     throw error;
   }
   return <Connections
-    providers={jiraProviders(backends)}
+    backends={connectionBackends(backends)}
+    selectedBackendId={selectedBackendId}
     connections={connections}
-    resolveSite={resolveJiraSiteAddress}
-    createConnection={createJiraConnection}
+    createConnection={createConnection}
     deleteConnection={deleteConnection}
   />;
 }
 
-export default async function ConnectionsPage() {
+export default async function ConnectionsPage({ searchParams }: { searchParams: Promise<{ backend?: string | string[] }> }) {
   const session = await userSession(RETURN_PATH);
+  const { backend } = await searchParams;
+  const selectedBackendId = typeof backend === "string" ? backend : undefined;
   return (
     <Page>
       <PageHeader title="Connections" />
       <SectionBoundary fallback="Connections could not be loaded. Try again shortly.">
         <Suspense fallback={<ListSkeleton label="Loading connections…" />}>
-          <ConnectionsSection session={session} />
+          <ConnectionsSection session={session} selectedBackendId={selectedBackendId} />
         </Suspense>
       </SectionBoundary>
     </Page>
