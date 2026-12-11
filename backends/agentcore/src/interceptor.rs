@@ -18,6 +18,8 @@ pub struct HeldRunAuthority {
     pub grant_digest: String,
     pub runtime_arn: String,
     pub caller_principal: String,
+    pub agent_id: Option<String>,
+    pub harness_id: Option<String>,
     pub state: RunState,
     pub created_at: i64,
     pub updated_at: i64,
@@ -101,6 +103,8 @@ where
         if !held.state.authorizes_tools()
             || held.grant_digest != claims.grant_digest()
             || held.runtime_arn != claims.runtime_arn()
+            || held.agent_id.as_deref() != claims.agent_id()
+            || held.harness_id.as_deref() != claims.harness_id()
         {
             return Ok(deny(request_id));
         }

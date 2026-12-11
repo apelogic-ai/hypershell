@@ -14,6 +14,8 @@ const PATHED_ROLE_ARN: &str =
     "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/runtime-caller";
 const ASSUMED_ROLE_ARN: &str =
     "arn:aws:sts::123456789012:assumed-role/runtime-caller/session-example";
+const AGENT_ID: &str = "agent-example";
+const HARNESS_ID: &str = "harness-example";
 
 #[derive(Clone, Copy)]
 struct FixedClock;
@@ -157,6 +159,164 @@ impl Fixture {
             Some(json!([ROLE_ARN])),
             "2099-01-01T00:00:00Z",
         )
+    }
+
+    fn launcher_grant(
+        &self,
+        id: &str,
+        agent_id: &str,
+        allowed_harnesses: Value,
+        agent_tools: Value,
+        launcher_tools: Value,
+    ) -> Value {
+        let signed = json!({
+            "grantId": id,
+            "backendRef": { "id": BACKEND_ID },
+            "workflowDigest": "sha256:workflow",
+            "principal": {
+                "agentRef": { "id": agent_id },
+                "launcherRef": { "id": RUNTIME_ARN },
+                "allowedHarnesses": allowed_harnesses,
+                "callerPrincipals": [ROLE_ARN]
+            },
+            "toolsByStep": agent_tools,
+            "launcherToolsByStep": launcher_tools,
+            "loopBounds": {},
+            "spendCap": { "amount": "1.00", "currency": "USD" },
+            "policySequence": 1,
+            "notAfter": "2099-01-01T00:00:00Z",
+        });
+        let canonical = canonicalize_json(&signed).expect("canonical grant");
+        let signature = URL_SAFE_NO_PAD.encode(self.signer.sign(canonical.as_bytes()).as_ref());
+        json!({
+            "apiVersion": "v0",
+            "kind": "FlowGrant",
+            "metadata": {
+                "id": id,
+                "generation": 1,
+                "resourceVersion": "version-example"
+            },
+            "spec": {
+                "signed": signed,
+                "signature": {
+                    "algorithm": "Ed25519",
+                    "keyId": KEY_ID,
+                    "value": signature
+                }
+            },
+            "status": { "observedGeneration": 0, "conditions": [] }
+        })
+    }
+}
+
+#[test]
+fn launcher_run_uses_the_overlap_of_launcher_and_agent_tools() {
+    let fixture = Fixture::new();
+    let grant = fixture.launcher_grant(
+        "grant-launcher",
+        AGENT_ID,
+        json!([HARNESS_ID]),
+        json!({ "step-example": ["agent-only", "shared-tool"] }),
+        json!({ "step-example": ["launcher-only", "shared-tool"] }),
+    );
+
+    let admitted = fixture
+        .verifier
+        .admit_launcher_run(&[grant], RUNTIME_ARN, ROLE_ARN, AGENT_ID, HARNESS_ID)
+        .expect("registered agent and harness are admitted");
+
+    assert_eq!(admitted.allowed_tools(), ["shared-tool"]);
+    assert_eq!(admitted.agent_id(), Some(AGENT_ID));
+    assert_eq!(admitted.harness_id(), Some(HARNESS_ID));
+}
+
+#[test]
+fn launcher_run_refuses_an_unregistered_agent_or_disallowed_harness() {
+    let fixture = Fixture::new();
+    for (agent_id, harness_id) in [
+        ("unregistered-agent", HARNESS_ID),
+        (AGENT_ID, "disallowed-harness"),
+    ] {
+        let grant = fixture.launcher_grant(
+            "grant-launcher",
+            AGENT_ID,
+            json!([HARNESS_ID]),
+            json!({ "step-example": ["shared-tool"] }),
+            json!({ "step-example": ["shared-tool"] }),
+        );
+
+        let error = fixture
+            .verifier
+            .admit_launcher_run(&[grant], RUNTIME_ARN, ROLE_ARN, agent_id, harness_id)
+            .expect_err("unregistered agents and disallowed harnesses are refused");
+
+        assert!(error.is_binding());
+    }
+}
+
+#[test]
+fn launcher_run_refuses_the_wrong_launcher_caller_or_ambiguous_harness_list() {
+    let fixture = Fixture::new();
+    for (launcher_arn, caller_principal, allowed_harnesses) in [
+        (
+            "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/other-launcher",
+            ROLE_ARN,
+            json!([HARNESS_ID]),
+        ),
+        (
+            RUNTIME_ARN,
+            "arn:aws:iam::123456789012:role/other-caller",
+            json!([HARNESS_ID]),
+        ),
+        (RUNTIME_ARN, ROLE_ARN, json!([HARNESS_ID, HARNESS_ID])),
+    ] {
+        let grant = fixture.launcher_grant(
+            "grant-launcher",
+            AGENT_ID,
+            allowed_harnesses,
+            json!({ "step-example": ["shared-tool"] }),
+            json!({ "step-example": ["shared-tool"] }),
+        );
+
+        let error = fixture
+            .verifier
+            .admit_launcher_run(
+                &[grant],
+                launcher_arn,
+                caller_principal,
+                AGENT_ID,
+                HARNESS_ID,
+            )
+            .expect_err("launcher identity and harness registration must match exactly");
+
+        assert!(error.is_binding());
+    }
+}
+
+#[test]
+fn launcher_run_refuses_a_missing_or_ambiguous_ceiling() {
+    let fixture = Fixture::new();
+    for (id, launcher_tools) in [
+        ("grant-no-launcher-step", json!({})),
+        (
+            "grant-several-launcher-steps",
+            json!({ "step-one": ["shared-tool"], "step-two": ["shared-tool"] }),
+        ),
+    ] {
+        let grant = fixture.launcher_grant(
+            id,
+            AGENT_ID,
+            json!([HARNESS_ID]),
+            json!({ "step-example": ["shared-tool"] }),
+            launcher_tools,
+        );
+
+        let error = fixture
+            .verifier
+            .admit_launcher_run(&[grant], RUNTIME_ARN, ROLE_ARN, AGENT_ID, HARNESS_ID)
+            .expect_err("a launcher needs exactly one signed ceiling");
+
+        assert!(error.is_binding());
     }
 }
 

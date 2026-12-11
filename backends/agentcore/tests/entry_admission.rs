@@ -19,6 +19,7 @@ const ENTRY_GATEWAY_ARN: &str = "arn:aws:bedrock-agentcore:us-east-2:11112222333
 const RUN_ID: &str = "11111111-1111-4111-8111-111111111111";
 const CALLER: &str = "arn:aws:iam::111122223333:role/example-caller";
 type AdmissionCall = (String, String, String, usize);
+type LauncherAdmissionCall = (String, String, String, String, String, usize);
 type ContinuationCall = (String, String, String);
 
 #[derive(Clone, Copy)]
@@ -185,6 +186,7 @@ impl RunIdGenerator for StubRunIds {
 struct StubAdmitter {
     result: Result<String, EntryError>,
     calls: Arc<Mutex<Vec<AdmissionCall>>>,
+    launcher_calls: Arc<Mutex<Vec<LauncherAdmissionCall>>>,
     continuations: Arc<Mutex<Vec<ContinuationCall>>>,
 }
 
@@ -193,6 +195,7 @@ impl StubAdmitter {
         Self {
             result: Ok("signed-run-token".to_owned()),
             calls: Arc::new(Mutex::new(Vec::new())),
+            launcher_calls: Arc::new(Mutex::new(Vec::new())),
             continuations: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -213,6 +216,32 @@ impl RuntimeRunAdmission for StubAdmitter {
             run_id.to_owned(),
             runtime_arn.to_owned(),
             caller_principal.to_owned(),
+            flow_grants.len(),
+        );
+        async move {
+            calls.lock().await.push(call);
+            result
+        }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn admit_launcher_run(
+        &self,
+        run_id: &str,
+        flow_grants: &[Value],
+        runtime_arn: &str,
+        caller_principal: &str,
+        agent_id: &str,
+        harness_id: &str,
+    ) -> impl Future<Output = Result<String, EntryError>> + Send {
+        let result = self.result.clone();
+        let calls = Arc::clone(&self.launcher_calls);
+        let call = (
+            run_id.to_owned(),
+            runtime_arn.to_owned(),
+            caller_principal.to_owned(),
+            agent_id.to_owned(),
+            harness_id.to_owned(),
             flow_grants.len(),
         );
         async move {
@@ -285,6 +314,21 @@ fn event(session_id: Option<&str>) -> Value {
     event_for("example-target", session_id)
 }
 
+fn launcher_event(agent_id: Option<&str>, harness_id: Option<&str>) -> Value {
+    let mut event = event(None);
+    let headers = event
+        .pointer_mut("/http/gatewayRequest/headers")
+        .and_then(Value::as_object_mut)
+        .expect("request headers");
+    if let Some(agent_id) = agent_id {
+        headers.insert("x-hypershell-agent-id".to_owned(), json!(agent_id));
+    }
+    if let Some(harness_id) = harness_id {
+        headers.insert("x-hypershell-harness-id".to_owned(), json!(harness_id));
+    }
+    event
+}
+
 fn observed_runtime_target_event() -> Value {
     json!({
         "interceptorInputVersion": "1.0",
@@ -315,6 +359,8 @@ fn held(caller: &str, expires_at: i64) -> HeldRunAuthority {
             .to_owned(),
         runtime_arn: RUNTIME_ARN.to_owned(),
         caller_principal: caller.to_owned(),
+        agent_id: None,
+        harness_id: None,
         state: RunState::Admitted,
         created_at: 1_800_000_000,
         updated_at: 1_800_000_000,
@@ -367,6 +413,53 @@ async fn admits_each_configured_runtime_by_gateway_target() {
             .is_none()
     );
     assert_eq!(calls.lock().await[0].1, SECOND_RUNTIME_ARN);
+}
+
+#[tokio::test]
+async fn admits_a_registered_agent_and_harness_through_the_launcher_path() {
+    let admitter = StubAdmitter::admitted();
+    let direct_calls = Arc::clone(&admitter.calls);
+    let launcher_calls = Arc::clone(&admitter.launcher_calls);
+    let output = service(
+        Ok(CALLER.to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        admitter,
+    )
+    .handle(
+        launcher_event(Some("agent-authorized"), Some("harness-authorized")),
+        ENTRY_GATEWAY_ARN,
+    )
+    .await;
+
+    assert!(output.pointer("/http/transformedGatewayRequest").is_some());
+    assert!(direct_calls.lock().await.is_empty());
+    let calls = launcher_calls.lock().await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].3, "agent-authorized");
+    assert_eq!(calls[0].4, "harness-authorized");
+}
+
+#[tokio::test]
+async fn refuses_a_partial_launcher_subject_before_admission() {
+    let admitter = StubAdmitter::admitted();
+    let direct_calls = Arc::clone(&admitter.calls);
+    let launcher_calls = Arc::clone(&admitter.launcher_calls);
+    let output = service(
+        Ok(CALLER.to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        admitter,
+    )
+    .handle(
+        launcher_event(Some("agent-authorized"), None),
+        ENTRY_GATEWAY_ARN,
+    )
+    .await;
+
+    assert!(output.pointer("/http/transformedGatewayResponse").is_some());
+    assert!(direct_calls.lock().await.is_empty());
+    assert!(launcher_calls.lock().await.is_empty());
 }
 
 #[tokio::test]
@@ -467,6 +560,7 @@ async fn reports_no_grant_match_separately_from_a_generic_refusal() {
         StubAdmitter {
             result: Err(EntryError::no_grant_match()),
             calls: Arc::new(Mutex::new(Vec::new())),
+            launcher_calls: Arc::new(Mutex::new(Vec::new())),
             continuations: Arc::new(Mutex::new(Vec::new())),
         },
     )
@@ -704,6 +798,7 @@ async fn records_a_refused_attempt_after_assigning_its_run_id() {
         StubAdmitter {
             result: Err(EntryError::refused()),
             calls: Arc::new(Mutex::new(Vec::new())),
+            launcher_calls: Arc::new(Mutex::new(Vec::new())),
             continuations: Arc::new(Mutex::new(Vec::new())),
         },
     );

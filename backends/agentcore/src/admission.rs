@@ -3,7 +3,8 @@ use crate::run_status::RunState;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_governor_core::authority::{
-    AuthorityError, AuthorityVerifier, BackendClock, normalize_iam_principal,
+    AdmittedRuntimeAuthority, AuthorityError, AuthorityVerifier, BackendClock,
+    normalize_iam_principal,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -98,6 +99,52 @@ where
         runtime_arn: &str,
         caller_principal: &str,
     ) -> Result<AdmittedRuntimeRun, AdmissionError> {
+        let required_lifetime = self.required_lifetime(run_id)?;
+        let authority = self
+            .verifier
+            .admit_runtime_run(flow_grants, runtime_arn, caller_principal)
+            .map_err(AdmissionError::authority)?;
+        self.issue(
+            run_id,
+            runtime_arn,
+            caller_principal,
+            authority,
+            required_lifetime,
+        )
+        .await
+    }
+
+    pub async fn admit_launcher(
+        &self,
+        run_id: &str,
+        flow_grants: &[Value],
+        launcher_arn: &str,
+        caller_principal: &str,
+        agent_id: &str,
+        harness_id: &str,
+    ) -> Result<AdmittedRuntimeRun, AdmissionError> {
+        let required_lifetime = self.required_lifetime(run_id)?;
+        let authority = self
+            .verifier
+            .admit_launcher_run(
+                flow_grants,
+                launcher_arn,
+                caller_principal,
+                agent_id,
+                harness_id,
+            )
+            .map_err(AdmissionError::authority)?;
+        self.issue(
+            run_id,
+            launcher_arn,
+            caller_principal,
+            authority,
+            required_lifetime,
+        )
+        .await
+    }
+
+    fn required_lifetime(&self, run_id: &str) -> Result<u64, AdmissionError> {
         let required_lifetime = self
             .longest_call_seconds
             .checked_add(TOKEN_EXPIRY_TAIL_SECONDS)
@@ -110,10 +157,17 @@ where
         {
             return Err(AdmissionError::configuration());
         }
-        let authority = self
-            .verifier
-            .admit_runtime_run(flow_grants, runtime_arn, caller_principal)
-            .map_err(AdmissionError::authority)?;
+        Ok(required_lifetime)
+    }
+
+    async fn issue(
+        &self,
+        run_id: &str,
+        runtime_arn: &str,
+        caller_principal: &str,
+        authority: AdmittedRuntimeAuthority,
+        required_lifetime: u64,
+    ) -> Result<AdmittedRuntimeRun, AdmissionError> {
         let issued_at = self.clock.unix_nanoseconds().div_euclid(NANOS_PER_SECOND);
         let token_expiry = issued_at
             .checked_add(i128::from(self.token_ttl_seconds))
@@ -125,10 +179,12 @@ where
         {
             return Err(AdmissionError::configuration());
         }
-        let claims = RunTokenClaims::new(
+        let claims = RunTokenClaims::new_with_subject(
             run_id,
             runtime_arn,
             authority.grant_digest(),
+            authority.agent_id(),
+            authority.harness_id(),
             &self.issuer,
             self.audiences.clone(),
             i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
@@ -143,6 +199,8 @@ where
                     runtime_arn: runtime_arn.to_owned(),
                     caller_principal: normalize_iam_principal(caller_principal)
                         .ok_or_else(AdmissionError::authority_refused)?,
+                    agent_id: authority.agent_id().map(str::to_owned),
+                    harness_id: authority.harness_id().map(str::to_owned),
                     state: RunState::Admitted,
                     created_at: i64::try_from(issued_at)
                         .map_err(|_| AdmissionError::configuration())?,
@@ -183,10 +241,12 @@ where
         {
             return Err(AdmissionError::authority_refused());
         }
-        let claims = RunTokenClaims::new(
+        let claims = RunTokenClaims::new_with_subject(
             run_id,
             &held.runtime_arn,
             &held.grant_digest,
+            held.agent_id.as_deref(),
+            held.harness_id.as_deref(),
             &self.issuer,
             self.audiences.clone(),
             i64::try_from(issued_at).map_err(|_| AdmissionError::configuration())?,
@@ -483,6 +543,7 @@ where
             || i128::from(claims.iat) > now
             || i128::from(claims.exp) <= now
             || claims.exp <= claims.iat
+            || !valid_optional_subject(&claims.agent, &claims.harness)
         {
             return Err(AdmissionError::token());
         }
@@ -498,6 +559,14 @@ fn decode_segment(segment: &str) -> Result<Vec<u8>, AdmissionError> {
         return Err(AdmissionError::token());
     }
     Ok(decoded)
+}
+
+fn valid_optional_subject(agent: &Option<String>, harness: &Option<String>) -> bool {
+    match (agent.as_deref(), harness.as_deref()) {
+        (None, None) => true,
+        (Some(agent), Some(harness)) => !agent.is_empty() && !harness.is_empty(),
+        _ => false,
+    }
 }
 
 #[derive(Serialize)]
@@ -521,6 +590,10 @@ pub struct RunTokenClaims {
     run: String,
     runtime: String,
     authority: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    harness: Option<String>,
     iss: String,
     aud: Vec<String>,
     iat: i64,
@@ -529,10 +602,12 @@ pub struct RunTokenClaims {
 
 impl RunTokenClaims {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
+    pub(crate) fn new_with_subject(
         run: impl Into<String>,
         runtime: impl Into<String>,
         authority: impl Into<String>,
+        agent: Option<&str>,
+        harness: Option<&str>,
         issuer: impl Into<String>,
         audiences: impl IntoIterator<Item = impl Into<String>>,
         issued_at: i64,
@@ -542,6 +617,8 @@ impl RunTokenClaims {
             run: run.into(),
             runtime: runtime.into(),
             authority: authority.into(),
+            agent: agent.map(str::to_owned),
+            harness: harness.map(str::to_owned),
             iss: issuer.into(),
             aud: audiences.into_iter().map(Into::into).collect(),
             iat: issued_at,
@@ -562,6 +639,16 @@ impl RunTokenClaims {
     #[must_use]
     pub fn grant_digest(&self) -> &str {
         &self.authority
+    }
+
+    #[must_use]
+    pub fn agent_id(&self) -> Option<&str> {
+        self.agent.as_deref()
+    }
+
+    #[must_use]
+    pub fn harness_id(&self) -> Option<&str> {
+        self.harness.as_deref()
     }
 
     #[must_use]

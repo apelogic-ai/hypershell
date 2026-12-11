@@ -243,6 +243,10 @@ test("run-token claims are issued by the in-account key and never returned to th
   assert.match(claims.properties.runtime.description, /runtime ARN/i);
   assert.equal(claims.properties.authority.type, "string");
   assert.equal(claims.properties.authority.pattern, "^sha256:[0-9a-f]{64}$");
+  assert.equal(claims.properties.agent.type, "string");
+  assert.match(claims.properties.agent.description, /launcher-backed run/i);
+  assert.equal(claims.properties.harness.type, "string");
+  assert.match(claims.properties.harness.description, /launcher-backed run/i);
   assert.equal(claims.properties.iss.type, "string");
   assert.match(claims.properties.iss.description, /in-account issuer/i);
   assert.equal(claims.properties.aud.type, "array");

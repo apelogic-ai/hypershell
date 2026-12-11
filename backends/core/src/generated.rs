@@ -1434,6 +1434,13 @@ pub struct FlowGrantSigned {
     pub backend_ref: StrictObjectReference,
     #[serde(rename = "grantId")]
     pub grant_id: std::string::String,
+    #[doc = "The signed launcher tool ceiling keyed by workflow step. Required by admission for a launcher agent and omitted for a direct runtime agent."]
+    #[serde(
+        rename = "launcherToolsByStep",
+        default,
+        skip_serializing_if = "::serde_json::Map::is_empty"
+    )]
+    pub launcher_tools_by_step: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[serde(rename = "loopBounds")]
     pub loop_bounds:
         ::std::collections::HashMap<::std::string::String, FlowGrantSignedLoopBoundsValue>,
@@ -1460,12 +1467,18 @@ pub struct FlowGrantSignedLoopBoundsValue {
 #[doc = "The admitted principal. The documented entry fields do not close its identity shape."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
 pub struct FlowGrantSignedPrincipal {
-    #[doc = "The agent object reference whose id is the AgentCore runtime ARN."]
+    #[doc = "The admitted agent object reference. For a direct runtime agent its id is the runtime ARN; for a launcher agent it is the platform agent id."]
     #[serde(
         rename = "agentRef",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub agent_ref: ::std::option::Option<StrictObjectReference>,
+    #[doc = "Opaque harness ids the registered agent may use through its launcher. Omitted for a direct runtime agent."]
+    #[serde(
+        rename = "allowedHarnesses",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub allowed_harnesses: ::std::option::Option<::std::vec::Vec<std::string::String>>,
     #[doc = "IAM role ARN strings permitted to start the agent through the entry gateway. When an assumed-role caller is matched, any IAM path is ignored; the partition, account, and final role name must match exactly."]
     #[serde(
         rename = "callerPrincipals",
@@ -1473,6 +1486,12 @@ pub struct FlowGrantSignedPrincipal {
         skip_serializing_if = "::std::vec::Vec::is_empty"
     )]
     pub caller_principals: ::std::vec::Vec<std::string::String>,
+    #[doc = "The shared launcher runtime ARN for a registered agent. Omitted for a direct runtime agent."]
+    #[serde(
+        rename = "launcherRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub launcher_ref: ::std::option::Option<StrictObjectReference>,
 }
 #[doc = "`FlowGrantSpec`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

@@ -402,6 +402,7 @@ fn records_only_safe_runtime_handoff_evidence() {
             "allowlistedHeaderNames": [
                 "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token"
             ],
+            "launcherSubjectPresent": false,
             "runClaimMatchesRuntimeSession": false
         })
     );
@@ -423,9 +424,31 @@ fn runtime_handoff_evidence_reports_missing_and_mismatched_inputs() {
         json!({
             "event": "runtimeAdmissionHandoff",
             "allowlistedHeaderNames": [],
+            "launcherSubjectPresent": false,
             "runClaimMatchesRuntimeSession": false
         })
     );
+}
+
+#[test]
+fn runtime_handoff_reads_a_complete_launcher_subject_from_the_token() {
+    let run_token = token_with_payload(json!({
+        "run": "run-1",
+        "authority": "sha256:authority",
+        "agent": "agent-token",
+        "harness": "harness-token"
+    }));
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-amzn-bedrock-agentcore-runtime-custom-run-token",
+        HeaderValue::from_str(&run_token).expect("run token header"),
+    );
+
+    let evidence = runtime_handoff_evidence(&headers);
+
+    assert_eq!(evidence["launcherSubjectPresent"], true);
+    assert!(!evidence.to_string().contains("agent-token"));
+    assert!(!evidence.to_string().contains("harness-token"));
 }
 
 #[tokio::test]
@@ -470,6 +493,15 @@ async fn names_the_failed_run_token_check_without_logging_the_token() {
             token_with_payload(json!({ "run": "run-1" })),
             RunTokenRefusal::MissingAuthorityClaim,
             "ProbeError::InvalidRunToken (missing authority claim)",
+        ),
+        (
+            token_with_payload(json!({
+                "run": "run-1",
+                "authority": "sha256:authority",
+                "agent": "agent-token"
+            })),
+            RunTokenRefusal::IncompleteLauncherSubject,
+            "ProbeError::InvalidRunToken (incomplete launcher subject)",
         ),
     ];
 
