@@ -1,0 +1,1 @@
+{"endpoints":[{"harnessId":"known","harnessName":"known-harness","endpointName":"canary","arn":"arn:aws:bedrock-agentcore:us-west-2:123456789012:harness-endpoint/known/canary","status":"READY","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-02T00:00:00Z","liveVersion":"3","targetVersion":"3"}]}

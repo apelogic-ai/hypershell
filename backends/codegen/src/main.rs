@@ -270,6 +270,14 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
         ("gatewayTarget", "AgentInventoryGatewayTarget"),
         ("gatewayTargetDetail", "AgentInventoryGatewayTargetDetail"),
+        ("harness", "AgentInventoryHarness"),
+        ("harnessEndpoint", "AgentInventoryHarnessEndpoint"),
+        ("harnessEnvironment", "AgentInventoryHarnessEnvironment"),
+        ("harnessHook", "AgentInventoryHarnessHook"),
+        ("harnessMemory", "AgentInventoryHarnessMemory"),
+        ("harnessModel", "AgentInventoryHarnessModel"),
+        ("harnessTool", "AgentInventoryHarnessTool"),
+        ("harnessVersion", "AgentInventoryHarnessVersion"),
         (
             "inferenceResourceAccess",
             "AgentInventoryInferenceResourceAccess",
@@ -310,11 +318,19 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         }
         // The Rust producer checks the endpoint host itself; the control plane enforces the contract's pattern
         // on ingest. A pattern here would make the generated type depend on a regex crate.
-        if source == "runtimeInferenceEndpoint" {
+        if matches!(
+            source,
+            "runtimeInferenceEndpoint" | "harnessModel" | "harnessTool"
+        ) {
+            let host_property = if source == "runtimeInferenceEndpoint" {
+                "host"
+            } else {
+                "endpointHost"
+            };
             schema
-                .pointer_mut("/properties/host")
+                .pointer_mut(&format!("/properties/{host_property}"))
                 .and_then(Value::as_object_mut)
-                .ok_or("Agent inventory inference endpoint host is missing")?
+                .ok_or_else(|| format!("Agent inventory {source} endpoint host is missing"))?
                 .remove("pattern");
         }
         rewrite_inventory_references(&mut schema);
@@ -322,6 +338,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     }
     let current_inventory_fields = [
         "credentialProviders",
+        "harnesses",
         "inferenceAccess",
         "memories",
         "codeInterpreters",
@@ -507,6 +524,14 @@ fn rewrite_inventory_references(value: &mut Value) {
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
         ("gatewayTarget", "AgentInventoryGatewayTarget"),
         ("gatewayTargetDetail", "AgentInventoryGatewayTargetDetail"),
+        ("harness", "AgentInventoryHarness"),
+        ("harnessEndpoint", "AgentInventoryHarnessEndpoint"),
+        ("harnessEnvironment", "AgentInventoryHarnessEnvironment"),
+        ("harnessHook", "AgentInventoryHarnessHook"),
+        ("harnessMemory", "AgentInventoryHarnessMemory"),
+        ("harnessModel", "AgentInventoryHarnessModel"),
+        ("harnessTool", "AgentInventoryHarnessTool"),
+        ("harnessVersion", "AgentInventoryHarnessVersion"),
         (
             "inferenceResourceAccess",
             "AgentInventoryInferenceResourceAccess",
@@ -647,6 +672,14 @@ mod tests {
             "AgentInventoryGatewayPolicyEngine",
             "AgentInventoryGatewayTarget",
             "AgentInventoryGatewayTargetDetail",
+            "AgentInventoryHarness",
+            "AgentInventoryHarnessEndpoint",
+            "AgentInventoryHarnessEnvironment",
+            "AgentInventoryHarnessHook",
+            "AgentInventoryHarnessMemory",
+            "AgentInventoryHarnessModel",
+            "AgentInventoryHarnessTool",
+            "AgentInventoryHarnessVersion",
             "AgentInventoryInferenceResourceAccess",
             "AgentInventoryPolicyEngine",
             "AgentInventoryResourcePolicySummary",
@@ -696,8 +729,13 @@ mod tests {
             definitions["AgentInventoryRoleInferenceAccess"]["properties"]["resources"]["items"]["$ref"],
             "#/definitions/AgentInventoryInferenceResourceAccess"
         );
+        assert_eq!(
+            definitions["AgentInventory"]["properties"]["harnesses"]["items"]["$ref"],
+            "#/definitions/AgentInventoryHarness"
+        );
         for field in [
             "credentialProviders",
+            "harnesses",
             "inferenceAccess",
             "memories",
             "codeInterpreters",

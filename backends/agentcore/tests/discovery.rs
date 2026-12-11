@@ -398,6 +398,7 @@ fn inventory(healthy: bool) -> AgentInventory {
         browsers: Some(vec![]),
         code_interpreters: Some(vec![]),
         credential_providers: Some(vec![]),
+        harnesses: None,
         runtimes: vec![AgentInventoryRuntime {
             agent_runtime_arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example"
                 .to_owned(),
@@ -458,8 +459,12 @@ fn inventory(healthy: bool) -> AgentInventory {
     }
 }
 
-fn base_scan_events(targets_response: &str, target_response: &str) -> Vec<ReplayEvent> {
-    vec![
+fn base_scan_events(
+    targets_response: &str,
+    target_response: &str,
+    harness_events: Vec<ReplayEvent>,
+) -> Vec<ReplayEvent> {
+    let mut events = vec![
         event("POST", "/runtimes", "", fixture("runtimes-1.json")),
         event(
             "POST",
@@ -491,6 +496,9 @@ fn base_scan_events(targets_response: &str, target_response: &str) -> Vec<Replay
             "",
             fixture("resource-policy.json"),
         ),
+    ];
+    events.extend(harness_events);
+    events.extend([
         event("GET", "/gateways", "", fixture("gateways-1.json")),
         event(
             "GET",
@@ -543,7 +551,17 @@ fn base_scan_events(targets_response: &str, target_response: &str) -> Vec<Replay
             "",
             fixture("policies-2.json"),
         ),
-    ]
+    ]);
+    events
+}
+
+fn empty_harness_events() -> Vec<ReplayEvent> {
+    vec![event(
+        "GET",
+        "/harnesses",
+        "",
+        fixture("harnesses-empty.json"),
+    )]
 }
 
 fn interceptor_events() -> Vec<ReplayEvent> {
@@ -583,7 +601,11 @@ fn interceptor_events() -> Vec<ReplayEvent> {
 
 #[tokio::test]
 async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
-    let mut events = base_scan_events(fixture("targets-1.json"), fixture("target.json"));
+    let mut events = base_scan_events(
+        fixture("targets-1.json"),
+        fixture("target.json"),
+        empty_harness_events(),
+    );
     events.extend([
         service_error_event_with_body(
             "POST",
@@ -695,6 +717,7 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
             "browsers": [],
             "codeInterpreters": [],
             "credentialProviders": [],
+            "harnesses": [],
             "runtimes": [{
                 "agentRuntimeArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example",
                 "agentRuntimeId": "example",
@@ -907,7 +930,11 @@ async fn sdk_scan_names_the_failed_read_without_exposing_provider_detail() {
 
 #[tokio::test]
 async fn sdk_scan_normalizes_and_paginates_additional_resource_evidence() {
-    let mut events = base_scan_events(fixture("targets-1.json"), fixture("target-credential.json"));
+    let mut events = base_scan_events(
+        fixture("targets-1.json"),
+        fixture("target-credential.json"),
+        empty_harness_events(),
+    );
     events.extend([
         event(
             "POST",
@@ -1150,9 +1177,10 @@ async fn sdk_scan_normalizes_and_paginates_additional_resource_evidence() {
 async fn scan_with_target_and_bedrock_catalog_events(
     targets_response: &str,
     target_response: &str,
+    harness_events: Vec<ReplayEvent>,
     bedrock_events: Vec<ReplayEvent>,
 ) -> AgentInventory {
-    let mut events = base_scan_events(targets_response, target_response);
+    let mut events = base_scan_events(targets_response, target_response, harness_events);
     events.extend([
         service_error_event_with_body(
             "POST",
@@ -1227,9 +1255,214 @@ async fn scan_with_bedrock_catalog_events(bedrock_events: Vec<ReplayEvent>) -> A
     scan_with_target_and_bedrock_catalog_events(
         fixture("targets-1.json"),
         fixture("target.json"),
+        empty_harness_events(),
         bedrock_events,
     )
     .await
+}
+
+#[tokio::test]
+async fn harness_inventory_paginates_and_reports_only_safe_references() {
+    let harness_events = vec![
+        event("GET", "/harnesses", "", fixture("harnesses-1.json")),
+        event(
+            "GET",
+            "/harnesses?nextToken=harnesses-2",
+            "",
+            fixture("harnesses-2.json"),
+        ),
+        event("GET", "/harnesses/known", "", fixture("harness-known.json")),
+        event(
+            "GET",
+            "/harnesses/known/endpoints",
+            "",
+            fixture("harness-endpoints-1.json"),
+        ),
+        event(
+            "GET",
+            "/harnesses/known/endpoints?nextToken=endpoints-2",
+            "",
+            fixture("harness-endpoints-2.json"),
+        ),
+        event(
+            "GET",
+            "/harnesses/known/versions",
+            "",
+            fixture("harness-versions-1.json"),
+        ),
+        event(
+            "GET",
+            "/harnesses/known/versions?nextToken=versions-2",
+            "",
+            fixture("harness-versions-2.json"),
+        ),
+        event(
+            "GET",
+            "/harnesses/future",
+            "",
+            fixture("harness-future.json"),
+        ),
+        event(
+            "GET",
+            "/harnesses/future/endpoints",
+            "",
+            fixture("harness-endpoints-empty.json"),
+        ),
+        event(
+            "GET",
+            "/harnesses/future/versions",
+            "",
+            fixture("harness-versions-empty.json"),
+        ),
+    ];
+    let inventory = scan_with_target_and_bedrock_catalog_events(
+        fixture("targets-1.json"),
+        fixture("target.json"),
+        harness_events,
+        vec![service_error_event(
+            "GET",
+            "https://bedrock.invalid/foundation-models",
+        )],
+    )
+    .await;
+
+    let harnesses = inventory.harnesses.as_ref().expect("harness inventory");
+    assert_eq!(harnesses.len(), 2);
+    let known = &harnesses[0];
+    assert_eq!(known.harness_id, "known");
+    assert_eq!(known.model.as_ref().expect("model").provider, "OPENAI");
+    assert_eq!(
+        known
+            .model
+            .as_ref()
+            .expect("model")
+            .endpoint_host
+            .as_deref(),
+        Some("models.example.invalid")
+    );
+    assert_eq!(known.endpoints.len(), 2);
+    assert_eq!(known.versions.len(), 2);
+    assert_eq!(
+        known
+            .tools
+            .iter()
+            .map(|tool| tool.type_.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "AGENTCORE_GATEWAY",
+            "REMOTE_MCP",
+            "AGENTCORE_BROWSER",
+            "AGENTCORE_CODE_INTERPRETER",
+            "INLINE_FUNCTION",
+        ]
+    );
+    assert_eq!(
+        known.tools[1].endpoint_host.as_deref(),
+        Some("mcp.example.invalid")
+    );
+    assert_eq!(
+        known.memory.as_ref().expect("memory").type_,
+        "AGENTCORE_MEMORY"
+    );
+    assert_eq!(known.hooks[0].event, "BEFORE_INVOCATION");
+    assert_eq!(known.hooks[0].target_type, "EVENTBRIDGE");
+
+    let future = &harnesses[1];
+    assert_eq!(
+        future.model.as_ref().expect("unknown model").provider,
+        "UNKNOWN"
+    );
+    assert_eq!(
+        future
+            .environment
+            .as_ref()
+            .expect("unknown environment")
+            .type_,
+        "UNKNOWN"
+    );
+    assert_eq!(future.tools[0].type_, "UNKNOWN");
+    assert_eq!(
+        future.memory.as_ref().expect("unknown memory").type_,
+        "UNKNOWN"
+    );
+    assert_eq!(future.hooks[0].event, "UNKNOWN");
+
+    let serialized = serde_json::to_string(&harnesses).expect("serialize harnesses");
+    for forbidden in [
+        "never publish this prompt",
+        "never-publish-this-value",
+        "never-publish-this-header",
+        "never publish this description",
+        "never-publish-this-schema",
+        "never-publish-actor",
+        "secret=hidden",
+        "never-publish-future-model",
+    ] {
+        assert!(
+            !serialized.contains(forbidden),
+            "{forbidden} must not be reported"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unreadable_harness_surface_is_empty_with_exact_evidence_and_scan_survives() {
+    let list_denied = scan_with_target_and_bedrock_catalog_events(
+        fixture("targets-1.json"),
+        fixture("target.json"),
+        vec![service_error_event(
+            "GET",
+            "https://control.invalid/harnesses",
+        )],
+        vec![service_error_event(
+            "GET",
+            "https://bedrock.invalid/foundation-models",
+        )],
+    )
+    .await;
+
+    let endpoint_denied = scan_with_target_and_bedrock_catalog_events(
+        fixture("targets-1.json"),
+        fixture("target.json"),
+        vec![
+            event("GET", "/harnesses", "", fixture("harnesses-1.json")),
+            event(
+                "GET",
+                "/harnesses?nextToken=harnesses-2",
+                "",
+                fixture("harnesses-2.json"),
+            ),
+            event("GET", "/harnesses/known", "", fixture("harness-known.json")),
+            service_error_event("GET", "https://control.invalid/harnesses/known/endpoints"),
+        ],
+        vec![service_error_event(
+            "GET",
+            "https://bedrock.invalid/foundation-models",
+        )],
+    )
+    .await;
+
+    for inventory in [list_denied, endpoint_denied] {
+        assert!(inventory.harnesses.as_ref().is_some_and(Vec::is_empty));
+        assert_eq!(inventory.runtimes.len(), 1);
+        let finding = inventory
+            .findings
+            .iter()
+            .find(|finding| {
+                finding.evidence.get("readFamily") == Some(&serde_json::json!("harnesses"))
+            })
+            .expect("harness evidence finding");
+        assert_eq!(finding.code, "inventory.evidence-missing");
+        assert_eq!(
+            finding.evidence.get("actions"),
+            Some(&serde_json::json!([
+                "bedrock-agentcore:GetHarness",
+                "bedrock-agentcore:ListHarnessEndpoints",
+                "bedrock-agentcore:ListHarnessVersions",
+                "bedrock-agentcore:ListHarnesses",
+            ]))
+        );
+    }
 }
 
 #[tokio::test]
@@ -1237,6 +1470,7 @@ async fn passthrough_target_links_the_exact_runtime_from_the_same_scan() {
     let inventory = scan_with_target_and_bedrock_catalog_events(
         fixture("targets-passthrough.json"),
         fixture("target-passthrough.json"),
+        empty_harness_events(),
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",
@@ -1311,6 +1545,7 @@ async fn passthrough_target_must_match_runtime_identity_exactly() {
         let inventory = scan_with_target_and_bedrock_catalog_events(
             fixture("targets-passthrough.json"),
             &target_response,
+            empty_harness_events(),
             vec![service_error_event(
                 "GET",
                 "https://bedrock.invalid/foundation-models",
@@ -1646,6 +1881,29 @@ fn fixture(name: &str) -> &'static str {
         "endpoints-1.json" => include_str!("fixtures/discovery/endpoints-1.json"),
         "endpoints-2.json" => include_str!("fixtures/discovery/endpoints-2.json"),
         "resource-policy.json" => include_str!("fixtures/discovery/resource-policy.json"),
+        "harnesses-empty.json" => include_str!("fixtures/discovery/harnesses-empty.json"),
+        "harnesses-1.json" => include_str!("fixtures/discovery/harnesses-1.json"),
+        "harnesses-2.json" => include_str!("fixtures/discovery/harnesses-2.json"),
+        "harness-known.json" => include_str!("fixtures/discovery/harness-known.json"),
+        "harness-future.json" => include_str!("fixtures/discovery/harness-future.json"),
+        "harness-endpoints-1.json" => {
+            include_str!("fixtures/discovery/harness-endpoints-1.json")
+        }
+        "harness-endpoints-2.json" => {
+            include_str!("fixtures/discovery/harness-endpoints-2.json")
+        }
+        "harness-endpoints-empty.json" => {
+            include_str!("fixtures/discovery/harness-endpoints-empty.json")
+        }
+        "harness-versions-1.json" => {
+            include_str!("fixtures/discovery/harness-versions-1.json")
+        }
+        "harness-versions-2.json" => {
+            include_str!("fixtures/discovery/harness-versions-2.json")
+        }
+        "harness-versions-empty.json" => {
+            include_str!("fixtures/discovery/harness-versions-empty.json")
+        }
         "gateways-1.json" => include_str!("fixtures/discovery/gateways-1.json"),
         "gateways-2.json" => include_str!("fixtures/discovery/gateways-2.json"),
         "gateway.json" => include_str!("fixtures/discovery/gateway.json"),
@@ -2457,6 +2715,7 @@ async fn a_lambda_target_with_inline_tools_reports_its_tool_count() {
     let inventory = scan_with_target_and_bedrock_catalog_events(
         fixture("targets-1.json"),
         &target,
+        empty_harness_events(),
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",

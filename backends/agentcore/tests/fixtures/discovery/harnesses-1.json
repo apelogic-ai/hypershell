@@ -1,0 +1,1 @@
+{"harnesses":[{"harnessId":"known","harnessName":"known-harness","arn":"arn:aws:bedrock-agentcore:us-west-2:123456789012:harness/known","status":"READY","harnessVersion":"3","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-02T00:00:00Z"}],"nextToken":"harnesses-2"}
