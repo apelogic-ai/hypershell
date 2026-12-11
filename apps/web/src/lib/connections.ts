@@ -51,10 +51,12 @@ export interface ConnectionSummary {
     connectionKind: string;
     backendRef: { id: string };
     authorization: { mode: string; subjectRef?: string };
+    parameters?: Record<string, string>;
   };
   status: {
     phase?: string;
     conditions?: Array<{ message?: string; reason?: string }>;
+    authorizationCallbackUrl?: string;
   };
 }
 export interface ConnectionList {

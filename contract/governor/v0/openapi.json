@@ -1910,6 +1910,7 @@
               "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
               "phase": { "type": "string", "minLength": 1, "description": "Includes Revoking while backend resources are being removed and Revoked only after removal completes." },
               "credentialProviderRef": { "type": "string", "minLength": 1 },
+              "authorizationCallbackUrl": { "type": "string", "format": "uri", "description": "The non-secret HTTPS callback URL to register in the external OAuth application for this backend-owned provider." },
               "targetRef": { "type": "string", "minLength": 1 }
             },
             "allOf": [

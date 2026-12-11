@@ -863,6 +863,94 @@ test("the owner requests idempotent deletion only for an unbound connection of t
   assert.equal(stored[0]?.encrypted_value, null, "a value waiting to be provisioned is discarded at once");
 });
 
+test("a delegated subject disconnects their own account while only the owner disconnects someone else's", async () => {
+  const { owner, member } = await tenantPeople(tenants.one);
+  const otherMember = await signIn(tenants.one);
+  const backend = await insertProvisioningBackend(tenants.one, [{
+    kind: "jira",
+    modes: ["delegated"],
+    secretFields: ["clientId", "clientSecret"],
+    delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user", "offline_access"] },
+  }]);
+  const make = (name: string, subjectRef: string) => create(owner.token, {
+    backendId: backend.backendId,
+    connectionKind: "jira",
+    name,
+    authorization: {
+      mode: "delegated",
+      subjectRef,
+      requestedScopes: ["read:jira-work", "read:jira-user", "offline_access"],
+    },
+    encryptedValue: envelope("provisioning-key"),
+  });
+  const own = await make(`disconnect-own-${run}`, member.userId);
+  await sql`
+    INSERT INTO agent_connections (tenant_id, agent_id, connection_id, created_at)
+    VALUES (${tenants.one}, ${`agent-${run}`}, ${own.metadata.id}, ${new Date()})
+  `;
+  assert.equal((await call(otherMember.token, "DELETE", `/api/v1/connections/${own.metadata.id}`)).status, 403);
+  const ownDelete = await call(member.token, "DELETE", `/api/v1/connections/${own.metadata.id}`);
+  assert.equal(ownDelete.status, 202, await ownDelete.clone().text());
+  assert.equal((await ownDelete.json() as Connection).status.phase, "Revoking");
+  const remainingBindings = await sql<Array<{ count: string }>>`
+    SELECT count(*)::text AS count FROM agent_connections WHERE connection_id = ${own.metadata.id}
+  `;
+  assert.equal(remainingBindings[0]?.count, "0", "disconnect removes only this delegated account's agent bindings");
+
+  const managed = await make(`disconnect-managed-${run}`, otherMember.userId);
+  const managedDelete = await call(owner.token, "DELETE", `/api/v1/connections/${managed.metadata.id}`);
+  assert.equal(managedDelete.status, 202, await managedDelete.clone().text());
+});
+
+test("fresh encrypted app credentials recover only the same failed delegated slot", async () => {
+  const { owner, member } = await tenantPeople(tenants.one);
+  const backend = await insertProvisioningBackend(tenants.one, [{
+    kind: "jira",
+    modes: ["delegated"],
+    secretFields: ["clientId", "clientSecret"],
+    delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user", "offline_access"] },
+  }]);
+  const body = {
+    backendId: backend.backendId,
+    connectionKind: "jira",
+    name: `recover-delegated-${run}`,
+    displayName: "Jira OAuth",
+    authorization: {
+      mode: "delegated",
+      subjectRef: owner.userId,
+      requestedScopes: ["read:jira-work", "read:jira-user", "offline_access"],
+    },
+    encryptedValue: envelope("provisioning-key"),
+  };
+  const original = await create(owner.token, body);
+  await sql`
+    UPDATE connections
+    SET document = jsonb_set(document, '{status}', ${sql.json({
+      observedGeneration: 1, conditions: [{ type: "Authorized", status: "False", reason: "Different account" }], phase: "Failed",
+    })}), encrypted_value = NULL
+    WHERE connection_id = ${original.metadata.id}
+  `;
+  const recoveredResponse = await call(owner.token, "POST", "/api/v1/connections", {
+    ...body,
+    encryptedValue: envelope("provisioning-key"),
+  });
+  assert.equal(recoveredResponse.status, 201, await recoveredResponse.clone().text());
+  const recovered = await recoveredResponse.json() as Connection;
+  assert.equal(recovered.metadata.id, original.metadata.id);
+  assert.equal(recovered.metadata.generation, (original.metadata.generation ?? 1) + 1);
+  assert.equal(recovered.status.phase, "Unverified");
+  const stored = await sql<Array<{ encrypted_value: unknown }>>`
+    SELECT encrypted_value FROM connections WHERE connection_id = ${original.metadata.id}
+  `;
+  assert.notEqual(stored[0]?.encrypted_value, null);
+  const differentSubject = await call(owner.token, "POST", "/api/v1/connections", {
+    ...body,
+    authorization: { ...body.authorization, subjectRef: member.userId },
+    encryptedValue: envelope("provisioning-key"),
+  });
+  assert.equal(differentSubject.status, 409);
+});
+
 test("the named user starts one PKCE authorization and its backend resolves only encrypted code material", async () => {
   const { owner, member } = await tenantPeople(tenants.one);
   const backend = await insertProvisioningBackend(tenants.one, [{
@@ -1437,6 +1525,32 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
   assert.equal(confirmed?.status.phase, "Confirmed");
   assert.equal(confirmed?.status.sessionUri, consentSessionA);
 
+  const invalidCallback = await fetch(
+    `${baseUrl}/api/v1/governor/resources/Connection/${connection.metadata.id}/status`,
+    {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${backend.credential}`,
+        ...backend.headers,
+        "x-request-id": randomUUID(),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        updateId: randomUUID(),
+        resourceVersion: "1",
+        status: {
+          observedGeneration: 1,
+          conditions: [],
+          phase: "Active",
+          credentialProviderRef: "provider/opaque",
+          authorizationCallbackUrl: "https://user:password@identity.example.test/callback",
+          targetRef: "target/opaque",
+        },
+      }),
+    },
+  );
+  assert.equal(invalidCallback.status, 400, "a credential-bearing callback URL is refused");
+
   const active = await fetch(
     `${baseUrl}/api/v1/governor/resources/Connection/${connection.metadata.id}/status`,
     {
@@ -1455,6 +1569,7 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
           conditions: [],
           phase: "Active",
           credentialProviderRef: "provider/opaque",
+          authorizationCallbackUrl: "https://identity.example.test/oauth/callback/provider-1",
           targetRef: "target/opaque",
         },
       }),

@@ -6,7 +6,7 @@ import { SignInAgain } from "@/components/sections.tsx";
 import { ListSkeleton } from "@/components/skeletons.tsx";
 import { Connections } from "@/components/v3/connections";
 import { PageHeader } from "@/components/v3/page-header";
-import { readWebConfig } from "@/lib/config.ts";
+import { delegatedConnectionsEnabled, readWebConfig } from "@/lib/config.ts";
 import {
   connectionBackends,
   type ConnectionList,
@@ -41,8 +41,9 @@ async function ConnectionsSection({ session, selectedBackendId }: { session: Ses
     createConnection={createConnection}
     deleteConnection={deleteConnection}
     startAuthorization={startAuthorization}
-    delegatedConnectionsEnabled={config.delegatedConnectionsEnabled}
+    delegatedConnectionsEnabled={delegatedConnectionsEnabled(config, session.tenantId)}
     canManageConnections={session.role === "admin"}
+    currentUserId={session.userId}
     currentUserLabel={session.name?.trim() || session.email?.trim() || undefined}
   />;
 }

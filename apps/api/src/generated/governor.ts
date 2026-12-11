@@ -2406,6 +2406,11 @@ export interface components {
                 /** @description Includes Revoking while backend resources are being removed and Revoked only after removal completes. */
                 phase: string;
                 credentialProviderRef?: string;
+                /**
+                 * Format: uri
+                 * @description The non-secret HTTPS callback URL to register in the external OAuth application for this backend-owned provider.
+                 */
+                authorizationCallbackUrl?: string;
                 targetRef?: string;
             } & unknown;
         };
@@ -3552,6 +3557,11 @@ export interface components {
                 };
                 /** @description Opaque backend reference to the provisioned credential provider; never credential material. */
                 credentialProviderRef?: string;
+                /**
+                 * Format: uri
+                 * @description The non-secret HTTPS callback URL to register in the external OAuth application for this backend-owned provider.
+                 */
+                authorizationCallbackUrl?: string;
                 /** @description Opaque backend reference to the provisioned target. */
                 targetRef?: string;
             } & unknown;

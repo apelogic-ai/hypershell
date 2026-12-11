@@ -96,9 +96,11 @@ test("a connection's status keeps the identity its system verified apart from wh
       phase: "Active",
       verifiedIdentity: { subject: "svc-triage@example.test", verifiedAt: "2026-12-08T20:00:00Z", scopeVerified: false },
       credentialProviderRef: "provider/opaque",
+      authorizationCallbackUrl: "https://identity.example.test/oauth/callback/provider-1",
       targetRef: "target/opaque",
     },
   }), true, JSON.stringify(validate.errors));
+  assert.match(status.properties.authorizationCallbackUrl.description, /non-secret HTTPS callback URL/u);
   assert.equal(validate({
     ...example,
     status: { ...example.status, phase: "Active" },

@@ -35,6 +35,8 @@ fn work(phase: AuthorizationPhase) -> AuthorizationWork {
             connection_kind: "jira".to_owned(),
             subject_ref: "user-1".to_owned(),
             credential_provider_ref: "provider-ref".to_owned(),
+            authorization_callback_url: "https://identity.example.test/callback/provider"
+                .to_owned(),
             target_ref: "target-ref".to_owned(),
             parameters: BTreeMap::from([(
                 "cloudId".to_owned(),
@@ -244,7 +246,12 @@ fn terminal_or_malformed_requests_are_not_replayed() {
             "parameters": { "cloudId": "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
             "authorization": { "mode": "delegated", "subjectRef": "user-1" }
         },
-        "status": { "phase": "AwaitingAuthorization", "credentialProviderRef": "provider-ref", "targetRef": "target-ref" }
+        "status": {
+            "phase": "AwaitingAuthorization",
+            "credentialProviderRef": "provider-ref",
+            "authorizationCallbackUrl": "https://identity.example.test/callback/provider",
+            "targetRef": "target-ref"
+        }
     });
     let request = |phase: &str, subject_email: Option<&str>| {
         json!({

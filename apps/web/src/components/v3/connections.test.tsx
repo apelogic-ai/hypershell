@@ -179,10 +179,11 @@ describe("Connections", () => {
         createConnection={vi.fn()}
         deleteConnection={vi.fn()}
         delegatedConnectionsEnabled={false}
+        currentUserId="person-one"
         startAuthorization={vi.fn()}
       />,
     );
-    expect(screen.getByRole("button", { name: "Connect Source code" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Connect Source code OAuth" })).toBeDisabled();
     expect(screen.getByText("Connect is not enabled yet.")).toBeVisible();
     expect(screen.getByText("Not connected yet")).toBeVisible();
     expect(screen.queryByText("person-one")).toBeNull();
@@ -212,15 +213,105 @@ describe("Connections", () => {
         createConnection={vi.fn()}
         deleteConnection={vi.fn()}
         delegatedConnectionsEnabled
+        currentUserId="person-one"
         startAuthorization={startAuthorization}
       />,
     );
-    await user.click(screen.getByRole("button", { name: "Connect Source code" }));
+    await user.click(screen.getByRole("button", { name: "Connect Source code OAuth" }));
     await waitFor(() => expect(push).toHaveBeenCalledWith("/connections/authorize"));
     const stored = JSON.stringify(sessionStorage);
     expect(stored).toContain(connectionId);
     expect(stored).toContain(authorizationRequestId);
     expect(stored).not.toMatch(/token|secret|sessionUri/u);
+  });
+
+  it("shows and copies the provider callback, and disconnects an assigned delegated account", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const deleteConnection = vi.fn(async () => ({ kind: "accepted" as const, phase: "Revoking" }));
+    const delegated = {
+      metadata: { id: "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5c" },
+      spec: {
+        name: "source-code-oauth", displayName: "Source code OAuth", connectionKind: "source-code",
+        backendRef: { id: "backend-1" }, authorization: { mode: "delegated", subjectRef: "person-one" },
+      },
+      status: {
+        phase: "AwaitingAuthorization", conditions: [],
+        authorizationCallbackUrl: "https://identity.example.test/oauth/callback/provider-1",
+      },
+    };
+    render(<Connections
+      backends={[backend]}
+      connections={{ items: [delegated] }}
+      currentUserId="person-one"
+      delegatedConnectionsEnabled
+      createConnection={vi.fn()}
+      deleteConnection={deleteConnection}
+      startAuthorization={vi.fn()}
+    />);
+    expect(screen.getByText(delegated.status.authorizationCallbackUrl)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Copy Source code OAuth callback URL" }));
+    expect(writeText).toHaveBeenCalledWith(delegated.status.authorizationCallbackUrl);
+    expect(screen.getByText("Callback URL copied.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Disconnect Source code OAuth" }));
+    expect(screen.getByText("Disconnect Source code OAuth?")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Confirm disconnect Source code OAuth" }));
+    await waitFor(() => expect(deleteConnection).toHaveBeenCalledWith(delegated.metadata.id));
+  });
+
+  it("renders every delegated account and keeps another person's disconnect owner-only", () => {
+    const account = (id: string, displayName: string, subjectRef: string) => ({
+      metadata: { id },
+      spec: {
+        name: displayName.toLowerCase().replaceAll(" ", "-"), displayName, connectionKind: "source-code",
+        backendRef: { id: "backend-1" }, authorization: { mode: "delegated", subjectRef },
+      },
+      status: { phase: "Active", conditions: [] },
+    });
+    render(<Connections
+      backends={[backend]}
+      connections={{ items: [
+        account("4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5c", "Own OAuth", "person-one"),
+        account("5f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5c", "Team OAuth", "person-two"),
+      ] }}
+      currentUserId="person-one"
+      currentUserLabel="Current person"
+      delegatedConnectionsEnabled
+      createConnection={vi.fn()}
+      deleteConnection={vi.fn()}
+      startAuthorization={vi.fn()}
+    />);
+    expect(screen.getByRole("cell", { name: /Own OAuth/u })).toBeVisible();
+    expect(screen.getByRole("cell", { name: /Team OAuth/u })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Disconnect Own OAuth" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Disconnect Team OAuth" })).toBeNull();
+  });
+
+  it("reopens the encrypted OAuth app form for the assigned failed row", async () => {
+    const user = userEvent.setup();
+    const failed = {
+      metadata: { id: "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5c" },
+      spec: {
+        name: "source-code-oauth", displayName: "Source code OAuth", connectionKind: "source-code",
+        backendRef: { id: "backend-1" }, authorization: { mode: "delegated", subjectRef: "person-one" },
+      },
+      status: { phase: "Failed", conditions: [{ message: "A different account was used." }] },
+    };
+    render(<Connections
+      backends={[backend]}
+      connections={{ items: [failed] }}
+      currentUserId="person-one"
+      canManageConnections
+      delegatedConnectionsEnabled
+      createConnection={vi.fn()}
+      deleteConnection={vi.fn()}
+    />);
+    expect(screen.getByText("A different account was used.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Reconnect Source code OAuth" }));
+    expect(screen.getByRole("dialog", { name: "Set up Source code OAuth app" })).toBeVisible();
+    expect(screen.getByLabelText("Name")).toHaveValue("Source code OAuth");
+    expect(screen.getByLabelText("Client secret")).toHaveValue("");
   });
 
   it("adds a declared service account through a write-only generated form", async () => {

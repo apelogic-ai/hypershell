@@ -97,6 +97,11 @@
           "minLength": 1,
           "description": "Opaque backend reference to the provisioned credential provider; never credential material."
         },
+        "authorizationCallbackUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "The non-secret HTTPS callback URL to register in the external OAuth application for this backend-owned provider."
+        },
         "targetRef": {
           "type": "string",
           "minLength": 1,

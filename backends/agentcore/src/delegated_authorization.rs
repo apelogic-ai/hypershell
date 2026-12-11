@@ -47,6 +47,7 @@ pub struct DelegatedConnection {
     pub connection_kind: String,
     pub subject_ref: String,
     pub credential_provider_ref: String,
+    pub authorization_callback_url: String,
     pub target_ref: String,
     pub parameters: BTreeMap<String, String>,
 }
@@ -172,6 +173,10 @@ impl DelegatedConnection {
                 .as_str()?
                 .to_owned(),
             credential_provider_ref: status.get("credentialProviderRef")?.as_str()?.to_owned(),
+            authorization_callback_url: status
+                .get("authorizationCallbackUrl")?
+                .as_str()?
+                .to_owned(),
             target_ref: status.get("targetRef")?.as_str()?.to_owned(),
             parameters,
         })
@@ -819,6 +824,7 @@ impl AuthorizationControl for HttpAuthorizationControl {
                 "observedGeneration": connection.generation,
                 "phase": "Active",
                 "credentialProviderRef": connection.credential_provider_ref,
+                "authorizationCallbackUrl": connection.authorization_callback_url,
                 "targetRef": connection.target_ref,
                 "conditions": [{ "type": "Authorized", "status": "True",
                     "reason": "The consenting account matches the signed-in account.", "lastTransitionTime": now }],

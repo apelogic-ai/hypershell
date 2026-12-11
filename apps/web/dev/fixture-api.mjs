@@ -311,7 +311,7 @@ function backendList() {
             modes: ["service", "delegated"],
             secretFields: ["clientId", "clientSecret"],
             parameters: [{ name: "cloudId", description: "The Jira site's cloud ID.", format: "uuid" }],
-            delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user"] },
+            delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user", "offline_access"] },
           }],
         },
       },
@@ -438,7 +438,7 @@ async function handle(request, response) {
   if (request.method === "GET") await new Promise((resolve) => setTimeout(resolve, delayMs));
   if (route === "GET /api/v1/backends") return send(200, backendList());
   if (route === "GET /api/v1/connections") {
-    const connection = (id, displayName, phase = "Active", authorization = { mode: "service" }) => ({
+    const connection = (id, displayName, phase = "Active", authorization = { mode: "service" }, details = {}) => ({
       apiVersion: "v0",
       kind: "Connection",
       metadata: { id, createdAt: ago(30), generation: 1, resourceVersion: "1" },
@@ -448,8 +448,14 @@ async function handle(request, response) {
         name: displayName.toLowerCase().replaceAll(" ", "-"),
         backendRef: { id: production.id },
         authorization,
+        ...(details.parameters ? { parameters: details.parameters } : {}),
       },
-      status: { observedGeneration: 1, conditions: phase === "Failed" ? [{ reason: "ProviderRefused", message: "The account was refused." }] : [], phase },
+      status: {
+        observedGeneration: 1,
+        conditions: phase === "Failed" ? [{ reason: "ProviderRefused", message: "The account was refused." }] : [],
+        phase,
+        ...(details.authorizationCallbackUrl ? { authorizationCallbackUrl: details.authorizationCallbackUrl } : {}),
+      },
     });
     return state.connections === "existing"
       ? send(200, {
@@ -466,13 +472,20 @@ async function handle(request, response) {
               state.delegatedConnection?.displayName ?? "Jira OAuth app",
               "AwaitingAuthorization",
               { mode: "delegated", subjectRef: user.id },
+              { authorizationCallbackUrl: "https://identity.example.test/oauth/callback/provider-1" },
             )],
             inUseConnectionIds: [],
           })
       : state.connections === "pending"
         ? send(200, { items: [connection(deletableConnectionId, "Work items", "Provisioning")], inUseConnectionIds: [] })
       : state.connections === "failed"
-        ? send(200, { items: [connection(deletableConnectionId, "Work items", "Failed")], inUseConnectionIds: [] })
+        ? send(200, { items: [connection(
+            delegatedConnectionId,
+            "Jira OAuth app",
+            "Failed",
+            { mode: "delegated", subjectRef: user.id },
+            { parameters: { cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" } },
+          )], inUseConnectionIds: [] })
         : send(200, { items: [], inUseConnectionIds: [] });
   }
   if (route === "POST /api/v1/connections") {
