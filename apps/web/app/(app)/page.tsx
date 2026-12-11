@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
-import Link from "next/link";
 import { Page } from "@/components/page.tsx";
+import { PageHeader } from "@/components/v3/page-header.tsx";
 
 import { readWebConfig } from "@/lib/config.ts";
 import { readSession, SESSION_COOKIE } from "@/lib/session.ts";
@@ -19,23 +19,15 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     const { sign_in: signIn } = await searchParams;
     return <SignInView providers={config.providers} next="/" failed={signIn === "failed"} />;
   }
-  const provider = config.providers.find((candidate) => candidate.id === session.providerId);
   return (
     <Page>
-      <h1>Signed in</h1>
-      <dl>
-        {session.name ? <><dt>Name</dt><dd>{session.name}</dd></> : null}
-        {session.email ? <><dt>Email</dt><dd>{session.email}</dd></> : null}
-        <dt>User</dt><dd>{session.userId}</dd>
-        <dt>Tenant</dt><dd>{session.tenantId}</dd>
-        <dt>Signed in with</dt><dd>{provider?.label ?? session.providerId}</dd>
-      </dl>
-      <Link className="button" href="/backends">Connected accounts</Link>
-      <Link className="button" href="/agents">Agents</Link>
-      <Link className="button" href="/held-runs">Held runs</Link>
-      <form method="post" action="/sign-out">
-        <button type="submit">Sign out</button>
-      </form>
+      <PageHeader title="Home" />
+      <section className="rounded-card border bg-card px-5 py-5">
+        <h2 className="m-0 text-base font-bold text-hunter">Welcome to HyperShell</h2>
+        <p className="mt-2 mb-0 max-w-2xl text-sm text-muted-foreground">
+          See your connected infrastructure, govern agents and respond to requests from the navigation.
+        </p>
+      </section>
     </Page>
   );
 }

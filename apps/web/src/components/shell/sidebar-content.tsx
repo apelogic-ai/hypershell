@@ -16,7 +16,7 @@ export function SidebarContent({ app }: { app: AppState }) {
         <TenantCard tenantId={app.tenant.id} />
       </div>
       <SidebarNav />
-      <UserFooter name={app.user.name} email={app.user.email} providerLabel={app.user.providerLabel} />
+      <UserFooter name={app.user.name} email={app.user.email} role={app.user.role} />
     </>
   );
 }

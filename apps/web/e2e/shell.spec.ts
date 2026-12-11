@@ -27,7 +27,8 @@ test.describe("at phone width", () => {
     const menu = page.getByRole("dialog", { name: "Menu" });
     await expect(menu).toBeVisible();
     await expect(menu.getByRole("navigation", { name: "Govern" })).toBeVisible();
-    await expect(menu.getByRole("button", { name: "Sign out" })).toBeVisible();
+    await expect(menu.getByRole("link", { name: /Alex Example/u })).toHaveAttribute("href", "/settings");
+    await expect(menu.getByRole("button", { name: "Sign out" })).toHaveCount(0);
     // Full screen once the opening animation has finished.
     await expect.poll(() => menu.boundingBox()).toEqual({ x: 0, y: 0, width: 400, height: 860 });
     await expect.poll(() => bodyOverflow(page)).toBe("hidden");

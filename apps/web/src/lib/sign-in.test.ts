@@ -97,7 +97,7 @@ function dependencies(options: {
           return Response.json({ code: "AUTHENTICATION_FAILED" }, { status: options.apiStatus });
         }
         return Response.json({
-          access_token: unsignedJwt({ tenant_id: "tenant-one", user_id: "user-one", sub: "user-one" }),
+          access_token: unsignedJwt({ tenant_id: "tenant-one", user_id: "user-one", sub: "user-one", role: "admin" }),
           token_type: "Bearer",
           expires_in: 300,
           issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -191,7 +191,8 @@ test("sign-in completes by redeeming the code with PKCE and exchanging the ID to
     providerId: "okta",
     email: "person@example.test",
     name: "Person Example",
-    userAccessToken: unsignedJwt({ tenant_id: "tenant-one", user_id: "user-one", sub: "user-one" }),
+    role: "admin",
+    userAccessToken: unsignedJwt({ tenant_id: "tenant-one", user_id: "user-one", sub: "user-one", role: "admin" }),
     userAccessTokenExpiresAt: 1_000_300,
     expiresAt: 1_000_000 + config.sessionTtlSeconds,
   });
@@ -290,6 +291,7 @@ test("the sealed session protects the short-lived user token and refuses tamperi
     providerId: "okta",
     email: "person@example.test",
     name: "Person Example",
+    role: "member",
     userAccessToken: "header.payload.signature",
     userAccessTokenExpiresAt: 1_300,
     expiresAt: 2_000,

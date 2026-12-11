@@ -5,7 +5,7 @@ import { createContext, useContext, type ReactNode } from "react";
 // App-wide state, read once from the session by the signed-in layout.
 export interface AppState {
   tenant: { id: string };
-  user: { id: string; name?: string; email?: string; providerLabel: string };
+  user: { id: string; name?: string; email?: string; providerLabel: string; role: "admin" | "member" };
 }
 
 const AppContext = createContext<AppState | undefined>(undefined);

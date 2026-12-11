@@ -50,19 +50,25 @@ describe("TenantCard", () => {
 });
 
 describe("UserFooter", () => {
-  it("names the person and how they signed in, and signs out with a POST", () => {
-    render(<UserFooter name="Dana Kim" email="dana@example.test" providerLabel="Okta" />);
-    expect(screen.getByText("Dana Kim")).toBeInTheDocument();
-    expect(screen.getByText("Signed in with Okta")).toBeInTheDocument();
+  it("links the person's avatar and name to settings without sign-in details or sign out", () => {
+    render(<UserFooter name="Dana Kim" email="dana@example.test" role="member" />);
+    expect(screen.getByRole("link", { name: /Dana Kim/u })).toHaveAttribute("href", "/settings");
     expect(screen.getByText("DK")).toBeInTheDocument();
-    const form = screen.getByRole("button", { name: "Sign out" }).closest("form");
-    expect(form).toHaveAttribute("method", "post");
-    expect(form).toHaveAttribute("action", "/sign-out");
+    expect(screen.queryByText(/Signed in with/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    expect(screen.queryByText("Admin")).toBeNull();
+  });
+
+  it("shows the admin label only for an admin", () => {
+    const { rerender } = render(<UserFooter name="Dana Kim" role="admin" />);
+    expect(screen.getByText("Admin")).toBeInTheDocument();
+    rerender(<UserFooter name="Dana Kim" role="member" />);
+    expect(screen.queryByText("Admin")).toBeNull();
   });
 
   it("falls back to the email when there is no name", () => {
-    render(<UserFooter email="dana@example.test" providerLabel="Okta" />);
-    const footer = screen.getByText("dana@example.test").closest("div");
+    render(<UserFooter email="dana@example.test" role="member" />);
+    const footer = screen.getByText("dana@example.test").closest("a");
     expect(within(footer as HTMLElement).getByText("DE")).toBeInTheDocument();
   });
 });

@@ -13,6 +13,7 @@ export interface Session {
   providerId: string;
   email?: string;
   name?: string;
+  role?: "admin" | "member";
   userAccessToken?: string;
   userAccessTokenExpiresAt?: number;
   expiresAt: number;
@@ -30,6 +31,7 @@ export function readSession(cookie: string | undefined, secret: Buffer, nowSecon
     typeof session.userId !== "string" || typeof session.tenantId !== "string" ||
     typeof session.providerId !== "string" || typeof session.expiresAt !== "number" ||
     !optionalString(session.email) || !optionalString(session.name) ||
+    (session.role !== undefined && session.role !== "admin" && session.role !== "member") ||
     !optionalString(session.userAccessToken) ||
     (session.userAccessTokenExpiresAt !== undefined && typeof session.userAccessTokenExpiresAt !== "number") ||
     ((session.userAccessToken === undefined) !== (session.userAccessTokenExpiresAt === undefined)) ||

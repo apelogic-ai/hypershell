@@ -47,7 +47,7 @@ export function MobileMenu({ app }: { app: AppState }) {
               </Button>
             </DialogClose>
           </div>
-          <div className="flex flex-col gap-1 px-3 pt-4 pb-4">
+          <div className="flex flex-1 flex-col gap-1 px-3 pt-4 pb-4">
             <SidebarContent app={app} />
           </div>
         </DialogContent>
