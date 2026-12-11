@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { WebConfig } from "./config.ts";
-import { UserApiError, userApiRequest, UserSignInRequired } from "./user-api.ts";
+import { UserApiError, userApiRequest, userApiRequestVoid, UserSignInRequired } from "./user-api.ts";
 import type { Session } from "./session.ts";
 
 const config = { apiBaseUrl: "https://api.example.test" } as WebConfig;
@@ -49,4 +49,14 @@ test("an expired user token requires sign-in before any request", async () => {
     UserSignInRequired,
   );
   assert.equal(requests, 0);
+});
+
+test("a successful empty API response uses the same signed-in user boundary", async () => {
+  let headers = new Headers();
+  await userApiRequestVoid(config, session, "/api/v1/connections/id/authorization-requests/request:confirm", { method: "POST" }, 1_000, async (_input, init) => {
+    headers = new Headers(init?.headers);
+    return new Response(null, { status: 204 });
+  });
+  assert.equal(headers.get("authorization"), "Bearer user-token");
+  assert.equal(headers.get("x-acting-user"), "user-one");
 });

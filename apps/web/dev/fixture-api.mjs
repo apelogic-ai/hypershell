@@ -40,6 +40,8 @@ const staging = { id: "c4d5e6f7-1a2b-4c3d-8e9f-0a1b2c3d4e5f", name: "Staging", p
 const enrollmentId = "enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b";
 const deletableConnectionId = "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
 const boundConnectionId = "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
+const delegatedConnectionId = "5f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
+const authorizationRequestId = "6f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
 const STEPS = ["pending", "registered", "online", "discovered"];
 const agents = [
   {
@@ -267,6 +269,7 @@ const state = {
   lastConnectionRequest: undefined,
   connections: "empty",
   connectionDeletionStarted: false,
+  delegatedConnection: undefined,
 };
 const codes = new Map();
 
@@ -295,6 +298,7 @@ function backendList() {
             modes: ["service", "delegated"],
             secretFields: ["clientId", "clientSecret"],
             parameters: [{ name: "cloudId", description: "The Jira site's cloud ID.", format: "uuid" }],
+            delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user"] },
           }],
         },
       },
@@ -368,6 +372,7 @@ async function handle(request, response) {
         state.lastConnectionRequest = undefined;
         state.connections = "empty";
         state.connectionDeletionStarted = false;
+        state.delegatedConnection = undefined;
       }
       if (key === "connections" && value === "existing") {
         state.connections = "existing";
@@ -414,7 +419,7 @@ async function handle(request, response) {
   if (request.method === "GET") await new Promise((resolve) => setTimeout(resolve, delayMs));
   if (route === "GET /api/v1/backends") return send(200, backendList());
   if (route === "GET /api/v1/connections") {
-    const connection = (id, displayName, phase = "Active") => ({
+    const connection = (id, displayName, phase = "Active", authorization = { mode: "service" }) => ({
       apiVersion: "v0",
       kind: "Connection",
       metadata: { id, createdAt: ago(30), generation: 1, resourceVersion: "1" },
@@ -423,7 +428,7 @@ async function handle(request, response) {
         connectionKind: "jira",
         name: displayName.toLowerCase().replaceAll(" ", "-"),
         backendRef: { id: production.id },
-        authorization: { mode: "service" },
+        authorization,
       },
       status: { observedGeneration: 1, conditions: phase === "Failed" ? [{ reason: "ProviderRefused", message: "The account was refused." }] : [], phase },
     });
@@ -435,6 +440,16 @@ async function handle(request, response) {
           ],
           inUseConnectionIds: [boundConnectionId],
         })
+      : state.connections === "delegated"
+        ? send(200, {
+            items: [connection(
+              delegatedConnectionId,
+              state.delegatedConnection?.displayName ?? "Jira OAuth app",
+              "AwaitingAuthorization",
+              { mode: "delegated", subjectRef: user.id },
+            )],
+            inUseConnectionIds: [],
+          })
       : state.connections === "pending"
         ? send(200, { items: [connection(deletableConnectionId, "Work items", "Provisioning")], inUseConnectionIds: [] })
       : state.connections === "failed"
@@ -444,6 +459,10 @@ async function handle(request, response) {
   if (route === "POST /api/v1/connections") {
     const requestBody = JSON.parse(await body(request) || "{}");
     state.lastConnectionRequest = requestBody;
+    if (requestBody.authorization?.mode === "delegated") {
+      state.delegatedConnection = requestBody;
+      state.connections = "delegated";
+    }
     return send(201, {
       apiVersion: "v0",
       kind: "Connection",
@@ -458,6 +477,25 @@ async function handle(request, response) {
       },
       status: { observedGeneration: 0, conditions: [], phase: "Unverified" },
     });
+  }
+  const authorization = url.pathname.match(/^\/api\/v1\/connections\/([^/]+)\/authorization-requests(?:\/([^/:]+))?$/u);
+  if (authorization && request.method === "POST" && authorization[2] === undefined) {
+    return send(201, {
+      authorizationRequestId,
+      resourceVersion: "1",
+      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    });
+  }
+  if (authorization && request.method === "GET" && authorization[2] === authorizationRequestId) {
+    return send(200, {
+      metadata: { id: authorizationRequestId, resourceVersion: "1" },
+      status: { phase: "Pending", conditions: [] },
+    });
+  }
+  const confirmation = url.pathname.match(/^\/api\/v1\/connections\/([^/]+)\/authorization-requests\/([^/]+):confirm$/u);
+  if (confirmation && request.method === "POST") {
+    response.writeHead(204, { "cache-control": "no-store" });
+    return response.end();
   }
   const connection = url.pathname.match(/^\/api\/v1\/connections\/([^/]+)$/u);
   if (connection && request.method === "DELETE") {

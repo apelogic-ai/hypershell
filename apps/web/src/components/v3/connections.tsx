@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { encryptConnectionValue } from "@/lib/connection-value.ts";
+import { DELEGATED_AUTHORIZATION_STORAGE_KEY, serializeDelegatedAuthorizationState } from "@/lib/delegated-authorization.ts";
 import {
   connectionName,
   systemName,
@@ -20,12 +21,18 @@ import styles from "./connections.module.css";
 
 export type CreateConnectionResult = { kind: "created"; name: string; phase?: string } | { kind: "refused"; message: string };
 export type DeleteConnectionResult = { kind: "accepted"; phase?: string } | { kind: "refused"; message: string };
+export type StartAuthorizationResult =
+  | { kind: "accepted"; connectionId: string; authorizationRequestId: string }
+  | { kind: "refused"; message: string };
 interface ConnectionsProps {
   backends: ConnectionBackend[];
   selectedBackendId?: string;
   connections: ConnectionList;
   createConnection(input: CreateConnectionInput): Promise<CreateConnectionResult>;
   deleteConnection(id: string): Promise<DeleteConnectionResult>;
+  startAuthorization?(connectionId: string): Promise<StartAuthorizationResult>;
+  delegatedConnectionsEnabled?: boolean;
+  canManageConnections?: boolean;
   pollMs?: number;
 }
 
@@ -45,6 +52,8 @@ const phaseStatus = (phase?: string) =>
         ? { label: "Deleting", tone: "neutral" as const }
         : phase === "Revoked"
           ? { label: "Deleted", tone: "neutral" as const }
+          : phase === "AwaitingAuthorization"
+            ? { label: "Ready to connect", tone: "neutral" as const }
           : phase === "Provisioning" || phase === "Unverified"
             ? { label: "Pending", tone: "neutral" as const }
             : { label: phase || "Pending", tone: "neutral" as const };
@@ -60,7 +69,17 @@ const reason = (connection: ConnectionSummary) => {
   return undefined;
 };
 
-export function Connections({ backends, selectedBackendId, connections, createConnection, deleteConnection, pollMs = 3_000 }: ConnectionsProps) {
+export function Connections({
+  backends,
+  selectedBackendId,
+  connections,
+  createConnection,
+  deleteConnection,
+  startAuthorization,
+  delegatedConnectionsEnabled = false,
+  canManageConnections = false,
+  pollMs = 3_000,
+}: ConnectionsProps) {
   const router = useRouter();
   const selected = selectedBackendId === undefined ? backends[0] : backends.find(({ id }) => id === selectedBackendId);
   const [, startRefresh] = useTransition();
@@ -69,6 +88,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
   );
   const [picker, setPicker] = useState(false);
   const [kind, setKind] = useState<ConnectionKindDeclaration>();
+  const [authorizationMode, setAuthorizationMode] = useState<"service" | "delegated">("service");
   const [values, setValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string>();
@@ -90,6 +110,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
     if (!pending) {
       setPicker(false);
       setKind(undefined);
+      setAuthorizationMode("service");
       setValues({});
       setMessage(undefined);
     }
@@ -109,7 +130,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
         backendId: backend.id,
         connectionKind: kind.kind,
         name,
-        mode: "service",
+        mode: authorizationMode,
         parameters,
         value: secret,
         encryptionKeys: backend.encryptionKeys,
@@ -117,7 +138,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
       const result = await createConnection({
         backendId: backend.id,
         connectionKind: kind.kind,
-        mode: "service",
+        mode: authorizationMode,
         name,
         displayName,
         parameters,
@@ -149,6 +170,28 @@ export function Connections({ backends, selectedBackendId, connections, createCo
     router.refresh();
   }
 
+  async function connect(connection: ConnectionSummary) {
+    if (!delegatedConnectionsEnabled || startAuthorization === undefined) return;
+    setPending(true);
+    setMessage(undefined);
+    const result = await startAuthorization(connection.metadata.id);
+    setPending(false);
+    if (result.kind === "refused") {
+      setMessage(result.message);
+      return;
+    }
+    try {
+      sessionStorage.setItem(DELEGATED_AUTHORIZATION_STORAGE_KEY, serializeDelegatedAuthorizationState({
+        backendId: backend.id,
+        connectionId: result.connectionId,
+        authorizationRequestId: result.authorizationRequestId,
+      }));
+      router.push("/connections/authorize");
+    } catch {
+      setMessage("That authorization request could not be opened. Try again.");
+    }
+  }
+
   return (
     <div className="grid w-full min-w-0 gap-6">
       <label className="grid max-w-sm gap-1.5 text-sm font-semibold">
@@ -169,7 +212,18 @@ export function Connections({ backends, selectedBackendId, connections, createCo
         <>
           {delegatedKinds.length > 0 || userRows.length > 0 ? (
             <AccountsSection title="User accounts" count={userRows.length}>
-              <UserAccountsTable kinds={delegatedKinds} rows={userRows} />
+              <UserAccountsTable
+                kinds={delegatedKinds}
+                rows={userRows}
+                canManageConnections={canManageConnections}
+                connectEnabled={delegatedConnectionsEnabled}
+                pending={pending}
+                onConnect={(connection) => void connect(connection)}
+                onSetup={(item) => {
+                  setAuthorizationMode("delegated");
+                  setKind(item);
+                }}
+              />
             </AccountsSection>
           ) : null}
           <AccountsSection
@@ -215,6 +269,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
                 variant="outline"
                 onClick={() => {
                   setPicker(false);
+                  setAuthorizationMode("service");
                   setKind(item);
                 }}
               >
@@ -239,8 +294,12 @@ export function Connections({ backends, selectedBackendId, connections, createCo
           {kind ? (
             <form className="grid gap-4" onSubmit={(event) => void submit(event)}>
               <DialogHeader>
-                <DialogTitle>Add {systemName(kind.kind)} account</DialogTitle>
-                <DialogDescription>The secret is encrypted in this browser and cannot be read back.</DialogDescription>
+                <DialogTitle>
+                  {authorizationMode === "delegated" ? `Set up ${systemName(kind.kind)} OAuth app` : `Add ${systemName(kind.kind)} account`}
+                </DialogTitle>
+                <DialogDescription>
+                  The secret is encrypted in this browser and cannot be read back.
+                </DialogDescription>
               </DialogHeader>
               <Field label="Name" value={values.displayName ?? ""} onChange={(value) => setValues((current) => ({ ...current, displayName: value }))} />
               {kind.parameters.map((item) => (
@@ -280,7 +339,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
                   Cancel
                 </Button>
                 <Button disabled={pending} type="submit">
-                  {pending ? "Adding…" : "Add account"}
+                  {pending ? "Saving…" : authorizationMode === "delegated" ? "Save OAuth app" : "Add account"}
                 </Button>
               </DialogFooter>
             </form>
@@ -379,7 +438,23 @@ function StatusBadge({ phase, empty = false }: { phase?: string; empty?: boolean
   );
 }
 
-function UserAccountsTable({ kinds, rows }: { kinds: ConnectionKindDeclaration[]; rows: ConnectionSummary[] }) {
+function UserAccountsTable({
+  kinds,
+  rows,
+  canManageConnections,
+  connectEnabled,
+  pending,
+  onConnect,
+  onSetup,
+}: {
+  kinds: ConnectionKindDeclaration[];
+  rows: ConnectionSummary[];
+  canManageConnections: boolean;
+  connectEnabled: boolean;
+  pending: boolean;
+  onConnect(connection: ConnectionSummary): void;
+  onSetup(kind: ConnectionKindDeclaration): void;
+}) {
   return (
     <table aria-label="User accounts" className={styles.table}>
       <thead>
@@ -395,6 +470,8 @@ function UserAccountsTable({ kinds, rows }: { kinds: ConnectionKindDeclaration[]
         {kinds.map((kind) => {
           const connection = rows.find(({ spec }) => spec.connectionKind === kind.kind);
           const system = systemName(kind.kind);
+          const canSetUp = canManageConnections && kind.secretFields.length > 0 && kind.delegatedAuthorization?.owner === "backend";
+          const canConnect = connection?.status.phase === "AwaitingAuthorization" || connection?.status.phase === "Active";
           return (
             <tr key={kind.kind}>
               <td data-label="System"><SystemCell system={system} /></td>
@@ -402,10 +479,22 @@ function UserAccountsTable({ kinds, rows }: { kinds: ConnectionKindDeclaration[]
               <td data-label="Agent">-</td>
               <td data-label="Status"><StatusBadge empty={!connection} phase={connection?.status.phase} /></td>
               <td className={styles.rowActions}>
-                <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                  <span className="text-xs text-muted-foreground">Coming soon</span>
-                  <Button aria-label={`Connect ${system}`} disabled>Connect</Button>
-                </span>
+                {connection ? (
+                  <span className="inline-grid justify-items-end gap-1">
+                    <Button
+                      aria-label={`${connection.status.phase === "Active" ? "Reconnect" : "Connect"} ${system}`}
+                      disabled={!connectEnabled || !canConnect || pending}
+                      onClick={() => onConnect(connection)}
+                    >
+                      {connection.status.phase === "Active" ? "Reconnect" : "Connect"}
+                    </Button>
+                    {!connectEnabled ? <span className="text-xs text-muted-foreground">Connect is not enabled yet.</span> : null}
+                  </span>
+                ) : canSetUp ? (
+                  <Button aria-label={`Set up ${system} OAuth app`} onClick={() => onSetup(kind)}>Set up OAuth app</Button>
+                ) : (
+                  <span className="text-xs text-muted-foreground">Owner setup required.</span>
+                )}
               </td>
             </tr>
           );

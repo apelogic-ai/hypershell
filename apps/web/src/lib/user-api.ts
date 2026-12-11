@@ -13,14 +13,14 @@ export class UserApiError extends Error {
 }
 
 // Calls a public API route as the signed-in user. The user token stays on the server.
-export async function userApiRequest<T>(
+async function userApiFetch(
   config: WebConfig,
   session: Session,
   path: string,
   init: RequestInit | undefined = undefined,
   nowSeconds = Math.floor(Date.now() / 1000),
   fetcher: typeof fetch = fetch,
-): Promise<T> {
+): Promise<Response> {
   if (session.userAccessToken === undefined || session.userAccessTokenExpiresAt === undefined ||
       session.userAccessTokenExpiresAt <= nowSeconds) {
     throw new UserSignInRequired();
@@ -32,5 +32,28 @@ export async function userApiRequest<T>(
   const response = await fetcher(`${config.apiBaseUrl}${path}`, { ...init, headers, cache: "no-store" });
   if (response.status === 401) throw new UserSignInRequired();
   if (!response.ok) throw new UserApiError(response.status);
+  return response;
+}
+
+export async function userApiRequest<T>(
+  config: WebConfig,
+  session: Session,
+  path: string,
+  init: RequestInit | undefined = undefined,
+  nowSeconds = Math.floor(Date.now() / 1000),
+  fetcher: typeof fetch = fetch,
+): Promise<T> {
+  const response = await userApiFetch(config, session, path, init, nowSeconds, fetcher);
   return response.json() as Promise<T>;
+}
+
+export async function userApiRequestVoid(
+  config: WebConfig,
+  session: Session,
+  path: string,
+  init: RequestInit | undefined = undefined,
+  nowSeconds = Math.floor(Date.now() / 1000),
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  await userApiFetch(config, session, path, init, nowSeconds, fetcher);
 }
