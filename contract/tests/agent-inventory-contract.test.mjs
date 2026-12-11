@@ -88,6 +88,44 @@ test("portal token and inventory read operations are internal", () => {
   }
 });
 
+test("the platform registers an agent identity without its definition", () => {
+  const operation = openApi.paths["/api/v1/agents"].post;
+  assert.equal(operation["x-hypershell-stability"], "internal");
+  assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
+  assert.ok(operation.parameters.some(
+    (parameter) => parameter.$ref === "#/components/parameters/ActingUser",
+  ));
+  assert.equal(
+    operation.requestBody.content["application/json"].schema.$ref,
+    "#/components/schemas/AgentRegistrationRequest",
+  );
+  assert.equal(
+    operation.responses["201"].content["application/json"].schema.$ref,
+    "#/components/schemas/RegisteredAgent",
+  );
+
+  const request = openApi.components.schemas.AgentRegistrationRequest;
+  assert.equal(request.additionalProperties, false);
+  assert.deepEqual(request.required, ["agentId", "launcherArn", "owner"]);
+  assert.deepEqual(Object.keys(request.properties), [
+    "agentId",
+    "launcherArn",
+    "owner",
+    "definitionHash",
+  ]);
+  assert.ok(!Object.hasOwn(request.properties, "definition"));
+
+  const registered = openApi.components.schemas.RegisteredAgent;
+  assert.deepEqual(registered.required, ["agentId", "launcherArn", "owner"]);
+  assert.deepEqual(Object.keys(registered.properties), [
+    "agentId",
+    "launcherArn",
+    "owner",
+    "definitionHash",
+  ]);
+  assert.ok(!Object.hasOwn(registered.properties, "definition"));
+});
+
 test("AgentInventory documents its required discovery fields and known finding codes", async () => {
   const schema = await readJson("agent-inventory.schema.json");
   assert.deepEqual(schema.required, [

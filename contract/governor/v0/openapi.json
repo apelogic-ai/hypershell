@@ -159,6 +159,44 @@
           },
           "default": { "$ref": "#/components/responses/Error" }
         }
+      },
+      "post": {
+        "x-hypershell-stability": "internal",
+        "summary": "Register a platform agent",
+        "description": "Registers the tenant's platform agent identity and its shared launcher. The executable agent definition stays outside HyperShell; only its optional hash is accepted.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AgentRegistrationRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The identical agent registration already exists.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegisteredAgent" }
+              }
+            }
+          },
+          "201": {
+            "description": "The agent identity was registered.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegisteredAgent" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
       }
     },
     "/api/v1/held-runs": {
@@ -1994,6 +2032,36 @@
           "items": {
             "type": "array",
             "items": { "$ref": "./agent-inventory.schema.json#/$defs/runtime" }
+          }
+        }
+      },
+      "AgentRegistrationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because unknown fields could submit executable agent content or change the registered identity.",
+        "required": ["agentId", "launcherArn", "owner"],
+        "properties": {
+          "agentId": { "type": "string", "minLength": 1 },
+          "launcherArn": { "type": "string", "minLength": 1 },
+          "owner": { "type": "string", "minLength": 1 },
+          "definitionHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "Optional SHA-256 hash of the externally held agent definition; the definition itself is never submitted."
+          }
+        }
+      },
+      "RegisteredAgent": {
+        "type": "object",
+        "description": "The platform's registered agent identity. The executable agent definition is never stored or returned.",
+        "required": ["agentId", "launcherArn", "owner"],
+        "properties": {
+          "agentId": { "type": "string", "minLength": 1 },
+          "launcherArn": { "type": "string", "minLength": 1 },
+          "owner": { "type": "string", "minLength": 1 },
+          "definitionHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
           }
         }
       },

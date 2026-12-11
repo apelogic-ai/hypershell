@@ -214,7 +214,47 @@ export interface paths {
             };
         };
         put?: never;
-        post?: never;
+        /**
+         * Register a platform agent
+         * @description Registers the tenant's platform agent identity and its shared launcher. The executable agent definition stays outside HyperShell; only its optional hash is accepted.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AgentRegistrationRequest"];
+                };
+            };
+            responses: {
+                /** @description The identical agent registration already exists. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RegisteredAgent"];
+                    };
+                };
+                /** @description The agent identity was registered. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RegisteredAgent"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -2412,6 +2452,21 @@ export interface components {
         };
         AgentList: {
             items: components["schemas"]["runtime"][];
+        };
+        /** @description Strict because unknown fields could submit executable agent content or change the registered identity. */
+        AgentRegistrationRequest: {
+            agentId: string;
+            launcherArn: string;
+            owner: string;
+            /** @description Optional SHA-256 hash of the externally held agent definition; the definition itself is never submitted. */
+            definitionHash?: string;
+        };
+        /** @description The platform's registered agent identity. The executable agent definition is never stored or returned. */
+        RegisteredAgent: {
+            agentId: string;
+            launcherArn: string;
+            owner: string;
+            definitionHash?: string;
         };
         EnrollmentCreated: {
             enrollmentId: string;

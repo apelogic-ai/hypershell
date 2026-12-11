@@ -683,6 +683,7 @@ impl AdmittedRuntimeRun {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AdmissionErrorKind {
     Authority,
+    EmptyToolIntersection,
     Configuration,
     Signing,
     Storage,
@@ -700,8 +701,12 @@ impl AdmissionError {
         Self { kind }
     }
 
-    fn authority(_error: AuthorityError) -> Self {
-        Self::new(AdmissionErrorKind::Authority)
+    fn authority(error: AuthorityError) -> Self {
+        if error.is_empty_tool_intersection() {
+            Self::new(AdmissionErrorKind::EmptyToolIntersection)
+        } else {
+            Self::new(AdmissionErrorKind::Authority)
+        }
     }
 
     const fn authority_refused() -> Self {
@@ -730,7 +735,15 @@ impl AdmissionError {
 
     #[must_use]
     pub const fn is_authority_refusal(&self) -> bool {
-        matches!(self.kind, AdmissionErrorKind::Authority)
+        matches!(
+            self.kind,
+            AdmissionErrorKind::Authority | AdmissionErrorKind::EmptyToolIntersection
+        )
+    }
+
+    #[must_use]
+    pub const fn is_empty_tool_intersection(&self) -> bool {
+        matches!(self.kind, AdmissionErrorKind::EmptyToolIntersection)
     }
 }
 
@@ -738,6 +751,9 @@ impl fmt::Display for AdmissionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self.kind {
             AdmissionErrorKind::Authority => "No signed authority admits this run.",
+            AdmissionErrorKind::EmptyToolIntersection => {
+                "The launcher and agent have no tools in common."
+            }
             AdmissionErrorKind::Configuration => "The run admission configuration is invalid.",
             AdmissionErrorKind::Signing => "The run token could not be signed.",
             AdmissionErrorKind::Storage => "The held run authority could not be changed.",

@@ -207,12 +207,71 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE held_run_decisions, held_runs, portal_read_audit, inventory_reports, agent_connections, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
+    TRUNCATE held_run_decisions, held_runs, portal_read_audit, inventory_reports, agent_connections, registered_agents, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts,
              runs, authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts, governor_credentials,
              backend_registrations, enrollment_tokens
   `;
+});
+
+test("registers only an agent identity, tenant-scoped and idempotent", async () => {
+  const firstToken = await tokenFor(0);
+  const secondToken = await tokenFor(1);
+  const registration = {
+    agentId: "agent-shared",
+    launcherArn: "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/launcher-one",
+    owner: "platform-team",
+    definitionHash: `sha256:${"a".repeat(64)}`,
+  };
+  const create = (token: string, body: unknown) => fetch(`${baseUrl}/api/v1/agents`, {
+    method: "POST",
+    headers: { ...portalHeaders(token), "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  const first = await create(firstToken, registration);
+  assert.equal(first.status, 201);
+  assert.deepEqual(await first.json(), registration);
+  const replay = await create(firstToken, registration);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), registration);
+
+  const changed = await create(firstToken, { ...registration, owner: "different-team" });
+  assert.equal(changed.status, 409);
+  assert.match((await changed.json() as { reason: string }).reason, /already registered/u);
+
+  const otherTenant = { ...registration, launcherArn: registration.launcherArn.replace("launcher-one", "launcher-two") };
+  assert.equal((await create(secondToken, otherTenant)).status, 201);
+
+  const definition = await create(firstToken, { ...registration, agentId: "agent-definition", definition: { tools: [] } });
+  assert.equal(definition.status, 400);
+  const rows = await sql<Array<{
+    tenant_id: string;
+    agent_id: string;
+    launcher_arn: string;
+    owner_ref: string;
+    definition_hash: string | null;
+  }>>`
+    SELECT tenant_id, agent_id, launcher_arn, owner_ref, definition_hash
+    FROM registered_agents ORDER BY tenant_id
+  `;
+  assert.deepEqual(rows, [
+    {
+      tenant_id: "tenant-one",
+      agent_id: registration.agentId,
+      launcher_arn: registration.launcherArn,
+      owner_ref: registration.owner,
+      definition_hash: registration.definitionHash,
+    },
+    {
+      tenant_id: "tenant-two",
+      agent_id: otherTenant.agentId,
+      launcher_arn: otherTenant.launcherArn,
+      owner_ref: otherTenant.owner,
+      definition_hash: otherTenant.definitionHash,
+    },
+  ]);
 });
 
 after(async () => {

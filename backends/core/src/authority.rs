@@ -251,23 +251,23 @@ where
             }
         }
 
-        selected
-            .map(
-                |(_, grant_id, flow_grant, matched)| AdmittedRuntimeAuthority {
-                    grant_id,
-                    flow_grant,
-                    allowed_tools: matched.allowed_tools,
-                    agent_id: matched.agent_id,
-                    harness_id: matched.harness_id,
-                },
-            )
-            .ok_or_else(|| {
-                if matching_expired {
-                    AuthorityError::expired()
-                } else {
-                    AuthorityError::binding()
-                }
-            })
+        let Some((_, grant_id, flow_grant, matched)) = selected else {
+            return Err(if matching_expired {
+                AuthorityError::expired()
+            } else {
+                AuthorityError::binding()
+            });
+        };
+        if matched.agent_id.is_some() && matched.allowed_tools.is_empty() {
+            return Err(AuthorityError::empty_tool_intersection());
+        }
+        Ok(AdmittedRuntimeAuthority {
+            grant_id,
+            flow_grant,
+            allowed_tools: matched.allowed_tools,
+            agent_id: matched.agent_id,
+            harness_id: matched.harness_id,
+        })
     }
 
     pub fn apply_renewal(
@@ -790,6 +790,7 @@ enum AuthorityErrorKind {
     Binding,
     Budget,
     Renewal,
+    EmptyToolIntersection,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -834,6 +835,10 @@ impl AuthorityError {
         Self::new(AuthorityErrorKind::Renewal)
     }
 
+    const fn empty_tool_intersection() -> Self {
+        Self::new(AuthorityErrorKind::EmptyToolIntersection)
+    }
+
     #[must_use]
     pub fn is_signature(&self) -> bool {
         self.kind == AuthorityErrorKind::Signature
@@ -863,6 +868,11 @@ impl AuthorityError {
     pub fn is_renewal(&self) -> bool {
         self.kind == AuthorityErrorKind::Renewal
     }
+
+    #[must_use]
+    pub fn is_empty_tool_intersection(&self) -> bool {
+        self.kind == AuthorityErrorKind::EmptyToolIntersection
+    }
 }
 
 impl fmt::Display for AuthorityError {
@@ -876,6 +886,9 @@ impl fmt::Display for AuthorityError {
             AuthorityErrorKind::Binding => "The authority does not apply to this operation.",
             AuthorityErrorKind::Budget => "The budget authority is invalid.",
             AuthorityErrorKind::Renewal => "The authority renewal does not match held authority.",
+            AuthorityErrorKind::EmptyToolIntersection => {
+                "The launcher and agent have no tools in common."
+            }
         })
     }
 }
