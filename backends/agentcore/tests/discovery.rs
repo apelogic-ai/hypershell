@@ -21,6 +21,7 @@ use hypershell_agentcore::{
 };
 use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
+    AgentInventoryGatewayInterceptorSlot, AgentInventoryGatewayInterceptorSlots,
     AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget,
     AgentInventoryResourcePolicySummary, AgentInventoryRuntime,
 };
@@ -324,6 +325,41 @@ fn unknown_gateway_interceptor_alias_is_unapproved() {
 }
 
 #[test]
+fn unapproved_interceptor_finding_includes_the_reported_slot_projection() {
+    let mut inventory = inventory(true);
+    let lambda_arn = "arn:aws:lambda:us-west-2:123456789012:function:customer-check:live";
+    inventory.gateways[0].interceptors[0].lambda_arn = lambda_arn.to_owned();
+    inventory.gateways[0].interceptor_slots = Some(AgentInventoryGatewayInterceptorSlots {
+        request: AgentInventoryGatewayInterceptorSlot {
+            classification: "customer".to_owned(),
+            function_name: Some("customer-check".to_owned()),
+            lambda_arn: Some(lambda_arn.to_owned()),
+            reason: None,
+        },
+        response: AgentInventoryGatewayInterceptorSlot {
+            classification: "empty".to_owned(),
+            function_name: None,
+            lambda_arn: None,
+            reason: None,
+        },
+    });
+
+    evaluate_findings(&mut inventory, &expected_interceptors());
+
+    assert_eq!(
+        inventory.findings[0].evidence.get("interceptorSlots"),
+        Some(&serde_json::json!({
+            "request": {
+                "classification": "customer",
+                "functionName": "customer-check",
+                "lambdaArn": lambda_arn,
+            },
+            "response": { "classification": "empty" },
+        }))
+    );
+}
+
+#[test]
 fn healthy_tool_and_entry_gateways_do_not_produce_interceptor_findings() {
     let mut inventory = inventory(true);
     let runtime_arn = inventory.runtimes[0].agent_runtime_arn.clone();
@@ -444,6 +480,7 @@ fn inventory(healthy: bool) -> AgentInventory {
             } else {
                 vec![]
             },
+            interceptor_slots: None,
             policy_engine: healthy.then(|| AgentInventoryGatewayPolicyEngine {
                 arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example"
                     .to_owned(),
@@ -696,6 +733,15 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
     assert_eq!(inventory.gateways.len(), 2);
     assert_eq!(inventory.gateways[0].targets.len(), 1);
     assert_eq!(inventory.gateways[0].interceptors.len(), 1);
+    assert_eq!(
+        inventory.gateways[0]
+            .interceptor_slots
+            .as_ref()
+            .expect("entry interceptor slots")
+            .request
+            .classification,
+        "hypershell"
+    );
     assert_eq!(inventory.policy_engines.len(), 1);
     assert_eq!(inventory.workload_identities.len(), 1);
     let serialized = serde_json::to_string(&inventory).expect("serialize inventory");
@@ -773,6 +819,14 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
                     "interceptionPoints": ["REQUEST"],
                     "lambdaArn": EXPECTED_ADMISSION_INTERCEPTOR
                 }],
+                "interceptorSlots": {
+                    "request": {
+                        "classification": "hypershell",
+                        "functionName": "governor-admission",
+                        "lambdaArn": EXPECTED_ADMISSION_INTERCEPTOR
+                    },
+                    "response": { "classification": "empty" }
+                },
                 "policyEngine": {
                     "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
                     "mode": "ENFORCE"
@@ -789,6 +843,14 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
                     "interceptionPoints": ["REQUEST"],
                     "lambdaArn": EXPECTED_TOOL_INTERCEPTOR
                 }],
+                "interceptorSlots": {
+                    "request": {
+                        "classification": "hypershell",
+                        "functionName": "governor-interceptor",
+                        "lambdaArn": EXPECTED_TOOL_INTERCEPTOR
+                    },
+                    "response": { "classification": "empty" }
+                },
                 "policyEngine": {
                     "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
                     "mode": "ENFORCE"

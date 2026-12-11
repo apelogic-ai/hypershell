@@ -3,6 +3,7 @@ import {
   findingTitle,
   gatewayConfiguration,
   gatewayRole,
+  interceptorSlotText,
   statusChip,
   targetCheckChip,
   targetToolsText,
@@ -103,12 +104,24 @@ function gatewayNode(view: BackendInventoryView, gateway: InventoryGateway, entr
     ...(gateway.workloadIdentityArn === undefined ? [] : [gateway.workloadIdentityArn]),
     ...(gateway.policyEngine === undefined ? [] : [gateway.policyEngine.arn]),
   ]));
+  const slotFacts = gateway.interceptorSlots === undefined
+    ? []
+    : ([
+        ["REQUEST", gateway.interceptorSlots.request],
+        ["RESPONSE", gateway.interceptorSlots.response],
+      ] as const).flatMap(([point, slot]) => [
+        { label: `${point === "REQUEST" ? "Request" : "Response"} check`, value: interceptorSlotText(slot) },
+        ...(slot.lambdaArn === undefined ? [] : [{ label: `${point === "REQUEST" ? "Request" : "Response"} check ARN`, value: slot.lambdaArn }]),
+        ...(slot.reason === undefined ? [] : [{ label: `${point === "REQUEST" ? "Request" : "Response"} check evidence`, value: slot.reason }]),
+      ]);
   return {
     id: gateway.gatewayArn,
     kind: entry ? "entry-gateway" : "tool-gateway",
     column: entry ? "entry-gateways" : "tool-gateways",
     title: gateway.name,
-    sub: gatewayConfiguration(gateway),
+    sub: gateway.interceptorSlots === undefined
+      ? gatewayConfiguration(gateway)
+      : `Request check: ${interceptorSlotText(gateway.interceptorSlots.request)}\nResponse check: ${interceptorSlotText(gateway.interceptorSlots.response)}`,
     chips: [
       statusChip(gateway.status),
       ...(gaps.length === 0 ? [] : [{ label: plural(gaps.length, "gap"), tone: "high" } as Chip]),
@@ -118,6 +131,7 @@ function gatewayNode(view: BackendInventoryView, gateway: InventoryGateway, entr
       { label: "Role", value: entry ? "Entry" : "Tools" },
       { label: "Status", value: value(gateway.status) },
       { label: "Setup", value: gatewayConfiguration(gateway) },
+      ...slotFacts,
     ],
     gaps,
   };

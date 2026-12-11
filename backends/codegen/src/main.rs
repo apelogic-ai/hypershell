@@ -267,6 +267,14 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
+        (
+            "gatewayInterceptorSlot",
+            "AgentInventoryGatewayInterceptorSlot",
+        ),
+        (
+            "gatewayInterceptorSlots",
+            "AgentInventoryGatewayInterceptorSlots",
+        ),
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
         ("gatewayTarget", "AgentInventoryGatewayTarget"),
         ("gatewayTargetDetail", "AgentInventoryGatewayTargetDetail"),
@@ -521,6 +529,14 @@ fn rewrite_inventory_references(value: &mut Value) {
         ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
+        (
+            "gatewayInterceptorSlot",
+            "AgentInventoryGatewayInterceptorSlot",
+        ),
+        (
+            "gatewayInterceptorSlots",
+            "AgentInventoryGatewayInterceptorSlots",
+        ),
         ("gatewayPolicyEngine", "AgentInventoryGatewayPolicyEngine"),
         ("gatewayTarget", "AgentInventoryGatewayTarget"),
         ("gatewayTargetDetail", "AgentInventoryGatewayTargetDetail"),
@@ -669,6 +685,8 @@ mod tests {
             "AgentInventoryGovernanceGap",
             "AgentInventoryGateway",
             "AgentInventoryGatewayInterceptor",
+            "AgentInventoryGatewayInterceptorSlot",
+            "AgentInventoryGatewayInterceptorSlots",
             "AgentInventoryGatewayPolicyEngine",
             "AgentInventoryGatewayTarget",
             "AgentInventoryGatewayTargetDetail",
@@ -716,6 +734,10 @@ mod tests {
         assert_eq!(
             definitions["AgentInventoryGatewayTarget"]["properties"]["detail"]["$ref"],
             "#/definitions/AgentInventoryGatewayTargetDetail"
+        );
+        assert_eq!(
+            definitions["AgentInventoryGateway"]["properties"]["interceptorSlots"]["$ref"],
+            "#/definitions/AgentInventoryGatewayInterceptorSlots"
         );
         assert_eq!(
             definitions["AgentInventory"]["properties"]["credentialProviders"]["items"]["$ref"],

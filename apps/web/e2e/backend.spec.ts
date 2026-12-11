@@ -197,6 +197,17 @@ test("a managed harness replaces its environment runtime as the agent and shows 
   await expect(panel).toContainText("AgentCore code interpreter code");
   await expect(panel).toContainText("AgentCore memory");
   await page.screenshot({ path: "e2e/screenshots/harness-map-desktop.png", fullPage: true });
+
+  const gateway = canvas.getByRole("button", { name: "Entry gateway triage-entry" });
+  await expect(gateway).toContainText("Request check: Your own function · custom-admission-check");
+  await expect(gateway).toContainText("Response check: Empty");
+  await gateway.click();
+  const gatewayPanel = page.getByRole("complementary", { name: "triage-entry details" });
+  await expect(gatewayPanel).toContainText("Request checkYour own function · custom-admission-check");
+  await expect(gatewayPanel).toContainText("Request check ARNarn:aws:lambda:us-east-1:000000000000:function:custom-admission-check:live");
+  await expect(gatewayPanel).toContainText("Response checkEmpty");
+  await expect(gatewayPanel).toContainText("Gateway has no approved HyperShell interceptor");
+  await page.screenshot({ path: "e2e/screenshots/interceptor-slots-desktop.png", fullPage: true });
 });
 
 // A Governor that reports callers and each agent's tool gateway: direct callers get their own column and a
@@ -590,6 +601,14 @@ test.describe("at phone width", () => {
     await expect(page.getByRole("complementary", { name: "Managed ticket triage details" })).toContainText("Ticket triage agent · triage-agent-a9b8");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: "e2e/screenshots/harness-map-phone.png", fullPage: true });
+
+    const gateway = mobile.getByRole("button", { name: "Entry gateway triage-entry" });
+    await expect(gateway).toContainText("Request check: Your own function · custom-admission-check");
+    await expect(gateway).toContainText("Response check: Empty");
+    await gateway.click();
+    await expect(page.getByRole("complementary", { name: "triage-entry details" })).toContainText("Response checkEmpty");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: "e2e/screenshots/interceptor-slots-phone.png", fullPage: true });
   });
 
   test("Scan now stays on the page at phone width, busy until the scan ends", async ({ page }) => {

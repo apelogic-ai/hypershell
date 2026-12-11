@@ -16,6 +16,7 @@ import {
   coverageChip,
   authorizerText,
   gatewayConfiguration,
+  interceptorSlotText,
   gatewayRole,
   inventoryCount,
   openFindingCount,
@@ -101,6 +102,20 @@ test("a gateway's configuration lists only what the inventory reports, in plain 
     gatewayConfiguration(inventory.gateways[1]!),
     "No sign-in check · 2 targets · no interceptor · policy engine LOG_ONLY",
   );
+});
+
+test("interceptor slots use the owner-facing class names and keep unknown values conservative", () => {
+  assert.equal(interceptorSlotText({ classification: "empty" }), "Empty");
+  assert.equal(
+    interceptorSlotText({ classification: "hypershell", functionName: "admission-check" }),
+    "HyperShell check · admission-check",
+  );
+  assert.equal(
+    interceptorSlotText({ classification: "customer", functionName: "custom-audit" }),
+    "Your own function · custom-audit",
+  );
+  assert.equal(interceptorSlotText({ classification: "unknown", functionName: "outside" }), "Unknown · outside");
+  assert.equal(interceptorSlotText({ classification: "future" }), "Unknown");
 });
 
 // The AgentCore values the Governor reports, in plain words; values not known here are shown as they are.
@@ -254,6 +269,26 @@ test("a tool target is checked only when its gateway runs an approved intercepto
 
   const none = { ...gateway, interceptors: [] };
   assert.deepEqual(targetCheckChip({ ...inventory, gateways: [none] }, none), { label: "Unchecked", tone: "warn" }, "no interceptor checks nothing");
+
+  for (const classification of ["customer", "unknown", "empty"]) {
+    const projected = {
+      ...gateway,
+      interceptorSlots: { request: { classification }, response: { classification: "empty" } },
+    };
+    assert.deepEqual(
+      targetCheckChip({ ...inventory, gateways: [projected], findings: [] }, projected),
+      { label: "Unchecked", tone: "warn" },
+      `${classification} is not the verified HyperShell check`,
+    );
+  }
+  const projected = {
+    ...gateway,
+    interceptorSlots: { request: { classification: "hypershell" }, response: { classification: "empty" } },
+  };
+  assert.deepEqual(
+    targetCheckChip({ ...inventory, gateways: [projected], findings: [] }, projected),
+    { label: "Checked", tone: "good" },
+  );
 
   const unreported: typeof gateway = { ...gateway };
   delete (unreported as { interceptors?: unknown[] }).interceptors;

@@ -150,7 +150,20 @@
           }
         }
       ],
-      "interceptors": [],
+      "interceptors": [
+        {
+          "interceptionPoints": ["REQUEST"],
+          "lambdaArn": "arn:aws:lambda:example-region:example-account:function:hypershell-admission:live"
+        }
+      ],
+      "interceptorSlots": {
+        "request": {
+          "classification": "hypershell",
+          "functionName": "hypershell-admission",
+          "lambdaArn": "arn:aws:lambda:example-region:example-account:function:hypershell-admission:live"
+        },
+        "response": { "classification": "empty" }
+      },
       "workloadIdentityArn": "arn:aws:bedrock-agentcore:example-region:example-account:workload-identity/example-gateway"
     }
   ],

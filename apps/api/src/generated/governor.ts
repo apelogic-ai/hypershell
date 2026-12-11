@@ -3109,6 +3109,14 @@ export interface components {
             /** @description Known sources include INLINE and S3; consumers must handle unknown sources. */
             schemaSource?: string;
         };
+        gatewayInterceptorSlot: {
+            /** @description Known classifications are empty, hypershell, customer, and unknown; consumers must handle unknown values. hypershell means the exact expected signed HyperShell alias for this gateway role, customer means another Lambda in the gateway's account, and unknown means the configuration could not be classified safely. */
+            classification: string;
+            functionName?: string;
+            lambdaArn?: string;
+            /** @description Plain-language evidence when the slot is unknown. */
+            reason?: string;
+        };
         gatewayTarget: {
             targetId: string;
             name: string;
@@ -3121,6 +3129,10 @@ export interface components {
         gatewayInterceptor: {
             interceptionPoints: string[];
             lambdaArn: string;
+        };
+        gatewayInterceptorSlots: {
+            request: components["schemas"]["gatewayInterceptorSlot"];
+            response: components["schemas"]["gatewayInterceptorSlot"];
         };
         gatewayPolicyEngine: {
             arn: string;
@@ -3158,6 +3170,7 @@ export interface components {
             authorizerType: string;
             targets: components["schemas"]["gatewayTarget"][];
             interceptors: components["schemas"]["gatewayInterceptor"][];
+            interceptorSlots?: components["schemas"]["gatewayInterceptorSlots"];
             policyEngine?: components["schemas"]["gatewayPolicyEngine"];
             workloadIdentityArn?: string;
         };
@@ -3376,6 +3389,18 @@ export interface components {
                     interceptionPoints: string[];
                     lambdaArn: string;
                 };
+                gatewayInterceptorSlot: {
+                    /** @description Known classifications are empty, hypershell, customer, and unknown; consumers must handle unknown values. hypershell means the exact expected signed HyperShell alias for this gateway role, customer means another Lambda in the gateway's account, and unknown means the configuration could not be classified safely. */
+                    classification: string;
+                    functionName?: string;
+                    lambdaArn?: string;
+                    /** @description Plain-language evidence when the slot is unknown. */
+                    reason?: string;
+                };
+                gatewayInterceptorSlots: {
+                    request: components["schemas"]["gatewayInterceptorSlot"];
+                    response: components["schemas"]["gatewayInterceptorSlot"];
+                };
                 gatewayPolicyEngine: {
                     arn: string;
                     mode: string;
@@ -3388,6 +3413,7 @@ export interface components {
                     authorizerType: string;
                     targets: components["schemas"]["gatewayTarget"][];
                     interceptors: components["schemas"]["gatewayInterceptor"][];
+                    interceptorSlots?: components["schemas"]["gatewayInterceptorSlots"];
                     policyEngine?: components["schemas"]["gatewayPolicyEngine"];
                     workloadIdentityArn?: string;
                 };
