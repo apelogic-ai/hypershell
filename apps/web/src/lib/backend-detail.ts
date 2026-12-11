@@ -504,13 +504,17 @@ export function findingResource(
   };
 }
 
-// Whether a tool target's calls are checked, from what discovery reported about its gateway: checked only when the
-// gateway has an interceptor and no gateway.interceptor.unapproved finding; unchecked when it has none or an
-// unapproved one; nothing when the report doesn't say which interceptors the gateway has.
+// Whether a path through a gateway is checked, from what discovery reported: a current report must identify the
+// request slot as the verified HyperShell check. Older reports fall back to their raw interceptor list and finding.
 export function targetCheckChip(inventory: BackendInventoryView["inventory"], gateway: InventoryGateway): Chip | undefined {
-  if (gateway.interceptors === undefined) return undefined;
   const unapproved = inventory.findings.some((finding) =>
     finding.code === "gateway.interceptor.unapproved" && finding.resourceRef === gateway.gatewayArn);
+  if (gateway.interceptorSlots !== undefined) {
+    return gateway.interceptorSlots.request.classification === "hypershell" && !unapproved
+      ? { label: "Checked", tone: "good" }
+      : { label: "Unchecked", tone: "warn" };
+  }
+  if (gateway.interceptors === undefined) return undefined;
   return gateway.interceptors.length > 0 && !unapproved
     ? { label: "Checked", tone: "good" }
     : { label: "Unchecked", tone: "warn" };

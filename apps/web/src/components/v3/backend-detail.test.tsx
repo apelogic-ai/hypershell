@@ -91,16 +91,16 @@ describe("backend detail", () => {
     render(<BackendMap view={withSlots} />);
 
     const gateway = within(screen.getByTestId("backend-map-mobile")).getByRole("button", { name: /entry/u });
-    expect(gateway).toHaveTextContent("REQUEST: Your own function · custom-audit");
-    expect(gateway).toHaveTextContent("RESPONSE: Unknown");
+    expect(gateway).toHaveTextContent("Request check: Your own function · custom-audit");
+    expect(gateway).toHaveTextContent("Response check: Unknown");
     await user.click(gateway);
 
     const details = screen.getByRole("complementary", { name: "entry details" });
-    expect(details).toHaveTextContent("REQUESTYour own function · custom-audit");
-    expect(details).toHaveTextContent("REQUEST functioncustom-audit");
-    expect(details).toHaveTextContent("REQUEST ARNarn:example:lambda/custom-audit:live");
-    expect(details).toHaveTextContent("RESPONSEUnknown");
-    expect(details).toHaveTextContent("RESPONSE evidenceThe interceptor function is outside this gateway's account.");
+    expect(details).toHaveTextContent("Request checkYour own function · custom-audit");
+    expect(details).not.toHaveTextContent("Request check function");
+    expect(details).toHaveTextContent("Request check ARNarn:example:lambda/custom-audit:live");
+    expect(details).toHaveTextContent("Response checkUnknown");
+    expect(details).toHaveTextContent("Response check evidenceThe interceptor function is outside this gateway's account.");
   });
 
   it("opens a managed harness with its runtime and dependency details", async () => {

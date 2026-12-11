@@ -169,6 +169,12 @@ function productionInventory() {
       findings: [
         { topic: "runtime", code: "runtime.resource-policy.unrestricted", resourceRef: support.agentRuntimeArn, evidence: {} },
         { topic: "upgrades", code: "gateway.interceptor.unapproved", resourceRef: arn("gateway", "support-entry-k2"), evidence: {} },
+        ...(state.inventory === "harness" ? [{
+          topic: "upgrades",
+          code: "gateway.interceptor.unapproved",
+          resourceRef: arn("gateway", "triage-entry-p4"),
+          evidence: {},
+        }] : []),
         { topic: "entry", code: "gateway.authorizer.none", resourceRef: arn("gateway", "ticket-tools-m7"), evidence: {} },
         { topic: "upgrades", code: "gateway.interceptor.unapproved", resourceRef: arn("gateway", "ticket-tools-m7"), evidence: {} },
       ],

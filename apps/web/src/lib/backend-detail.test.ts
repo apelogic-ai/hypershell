@@ -270,6 +270,26 @@ test("a tool target is checked only when its gateway runs an approved intercepto
   const none = { ...gateway, interceptors: [] };
   assert.deepEqual(targetCheckChip({ ...inventory, gateways: [none] }, none), { label: "Unchecked", tone: "warn" }, "no interceptor checks nothing");
 
+  for (const classification of ["customer", "unknown", "empty"]) {
+    const projected = {
+      ...gateway,
+      interceptorSlots: { request: { classification }, response: { classification: "empty" } },
+    };
+    assert.deepEqual(
+      targetCheckChip({ ...inventory, gateways: [projected], findings: [] }, projected),
+      { label: "Unchecked", tone: "warn" },
+      `${classification} is not the verified HyperShell check`,
+    );
+  }
+  const projected = {
+    ...gateway,
+    interceptorSlots: { request: { classification: "hypershell" }, response: { classification: "empty" } },
+  };
+  assert.deepEqual(
+    targetCheckChip({ ...inventory, gateways: [projected], findings: [] }, projected),
+    { label: "Checked", tone: "good" },
+  );
+
   const unreported: typeof gateway = { ...gateway };
   delete (unreported as { interceptors?: unknown[] }).interceptors;
   assert.equal(targetCheckChip({ ...inventory, gateways: [unreported] }, unreported), undefined, "nothing shown when the data doesn't say");

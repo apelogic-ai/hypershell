@@ -260,15 +260,29 @@ describe("backend map model", () => {
     };
 
     const node = buildBackendMapModel(facts).nodeById[gatewayArn("entry-checked")]!;
-    expect(node.sub).toBe("REQUEST: Your own function · custom-audit\nRESPONSE: Unknown");
+    expect(node.sub).toBe("Request check: Your own function · custom-audit\nResponse check: Unknown");
     expect(Object.fromEntries(node.facts.map(({ label, value }) => [label, value]))).toMatchObject({
-      REQUEST: "Your own function · custom-audit",
-      "REQUEST function": "custom-audit",
-      "REQUEST ARN": "arn:example:lambda/custom-audit:live",
-      RESPONSE: "Unknown",
-      "RESPONSE evidence": "The function is outside this gateway's account.",
+      "Request check": "Your own function · custom-audit",
+      "Request check ARN": "arn:example:lambda/custom-audit:live",
+      "Response check": "Unknown",
+      "Response check evidence": "The function is outside this gateway's account.",
     });
+    expect(node.facts.map(({ label }) => label)).not.toContain("Request check function");
   });
+
+  it.each(["customer", "unknown", "empty"])(
+    "does not show a %s request slot as a checked path even when an older finding is absent",
+    (classification) => {
+      const facts = view();
+      facts.inventory.gateways[0]!.interceptorSlots = {
+        request: { classification },
+        response: { classification: "empty" },
+      };
+
+      expect(buildBackendMapModel(facts).edges.find((edge) => edge.source === gatewayArn("entry-checked"))?.tone)
+        .toBe("unchecked");
+    },
+  );
 
   it("leaves older gateway cards and details unchanged when slot evidence is absent", () => {
     const node = buildBackendMapModel(view()).nodeById[gatewayArn("entry-checked")]!;
