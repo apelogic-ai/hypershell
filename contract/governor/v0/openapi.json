@@ -140,8 +140,8 @@
     "/api/v1/agents": {
       "get": {
         "x-hypershell-stability": "internal",
-        "summary": "List discovered agents",
-        "description": "Returns agents visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.",
+        "summary": "List agents",
+        "description": "Returns discovered and registered agents visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.",
         "parameters": [
           { "$ref": "#/components/parameters/ActingUser" }
         ],
@@ -150,7 +150,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The tenant's discovered agents are returned.",
+            "description": "The tenant's discovered and registered agents are returned.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/AgentList" }
@@ -289,8 +289,8 @@
     "/api/v1/agents/{agent_id}": {
       "get": {
         "x-hypershell-stability": "internal",
-        "summary": "Read one discovered agent",
-        "description": "Returns inventory and findings related to one agent visible to the token's tenant. X-Acting-User identifies the user represented by this service call.",
+        "summary": "Read one agent",
+        "description": "Returns one discovered or registered agent and any related inventory and findings visible to the token's tenant. X-Acting-User identifies the user represented by this service call.",
         "parameters": [
           { "$ref": "#/components/parameters/AgentId" },
           { "$ref": "#/components/parameters/ActingUser" }
@@ -300,10 +300,10 @@
         ],
         "responses": {
           "200": {
-            "description": "The agent's related inventory and findings are returned.",
+            "description": "The agent and its related inventory and findings are returned.",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AgentInventory" }
+                "schema": { "$ref": "#/components/schemas/AgentDetail" }
               }
             }
           },
@@ -2025,15 +2025,51 @@
           }
         }
       },
+      "AgentReadItem": {
+        "type": "object",
+        "description": "One tenant-visible agent. The shape remains open so later assurance evidence can be added without breaking readers.",
+        "required": ["agentId", "displayName", "assurance", "findingCount"],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The runtime ARN for a discovered agent, or the registered agent ID for a platform-registered agent."
+          },
+          "displayName": { "type": "string", "minLength": 1 },
+          "assurance": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Known values are attested for a discovered agent and vouched for a registered agent; readers must handle later values."
+          },
+          "status": { "type": "string", "minLength": 1 },
+          "governanceState": { "type": "string", "minLength": 1 },
+          "launcherArn": { "type": "string", "minLength": 1 },
+          "owner": { "type": "string", "minLength": 1 },
+          "definitionHash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+          "findingCount": { "type": "integer", "minimum": 0 }
+        }
+      },
       "AgentList": {
         "type": "object",
         "required": ["items"],
         "properties": {
           "items": {
             "type": "array",
-            "items": { "$ref": "./agent-inventory.schema.json#/$defs/runtime" }
+            "items": { "$ref": "#/components/schemas/AgentReadItem" }
           }
         }
+      },
+      "AgentDetail": {
+        "allOf": [
+          { "$ref": "#/components/schemas/AgentInventory" },
+          {
+            "type": "object",
+            "required": ["agent"],
+            "properties": {
+              "agent": { "$ref": "#/components/schemas/AgentReadItem" }
+            }
+          }
+        ]
       },
       "AgentRegistrationRequest": {
         "type": "object",

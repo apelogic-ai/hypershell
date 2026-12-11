@@ -136,6 +136,40 @@ function productionInventory() {
     },
   };
 }
+
+const registeredAgent = {
+  agentId: "deployment-reviewer",
+  displayName: "deployment-reviewer",
+  assurance: "vouched",
+  launcherArn: arn("runtime", "shared-launcher"),
+  owner: "Platform team",
+  definitionHash: `sha256:${"b".repeat(64)}`,
+  findingCount: 0,
+};
+
+function relatedAgentInventory(view, runtime) {
+  const gateways = view.inventory.gateways.filter((gateway) =>
+    gateway.targets.some((target) => target.detail?.runtimeArn === runtime.agentRuntimeArn));
+  const references = new Set([runtime.agentRuntimeArn, ...gateways.map((gateway) => gateway.gatewayArn)]);
+  return {
+    runtimes: [runtime],
+    gateways,
+    policyEngines: [],
+    workloadIdentities: [],
+    findings: view.inventory.findings.filter((finding) => references.has(finding.resourceRef)),
+  };
+}
+
+function discoveredAgent(runtime, view) {
+  return {
+    agentId: runtime.agentRuntimeArn,
+    displayName: runtime.agentRuntimeName,
+    assurance: "attested",
+    status: runtime.status,
+    governanceState: runtime.governanceState,
+    findingCount: relatedAgentInventory(view, runtime).findings.length,
+  };
+}
 const scans = [{ backendId: production.id, requestId: "disc-1f2e3d4c", status: "failed", createdAt: ago(60 * 26), failureReason: "The account's agents could not be read." }];
 
 const quantity = (value, unit) => ({ kind: "quantity", value, unit });
@@ -387,11 +421,30 @@ async function handle(request, response) {
     const backendId = decodeURIComponent(discovery[1]);
     return send(200, { items: scans.filter((scan) => scan.backendId === backendId).map(({ backendId: _, ...scan }) => scan) });
   }
-  if (route === "GET /api/v1/agents") return send(200, { items: agents });
+  if (route === "GET /api/v1/agents") {
+    const view = productionInventory();
+    return send(200, {
+      items: [
+        ...view.inventory.runtimes.map((runtime) => discoveredAgent(runtime, view)),
+        registeredAgent,
+      ],
+    });
+  }
   const agent = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)$/u);
   if (agent && request.method === "GET") {
-    const runtime = agents.find((item) => item.agentRuntimeId === decodeURIComponent(agent[1]));
-    return runtime ? send(200, { runtimes: [runtime], gateways: [{ gatewayId: "gw-1", name: "Support front door" }] }) : send(404, { error: "not_found" });
+    const agentId = decodeURIComponent(agent[1]);
+    if (agentId === registeredAgent.agentId) {
+      return send(200, {
+        agent: registeredAgent,
+        runtimes: [], gateways: [], policyEngines: [], workloadIdentities: [], findings: [],
+      });
+    }
+    const view = productionInventory();
+    const runtime = view.inventory.runtimes.find((item) =>
+      item.agentRuntimeArn === agentId || item.agentRuntimeId === agentId);
+    return runtime
+      ? send(200, { agent: discoveredAgent(runtime, view), ...relatedAgentInventory(view, runtime) })
+      : send(404, { error: "not_found" });
   }
   if (route === "POST /api/v1/enrollments") {
     state.enrollment = { createdAt: Date.now(), expiresAt: Date.now() + 60 * 60_000 };

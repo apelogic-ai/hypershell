@@ -186,8 +186,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List discovered agents
-         * @description Returns agents visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.
+         * List agents
+         * @description Returns discovered and registered agents visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.
          */
         get: {
             parameters: {
@@ -201,7 +201,7 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description The tenant's discovered agents are returned. */
+                /** @description The tenant's discovered and registered agents are returned. */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -411,8 +411,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read one discovered agent
-         * @description Returns inventory and findings related to one agent visible to the token's tenant. X-Acting-User identifies the user represented by this service call.
+         * Read one agent
+         * @description Returns one discovered or registered agent and any related inventory and findings visible to the token's tenant. X-Acting-User identifies the user represented by this service call.
          */
         get: {
             parameters: {
@@ -428,13 +428,13 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description The agent's related inventory and findings are returned. */
+                /** @description The agent and its related inventory and findings are returned. */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["agent-inventory.schema"];
+                        "application/json": components["schemas"]["AgentDetail"];
                     };
                 };
                 default: components["responses"]["Error"];
@@ -2450,8 +2450,25 @@ export interface components {
             /** @description Present for token exchange; the RFC 8693 type of the issued token. */
             issued_token_type?: string;
         };
+        /** @description One tenant-visible agent. The shape remains open so later assurance evidence can be added without breaking readers. */
+        AgentReadItem: {
+            /** @description The runtime ARN for a discovered agent, or the registered agent ID for a platform-registered agent. */
+            agentId: string;
+            displayName: string;
+            /** @description Known values are attested for a discovered agent and vouched for a registered agent; readers must handle later values. */
+            assurance: string;
+            status?: string;
+            governanceState?: string;
+            launcherArn?: string;
+            owner?: string;
+            definitionHash?: string;
+            findingCount: number;
+        };
         AgentList: {
-            items: components["schemas"]["runtime"][];
+            items: components["schemas"]["AgentReadItem"][];
+        };
+        AgentDetail: components["schemas"]["agent-inventory.schema"] & {
+            agent: components["schemas"]["AgentReadItem"];
         };
         /** @description Strict because unknown fields could submit executable agent content or change the registered identity. */
         AgentRegistrationRequest: {
@@ -2951,80 +2968,6 @@ export interface components {
             requestId?: string;
             details?: Record<string, never>;
         };
-        runtimeNetwork: {
-            /** @description Known modes include PUBLIC and VPC; consumers must handle unknown modes. */
-            mode: string;
-            subnetIds?: string[];
-            securityGroupIds?: string[];
-            requiresServiceS3Endpoint?: boolean;
-        };
-        runtimeEndpoint: {
-            agentRuntimeEndpointArn: string;
-            id: string;
-            name: string;
-            status: string;
-            liveVersion?: string;
-            targetVersion?: string;
-        };
-        resourcePolicySummary: {
-            present: boolean;
-            callerRestricted: boolean;
-        };
-        governanceGap: {
-            /** @description Stable grouping value; consumers must handle unknown kinds. */
-            kind: string;
-            /** @description Plain-language explanation of what keeps the agent from its next governance state. */
-            summary: string;
-            evidence: {
-                [key: string]: unknown;
-            };
-        };
-        runtimeInferenceEndpoint: {
-            variableName: string;
-            /** @description The URL's host only: no scheme, user information, port, path or query, so no credential can be carried. Absent when the value contains an @ anywhere (it may hold a credential) or does not parse cleanly. */
-            host?: string;
-        };
-        /** @description Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host when it is safe to report; it never reports a value. */
-        runtimeInference: {
-            endpoints: components["schemas"]["runtimeInferenceEndpoint"][];
-            /** @description Set by the control plane, not the Governor. Known routes are bedrock, gateway and unknown, or the label of a configured model gateway; consumers must handle unknown routes. */
-            route?: string;
-        };
-        runtimeCaller: {
-            principalArn: string;
-            /** @description Known routes are entryGateway (the principal is the role of a gateway that targets this runtime) and direct (any other principal: it reaches the runtime without passing a gateway); consumers must handle unknown routes. */
-            route: string;
-            /** @description The gateway whose role this is, when the route is entryGateway. */
-            gatewayArn?: string;
-        };
-        /** @description Who may invoke the runtime, as far as the runtime's own authorizer and resource policy state it. Identity policies elsewhere in the account are not read. */
-        runtimeCallers: {
-            /** @description Known evaluations are listed (on a runtime that accepts IAM principals, the resource policy denies the whole invoke action family to every principal except those in principals), open (no such denial: any principal that the account's IAM allows may invoke, and none are listed), tokenOnly (a runtime that accepts tokens, not IAM principals, with no caller denial: any holder of an accepted token may invoke) and unknown (the policy could not be read exactly, denies only part of the invoke action family, or denies callers on a token runtime); consumers must handle unknown evaluations. */
-            evaluation: string;
-            /** @description The principals the resource policy excepts from its denial. Empty unless the evaluation is listed. */
-            principals: components["schemas"]["runtimeCaller"][];
-        };
-        runtime: {
-            agentRuntimeArn: string;
-            agentRuntimeId: string;
-            agentRuntimeName: string;
-            agentRuntimeVersion: string;
-            status: string;
-            /** @description Known types include IAM and CUSTOM_JWT; consumers must handle unknown types. */
-            authorizerType?: string;
-            network?: components["schemas"]["runtimeNetwork"];
-            executionRoleArn?: string;
-            endpoints: components["schemas"]["runtimeEndpoint"][];
-            resourcePolicy: components["schemas"]["resourcePolicySummary"];
-            /** @description Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states. */
-            governanceState?: string;
-            governanceGaps?: components["schemas"]["governanceGap"][];
-            workloadIdentityArn?: string;
-            inference?: components["schemas"]["runtimeInference"];
-            callers?: components["schemas"]["runtimeCallers"];
-            /** @description Gateways in the same account whose URL host equals the host of an http(s) URL in the runtime's environment. Only the gateway is named, never a variable name or value. A gateway the runtime reaches through code, parameters or secrets is not listed, so an empty or absent list does not mean the runtime calls none. */
-            toolGatewayArns?: string[];
-        };
         objectReference: {
             id: string;
             generation?: number;
@@ -3076,6 +3019,59 @@ export interface components {
             targetType: string;
             targetArn?: string;
         };
+        runtimeInferenceEndpoint: {
+            variableName: string;
+            /** @description The URL's host only: no scheme, user information, port, path or query, so no credential can be carried. Absent when the value contains an @ anywhere (it may hold a credential) or does not parse cleanly. */
+            host?: string;
+        };
+        runtimeNetwork: {
+            /** @description Known modes include PUBLIC and VPC; consumers must handle unknown modes. */
+            mode: string;
+            subnetIds?: string[];
+            securityGroupIds?: string[];
+            requiresServiceS3Endpoint?: boolean;
+        };
+        runtimeEndpoint: {
+            agentRuntimeEndpointArn: string;
+            id: string;
+            name: string;
+            status: string;
+            liveVersion?: string;
+            targetVersion?: string;
+        };
+        resourcePolicySummary: {
+            present: boolean;
+            callerRestricted: boolean;
+        };
+        governanceGap: {
+            /** @description Stable grouping value; consumers must handle unknown kinds. */
+            kind: string;
+            /** @description Plain-language explanation of what keeps the agent from its next governance state. */
+            summary: string;
+            evidence: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description Where the runtime's model calls go, from its configuration. A Governor reports only the names of environment variables whose value is an http(s) URL, with that URL's host when it is safe to report; it never reports a value. */
+        runtimeInference: {
+            endpoints: components["schemas"]["runtimeInferenceEndpoint"][];
+            /** @description Set by the control plane, not the Governor. Known routes are bedrock, gateway and unknown, or the label of a configured model gateway; consumers must handle unknown routes. */
+            route?: string;
+        };
+        runtimeCaller: {
+            principalArn: string;
+            /** @description Known routes are entryGateway (the principal is the role of a gateway that targets this runtime) and direct (any other principal: it reaches the runtime without passing a gateway); consumers must handle unknown routes. */
+            route: string;
+            /** @description The gateway whose role this is, when the route is entryGateway. */
+            gatewayArn?: string;
+        };
+        /** @description Who may invoke the runtime, as far as the runtime's own authorizer and resource policy state it. Identity policies elsewhere in the account are not read. */
+        runtimeCallers: {
+            /** @description Known evaluations are listed (on a runtime that accepts IAM principals, the resource policy denies the whole invoke action family to every principal except those in principals), open (no such denial: any principal that the account's IAM allows may invoke, and none are listed), tokenOnly (a runtime that accepts tokens, not IAM principals, with no caller denial: any holder of an accepted token may invoke) and unknown (the policy could not be read exactly, denies only part of the invoke action family, or denies callers on a token runtime); consumers must handle unknown evaluations. */
+            evaluation: string;
+            /** @description The principals the resource policy excepts from its denial. Empty unless the evaluation is listed. */
+            principals: components["schemas"]["runtimeCaller"][];
+        };
         gatewayTargetDetail: {
             /** @description Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds. */
             kind: string;
@@ -3115,6 +3111,27 @@ export interface components {
             resourceType: string;
             resourceId: string;
             actions: string[];
+        };
+        runtime: {
+            agentRuntimeArn: string;
+            agentRuntimeId: string;
+            agentRuntimeName: string;
+            agentRuntimeVersion: string;
+            status: string;
+            /** @description Known types include IAM and CUSTOM_JWT; consumers must handle unknown types. */
+            authorizerType?: string;
+            network?: components["schemas"]["runtimeNetwork"];
+            executionRoleArn?: string;
+            endpoints: components["schemas"]["runtimeEndpoint"][];
+            resourcePolicy: components["schemas"]["resourcePolicySummary"];
+            /** @description Known states are ungoverned, closed, governed-tools, and governed; consumers must handle unknown states. */
+            governanceState?: string;
+            governanceGaps?: components["schemas"]["governanceGap"][];
+            workloadIdentityArn?: string;
+            inference?: components["schemas"]["runtimeInference"];
+            callers?: components["schemas"]["runtimeCallers"];
+            /** @description Gateways in the same account whose URL host equals the host of an http(s) URL in the runtime's environment. Only the gateway is named, never a variable name or value. A gateway the runtime reaches through code, parameters or secrets is not listed, so an empty or absent list does not mean the runtime calls none. */
+            toolGatewayArns?: string[];
         };
         harness: {
             harnessArn: string;

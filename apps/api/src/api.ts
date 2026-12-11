@@ -287,6 +287,28 @@ interface RegisteredAgent {
   definitionHash?: string;
 }
 
+interface RegisteredAgentRow {
+  agent_id: string;
+  launcher_arn: string;
+  owner_ref: string;
+  definition_hash: string | null;
+}
+
+interface AgentReadItem {
+  agentId: string;
+  displayName: string;
+  assurance: string;
+  status?: string;
+  governanceState?: string;
+  launcherArn?: string;
+  owner?: string;
+  definitionHash?: string;
+  findingCount: number;
+}
+
+type AgentRuntime = AgentInventory["runtimes"][number];
+type AgentDetail = AgentInventory & { agent: AgentReadItem };
+
 interface HeldRunRow {
   run_id: string;
   tenant_id: string;
@@ -355,6 +377,79 @@ interface InventoryRow {
   request_id: string | null;
   inventory: AgentInventory;
   reported_at: Date;
+}
+
+function registeredAgentReadItem(row: RegisteredAgentRow): AgentReadItem {
+  return {
+    agentId: row.agent_id,
+    displayName: row.agent_id,
+    assurance: "vouched",
+    launcherArn: row.launcher_arn,
+    owner: row.owner_ref,
+    ...(row.definition_hash === null ? {} : { definitionHash: row.definition_hash }),
+    findingCount: 0,
+  };
+}
+
+function relatedAgentInventory(inventory: AgentInventory, runtime: AgentRuntime): AgentInventory {
+  const references = new Set([
+    runtime.agentRuntimeArn,
+    ...(runtime.workloadIdentityArn === undefined ? [] : [runtime.workloadIdentityArn]),
+    ...runtime.endpoints.map((endpoint) => endpoint.agentRuntimeEndpointArn),
+  ]);
+  const gateways = inventory.gateways.filter((gateway) =>
+    gateway.targets.some((target) => target.detail?.runtimeArn === runtime.agentRuntimeArn)
+  );
+  const gatewayTargetRefs = new Set<string>();
+  for (const gateway of gateways) {
+    references.add(gateway.gatewayArn);
+    if (gateway.workloadIdentityArn !== undefined) references.add(gateway.workloadIdentityArn);
+    if (gateway.policyEngine !== undefined) references.add(gateway.policyEngine.arn);
+    const matchingTargets = gateway.targets.filter((target) =>
+      target.detail?.runtimeArn === runtime.agentRuntimeArn
+    );
+    for (const target of matchingTargets) {
+      references.add(target.targetId);
+      const targetRef = `${gateway.gatewayArn}/target/${target.targetId}`;
+      references.add(targetRef);
+      gatewayTargetRefs.add(targetRef);
+    }
+  }
+  return {
+    runtimes: [runtime],
+    gateways,
+    policyEngines: inventory.policyEngines.filter((engine) => references.has(engine.policyEngineArn)),
+    workloadIdentities: inventory.workloadIdentities.filter((workload) =>
+      references.has(workload.workloadIdentityArn)
+    ),
+    credentialProviders: (inventory.credentialProviders ?? []).filter((provider) =>
+      provider.targetRefs.some((targetRef) => gatewayTargetRefs.has(targetRef))
+    ),
+    inferenceAccess: (inventory.inferenceAccess ?? []).filter((access) =>
+      runtime.executionRoleArn !== undefined && access.executionRoleArn === runtime.executionRoleArn
+    ),
+    memories: (inventory.memories ?? []).filter((resource) =>
+      resource.managedByResourceArn === runtime.agentRuntimeArn
+    ),
+    codeInterpreters: (inventory.codeInterpreters ?? []).filter((resource) =>
+      resource.managedByResourceArn === runtime.agentRuntimeArn
+    ),
+    browsers: (inventory.browsers ?? []).filter((resource) =>
+      resource.managedByResourceArn === runtime.agentRuntimeArn
+    ),
+    findings: inventory.findings.filter((finding) => references.has(finding.resourceRef)),
+  };
+}
+
+function discoveredAgentReadItem(inventory: AgentInventory, runtime: AgentRuntime): AgentReadItem {
+  return {
+    agentId: runtime.agentRuntimeArn,
+    displayName: runtime.agentRuntimeName,
+    assurance: "attested",
+    status: runtime.status,
+    ...(runtime.governanceState === undefined ? {} : { governanceState: runtime.governanceState }),
+    findingCount: relatedAgentInventory(inventory, runtime).findings.length,
+  };
 }
 
 interface AuthorityRow {
@@ -2407,6 +2502,7 @@ class PortalStore {
         AND EXISTS (
           SELECT 1 FROM jsonb_array_elements(inventory -> 'runtimes') AS runtime
           WHERE runtime ->> 'agentRuntimeId' = ${agentId}
+             OR runtime ->> 'agentRuntimeArn' = ${agentId}
         )
     `;
     return rows.map((row) => row.backend_id);
@@ -3374,7 +3470,7 @@ class PortalStore {
     });
   }
 
-  async listAgents(identity: PortalIdentity): Promise<{ items: AgentInventory["runtimes"] }> {
+  async listAgents(identity: PortalIdentity): Promise<{ items: AgentReadItem[] }> {
     return this.sql.begin(async (transaction) => {
       const rows = await transaction<InventoryRow[]>`
         SELECT backend_id, request_id, inventory, reported_at
@@ -3382,14 +3478,26 @@ class PortalStore {
         WHERE tenant_id = ${identity.tenantId}
         ORDER BY backend_id
       `;
+      const registrations = await transaction<RegisteredAgentRow[]>`
+        SELECT agent_id, launcher_arn, owner_ref, definition_hash
+        FROM registered_agents
+        WHERE tenant_id = ${identity.tenantId}
+        ORDER BY agent_id
+      `;
       await this.audit(transaction, identity, "agents.list");
       return {
-        items: rows.flatMap((row) => withInferenceRoutes(row.inventory, this.config.modelGateways ?? []).runtimes),
+        items: [
+          ...rows.flatMap((row) => {
+            const inventory = withInferenceRoutes(row.inventory, this.config.modelGateways ?? []);
+            return inventory.runtimes.map((runtime) => discoveredAgentReadItem(inventory, runtime));
+          }),
+          ...registrations.map(registeredAgentReadItem),
+        ],
       };
     });
   }
 
-  async readAgent(identity: PortalIdentity, agentId: string): Promise<AgentInventory> {
+  async readAgent(identity: PortalIdentity, agentId: string): Promise<AgentDetail> {
     return this.sql.begin(async (transaction) => {
       const rows = await transaction<InventoryRow[]>`
         SELECT backend_id, request_id, inventory, reported_at
@@ -3399,60 +3507,32 @@ class PortalStore {
       `;
       for (const row of rows) {
         const inventory = withInferenceRoutes(row.inventory, this.config.modelGateways ?? []);
-        const runtime = inventory.runtimes.find((item) => item.agentRuntimeId === agentId);
-        if (runtime === undefined) continue;
-        const references = new Set([
-          runtime.agentRuntimeArn,
-          ...(runtime.workloadIdentityArn === undefined ? [] : [runtime.workloadIdentityArn]),
-          ...runtime.endpoints.map((endpoint) => endpoint.agentRuntimeEndpointArn),
-        ]);
-        const gateways = inventory.gateways.filter((gateway) =>
-          gateway.targets.some((target) => target.detail?.runtimeArn === runtime.agentRuntimeArn)
+        const runtime = inventory.runtimes.find((item) =>
+          item.agentRuntimeArn === agentId || item.agentRuntimeId === agentId
         );
-        const gatewayTargetRefs = new Set<string>();
-        for (const gateway of gateways) {
-          references.add(gateway.gatewayArn);
-          if (gateway.workloadIdentityArn !== undefined) {
-            references.add(gateway.workloadIdentityArn);
-          }
-          if (gateway.policyEngine !== undefined) references.add(gateway.policyEngine.arn);
-          const matchingTargets = gateway.targets.filter((target) =>
-            target.detail?.runtimeArn === runtime.agentRuntimeArn
-          );
-          for (const target of matchingTargets) {
-            references.add(target.targetId);
-            const targetRef = `${gateway.gatewayArn}/target/${target.targetId}`;
-            references.add(targetRef);
-            gatewayTargetRefs.add(targetRef);
-          }
-        }
+        if (runtime === undefined) continue;
+        const related = relatedAgentInventory(inventory, runtime);
         await this.audit(transaction, identity, "agents.read", agentId);
         return {
-          runtimes: [runtime],
-          gateways,
-          policyEngines: inventory.policyEngines.filter((engine) =>
-            references.has(engine.policyEngineArn)
-          ),
-          workloadIdentities: inventory.workloadIdentities.filter((workload) =>
-            references.has(workload.workloadIdentityArn)
-          ),
-          credentialProviders: (inventory.credentialProviders ?? []).filter((provider) =>
-            provider.targetRefs.some((targetRef) => gatewayTargetRefs.has(targetRef))
-          ),
-          inferenceAccess: (inventory.inferenceAccess ?? []).filter((access) =>
-            runtime.executionRoleArn !== undefined &&
-            access.executionRoleArn === runtime.executionRoleArn
-          ),
-          memories: (inventory.memories ?? []).filter((resource) =>
-            resource.managedByResourceArn === runtime.agentRuntimeArn
-          ),
-          codeInterpreters: (inventory.codeInterpreters ?? []).filter((resource) =>
-            resource.managedByResourceArn === runtime.agentRuntimeArn
-          ),
-          browsers: (inventory.browsers ?? []).filter((resource) =>
-            resource.managedByResourceArn === runtime.agentRuntimeArn
-          ),
-          findings: inventory.findings.filter((finding) => references.has(finding.resourceRef)),
+          agent: discoveredAgentReadItem(inventory, runtime),
+          ...related,
+        };
+      }
+      const registrations = await transaction<RegisteredAgentRow[]>`
+        SELECT agent_id, launcher_arn, owner_ref, definition_hash
+        FROM registered_agents
+        WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId}
+      `;
+      const registration = registrations[0];
+      if (registration !== undefined) {
+        await this.audit(transaction, identity, "agents.read", agentId);
+        return {
+          agent: registeredAgentReadItem(registration),
+          runtimes: [],
+          gateways: [],
+          policyEngines: [],
+          workloadIdentities: [],
+          findings: [],
         };
       }
       throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
