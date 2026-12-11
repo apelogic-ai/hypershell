@@ -3711,17 +3711,32 @@ fn statement_is_deny(statement: &Value) -> bool {
         .is_some_and(|effect| effect.eq_ignore_ascii_case("Deny"))
 }
 
-// Whether one action pattern matches every action whose name starts with InvokeAgentRuntime, not just the base
-// action: it must also match a name with an arbitrary suffix.
-fn value_covers_runtime_invocation_family(value: &Value) -> bool {
+// AWS Service Authorization Reference, read 2026-12-11:
+// https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock-agentcore.html
+const RUNTIME_INVOCATION_ACTIONS: &[&str] = &[
+    "bedrock-agentcore:InvokeAgentRuntime",
+    "bedrock-agentcore:InvokeAgentRuntimeCommand",
+    "bedrock-agentcore:InvokeAgentRuntimeCommandShell",
+    "bedrock-agentcore:InvokeAgentRuntimeForUser",
+    "bedrock-agentcore:InvokeAgentRuntimeWithWebSocketStream",
+    "bedrock-agentcore:InvokeAgentRuntimeWithWebSocketStreamForUser",
+];
+
+fn value_matches_runtime_invocation_action(value: &Value, required: &str) -> bool {
     match value {
-        Value::String(action) => {
-            iam_action_matches(action, "bedrock-agentcore:InvokeAgentRuntime")
-                && iam_action_matches(action, "bedrock-agentcore:InvokeAgentRuntimeAnySuffix")
-        }
-        Value::Array(actions) => actions.iter().any(value_covers_runtime_invocation_family),
+        Value::String(pattern) => iam_action_matches(pattern, required),
+        Value::Array(patterns) => patterns
+            .iter()
+            .any(|pattern| value_matches_runtime_invocation_action(pattern, required)),
         _ => false,
     }
+}
+
+// Whether these action patterns together match every currently documented way to start or enter a runtime.
+fn value_covers_runtime_invocation_family(value: &Value) -> bool {
+    RUNTIME_INVOCATION_ACTIONS
+        .iter()
+        .all(|required| value_matches_runtime_invocation_action(value, required))
 }
 
 // The principal ARNs a bounded exception list names, or None when any of its keys excepts a whole account or
@@ -3879,11 +3894,9 @@ fn principal_values_are_explicit(principals: &Value) -> bool {
 }
 
 fn value_allows_runtime_invocation(value: &Value) -> bool {
-    match value {
-        Value::String(action) => iam_action_matches(action, "bedrock-agentcore:InvokeAgentRuntime"),
-        Value::Array(actions) => actions.iter().any(value_allows_runtime_invocation),
-        _ => false,
-    }
+    RUNTIME_INVOCATION_ACTIONS
+        .iter()
+        .any(|required| value_matches_runtime_invocation_action(value, required))
 }
 
 fn iam_action_matches(pattern: &str, action: &str) -> bool {
@@ -5179,6 +5192,75 @@ mod tests {
                 "{action}"
             );
         }
+    }
+
+    #[test]
+    fn every_partial_documented_runtime_action_deny_stays_unrestricted_and_unknown() {
+        let entry_role = "arn:aws:iam::123456789012:role/example";
+        let mut partial_actions = RUNTIME_INVOCATION_ACTIONS
+            .iter()
+            .map(|action| json!(action))
+            .collect::<Vec<_>>();
+        partial_actions.push(json!([
+            "bedrock-agentcore:InvokeAgentRuntime",
+            "bedrock-agentcore:InvokeAgentRuntimeCommand"
+        ]));
+        partial_actions.extend((0..RUNTIME_INVOCATION_ACTIONS.len()).map(|omitted| {
+            Value::Array(
+                RUNTIME_INVOCATION_ACTIONS
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| *index != omitted)
+                    .map(|(_, action)| json!(action))
+                    .collect(),
+            )
+        }));
+
+        for action in partial_actions {
+            let policy = json!({
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": action,
+                    "Principal": "*",
+                    "Resource": RUNTIME_ARN,
+                    "Condition": { "ArnNotEquals": { "aws:PrincipalArn": entry_role } }
+                }]
+            })
+            .to_string();
+
+            assert!(
+                !assess_resource_policy(Some(&policy), RUNTIME_ARN)
+                    .summary
+                    .caller_restricted,
+                "{action}"
+            );
+            assert_eq!(
+                callers(Some(&policy), "IAM").evaluation,
+                "unknown",
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_documented_runtime_action_deny_proves_the_caller_boundary() {
+        let policy = json!({
+            "Statement": [{
+                "Effect": "Deny",
+                "Action": RUNTIME_INVOCATION_ACTIONS,
+                "Principal": "*",
+                "Resource": RUNTIME_ARN,
+                "Condition": { "ArnNotEquals": { "aws:PrincipalArn": ENTRY_ROLE } }
+            }]
+        })
+        .to_string();
+
+        assert!(
+            assess_resource_policy(Some(&policy), RUNTIME_ARN)
+                .summary
+                .caller_restricted
+        );
+        assert_eq!(callers(Some(&policy), "IAM").evaluation, "listed");
     }
 
     #[test]
