@@ -156,6 +156,16 @@
             "pattern": "^sha256:[0-9a-f]{64}$",
             "description": "The admitted FlowGrant digest in sha256: followed by 64 lowercase hexadecimal characters."
           },
+          "agent": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The registered platform agent selected for a launcher-backed run. Absent for the default attested-runtime path."
+          },
+          "harness": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The harness selected for a launcher-backed run. Absent for the default attested-runtime path."
+          },
           "iss": {
             "type": "string",
             "format": "uri",

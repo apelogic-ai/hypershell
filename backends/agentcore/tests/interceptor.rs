@@ -41,6 +41,8 @@ fn stored_in_state(grant_digest: &str, state: RunState) -> HeldRunAuthority {
         grant_digest: grant_digest.to_owned(),
         runtime_arn: RUNTIME_ARN.to_owned(),
         caller_principal: "arn:aws:iam::123456789012:role/runtime-caller".to_owned(),
+        agent_id: None,
+        harness_id: None,
         state,
         created_at: 1_800_000_000,
         updated_at: 1_800_000_000,
@@ -280,6 +282,30 @@ async fn refuses_a_token_not_bound_to_the_held_digest() {
 }
 
 #[tokio::test]
+async fn refuses_a_token_whose_launcher_subject_differs_from_held_authority() {
+    let (public_key, token) = token_with_claims(json!({
+        "run": "run-1",
+        "runtime": RUNTIME_ARN,
+        "authority": GRANT_DIGEST,
+        "agent": "agent-token",
+        "harness": "harness-token",
+        "iss": ISSUER,
+        "aud": ["runtime-audience", AUDIENCE],
+    }));
+    let mut authority = stored(GRANT_DIGEST);
+    authority.agent_id = Some("agent-held".to_owned());
+    authority.harness_id = Some("harness-token".to_owned());
+    let interceptor = interceptor(public_key, MemoryStore(Some(authority)));
+
+    let output = interceptor
+        .handle(call_event(&token, "allowed-tool"))
+        .await
+        .expect("mismatched subject fails closed");
+
+    assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+}
+
+#[tokio::test]
 async fn refuses_a_token_for_another_runtime() {
     let (public_key, token) = token_fixture();
     let interceptor = Interceptor::new(
@@ -291,6 +317,8 @@ async fn refuses_a_token_for_another_runtime() {
             grant_digest: GRANT_DIGEST.to_owned(),
             runtime_arn: OTHER_RUNTIME_ARN.to_owned(),
             caller_principal: "arn:aws:iam::123456789012:role/runtime-caller".to_owned(),
+            agent_id: None,
+            harness_id: None,
             state: RunState::Admitted,
             created_at: 1_800_000_000,
             updated_at: 1_800_000_000,

@@ -77,13 +77,23 @@ test("FlowGrant documents entry runtime and caller principal authority", async (
   );
   assert.equal(principal.properties.callerPrincipals.type, "array");
   assert.equal(principal.properties.callerPrincipals.items.type, "string");
-  assert.match(principal.properties.agentRef.description, /runtime ARN/i);
+  assert.match(principal.properties.agentRef.description, /agent/i);
+  assert.equal(
+    principal.properties.launcherRef.$ref,
+    "common.schema.json#/$defs/strictObjectReference",
+  );
+  assert.match(principal.properties.launcherRef.description, /launcher runtime ARN/i);
+  assert.equal(principal.properties.allowedHarnesses.type, "array");
+  assert.equal(principal.properties.allowedHarnesses.minItems, 1);
+  assert.equal(principal.properties.allowedHarnesses.uniqueItems, true);
   assert.match(principal.properties.callerPrincipals.description, /IAM role ARN/i);
   assert.match(principal.properties.callerPrincipals.description, /path.*ignored/i);
   assert.match(
     principal.properties.callerPrincipals.description,
     /partition.*account.*role name/i,
   );
+  assert.equal(document.$defs.signed.properties.launcherToolsByStep.type, "object");
+  assert.match(document.$defs.signed.properties.launcherToolsByStep.description, /ceiling/i);
 });
 
 test("the entry gateway FlowGrant example has valid signed principal authority", async () => {

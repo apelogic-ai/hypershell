@@ -562,6 +562,8 @@ async fn held_authority_writes_safe_status_metadata_with_the_authority() {
                 runtime_arn: "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/runtime-example"
                     .to_owned(),
                 caller_principal: "arn:aws:iam::aws:role/example-caller".to_owned(),
+                agent_id: Some("agent-example".to_owned()),
+                harness_id: Some("harness-example".to_owned()),
                 state: RunState::Admitted,
                 created_at: 1_800_000_000,
                 updated_at: 1_800_000_000,
@@ -584,6 +586,8 @@ async fn held_authority_writes_safe_status_metadata_with_the_authority() {
         "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/runtime-example"
     );
     assert_eq!(body["Item"]["allowed_tools"]["S"], r#"["tool-one"]"#);
+    assert_eq!(body["Item"]["agent_id"]["S"], "agent-example");
+    assert_eq!(body["Item"]["harness_id"]["S"], "harness-example");
     assert_eq!(
         body["Item"]["caller_principal"]["S"],
         "arn:aws:iam::aws:role/example-caller"
@@ -928,6 +932,8 @@ fn stored_authority_response(state: &str) -> Response<SdkBody> {
                     "grant_digest": { "S": "sha256:digest-example" },
                     "runtime_arn": { "S": "arn:aws:bedrock-agentcore:us-east-2:aws:runtime/runtime-example" },
                     "caller_principal": { "S": "arn:aws:iam::aws:role/example-caller" },
+                    "agent_id": { "S": "agent-example" },
+                    "harness_id": { "S": "harness-example" },
                     "state": { "S": state },
                     "created_at": { "N": "1800000000" },
                     "updated_at": { "N": "1800000000" },
@@ -939,6 +945,20 @@ fn stored_authority_response(state: &str) -> Response<SdkBody> {
             .into_bytes(),
         ))
         .expect("DynamoDB response")
+}
+
+#[tokio::test]
+async fn reads_the_launcher_subject_with_held_authority() {
+    let store = authority_store(stored_authority_response("admitted"));
+
+    let authority = store
+        .held_authority("run-example")
+        .await
+        .expect("authority read")
+        .expect("admitted authority");
+
+    assert_eq!(authority.agent_id.as_deref(), Some("agent-example"));
+    assert_eq!(authority.harness_id.as_deref(), Some("harness-example"));
 }
 
 fn authority_store(response: Response<SdkBody>) -> DynamoAuthorityStore {

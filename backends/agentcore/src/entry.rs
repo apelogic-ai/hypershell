@@ -14,6 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::HashMap, error::Error, fmt, future::Future};
 
 const RUN_TOKEN_HEADER: &str = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Run-Token";
+const AGENT_ID_HEADER: &str = "x-hypershell-agent-id";
+const HARNESS_ID_HEADER: &str = "x-hypershell-harness-id";
 
 pub trait CallerIdentity: Send + Sync {
     fn caller_principal(
@@ -76,6 +78,18 @@ pub trait RuntimeRunAdmission: Send + Sync {
         caller_principal: &str,
     ) -> impl Future<Output = Result<String, EntryError>> + Send;
 
+    fn admit_launcher_run(
+        &self,
+        _run_id: &str,
+        _flow_grants: &[Value],
+        _runtime_arn: &str,
+        _caller_principal: &str,
+        _agent_id: &str,
+        _harness_id: &str,
+    ) -> impl Future<Output = Result<String, EntryError>> + Send {
+        std::future::ready(Err(EntryError::refused()))
+    }
+
     fn continue_run(
         &self,
         run_id: &str,
@@ -109,6 +123,37 @@ where
                         EntryError::refused()
                     }
                 })
+        }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn admit_launcher_run(
+        &self,
+        run_id: &str,
+        flow_grants: &[Value],
+        runtime_arn: &str,
+        caller_principal: &str,
+        agent_id: &str,
+        harness_id: &str,
+    ) -> impl Future<Output = Result<String, EntryError>> + Send {
+        async move {
+            self.admit_launcher(
+                run_id,
+                flow_grants,
+                runtime_arn,
+                caller_principal,
+                agent_id,
+                harness_id,
+            )
+            .await
+            .map(|admitted| admitted.token().to_owned())
+            .map_err(|error| {
+                if error.is_authority_refusal() {
+                    EntryError::no_grant_match()
+                } else {
+                    EntryError::refused()
+                }
+            })
         }
     }
 
@@ -345,7 +390,10 @@ where
             .await?;
         let caller_principal =
             normalize_iam_principal(&caller_principal).ok_or_else(EntryError::refused)?;
-        let (_, run_token) = self.admit_new_run(runtime_arn, &caller_principal).await?;
+        let launcher_subject = launcher_subject(&headers)?;
+        let (_, run_token) = self
+            .admit_new_run(runtime_arn, &caller_principal, launcher_subject.as_ref())
+            .await?;
         let transformed_headers =
             Map::from_iter([(RUN_TOKEN_HEADER.to_owned(), Value::String(run_token))]);
         Ok(json!({
@@ -363,17 +411,32 @@ where
         &self,
         runtime_arn: &str,
         caller_principal: &str,
+        launcher_subject: Option<&(String, String)>,
     ) -> Result<(String, String), EntryError> {
         let run_id = self.run_ids.new_run_id()?;
         if run_id.len() < 33 || HeaderValue::from_str(&run_id).is_err() {
             return Err(EntryError::refused());
         }
         let attempt = match self.grants.active_grants(runtime_arn).await {
-            Ok(grants) => {
-                self.admitter
-                    .admit_run(&run_id, &grants, runtime_arn, caller_principal)
-                    .await
-            }
+            Ok(grants) => match launcher_subject {
+                Some((agent_id, harness_id)) => {
+                    self.admitter
+                        .admit_launcher_run(
+                            &run_id,
+                            &grants,
+                            runtime_arn,
+                            caller_principal,
+                            agent_id,
+                            harness_id,
+                        )
+                        .await
+                }
+                None => {
+                    self.admitter
+                        .admit_run(&run_id, &grants, runtime_arn, caller_principal)
+                        .await
+                }
+            },
             Err(error) => Err(error),
         };
         match attempt {
@@ -407,6 +470,27 @@ where
                 Err(error)
             }
         }
+    }
+}
+
+fn launcher_subject(headers: &HeaderMap) -> Result<Option<(String, String)>, EntryError> {
+    let value = |name| match headers.get(name) {
+        None => Ok(None),
+        Some(value) => value
+            .to_str()
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(Some)
+            .ok_or_else(EntryError::refused),
+    };
+    let agent_id = value(AGENT_ID_HEADER)?;
+    let harness_id = value(HARNESS_ID_HEADER)?;
+    match (agent_id, harness_id) {
+        (None, None) => Ok(None),
+        (Some(agent_id), Some(harness_id)) => {
+            Ok(Some((agent_id.to_owned(), harness_id.to_owned())))
+        }
+        _ => Err(EntryError::refused()),
     }
 }
 

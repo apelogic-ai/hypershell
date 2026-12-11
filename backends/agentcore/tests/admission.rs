@@ -31,6 +31,8 @@ const TOOL_AUDIENCE: &str = "tool-gateway-audience";
 const RUNTIME_ARN: &str =
     "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/runtime-example";
 const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/runtime-caller";
+const AGENT_ID: &str = "agent-authorized";
+const HARNESS_ID: &str = "harness-authorized";
 
 #[derive(Clone, Copy)]
 struct FixedClock;
@@ -227,6 +229,64 @@ where
     (verifier, grant)
 }
 
+fn launcher_authority_fixture<C>(clock: C) -> (AuthorityVerifier<C>, Value)
+where
+    C: BackendClock,
+{
+    let signer = Ed25519KeyPair::generate().expect("authority signing key");
+    let keys = AuthorityKeySet::from_json(
+        &json!({
+            AUTHORITY_KEY_ID: {
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "x": URL_SAFE_NO_PAD.encode(signer.public_key().as_ref()),
+            }
+        })
+        .to_string(),
+    )
+    .expect("authority key set");
+    let verifier =
+        AuthorityVerifier::new(keys, clock, BACKEND_ID.to_owned()).expect("authority verifier");
+    let signed = json!({
+        "grantId": "grant-launcher",
+        "backendRef": { "id": BACKEND_ID },
+        "workflowDigest": "sha256:workflow",
+        "principal": {
+            "agentRef": { "id": AGENT_ID },
+            "launcherRef": { "id": RUNTIME_ARN },
+            "allowedHarnesses": [HARNESS_ID],
+            "callerPrincipals": [ROLE_ARN]
+        },
+        "toolsByStep": { "step-example": ["allowed-tool", "agent-only-tool"] },
+        "launcherToolsByStep": { "step-example": ["allowed-tool", "launcher-only-tool"] },
+        "loopBounds": {},
+        "spendCap": { "amount": "1.00", "currency": "USD" },
+        "policySequence": 1,
+        "notAfter": "2099-01-01T00:00:00Z",
+    });
+    let canonical = canonicalize_json(&signed).expect("canonical grant");
+    let signature = URL_SAFE_NO_PAD.encode(signer.sign(canonical.as_bytes()).as_ref());
+    let grant = json!({
+        "apiVersion": "v0",
+        "kind": "FlowGrant",
+        "metadata": {
+            "id": "grant-launcher",
+            "generation": 1,
+            "resourceVersion": "version-example"
+        },
+        "spec": {
+            "signed": signed,
+            "signature": {
+                "algorithm": "Ed25519",
+                "keyId": AUTHORITY_KEY_ID,
+                "value": signature
+            }
+        },
+        "status": { "observedGeneration": 0, "conditions": [] }
+    });
+    (verifier, grant)
+}
+
 fn call_event(token: &str) -> Value {
     json!({
         "mcp": {
@@ -240,13 +300,80 @@ fn call_event(token: &str) -> Value {
                         "name": "allowed-tool",
                         "arguments": {
                             "text": "hello",
-                            "_hypershell": { "runId": "forged-run" }
+                            "_hypershell": {
+                                "runId": "forged-run",
+                                "agent": "agent-forged",
+                                "harness": "harness-forged"
+                            }
                         }
                     }
                 }
             }
         }
     })
+}
+
+#[tokio::test]
+async fn launcher_token_binds_agent_and_harness_and_ignores_forged_request_names() {
+    let (authority_verifier, grant) = launcher_authority_fixture(SystemClock);
+    let signer = LocalKmsSigner::new();
+    let store = MemoryAuthorityStore::default();
+    let admitted = RunAdmitter::new(
+        authority_verifier,
+        SystemClock,
+        signer.clone(),
+        store.clone(),
+        RUN_TOKEN_ISSUER,
+        [RUNTIME_AUDIENCE, TOOL_AUDIENCE],
+        300,
+        120,
+    )
+    .admit_launcher(
+        "run-launcher",
+        &[grant],
+        RUNTIME_ARN,
+        ROLE_ARN,
+        AGENT_ID,
+        HARNESS_ID,
+    )
+    .await
+    .expect("launcher run is admitted");
+
+    let claims = RunTokenVerifier::new(
+        RUN_TOKEN_KEY_ID,
+        signer.public_key_der(),
+        RUN_TOKEN_ISSUER,
+        TOOL_AUDIENCE,
+        SystemClock,
+    )
+    .expect("run token verifier")
+    .verify(admitted.token())
+    .expect("launcher token verifies");
+    assert_eq!(claims.agent_id(), Some(AGENT_ID));
+    assert_eq!(claims.harness_id(), Some(HARNESS_ID));
+
+    let held = store
+        .held_authority("run-launcher")
+        .await
+        .expect("store read")
+        .expect("held authority");
+    assert_eq!(held.agent_id.as_deref(), Some(AGENT_ID));
+    assert_eq!(held.harness_id.as_deref(), Some(HARNESS_ID));
+    assert_eq!(held.allowed_tools, ["allowed-tool"]);
+
+    let interceptor = Interceptor::new(
+        RUN_TOKEN_KEY_ID,
+        signer.public_key_der(),
+        RUN_TOKEN_ISSUER,
+        TOOL_AUDIENCE,
+        store,
+    )
+    .expect("interceptor");
+    let output = interceptor
+        .handle(call_event(admitted.token()))
+        .await
+        .expect("the signed token identity, not forged request names, is used");
+    assert!(output.pointer("/mcp/transformedGatewayRequest").is_some());
 }
 
 #[tokio::test]
@@ -291,6 +418,8 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
     assert_eq!(claims.run_id(), "run-example");
     assert_eq!(claims.grant_digest(), admitted.grant_digest());
     assert_eq!(claims.runtime_arn(), RUNTIME_ARN);
+    assert_eq!(claims.agent_id(), None);
+    assert_eq!(claims.harness_id(), None);
     assert_eq!(claims.issuer(), RUN_TOKEN_ISSUER);
     assert_eq!(claims.audiences(), [RUNTIME_AUDIENCE, TOOL_AUDIENCE]);
     assert_token_matches_contract(admitted.token());
@@ -316,6 +445,8 @@ async fn mints_a_jose_es256_token_from_a_der_signature() {
     assert_eq!(held.grant_digest, admitted.grant_digest());
     assert_eq!(held.runtime_arn, RUNTIME_ARN);
     assert_eq!(held.caller_principal, ROLE_ARN);
+    assert_eq!(held.agent_id, None);
+    assert_eq!(held.harness_id, None);
     assert_eq!(held.state, RunState::Admitted);
     assert_eq!(held.created_at, 1_800_000_000);
     assert_eq!(held.updated_at, 1_800_000_000);

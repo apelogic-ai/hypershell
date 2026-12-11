@@ -652,6 +652,21 @@ impl AuthorityStore for DynamoAuthorityStore {
                 .and_then(|value| value.as_s().ok())
                 .filter(|value| !value.is_empty())
                 .ok_or(StoreError)?;
+            let agent_id = item
+                .get("agent_id")
+                .and_then(|value| value.as_s().ok())
+                .filter(|value| !value.is_empty());
+            let harness_id = item
+                .get("harness_id")
+                .and_then(|value| value.as_s().ok())
+                .filter(|value| !value.is_empty());
+            let (agent_id, harness_id) = match (agent_id, harness_id) {
+                (None, None) => (None, None),
+                (Some(agent_id), Some(harness_id)) => {
+                    (Some(agent_id.to_owned()), Some(harness_id.to_owned()))
+                }
+                _ => return Err(StoreError),
+            };
             let created_at = item
                 .get("created_at")
                 .and_then(|value| value.as_n().ok())
@@ -677,6 +692,8 @@ impl AuthorityStore for DynamoAuthorityStore {
                 grant_digest: grant_digest.to_owned(),
                 runtime_arn: runtime_arn.to_owned(),
                 caller_principal: caller_principal.to_owned(),
+                agent_id,
+                harness_id,
                 state,
                 created_at,
                 updated_at,
@@ -1053,9 +1070,15 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
         let table_name = self.table_name.clone();
         let run_id = run_id.to_owned();
         async move {
+            match (&authority.agent_id, &authority.harness_id) {
+                (None, None) => {}
+                (Some(agent_id), Some(harness_id))
+                    if !agent_id.is_empty() && !harness_id.is_empty() => {}
+                _ => return Err(AdmissionError::storage()),
+            }
             let allowed_tools = serde_json::to_string(&authority.allowed_tools)
                 .map_err(|_| AdmissionError::storage())?;
-            client
+            let mut put = client
                 .put_item()
                 .table_name(table_name)
                 .item("run_id", AttributeValue::S(run_id))
@@ -1078,10 +1101,13 @@ impl HeldAuthorityWriter for DynamoAuthorityStore {
                     "caller_principal",
                     AttributeValue::S(authority.caller_principal),
                 )
-                .item("allowed_tools", AttributeValue::S(allowed_tools))
-                .send()
-                .await
-                .map_err(|_| AdmissionError::storage())?;
+                .item("allowed_tools", AttributeValue::S(allowed_tools));
+            if let (Some(agent_id), Some(harness_id)) = (authority.agent_id, authority.harness_id) {
+                put = put
+                    .item("agent_id", AttributeValue::S(agent_id))
+                    .item("harness_id", AttributeValue::S(harness_id));
+            }
+            put.send().await.map_err(|_| AdmissionError::storage())?;
             Ok(())
         }
     }

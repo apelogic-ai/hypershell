@@ -31,8 +31,11 @@ pub fn runtime_handoff_evidence(headers: &HeaderMap) -> Value {
         .then_some(RUN_TOKEN_HEADER_NAME)
         .into_iter()
         .collect::<Vec<_>>();
-    let run_claim_matches_runtime_session = RunClaims::from_token(run_token_from_headers(headers))
-        .ok()
+    let claims = RunClaims::from_token(run_token_from_headers(headers)).ok();
+    let launcher_subject_present = claims
+        .as_ref()
+        .is_some_and(|claims| claims.agent_id.is_some() && claims.harness_id.is_some());
+    let run_claim_matches_runtime_session = claims
         .zip(
             headers
                 .get(RUNTIME_SESSION_HEADER)
@@ -42,6 +45,7 @@ pub fn runtime_handoff_evidence(headers: &HeaderMap) -> Value {
     json!({
         "event": "runtimeAdmissionHandoff",
         "allowlistedHeaderNames": allowlisted_header_names,
+        "launcherSubjectPresent": launcher_subject_present,
         "runClaimMatchesRuntimeSession": run_claim_matches_runtime_session,
     })
 }
@@ -525,6 +529,8 @@ fn run_event(
 #[derive(Clone, Debug)]
 struct RunClaims {
     run_id: String,
+    agent_id: Option<String>,
+    harness_id: Option<String>,
 }
 
 impl RunClaims {
@@ -551,8 +557,23 @@ impl RunClaims {
             .ok_or(ProbeError::InvalidRunToken {
                 reason: RunTokenRefusal::MissingAuthorityClaim,
             })?;
+        let (agent_id, harness_id) = match (claims.get("agent"), claims.get("harness")) {
+            (None, None) => (None, None),
+            (Some(Value::String(agent_id)), Some(Value::String(harness_id)))
+                if !agent_id.is_empty() && !harness_id.is_empty() =>
+            {
+                (Some(agent_id.clone()), Some(harness_id.clone()))
+            }
+            _ => {
+                return Err(ProbeError::InvalidRunToken {
+                    reason: RunTokenRefusal::IncompleteLauncherSubject,
+                });
+            }
+        };
         Ok(Self {
             run_id: run_id.to_owned(),
+            agent_id,
+            harness_id,
         })
     }
 }
@@ -563,6 +584,7 @@ pub enum RunTokenRefusal {
     Malformed,
     MissingRunClaim,
     MissingAuthorityClaim,
+    IncompleteLauncherSubject,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -591,6 +613,9 @@ impl ProbeError {
                     RunTokenRefusal::Malformed => "malformed",
                     RunTokenRefusal::MissingRunClaim => "missing run claim",
                     RunTokenRefusal::MissingAuthorityClaim => "missing authority claim",
+                    RunTokenRefusal::IncompleteLauncherSubject => {
+                        "incomplete launcher subject"
+                    }
                 }
             ),
             Self::UnexpectedOutcome => "ProbeError::UnexpectedOutcome".to_owned(),
@@ -632,10 +657,12 @@ mod tests {
 
     #[test]
     fn reads_claims_serialized_from_admissions_run_token_type() {
-        let claims = RunTokenClaims::new(
+        let claims = RunTokenClaims::new_with_subject(
             "run-1",
             "arn:example:runtime",
             "sha256:authority",
+            None,
+            None,
             "https://issuer.example.invalid",
             ["runtime-audience"],
             1_800_000_000,
@@ -647,5 +674,34 @@ mod tests {
         let observed = RunClaims::from_token(&token).expect("admission token shape is accepted");
 
         assert_eq!(observed.run_id, "run-1");
+        assert_eq!(observed.agent_id, None);
+        assert_eq!(observed.harness_id, None);
+    }
+
+    #[test]
+    fn loads_the_launcher_subject_from_the_token_not_request_names() {
+        let request = serde_json::json!({
+            "agent": "agent-requested",
+            "harness": "harness-requested"
+        });
+        let claims = RunTokenClaims::new_with_subject(
+            "run-1",
+            "arn:example:launcher",
+            "sha256:authority",
+            Some("agent-token"),
+            Some("harness-token"),
+            "https://issuer.example.invalid",
+            ["runtime-audience"],
+            1_800_000_000,
+            1_800_000_300,
+        );
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims JSON"));
+        let token = format!("test-header.{payload}.test-signature");
+
+        let observed = RunClaims::from_token(&token).expect("launcher token shape is accepted");
+
+        assert_eq!(request["agent"], "agent-requested");
+        assert_eq!(observed.agent_id.as_deref(), Some("agent-token"));
+        assert_eq!(observed.harness_id.as_deref(), Some("harness-token"));
     }
 }

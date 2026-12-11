@@ -3767,8 +3767,12 @@ export interface components {
             workflowDigest: string;
             /** @description The admitted principal. The documented entry fields do not close its identity shape. */
             principal: {
-                /** @description The agent object reference whose id is the AgentCore runtime ARN. */
+                /** @description The admitted agent object reference. For a direct runtime agent its id is the runtime ARN; for a launcher agent it is the platform agent id. */
                 agentRef?: components["schemas"]["strictObjectReference"];
+                /** @description The shared launcher runtime ARN for a registered agent. Omitted for a direct runtime agent. */
+                launcherRef?: components["schemas"]["strictObjectReference"];
+                /** @description Opaque harness ids the registered agent may use through its launcher. Omitted for a direct runtime agent. */
+                allowedHarnesses?: string[];
                 /** @description IAM role ARN strings permitted to start the agent through the entry gateway. When an assumed-role caller is matched, any IAM path is ignored; the partition, account, and final role name must match exactly. */
                 callerPrincipals?: string[];
             } & {
@@ -3776,6 +3780,10 @@ export interface components {
             };
             /** @description The signed tool ceiling keyed by workflow step. */
             toolsByStep: {
+                [key: string]: unknown;
+            };
+            /** @description The signed launcher tool ceiling keyed by workflow step. Required by admission for a launcher agent and omitted for a direct runtime agent. */
+            launcherToolsByStep?: {
                 [key: string]: unknown;
             };
             loopBounds: {
@@ -3815,8 +3823,12 @@ export interface components {
                     workflowDigest: string;
                     /** @description The admitted principal. The documented entry fields do not close its identity shape. */
                     principal: {
-                        /** @description The agent object reference whose id is the AgentCore runtime ARN. */
+                        /** @description The admitted agent object reference. For a direct runtime agent its id is the runtime ARN; for a launcher agent it is the platform agent id. */
                         agentRef?: components["schemas"]["strictObjectReference"];
+                        /** @description The shared launcher runtime ARN for a registered agent. Omitted for a direct runtime agent. */
+                        launcherRef?: components["schemas"]["strictObjectReference"];
+                        /** @description Opaque harness ids the registered agent may use through its launcher. Omitted for a direct runtime agent. */
+                        allowedHarnesses?: string[];
                         /** @description IAM role ARN strings permitted to start the agent through the entry gateway. When an assumed-role caller is matched, any IAM path is ignored; the partition, account, and final role name must match exactly. */
                         callerPrincipals?: string[];
                     } & {
@@ -3824,6 +3836,10 @@ export interface components {
                     };
                     /** @description The signed tool ceiling keyed by workflow step. */
                     toolsByStep: {
+                        [key: string]: unknown;
+                    };
+                    /** @description The signed launcher tool ceiling keyed by workflow step. Required by admission for a launcher agent and omitted for a direct runtime agent. */
+                    launcherToolsByStep?: {
                         [key: string]: unknown;
                     };
                     loopBounds: {

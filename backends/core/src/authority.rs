@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     error::Error,
     fmt,
     time::{SystemTime, UNIX_EPOCH},
@@ -187,17 +187,50 @@ where
         let caller_role =
             normalize_iam_principal(caller_principal).ok_or_else(AuthorityError::binding)?;
         let caller_role = iam_role_identity(&caller_role).ok_or_else(AuthorityError::binding)?;
-        let mut selected: Option<(u64, String, HeldAuthority, Vec<String>)> = None;
+        self.admit_matching_runtime_run(flow_grants, |resource| {
+            if !runtime_and_caller_match(resource, runtime_arn, caller_role) {
+                return None;
+            }
+            Some(RunGrantMatch {
+                allowed_tools: one_allowed_tool_list(resource)?,
+                agent_id: None,
+                harness_id: None,
+            })
+        })
+    }
+
+    pub fn admit_launcher_run(
+        &self,
+        flow_grants: &[Value],
+        launcher_arn: &str,
+        caller_principal: &str,
+        agent_id: &str,
+        harness_id: &str,
+    ) -> Result<AdmittedRuntimeAuthority, AuthorityError> {
+        if launcher_arn.is_empty() || agent_id.is_empty() || harness_id.is_empty() {
+            return Err(AuthorityError::binding());
+        }
+        let caller_role =
+            normalize_iam_principal(caller_principal).ok_or_else(AuthorityError::binding)?;
+        let caller_role = iam_role_identity(&caller_role).ok_or_else(AuthorityError::binding)?;
+        self.admit_matching_runtime_run(flow_grants, |resource| {
+            launcher_grant_match(resource, launcher_arn, caller_role, agent_id, harness_id)
+        })
+    }
+
+    fn admit_matching_runtime_run(
+        &self,
+        flow_grants: &[Value],
+        mut match_grant: impl FnMut(&FlowGrant) -> Option<RunGrantMatch>,
+    ) -> Result<AdmittedRuntimeAuthority, AuthorityError> {
+        let mut selected: Option<(u64, String, HeldAuthority, RunGrantMatch)> = None;
         let mut matching_expired = false;
 
         for received in flow_grants {
             let Ok(resource) = serde_json::from_value::<FlowGrant>(received.clone()) else {
                 continue;
             };
-            if !runtime_and_caller_match(&resource, runtime_arn, caller_role) {
-                continue;
-            }
-            let Some(allowed_tools) = one_allowed_tool_list(&resource) else {
+            let Some(matched) = match_grant(&resource) else {
                 continue;
             };
             let held = match self.verify_flow_grant(received) {
@@ -214,16 +247,18 @@ where
                 .as_ref()
                 .is_none_or(|current| (sequence, grant_id.as_str()) > (current.0, &current.1));
             if replaces_selected {
-                selected = Some((sequence, grant_id, held, allowed_tools));
+                selected = Some((sequence, grant_id, held, matched));
             }
         }
 
         selected
             .map(
-                |(_, grant_id, flow_grant, allowed_tools)| AdmittedRuntimeAuthority {
+                |(_, grant_id, flow_grant, matched)| AdmittedRuntimeAuthority {
                     grant_id,
                     flow_grant,
-                    allowed_tools,
+                    allowed_tools: matched.allowed_tools,
+                    agent_id: matched.agent_id,
+                    harness_id: matched.harness_id,
                 },
             )
             .ok_or_else(|| {
@@ -387,6 +422,9 @@ fn runtime_and_caller_match(
         .agent_ref
         .as_ref()
         .is_some_and(|agent| agent.id == runtime_arn);
+    let direct_runtime_shape = principal.launcher_ref.is_none()
+        && principal.allowed_harnesses.is_none()
+        && grant.spec.signed.launcher_tools_by_step.is_empty();
     let mut caller_matches = false;
     for granted_principal in &principal.caller_principals {
         let Some(granted_role) = iam_role_identity(granted_principal) else {
@@ -394,7 +432,62 @@ fn runtime_and_caller_match(
         };
         caller_matches |= granted_role == caller_role;
     }
-    runtime_matches && caller_matches
+    runtime_matches && direct_runtime_shape && caller_matches
+}
+
+struct RunGrantMatch {
+    allowed_tools: Vec<String>,
+    agent_id: Option<String>,
+    harness_id: Option<String>,
+}
+
+fn launcher_grant_match(
+    grant: &FlowGrant,
+    launcher_arn: &str,
+    caller_role: IamRoleIdentity<'_>,
+    agent_id: &str,
+    harness_id: &str,
+) -> Option<RunGrantMatch> {
+    let principal = &grant.spec.signed.principal;
+    if principal.agent_ref.as_ref()?.id != agent_id
+        || principal.launcher_ref.as_ref()?.id != launcher_arn
+    {
+        return None;
+    }
+    let harnesses = principal.allowed_harnesses.as_ref()?;
+    if harnesses.is_empty()
+        || harnesses.iter().any(String::is_empty)
+        || harnesses.iter().collect::<HashSet<_>>().len() != harnesses.len()
+        || !harnesses.iter().any(|allowed| allowed == harness_id)
+    {
+        return None;
+    }
+    if !caller_list_matches(&principal.caller_principals, caller_role) {
+        return None;
+    }
+    let agent_tools = one_allowed_tool_list(grant)?;
+    let launcher_tools = one_tool_list(&grant.spec.signed.launcher_tools_by_step)?;
+    let launcher_tools = launcher_tools.iter().collect::<HashSet<_>>();
+    let allowed_tools = agent_tools
+        .into_iter()
+        .filter(|tool| launcher_tools.contains(tool))
+        .collect();
+    Some(RunGrantMatch {
+        allowed_tools,
+        agent_id: Some(agent_id.to_owned()),
+        harness_id: Some(harness_id.to_owned()),
+    })
+}
+
+fn caller_list_matches(callers: &[String], caller_role: IamRoleIdentity<'_>) -> bool {
+    let mut matched = false;
+    for granted_principal in callers {
+        let Some(granted_role) = iam_role_identity(granted_principal) else {
+            return false;
+        };
+        matched |= granted_role == caller_role;
+    }
+    matched
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -431,7 +524,11 @@ fn iam_role_identity(principal: &str) -> Option<IamRoleIdentity<'_>> {
 }
 
 fn one_allowed_tool_list(grant: &FlowGrant) -> Option<Vec<String>> {
-    let mut values = grant.spec.signed.tools_by_step.values();
+    one_tool_list(&grant.spec.signed.tools_by_step)
+}
+
+fn one_tool_list(tools_by_step: &serde_json::Map<String, Value>) -> Option<Vec<String>> {
+    let mut values = tools_by_step.values();
     let tools = values.next()?.as_array()?;
     if values.next().is_some() {
         return None;
@@ -604,6 +701,8 @@ pub struct AdmittedRuntimeAuthority {
     grant_id: String,
     flow_grant: HeldAuthority,
     allowed_tools: Vec<String>,
+    agent_id: Option<String>,
+    harness_id: Option<String>,
 }
 
 impl AdmittedRuntimeAuthority {
@@ -625,6 +724,16 @@ impl AdmittedRuntimeAuthority {
     #[must_use]
     pub fn allowed_tools(&self) -> &[String] {
         &self.allowed_tools
+    }
+
+    #[must_use]
+    pub fn agent_id(&self) -> Option<&str> {
+        self.agent_id.as_deref()
+    }
+
+    #[must_use]
+    pub fn harness_id(&self) -> Option<&str> {
+        self.harness_id.as_deref()
     }
 }
 
