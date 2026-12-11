@@ -99,14 +99,43 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await expect.poll(graphTopGap).toBeLessThan(70);
 
   const before = (await canvas.boundingBox())!;
-  await canvas.getByRole("button", { name: "Agent Customer support agent" }).click();
+  const selectedAgent = canvas.getByRole("button", { name: "Agent Customer support agent" });
+  await selectedAgent.click();
   const panel = page.getByRole("complementary", { name: "Customer support agent details" });
   await expect(panel).toContainText("The resource policy admits callers outside the governed entry path.");
   await expect(panel.getByRole("link", { name: "Open agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
   const after = (await canvas.boundingBox())!;
   const panelBox = (await panel.boundingBox())!;
-  expect(after.width).toBeLessThan(before.width);
-  expect(after.x + after.width).toBeLessThanOrEqual(panelBox.x);
+  const selectedAgentBox = (await selectedAgent.boundingBox())!;
+  expect(after).toEqual(before);
+  expect(panelBox.x).toBeGreaterThanOrEqual(selectedAgentBox.x + selectedAgentBox.width);
+  expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(after.x + after.width);
+  await expect(selectedAgent).toHaveAttribute("aria-pressed", "true");
+
+  const target = canvas.getByRole("button", { name: "Tool target tickets" });
+  await target.click();
+  const targetPanel = page.getByRole("complementary", { name: "tickets details" });
+  const [targetBox, targetPanelBox] = [(await target.boundingBox())!, (await targetPanel.boundingBox())!];
+  expect((await canvas.boundingBox())!).toEqual(before);
+  expect(targetPanelBox.x + targetPanelBox.width).toBeLessThanOrEqual(targetBox.x);
+  await expect(target).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(targetPanel).toHaveCount(0);
+
+  await selectedAgent.click();
+  await mapControls.getByRole("button", { name: "Zoom in" }).click();
+  await expect(panel).toHaveCount(0);
+
+  await selectedAgent.click();
+  const panningPanel = page.getByRole("complementary", { name: "Customer support agent details" });
+  const pane = canvas.locator(".react-flow__pane");
+  const paneBox = (await pane.boundingBox())!;
+  await page.mouse.move(paneBox.x + 80, paneBox.y + paneBox.height - 100);
+  await page.mouse.down();
+  await page.mouse.move(paneBox.x + 120, paneBox.y + paneBox.height - 80, { steps: 4 });
+  await page.mouse.up();
+  await expect(panningPanel).toHaveCount(0);
+  await mapControls.getByRole("button", { name: "Reset layout" }).click();
 
   await page.getByRole("button", { name: "Gaps only" }).click();
   await expect(canvas.getByRole("button", { name: "Agent Ticket triage agent" })).toHaveAttribute("data-dimmed", "true");
@@ -117,8 +146,6 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await mapControls.getByRole("button", { name: "Zoom in" }).click();
   await expect(viewport).not.toHaveAttribute("style", beforeZoom ?? "");
   await mapControls.getByRole("button", { name: "Reset layout" }).click();
-  await panel.getByRole("button", { name: "Close" }).click();
-  await expect(panel).toHaveCount(0);
   await expectReadOnly(page);
 });
 
