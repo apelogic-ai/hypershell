@@ -18,8 +18,8 @@ use hypershell_agentcore::{
         delete_connection, is_connection_id, provision, sync_connections, unwrap_error_for,
     },
     connection_recipe::{
-        ConnectionStore, JIRA_SERVICE, NoStore, RECIPES, Recipe, ResourceNames, StoreError,
-        configured_recipes, jira_read_schema,
+        ConnectionStore, JIRA_DELEGATED, JIRA_SERVICE, NoStore, RECIPES, Recipe, ResourceNames,
+        StoreError, TargetGrant, configured_recipes, connection_declarations, jira_read_schema,
     },
     connection_store::{AwsConnectionStore, store_error_for},
     connection_value::{
@@ -30,6 +30,7 @@ use hypershell_agentcore::{
 use hypershell_governor_core::{SecretString, authority::canonicalize_json};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     net::TcpListener,
     sync::{
@@ -122,6 +123,9 @@ fn jira_request(plaintext: &Value, connection: Value) -> Example {
     if let Some(parameters) = connection.get("parameters") {
         binding["parameters"] = parameters.clone();
     }
+    if let Some(subject_ref) = connection.get("subjectRef") {
+        binding["subjectRef"] = subject_ref.clone();
+    }
     let data_key = URL_SAFE_NO_PAD
         .decode(vector["dataKey"].as_str().expect("dataKey"))
         .expect("key");
@@ -167,12 +171,25 @@ fn jira() -> Example {
     )
 }
 
+fn jira_delegated() -> Example {
+    jira_request(
+        &json!({ "clientId": "client-id-1", "clientSecret": "s3cr3t-never-shown" }),
+        json!({
+            "connectionKind": "jira",
+            "name": "main",
+            "mode": "delegated",
+            "subjectRef": "user-1",
+            "parameters": { "cloudId": CLOUD_ID },
+        }),
+    )
+}
+
 fn example() -> Example {
     jira()
 }
 
 /// A target as it was made: its name, the provider it uses, its document and its scopes.
-type MadeTarget = (String, String, String, Vec<String>);
+type MadeTarget = (String, String, String, Vec<String>, TargetGrant);
 
 /// Stands in for AWS: remembers what exists, records every call, and can be told to fail one kind of call.
 #[derive(Default)]
@@ -253,8 +270,8 @@ impl ConnectionStore for FakeStore {
             .lock()
             .expect("targets")
             .iter()
-            .find(|(existing, _, _, _)| existing == name)
-            .map(|(existing, _, _, _)| format!("target-ref:{existing}")))
+            .find(|(existing, _, _, _, _)| existing == name)
+            .map(|(existing, _, _, _, _)| format!("target-ref:{existing}")))
     }
 
     async fn create_target(
@@ -263,6 +280,7 @@ impl ConnectionStore for FakeStore {
         provider_ref: &str,
         schema: &str,
         scopes: &[&str],
+        grant: TargetGrant,
     ) -> Result<String, StoreError> {
         self.step("create_target", name)?;
         self.targets.lock().expect("targets").push((
@@ -270,6 +288,7 @@ impl ConnectionStore for FakeStore {
             provider_ref.to_owned(),
             schema.to_owned(),
             scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            grant,
         ));
         Ok(format!("target-ref:{name}"))
     }
@@ -282,7 +301,7 @@ impl ConnectionStore for FakeStore {
         self.targets
             .lock()
             .expect("targets")
-            .retain(|(existing, _, _, _)| existing != name);
+            .retain(|(existing, _, _, _, _)| existing != name);
         Ok(())
     }
 
@@ -436,6 +455,21 @@ impl ConnectionControl for FakeControl {
         self.reported.lock().expect("reported").push((
             connection.id.clone(),
             format!("active {credential_provider_ref} {target_ref}"),
+        ));
+        Ok(())
+    }
+
+    async fn report_awaiting_authorization(
+        &self,
+        _: &RegistrationSecret,
+        connection: &PendingConnection,
+        credential_provider_ref: &str,
+        target_ref: &str,
+        _: &str,
+    ) -> Result<(), ConnectionSyncError> {
+        self.reported.lock().expect("reported").push((
+            connection.id.clone(),
+            format!("awaiting-authorization {credential_provider_ref} {target_ref}"),
         ));
         Ok(())
     }
@@ -933,6 +967,7 @@ async fn a_jira_service_connection_is_set_up_from_its_recipe_and_nothing_else() 
     assert_eq!(targets[0].1, format!("provider-ref:{}", names.provider));
     assert_eq!(targets[0].3, ["read:jira-work"]);
     assert_eq!(targets[0].2, jira_read_schema(CLOUD_ID));
+    assert_eq!(targets[0].4, TargetGrant::ClientCredentials);
     // Names come from the install's prefix and the connection's ID: no word of the request is in them.
     assert_eq!(
         names,
@@ -951,6 +986,25 @@ async fn a_jira_service_connection_is_set_up_from_its_recipe_and_nothing_else() 
     assert!(
         names.secret.starts_with("example/connections/")
             && names.provider.starts_with("example-connection-")
+    );
+}
+
+#[tokio::test]
+async fn a_jira_delegated_connection_uses_user_federation_for_the_same_write_only_app_value() {
+    let example = jira_delegated();
+    let store = FakeStore::default();
+    assert!(matches!(
+        run(&example, RECIPES, &TestKey::new(), &store).await,
+        ProvisionOutcome::Provisioned { .. }
+    ));
+    let targets = store.targets.lock().expect("targets");
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].3, ["read:jira-work", "read:jira-user"]);
+    assert_eq!(targets[0].4, TargetGrant::UserFederation);
+    assert_eq!(
+        targets[0].2,
+        jira_read_schema(CLOUD_ID),
+        "the agent target does not expose the verifier operation"
     );
 }
 
@@ -1161,7 +1215,7 @@ async fn nothing_is_opened_or_made_for_a_connection_the_recipe_does_not_fit() {
     // No recipe for the system, or for the mode: the key service is not asked and nothing is made.
     for connection in [
         json!({ "connectionKind": "slack", "name": "main", "mode": "service", "parameters": { "cloudId": CLOUD_ID } }),
-        json!({ "connectionKind": "jira", "name": "main", "mode": "delegated", "subjectRef": "user-1", "parameters": { "cloudId": CLOUD_ID } }),
+        json!({ "connectionKind": "jira", "name": "main", "mode": "unknown", "parameters": { "cloudId": CLOUD_ID } }),
     ] {
         let example = jira_request(&json!({ "clientId": "a", "clientSecret": "b" }), connection);
         let (key, store) = (TestKey::new(), FakeStore::default());
@@ -1180,7 +1234,10 @@ async fn nothing_is_opened_or_made_for_a_connection_the_recipe_does_not_fit() {
         run(&jira(), &configured_recipes(None), &key, &store).await,
         failed(Refusal::NoTemplate)
     );
-    assert_eq!(configured_recipes(Some("jira")), [JIRA_SERVICE]);
+    assert_eq!(
+        configured_recipes(Some("jira")),
+        [JIRA_SERVICE, JIRA_DELEGATED]
+    );
     assert_eq!(configured_recipes(Some("slack, github")), []);
 
     // The site is checked by the recipe itself, before any key is asked for: missing, extra, or not a UUID.
@@ -1417,16 +1474,36 @@ fn key_service_failures_are_sorted_by_code() {
 #[test]
 fn the_heartbeat_declares_the_recipe_by_names_only() {
     assert_eq!(
-        JIRA_SERVICE.declaration(),
-        json!({
+        connection_declarations(&[JIRA_SERVICE, JIRA_DELEGATED]),
+        [json!({
             "kind": "jira",
-            "modes": ["service"],
+            "modes": ["service", "delegated"],
             "secretFields": ["clientId", "clientSecret"],
             "parameters": [{ "name": "cloudId", "description": "The Jira site's cloud ID.", "format": "uuid" }],
             "tools": [
                 { "name": "searchIssues", "action": "read" },
                 { "name": "getIssue", "action": "read" },
             ],
-        })
+            "delegatedAuthorization": {
+                "owner": "backend",
+                "scopes": ["read:jira-work", "read:jira-user"],
+            },
+        })]
+    );
+}
+
+#[test]
+fn the_jira_delegated_recipe_uses_the_fixed_current_user_operation() {
+    let verifier = JIRA_DELEGATED.consenter.expect("consenter verifier");
+    assert_eq!(verifier.operation_id, "getCurrentUser");
+    assert_eq!(verifier.email_field, "emailAddress");
+    assert_eq!(
+        verifier.url(&BTreeMap::from([(
+            "cloudId".to_owned(),
+            CLOUD_ID.to_owned()
+        )])),
+        Some(format!(
+            "https://api.atlassian.com/ex/jira/{CLOUD_ID}/rest/api/3/myself"
+        ))
     );
 }

@@ -76,7 +76,7 @@
         "phase": {
           "type": "string",
           "minLength": 1,
-          "description": "Known values are Unverified (no credential has been verified yet), Active, Revoking while backend resources are being removed, and Revoked after removal; consumers must handle unknown values."
+          "description": "Known values are Unverified (backend resources are not ready), AwaitingAuthorization (delegated resources are ready but the named person has not completed consent), Active, Revoking while backend resources are being removed, and Revoked after removal; consumers must handle unknown values."
         },
         "verifiedIdentity": {
           "type": "object",
@@ -105,7 +105,7 @@
       },
       "allOf": [
         {
-          "if": { "properties": { "phase": { "const": "Active" } }, "required": ["phase"] },
+          "if": { "properties": { "phase": { "enum": ["Active", "AwaitingAuthorization"], "description": "Strict because only phases with provisioned backend references may require those references." } }, "required": ["phase"] },
           "then": { "required": ["credentialProviderRef", "targetRef"] }
         }
       ]

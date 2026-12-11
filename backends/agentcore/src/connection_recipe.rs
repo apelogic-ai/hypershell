@@ -77,9 +77,39 @@ pub struct Recipe {
     pub template: Template,
     pub parameters: &'static [Parameter],
     pub tools: &'static [RecipeTool],
+    pub scopes: &'static [&'static str],
+    pub grant: TargetGrant,
+    pub consenter: Option<ConsenterVerification>,
 }
 
 const JIRA_READ_SCOPE: &str = "read:jira-work";
+const JIRA_USER_SCOPE: &str = "read:jira-user";
+
+/// How AgentCore obtains a token for a target made from a recipe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TargetGrant {
+    ClientCredentials,
+    UserFederation,
+}
+
+/// The fixed vendor operation that identifies who completed delegated consent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConsenterVerification {
+    pub server_prefix: &'static str,
+    pub server_parameter: &'static str,
+    pub path: &'static str,
+    pub operation_id: &'static str,
+    pub email_field: &'static str,
+}
+
+impl ConsenterVerification {
+    /// The verifier URL, built only from a recipe parameter that the recipe already checked.
+    #[must_use]
+    pub fn url(self, parameters: &BTreeMap<String, String>) -> Option<String> {
+        let parameter = parameters.get(self.server_parameter)?;
+        Some(format!("{}{parameter}{}", self.server_prefix, self.path))
+    }
+}
 
 /// Jira with an Atlassian service account's OAuth client: read access to work items through two operations.
 pub const JIRA_SERVICE: Recipe = Recipe {
@@ -109,10 +139,34 @@ pub const JIRA_SERVICE: Recipe = Recipe {
             action: ToolAction::Read,
         },
     ],
+    scopes: &[JIRA_READ_SCOPE],
+    grant: TargetGrant::ClientCredentials,
+    consenter: None,
+};
+
+/// Jira delegated access. The backend-owned vault holds each person's token, and the fixed current-user
+/// operation identifies who completed consent before the connection becomes active.
+pub const JIRA_DELEGATED: Recipe = Recipe {
+    template: Template {
+        connection_kind: "jira",
+        mode: "delegated",
+        secret_fields: &["clientId", "clientSecret"],
+    },
+    parameters: JIRA_SERVICE.parameters,
+    tools: JIRA_SERVICE.tools,
+    scopes: &[JIRA_READ_SCOPE, JIRA_USER_SCOPE],
+    grant: TargetGrant::UserFederation,
+    consenter: Some(ConsenterVerification {
+        server_prefix: "https://api.atlassian.com/ex/jira/",
+        server_parameter: "cloudId",
+        path: "/rest/api/3/myself",
+        operation_id: "getCurrentUser",
+        email_field: "emailAddress",
+    }),
 };
 
 /// Every recipe this Governor has.
-pub const RECIPES: &[Recipe] = &[JIRA_SERVICE];
+pub const RECIPES: &[Recipe] = &[JIRA_SERVICE, JIRA_DELEGATED];
 
 /// The recipes an install is set up for: those of this Governor whose system its deployment lists, as
 /// comma-separated names. A name this Governor has no recipe for is ignored; no list means none.
@@ -157,6 +211,7 @@ impl ConnectionStore for NoStore {
         _: &str,
         _: &str,
         _: &[&str],
+        _: TargetGrant,
     ) -> Result<String, StoreError> {
         Err(StoreError::NotAllowed)
     }
@@ -207,6 +262,48 @@ impl Recipe {
                     .is_some_and(|value| parameter.format.accepts(value))
             })
     }
+}
+
+/// Heartbeat declarations grouped by system. A system is one declaration even when recipes give it several
+/// modes, so the control plane cannot select one mode from a duplicate entry that omits its authorization rule.
+#[must_use]
+pub fn connection_declarations(recipes: &[Recipe]) -> Vec<Value> {
+    let mut declarations: Vec<Value> = Vec::new();
+    for recipe in recipes {
+        let existing = declarations.iter_mut().find(|declaration| {
+            declaration.get("kind").and_then(Value::as_str) == Some(recipe.template.connection_kind)
+        });
+        if let Some(declaration) = existing {
+            let modes = declaration["modes"].as_array_mut().expect("recipe modes");
+            if !modes.iter().any(|mode| mode == recipe.template.mode) {
+                modes.push(json!(recipe.template.mode));
+            }
+            let fields = declaration["secretFields"]
+                .as_array_mut()
+                .expect("recipe secret fields");
+            for field in recipe.template.secret_fields {
+                if !fields.iter().any(|existing| existing == field) {
+                    fields.push(json!(field));
+                }
+            }
+            if recipe.grant == TargetGrant::UserFederation {
+                declaration["delegatedAuthorization"] = json!({
+                    "owner": "backend",
+                    "scopes": recipe.scopes,
+                });
+            }
+        } else {
+            let mut declaration = recipe.declaration();
+            if recipe.grant == TargetGrant::UserFederation {
+                declaration["delegatedAuthorization"] = json!({
+                    "owner": "backend",
+                    "scopes": recipe.scopes,
+                });
+            }
+            declarations.push(declaration);
+        }
+    }
+    declarations
 }
 
 /// The names of a connection's resources, derived from its ID and the install's prefix and from nothing else.
@@ -276,6 +373,7 @@ pub trait ConnectionStore: Send + Sync {
         provider_ref: &str,
         schema: &str,
         scopes: &[&str],
+        grant: TargetGrant,
     ) -> impl Future<Output = Result<String, StoreError>> + Send;
 
     /// Deletes the exact target found under the derived name. The reference is what this store just found,
@@ -331,6 +429,7 @@ pub async fn set_up_jira_service(
     names: &ResourceNames,
     parameters: &BTreeMap<String, String>,
     fields: SecretFields,
+    recipe: &Recipe,
 ) -> Result<Provisioned, SetupError> {
     let cloud_id = parameters
         .get("cloudId")
@@ -365,7 +464,8 @@ pub async fn set_up_jira_service(
                     &names.target,
                     &provider_ref,
                     &jira_read_schema(cloud_id),
-                    &[JIRA_READ_SCOPE],
+                    recipe.scopes,
+                    recipe.grant,
                 )
                 .await?
         }

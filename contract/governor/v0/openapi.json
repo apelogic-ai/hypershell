@@ -1914,7 +1914,7 @@
             },
             "allOf": [
               {
-                "if": { "properties": { "phase": { "const": "Active" } }, "required": ["phase"] },
+                "if": { "properties": { "phase": { "enum": ["Active", "AwaitingAuthorization"], "description": "Strict because only phases with provisioned backend references may require those references." } }, "required": ["phase"] },
                 "then": { "required": ["credentialProviderRef", "targetRef"] }
               }
             ]

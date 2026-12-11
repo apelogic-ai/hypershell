@@ -2574,6 +2574,7 @@ run "grants_only_the_discovery_reads_used_by_the_scanner" {
         "bedrock-agentcore:GetAgentRuntime",
         "bedrock-agentcore:GetGateway",
         "bedrock-agentcore:GetGatewayTarget",
+        "bedrock-agentcore:GetHarness",
         "bedrock-agentcore:GetResourcePolicy",
         "bedrock-agentcore:ListAgentRuntimeEndpoints",
         "bedrock-agentcore:ListAgentRuntimes",
@@ -2582,6 +2583,9 @@ run "grants_only_the_discovery_reads_used_by_the_scanner" {
         "bedrock-agentcore:ListCodeInterpreters",
         "bedrock-agentcore:ListGatewayTargets",
         "bedrock-agentcore:ListGateways",
+        "bedrock-agentcore:ListHarnessEndpoints",
+        "bedrock-agentcore:ListHarnessVersions",
+        "bedrock-agentcore:ListHarnesses",
         "bedrock-agentcore:ListMemories",
         "bedrock-agentcore:ListOauth2CredentialProviders",
         "bedrock-agentcore:ListPaymentCredentialProviders",
@@ -3286,6 +3290,7 @@ run "grants_each_admission_action_to_only_its_role" {
       "bedrock-agentcore:GetAgentRuntime|*",
       "bedrock-agentcore:GetGateway|*",
       "bedrock-agentcore:GetGatewayTarget|*",
+      "bedrock-agentcore:GetHarness|*",
       "bedrock-agentcore:GetResourcePolicy|*",
       "bedrock-agentcore:ListAgentRuntimeEndpoints|*",
       "bedrock-agentcore:ListAgentRuntimes|*",
@@ -3294,6 +3299,9 @@ run "grants_each_admission_action_to_only_its_role" {
       "bedrock-agentcore:ListCodeInterpreters|*",
       "bedrock-agentcore:ListGatewayTargets|*",
       "bedrock-agentcore:ListGateways|*",
+      "bedrock-agentcore:ListHarnessEndpoints|*",
+      "bedrock-agentcore:ListHarnessVersions|*",
+      "bedrock-agentcore:ListHarnesses|*",
       "bedrock-agentcore:ListMemories|*",
       "bedrock-agentcore:ListOauth2CredentialProviders|*",
       "bedrock-agentcore:ListPaymentCredentialProviders|*",
@@ -3970,4 +3978,92 @@ run "creates_no_provisioner_network_for_discovery_only" {
     )
     error_message = "A discovery-only install has no provisioner, so the network option and its requirement do nothing there."
   }
+}
+
+run "gives_backend_owned_authorization_one_exact_workload_vault_access_and_refusal_cleanup" {
+  command = plan
+
+  variables {
+    connection_authorization = {
+      return_url = "https://portal.example.test/connections/result"
+    }
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_workload_identity.connection_authorization[0].name == "hypershell-connection-authorization" &&
+      aws_bedrockagentcore_workload_identity.connection_authorization[0].allowed_resource_oauth2_return_urls == toset(["https://portal.example.test/connections/result"]) &&
+      aws_bedrockagentcore_workload_identity.connection_authorization[0].tags == var.tags
+    )
+    error_message = "Delegated authorization must have one install-owned workload identity with only the fixed result URL."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_AUTHORIZATION_WORKLOAD"] == "hypershell-connection-authorization" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_AUTHORIZATION_RETURN_URL"] == "https://portal.example.test/connections/result" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_NAME_PREFIX"] == "hypershell"
+    )
+    error_message = "Renewal must receive the workload name, fixed result URL and install prefix needed for owned-provider cleanup."
+  }
+
+  assert {
+    condition = (
+      slice(jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement, 6, 9) == [
+        {
+          Effect = "Allow"
+          Action = ["bedrock-agentcore:GetWorkloadAccessTokenForUserId"]
+          Resource = [
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default/workload-identity/hypershell-connection-authorization",
+          ]
+        },
+        {
+          Effect = "Allow"
+          Action = ["bedrock-agentcore:GetResourceOauth2Token", "bedrock-agentcore:CompleteResourceTokenAuth"]
+          Resource = [
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default/oauth2credentialprovider/${var.name_prefix}-connection-*",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default/workload-identity/hypershell-connection-authorization",
+          ]
+        },
+        {
+          Effect = "Allow"
+          Action = [
+            "bedrock-agentcore:GetOauth2CredentialProvider",
+            "bedrock-agentcore:ListTagsForResource",
+            "bedrock-agentcore:DeleteOauth2CredentialProvider",
+          ]
+          Resource = [
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default",
+            "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:token-vault/default/oauth2credentialprovider/${var.name_prefix}-connection-*",
+          ]
+        },
+      ] &&
+      toset(flatten([
+        for statement in slice(jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement, 6, 9) : statement.Action
+        ])) == toset([
+        "bedrock-agentcore:GetWorkloadAccessTokenForUserId",
+        "bedrock-agentcore:GetResourceOauth2Token",
+        "bedrock-agentcore:CompleteResourceTokenAuth",
+        "bedrock-agentcore:GetOauth2CredentialProvider",
+        "bedrock-agentcore:ListTagsForResource",
+        "bedrock-agentcore:DeleteOauth2CredentialProvider",
+      ])
+    )
+    error_message = "Renewal delegated authorization must have exactly its three vault calls and three provider-cleanup calls on the install provider and workload resources."
+  }
+}
+
+run "refuses_an_unsafe_connection_authorization_return_url" {
+  command = plan
+
+  variables {
+    connection_authorization = {
+      return_url = "https://user@portal.example.test/connections/result?session=visible"
+    }
+  }
+
+  expect_failures = [var.connection_authorization]
 }

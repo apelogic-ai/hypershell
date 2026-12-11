@@ -52,10 +52,11 @@ locals {
     governor_renewal_schedule  = coalesce(var.names.governor_renewal_schedule, "${var.name_prefix}-governor-renewal")
 
     # The connection provisioner's names.
-    connection_provisioner_function  = coalesce(var.names.connection_provisioner_function, "${var.name_prefix}-connection-provisioner")
-    connection_provisioner_role      = coalesce(var.names.connection_provisioner_role, "${var.name_prefix}-connection-provisioner")
-    connection_provisioner_policy    = coalesce(var.names.connection_provisioner_policy, "${var.name_prefix}-connection-provisioner")
-    connection_provisioner_log_group = coalesce(var.names.connection_provisioner_log_group, "/aws/lambda/${var.name_prefix}-connection-provisioner")
+    connection_provisioner_function   = coalesce(var.names.connection_provisioner_function, "${var.name_prefix}-connection-provisioner")
+    connection_provisioner_role       = coalesce(var.names.connection_provisioner_role, "${var.name_prefix}-connection-provisioner")
+    connection_provisioner_policy     = coalesce(var.names.connection_provisioner_policy, "${var.name_prefix}-connection-provisioner")
+    connection_provisioner_log_group  = coalesce(var.names.connection_provisioner_log_group, "/aws/lambda/${var.name_prefix}-connection-provisioner")
+    connection_authorization_workload = coalesce(var.names.connection_authorization_workload, "${var.name_prefix}-connection-authorization")
   })
   backend_identity   = coalesce(var.handler_contract.backend_identity, "aws-${data.aws_caller_identity.current.account_id}-${var.aws_region}")
   authority_keys_url = "${trimsuffix(var.handler_contract.api_url, "/")}/.well-known/hypershell-authority-keys.json"
@@ -432,6 +433,10 @@ resource "aws_lambda_function" "governor_renewal" {
       # Changes with either renewal policy, so a policy edit rolls the configuration again after the IAM wait.
       HYPERSHELL_RENEWAL_POLICY_SHA256 = sha256(jsonencode(time_sleep.renewal_iam_propagation[0].triggers))
       HYPERSHELL_RUNTIME_ARNS          = jsonencode(local.governed_runtime_arns)
+      }, var.connection_authorization == null ? {} : {
+      HYPERSHELL_CONNECTION_AUTHORIZATION_RETURN_URL = var.connection_authorization.return_url
+      HYPERSHELL_CONNECTION_AUTHORIZATION_WORKLOAD   = aws_bedrockagentcore_workload_identity.connection_authorization[0].name
+      HYPERSHELL_CONNECTION_NAME_PREFIX              = var.name_prefix
     })
   }
 

@@ -123,7 +123,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .ok_or("backend encryption key schema is missing")?
         .remove("allOf");
     let mut connection: Value = read_json(&contract_directory.join("connection.schema.json"))?;
-    let authorization_request: Value =
+    let mut authorization_request: Value =
         read_json(&contract_directory.join("authorization-request.schema.json"))?;
     // Typify cannot represent if/then requirements. The API validates the
     // Active-phase pair before this resource reaches a Rust consumer.
@@ -131,6 +131,13 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         .pointer_mut("/properties/spec/properties/authorization")
         .and_then(Value::as_object_mut)
         .ok_or("connection authorization schema is missing")?
+        .remove("allOf");
+    // Typify cannot represent the backend-consent conditional. The control plane
+    // enforces subjectEmail before the request reaches a Rust consumer.
+    authorization_request
+        .pointer_mut("/properties/spec")
+        .and_then(Value::as_object_mut)
+        .ok_or("authorization request spec schema is missing")?
         .remove("allOf");
     // The control plane enforces connection slugs. Keeping their patterns in the
     // Rust model would make typify generate a regex dependency for plain strings.

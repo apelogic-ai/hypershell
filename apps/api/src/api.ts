@@ -278,6 +278,8 @@ interface PortalIdentity {
   actingUser: string;
   // Present only when the access token was issued to a signed-in user.
   userId?: string;
+  email?: string;
+  emailVerified?: boolean;
 }
 
 interface RegisteredAgent {
@@ -2299,7 +2301,15 @@ class PortalStore {
       issuer,
       this.config.portalTokenAudience ?? "portal",
       validForSeconds,
-      { tenant_id: client.tenantId, client_id: client.clientId, user_id: userId, role },
+      {
+        tenant_id: client.tenantId,
+        client_id: client.clientId,
+        user_id: userId,
+        role,
+        ...(identity.email === undefined
+          ? {}
+          : { email: identity.email, email_verified: identity.emailVerified }),
+      },
       userId,
     );
     return {
@@ -2364,7 +2374,17 @@ class PortalStore {
           "X-Acting-User must name the user the access token was issued for.",
         );
       }
-      return { tenantId, clientId, actingUser: userId, userId };
+      const email = typeof payload.email === "string" && payload.email.length > 0
+        ? payload.email
+        : undefined;
+      const emailVerified = payload.email_verified === true;
+      return {
+        tenantId,
+        clientId,
+        actingUser: userId,
+        userId,
+        ...(email === undefined ? {} : { email, emailVerified }),
+      };
     }
     if (requireUser) {
       throw new ApiError(403, "PERMISSION_DENIED", "A signed-in user is required.");
@@ -2703,6 +2723,13 @@ class PortalStore {
       }
       const apiAuthorization = "owner" in authorization ? undefined : authorization;
       const backendOwned = apiAuthorization === undefined;
+      if (backendOwned && (identity.email === undefined || identity.emailVerified !== true)) {
+        throw new ApiError(
+          403,
+          "PERMISSION_DENIED",
+          "A provider-verified sign-in email is required for delegated authorization.",
+        );
+      }
       const clientId = apiAuthorization === undefined
         ? undefined
         : connection.spec.parameters?.[apiAuthorization.clientIdParameter];
@@ -2712,6 +2739,7 @@ class PortalStore {
       const digest = hashSecret(canonicalJson({
         connectionId,
         subjectRef: identity.userId,
+        ...(backendOwned ? { subjectEmail: identity.email } : {}),
         authorization,
         ...(clientId === undefined ? {} : { clientId }),
       }));
@@ -2759,7 +2787,9 @@ class PortalStore {
             resourceVersion: connection.metadata.resourceVersion,
           },
           subjectRef: identity.userId,
-          ...(backendOwned ? { consentOwner: "backend" as const } : {}),
+          ...(backendOwned
+            ? { consentOwner: "backend" as const, subjectEmail: identity.email! }
+            : {}),
         },
         status: { observedGeneration: 1, conditions: [], phase: "Pending" },
       };
@@ -3310,10 +3340,12 @@ class PortalStore {
             updated_at = ${now}
         WHERE connection_id = ${connectionId}
       `;
-      if (["Active", "Failed", "Revoked"].includes(update.status.phase)) {
+      if (["AwaitingAuthorization", "Active", "Failed", "Revoked"].includes(update.status.phase)) {
         await transaction`
           UPDATE connections SET encrypted_value = null WHERE connection_id = ${connectionId}
         `;
+      }
+      if (["Active", "Failed", "Revoked"].includes(update.status.phase)) {
         await transaction`
           UPDATE connection_authorization_requests
           SET phase = ${update.status.phase === "Active" ? "completed" : "cancelled"},
@@ -3426,8 +3458,8 @@ class PortalStore {
       const connection = await this.tenantConnection(transaction, identity.tenantId, connectionId);
       const backends = await this.agentBackends(transaction, identity.tenantId, agentId);
       if (backends.length === 0) throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
-      if (["Revoking", "Revoked"].includes(connection.document.status.phase ?? "")) {
-        throw new ApiError(409, "RESOURCE_CONFLICT", "A connection being removed can't be bound.");
+      if (connection.document.status.phase !== "Active") {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "Only an active connection can be bound.");
       }
       // The credential lives in the connection's backend, so only an agent of that backend can use it.
       if (!backends.includes(connection.backend_id)) {
@@ -4628,8 +4660,9 @@ function validateConnectionStatusUpdate(value: unknown): {
     ? undefined
     : requiredString(status.credentialProviderRef, "credentialProviderRef");
   const targetRef = status.targetRef === undefined ? undefined : requiredString(status.targetRef, "targetRef");
-  if (phase === "Active" && (credentialProviderRef === undefined || targetRef === undefined)) {
-    throw new ApiError(400, "INVALID_REQUEST", "An active connection must name its provisioned provider and target.");
+  if (["Active", "AwaitingAuthorization"].includes(phase) &&
+    (credentialProviderRef === undefined || targetRef === undefined)) {
+    throw new ApiError(400, "INVALID_REQUEST", "A provisioned connection must name its provider and target.");
   }
   return {
     updateId: common.updateId,
