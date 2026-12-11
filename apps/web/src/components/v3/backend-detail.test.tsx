@@ -156,6 +156,26 @@ describe("backend detail", () => {
     expect(screen.getByText("No findings. Last scanned Dec 7 21:10 UTC.")).toBeInTheDocument();
   });
 
+  it("uses red for high severity, orange for medium and neutral for low and review", () => {
+    render(<BackendFindings view={{
+      ...view,
+      inventory: {
+        ...view.inventory,
+        findings: [
+          { code: "gateway.authorizer.none", resourceRef: "inventory" },
+          { code: "gateway.interceptor.unapproved", resourceRef: "inventory" },
+          { code: "runtime.network.evidence-missing", resourceRef: "inventory" },
+          { code: "future.finding.code", resourceRef: "inventory" },
+        ],
+      },
+    }} />);
+
+    expect(screen.getByText("High")).toHaveClass("bg-red-50", "text-red-700");
+    expect(screen.getByText("Medium")).toHaveClass("bg-warn", "text-warn-foreground");
+    expect(screen.getByText("Low")).toHaveClass("bg-mute", "text-mute-foreground");
+    expect(screen.getByText("Needs review")).toHaveClass("bg-mute", "text-mute-foreground");
+  });
+
   it("shows where each agent's model calls go: the route, the endpoint and the Bedrock models its role may call", () => {
     const roleArn = "arn:example:role/support";
     const runtime = view.inventory.runtimes[0]!;

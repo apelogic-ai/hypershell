@@ -329,7 +329,7 @@ const FINDING_CATALOGUE: Readonly<Record<string, FindingGuidance>> = {
   },
   "runtime.network.evidence-missing": {
     title: "Agent runtime network settings weren't reported",
-    severity: { label: "Needs review", tone: "mute" },
+    severity: { label: "Low", tone: "mute" },
     why: "HyperShell cannot tell whether the agent uses a private network boundary.",
     whatToDo: "Run another scan after the runtime reports its network settings.",
   },
@@ -347,7 +347,7 @@ const FINDING_CATALOGUE: Readonly<Record<string, FindingGuidance>> = {
   },
   "gateway.policy-enforcement.evidence-missing": {
     title: "Gateway policy enforcement wasn't reported",
-    severity: { label: "Needs review", tone: "mute" },
+    severity: { label: "Low", tone: "mute" },
     why: "HyperShell cannot tell whether this gateway blocks policy violations.",
     whatToDo: "Run another scan after the gateway reports its policy enforcement mode.",
   },
@@ -359,13 +359,13 @@ const FINDING_CATALOGUE: Readonly<Record<string, FindingGuidance>> = {
   },
   "policy.enforcement.evidence-missing": {
     title: "Policy engine enforcement wasn't reported",
-    severity: { label: "Needs review", tone: "mute" },
+    severity: { label: "Low", tone: "mute" },
     why: "HyperShell cannot tell whether this policy engine blocks violations.",
     whatToDo: "Run another scan after the policy engine reports its enforcement mode.",
   },
   "inventory.evidence-missing": {
     title: "Part of the inventory couldn't be read",
-    severity: { label: "Needs review", tone: "mute" },
+    severity: { label: "Low", tone: "mute" },
     why: "HyperShell could not assess every resource in this scan.",
     whatToDo: "Fix the reported inventory read problem and run another scan.",
   },

@@ -1,10 +1,22 @@
 import Link from "next/link";
 
-import { findingGuidance, findingResource, type BackendInventoryView } from "@/lib/backend-detail.ts";
+import { findingGuidance, findingResource, type BackendInventoryView, type Chip } from "@/lib/backend-detail.ts";
 import { shortDateTime } from "@/lib/format.ts";
 
 import { DataTable } from "./data-table";
-import { ToneChip } from "./tone-chip";
+
+function SeverityChip({ chip }: { chip: Chip }) {
+  const palette = chip.label === "High"
+    ? "bg-red-50 text-red-700"
+    : chip.label === "Medium"
+      ? "bg-warn text-warn-foreground"
+      : "bg-mute text-mute-foreground";
+  return (
+    <span className={`inline-block whitespace-nowrap rounded-[5px] px-2 py-[3px] text-xs font-semibold leading-[1.3] ${palette}`}>
+      {chip.label}
+    </span>
+  );
+}
 
 export function BackendFindings({ view, profile }: { view: BackendInventoryView; profile?: string | undefined }) {
   const { inventory } = view;
@@ -29,7 +41,7 @@ export function BackendFindings({ view, profile }: { view: BackendInventoryView;
             <span className="text-sm font-semibold">{guidance.title}</span>
             <span className="text-xs text-muted-foreground"><strong className="font-semibold text-foreground">Why it matters:</strong> {guidance.why}</span>
           </span>,
-          <ToneChip key="severity" chip={guidance.severity} />,
+          <SeverityChip key="severity" chip={guidance.severity} />,
           <span key="action" className="text-sm">{guidance.whatToDo}</span>,
         ];
       })}
