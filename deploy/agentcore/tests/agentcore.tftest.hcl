@@ -4010,8 +4010,8 @@ run "gives_backend_owned_authorization_one_exact_workload_and_the_three_vault_ac
     condition = (
       slice(jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement, 6, 8) == [
         {
-          Effect   = "Allow"
-          Action   = ["bedrock-agentcore:GetWorkloadAccessTokenForUserId"]
+          Effect = "Allow"
+          Action = ["bedrock-agentcore:GetWorkloadAccessTokenForUserId"]
           Resource = [
             "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default",
             "arn:aws:bedrock-agentcore:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default/workload-identity/hypershell-connection-authorization",
@@ -4030,7 +4030,7 @@ run "gives_backend_owned_authorization_one_exact_workload_and_the_three_vault_ac
       ] &&
       toset(flatten([
         for statement in slice(jsondecode(aws_iam_role_policy.execution["governor_renewal"].policy).Statement, 6, 8) : statement.Action
-      ])) == toset([
+        ])) == toset([
         "bedrock-agentcore:GetWorkloadAccessTokenForUserId",
         "bedrock-agentcore:GetResourceOauth2Token",
         "bedrock-agentcore:CompleteResourceTokenAuth",
