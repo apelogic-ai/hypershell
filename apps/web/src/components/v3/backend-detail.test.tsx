@@ -74,7 +74,7 @@ describe("backend detail", () => {
     expect(screen.getByTestId("backend-map-canvas")).toBeInTheDocument();
   });
 
-  it("filters gaps and opens a resizing fact panel from a node selection", async () => {
+  it("filters gaps and closes a selected node's fact panel with Escape or its close button", async () => {
     const user = userEvent.setup();
     render(<BackendMap view={view} />);
     const shell = screen.getByTestId("backend-map-desktop");
@@ -99,7 +99,13 @@ describe("backend detail", () => {
     expect(within(panel).getByRole("link", { name: "Open agent" })).toHaveAttribute("href", "/agents/support-a1");
     expect(within(panel).getByRole("link", { name: "View findings" })).toHaveAttribute("href", "/backends/b1?tab=findings");
 
-    await user.click(within(panel).getByRole("button", { name: "Close" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("complementary", { name: "Support agent details" })).toBeNull();
+    expect(shell).toHaveAttribute("data-panel-open", "false");
+
+    await user.click(within(mobile).getByRole("button", { name: /Support agent/u }));
+    const reopened = screen.getByRole("complementary", { name: "Support agent details" });
+    await user.click(within(reopened).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("complementary", { name: "Support agent details" })).toBeNull();
     expect(shell).toHaveAttribute("data-panel-open", "false");
   });
