@@ -264,6 +264,7 @@ test("a map card takes the strongest tone of its chips", () => {
   assert.equal(cardTone([{ label: "Ready", tone: "good" }]), "plain");
   assert.equal(cardTone([{ label: "Ready", tone: "good" }, { label: "Unchecked", tone: "warn" }]), "warn");
   assert.equal(cardTone([{ label: "Unchecked", tone: "warn" }, { label: "Not governed", tone: "bad" }]), "bad");
+  assert.equal(cardTone([{ label: "2 gaps", tone: "high" }]), "bad");
 });
 
 const roleArn = "arn:example:role/support";

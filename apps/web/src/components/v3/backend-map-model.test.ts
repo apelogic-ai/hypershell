@@ -111,7 +111,7 @@ describe("backend map model", () => {
     expect(model.edges.some((edge) =>
       model.nodeById[edge.source]?.kind === "agent" && model.nodeById[edge.target]?.kind === "tool-gateway"))
       .toBe(false);
-    expect(model.nodeById[gatewayArn("tools-unchecked")]?.chips).toContainEqual({ label: "1 gap", tone: "bad" });
+    expect(model.nodeById[gatewayArn("tools-unchecked")]?.chips).toContainEqual({ label: "1 gap", tone: "high" });
   });
 
   it("finds both upstream and downstream path context without crossing disconnected components", () => {
@@ -278,6 +278,11 @@ describe("backend map model", () => {
       memory: { type: "AGENTCORE_MEMORY", memoryArn: "arn:example:memory/managed" },
       hooks: [{ event: "AFTER_INVOCATION", name: "audit", targetType: "SNS", targetArn: "arn:example:sns/audit" }],
     }];
+    facts.inventory.findings.push({
+      topic: "runtime",
+      code: "runtime.resource-policy.unrestricted",
+      resourceRef: environmentRuntimeArn,
+    });
 
     const model = buildBackendMapModel(facts);
     const harness = model.nodeById[harnessArn]!;
@@ -286,6 +291,8 @@ describe("backend map model", () => {
       .toEqual(["Bypass agent", "Managed triage"]);
     expect(model.nodeById[environmentRuntimeArn]).toMatchObject({ kind: "dependency", title: "Checked agent" });
     expect(harness).toMatchObject({ kind: "agent", title: "Managed triage", sub: "Managed harness · managed" });
+    expect(harness.chips).toContainEqual({ label: "1 gap", tone: "high" });
+    expect(harness.gaps).toContain("Agent can be started outside the governed entry point");
     expect(Object.fromEntries(harness.facts.map(({ label, value }) => [label, value]))).toMatchObject({
       "Agent type": "Managed harness",
       "Execution role": "arn:example:iam::role/harness",

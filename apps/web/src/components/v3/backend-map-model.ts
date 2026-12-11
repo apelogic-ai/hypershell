@@ -111,7 +111,7 @@ function gatewayNode(view: BackendInventoryView, gateway: InventoryGateway, entr
     sub: gatewayConfiguration(gateway),
     chips: [
       statusChip(gateway.status),
-      ...(gaps.length === 0 ? [] : [{ label: plural(gaps.length, "gap"), tone: "bad" } as Chip]),
+      ...(gaps.length === 0 ? [] : [{ label: plural(gaps.length, "gap"), tone: "high" } as Chip]),
     ],
     gap: gaps.length > 0,
     facts: [
@@ -188,7 +188,7 @@ function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reac
     sub: runtime.agentRuntimeId,
     chips: [
       coverage,
-      ...(governanceGaps.length === 0 ? [] : [{ label: plural(governanceGaps.length, "gap"), tone: "bad" } as Chip]),
+      ...(governanceGaps.length === 0 ? [] : [{ label: plural(governanceGaps.length, "gap"), tone: "high" } as Chip]),
     ],
     gap: gaps.length > 0,
     facts: [
@@ -213,16 +213,26 @@ function harnessEndpointText(endpoint: InventoryHarness["endpoints"][number]): s
   return `${endpoint.name}: ${version}`;
 }
 
-function harnessNode(view: BackendInventoryView, harness: InventoryHarness, reachedThrough: string[]): BackendMapNode {
+function harnessNode(
+  view: BackendInventoryView,
+  harness: InventoryHarness,
+  reachedThrough: string[],
+  environmentRuntime: InventoryRuntime | undefined,
+): BackendMapNode {
   const references = new Set([
     harness.harnessArn,
     harness.executionRoleArn,
+    ...(harness.environment?.runtimeArn === undefined ? [] : [harness.environment.runtimeArn]),
+    ...(environmentRuntime?.workloadIdentityArn === undefined ? [] : [environmentRuntime.workloadIdentityArn]),
+    ...(environmentRuntime?.endpoints ?? []).map((endpoint) => endpoint.agentRuntimeEndpointArn),
     ...harness.endpoints.map((endpoint) => endpoint.harnessEndpointArn),
     ...harness.tools.flatMap((tool) => tool.resourceArn === undefined ? [] : [tool.resourceArn]),
     ...(harness.memory?.memoryArn === undefined ? [] : [harness.memory.memoryArn]),
     ...harness.hooks.flatMap((hook) => hook.targetArn === undefined ? [] : [hook.targetArn]),
   ]);
-  const gaps = findingGaps(view, references);
+  const governanceGaps = (environmentRuntime?.governanceGaps ?? [])
+    .flatMap((gap) => gap.summary === undefined ? [] : [gap.summary]);
+  const gaps = [...new Set([...governanceGaps, ...findingGaps(view, references)])];
   return {
     id: harness.harnessArn,
     kind: "agent",
@@ -231,7 +241,7 @@ function harnessNode(view: BackendInventoryView, harness: InventoryHarness, reac
     sub: `Managed harness · ${harness.harnessId}`,
     chips: [
       statusChip(harness.status),
-      ...(gaps.length === 0 ? [] : [{ label: plural(gaps.length, "gap"), tone: "bad" } as Chip]),
+      ...(gaps.length === 0 ? [] : [{ label: plural(gaps.length, "gap"), tone: "high" } as Chip]),
     ],
     gap: gaps.length > 0,
     facts: [
@@ -343,7 +353,7 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       column: "entry-gateways",
       title: "No entry gateway",
       sub: "No reported route to these agents",
-      chips: [{ label: "Gap", tone: "bad" }],
+      chips: [{ label: "Gap", tone: "high" }],
       gap: true,
       facts: [{ label: "Effect", value: "No entry gateway was reported for this backend" }],
       gaps: ["No entry gateway was reported."],
@@ -385,7 +395,10 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
     edges.push({ id: edgeId(harnessArn, node.id), source: harnessArn, target: node.id, tone: "checked" });
   };
   for (const harness of harnesses) {
-    nodes.push(harnessNode(view, harness, reachedThrough.get(harness.harnessArn) ?? []));
+    const environmentRuntime = harness.environment?.runtimeArn === undefined
+      ? undefined
+      : runtimes.get(harness.environment.runtimeArn);
+    nodes.push(harnessNode(view, harness, reachedThrough.get(harness.harnessArn) ?? [], environmentRuntime));
     if (harness.model !== undefined) {
       const id = `harness-model:${harness.model.provider}:${harness.model.modelId}`;
       linkDependency(harness.harnessArn, dependencyNode(id, harness.model.modelId, "Model", [

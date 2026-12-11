@@ -67,7 +67,7 @@ describe("backend detail", () => {
     const agent = within(agents!).getByRole("button", { name: /Support agent/u });
     expect(agent).toHaveTextContent("support-a1");
     expect(within(agent).getByText("Not governed")).toBeInTheDocument();
-    expect(within(agent).getByText("2 gaps")).toBeInTheDocument();
+    expect(within(agent).getByText("2 gaps")).toHaveClass("bg-red-50", "text-red-700");
     expect(agent).toHaveAttribute("data-tone", "bad");
     expect(within(toolGateways!).getByText("None reported.")).toBeInTheDocument();
     expect(within(targets!).getByText("None reported.")).toBeInTheDocument();

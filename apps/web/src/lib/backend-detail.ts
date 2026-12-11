@@ -1,7 +1,7 @@
 // Display logic for one backend's page: its latest inventory report and its scans. The API shapes are open:
 // fields and values added later are ignored or shown as they are, and nothing absent is filled in.
 
-export type Tone = "good" | "warn" | "bad" | "mute" | "info" | "hu";
+export type Tone = "good" | "warn" | "bad" | "high" | "mute" | "info" | "hu";
 export interface Chip { label: string; tone: Tone }
 
 export interface InventoryRuntime {
@@ -493,7 +493,7 @@ export function targetCheckChip(inventory: BackendInventoryView["inventory"], ga
 
 // A map card's border follows its strongest chip, as in the prototype.
 export function cardTone(chips: readonly Chip[]): "bad" | "warn" | "plain" {
-  if (chips.some((chip) => chip.tone === "bad")) return "bad";
+  if (chips.some((chip) => chip.tone === "bad" || chip.tone === "high")) return "bad";
   if (chips.some((chip) => chip.tone === "warn")) return "warn";
   return "plain";
 }
