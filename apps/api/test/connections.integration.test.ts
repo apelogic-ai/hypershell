@@ -898,6 +898,20 @@ test("a delegated subject disconnects their own account while only the owner dis
   assert.equal(remainingBindings[0]?.count, "0", "disconnect removes only this delegated account's agent bindings");
 
   const managed = await make(`disconnect-managed-${run}`, otherMember.userId);
+  const memberList = await (await call(member.token, "GET", "/api/v1/connections")).json() as {
+    items: Connection[];
+  };
+  assert.equal(memberList.items.some((item) => item.metadata.id === own.metadata.id), true);
+  assert.equal(memberList.items.some((item) => item.metadata.id === managed.metadata.id), false,
+    "a member does not receive another person's delegated row");
+  assert.equal((await call(member.token, "GET", `/api/v1/connections/${managed.metadata.id}`)).status, 404,
+    "a member cannot read another person's delegated row by ID");
+  const ownerList = await (await call(owner.token, "GET", "/api/v1/connections")).json() as {
+    items: Connection[];
+  };
+  assert.equal(ownerList.items.some((item) => item.metadata.id === own.metadata.id), true);
+  assert.equal(ownerList.items.some((item) => item.metadata.id === managed.metadata.id), true,
+    "the tenant owner receives every delegated row");
   const managedDelete = await call(owner.token, "DELETE", `/api/v1/connections/${managed.metadata.id}`);
   assert.equal(managedDelete.status, 202, await managedDelete.clone().text());
 });
@@ -908,6 +922,14 @@ test("fresh encrypted app credentials recover only the same failed delegated slo
     kind: "jira",
     modes: ["delegated"],
     secretFields: ["clientId", "clientSecret"],
+    parameters: [{ name: "cloudId", format: "uuid" }],
+    delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user", "offline_access"] },
+  }]);
+  const otherBackend = await insertProvisioningBackend(tenants.one, [{
+    kind: "jira",
+    modes: ["delegated"],
+    secretFields: ["clientId", "clientSecret"],
+    parameters: [{ name: "cloudId", format: "uuid" }],
     delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user", "offline_access"] },
   }]);
   const body = {
@@ -915,6 +937,7 @@ test("fresh encrypted app credentials recover only the same failed delegated slo
     connectionKind: "jira",
     name: `recover-delegated-${run}`,
     displayName: "Jira OAuth",
+    parameters: { cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
     authorization: {
       mode: "delegated",
       subjectRef: owner.userId,
@@ -924,12 +947,38 @@ test("fresh encrypted app credentials recover only the same failed delegated slo
   };
   const original = await create(owner.token, body);
   await sql`
+    UPDATE connections SET document = jsonb_set(document, '{status,phase}', '"Active"')
+    WHERE connection_id = ${original.metadata.id}
+  `;
+  assert.equal((await call(owner.token, "POST", "/api/v1/connections", body)).status, 409,
+    "a connection that is not Failed cannot be recovered");
+  await sql`
     UPDATE connections
     SET document = jsonb_set(document, '{status}', ${sql.json({
       observedGeneration: 1, conditions: [{ type: "Authorized", status: "False", reason: "Different account" }], phase: "Failed",
     })}), encrypted_value = NULL
     WHERE connection_id = ${original.metadata.id}
   `;
+  assert.equal((await call(owner.token, "POST", "/api/v1/connections", {
+    ...body,
+    encryptedValue: undefined,
+  })).status, 409, "recovery requires a fresh encrypted value");
+  assert.equal((await call(owner.token, "POST", "/api/v1/connections", {
+    ...body,
+    backendId: otherBackend.backendId,
+    encryptedValue: envelope("provisioning-key"),
+  })).status, 409, "recovery cannot move the slot to another backend");
+  assert.equal((await call(owner.token, "POST", "/api/v1/connections", {
+    ...body,
+    parameters: { cloudId: "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
+    encryptedValue: envelope("provisioning-key"),
+  })).status, 409, "recovery cannot change the slot parameters");
+  const differentSubject = await call(owner.token, "POST", "/api/v1/connections", {
+    ...body,
+    authorization: { ...body.authorization, subjectRef: member.userId },
+    encryptedValue: envelope("provisioning-key"),
+  });
+  assert.equal(differentSubject.status, 409, "recovery cannot change the assigned person");
   const recoveredResponse = await call(owner.token, "POST", "/api/v1/connections", {
     ...body,
     encryptedValue: envelope("provisioning-key"),
@@ -943,12 +992,6 @@ test("fresh encrypted app credentials recover only the same failed delegated slo
     SELECT encrypted_value FROM connections WHERE connection_id = ${original.metadata.id}
   `;
   assert.notEqual(stored[0]?.encrypted_value, null);
-  const differentSubject = await call(owner.token, "POST", "/api/v1/connections", {
-    ...body,
-    authorization: { ...body.authorization, subjectRef: member.userId },
-    encryptedValue: envelope("provisioning-key"),
-  });
-  assert.equal(differentSubject.status, 409);
 });
 
 test("the named user starts one PKCE authorization and its backend resolves only encrypted code material", async () => {

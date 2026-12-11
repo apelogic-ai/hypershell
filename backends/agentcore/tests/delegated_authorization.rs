@@ -35,8 +35,9 @@ fn work(phase: AuthorizationPhase) -> AuthorizationWork {
             connection_kind: "jira".to_owned(),
             subject_ref: "user-1".to_owned(),
             credential_provider_ref: "provider-ref".to_owned(),
-            authorization_callback_url: "https://identity.example.test/callback/provider"
-                .to_owned(),
+            authorization_callback_url: Some(
+                "https://identity.example.test/callback/provider".to_owned(),
+            ),
             target_ref: "target-ref".to_owned(),
             parameters: BTreeMap::from([(
                 "cloudId".to_owned(),
@@ -301,6 +302,25 @@ fn terminal_or_malformed_requests_are_not_replayed() {
             .is_empty(),
         "a request for a different subject is refused before the vault"
     );
+
+    let mut legacy_connection = connection.clone();
+    legacy_connection["status"]
+        .as_object_mut()
+        .expect("connection status")
+        .remove("authorizationCallbackUrl");
+    let legacy_work = AuthorizationWork::from_resources(
+        &[
+            legacy_connection,
+            request("Confirmed", Some("person@example.com")),
+        ],
+        &[JIRA_DELEGATED],
+    );
+    assert_eq!(
+        legacy_work.len(),
+        1,
+        "an existing delegated account is still picked up"
+    );
+    assert_eq!(legacy_work[0].connection.authorization_callback_url, None);
 
     let mut inactive_connection = connection;
     inactive_connection["status"]["phase"] = json!("Failed");

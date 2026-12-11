@@ -2713,10 +2713,19 @@ class PortalStore {
         WHERE tenant_id = ${identity.tenantId}
         ORDER BY connection_id
       `;
+      const signedIn = identity.userId === undefined ? undefined : { ...identity, userId: identity.userId };
+      const owner = signedIn === undefined ? false : await this.isTenantOwner(transaction, signedIn);
+      const visible = rows
+        .map((row) => row.document)
+        .filter((connection) => connection.spec.authorization.mode !== "delegated" || owner ||
+          connection.spec.authorization.subjectRef === identity.userId);
+      const visibleIds = new Set(visible.map((connection) => connection.metadata.id));
       await this.audit(transaction, identity, "connections.list");
       return {
-        items: rows.map((row) => row.document),
-        inUseConnectionIds: bindings.map((binding) => binding.connection_id),
+        items: visible,
+        inUseConnectionIds: bindings
+          .map((binding) => binding.connection_id)
+          .filter((connectionId) => visibleIds.has(connectionId)),
       };
     });
   }
@@ -2724,6 +2733,13 @@ class PortalStore {
   async readConnection(identity: PortalIdentity, connectionId: string): Promise<ConnectionResource> {
     return this.sql.begin(async (transaction) => {
       const { document } = await this.tenantConnection(transaction, identity.tenantId, connectionId);
+      const signedIn = identity.userId === undefined ? undefined : { ...identity, userId: identity.userId };
+      const readsDelegated = document.spec.authorization.mode === "delegated";
+      const readsOwn = signedIn !== undefined && document.spec.authorization.subjectRef === signedIn.userId;
+      if (readsDelegated && !readsOwn &&
+        (signedIn === undefined || !(await this.isTenantOwner(transaction, signedIn)))) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
       await this.audit(transaction, identity, "connections.read", connectionId);
       return document;
     });

@@ -10,6 +10,12 @@
 .table th:nth-child(4) { width: 14%; }
 .table th:nth-child(5) { width: 18%; }
 
+.userTable th:nth-child(1) { width: 22%; }
+.userTable th:nth-child(2) { width: 16%; }
+.userTable th:nth-child(3) { width: 14%; }
+.userTable th:nth-child(4) { width: 30%; }
+.userTable th:nth-child(5) { width: 18%; }
+
 .table th {
   background: var(--table-head);
   border-block: 1px solid var(--border);

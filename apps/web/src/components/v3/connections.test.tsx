@@ -260,7 +260,7 @@ describe("Connections", () => {
     await waitFor(() => expect(deleteConnection).toHaveBeenCalledWith(delegated.metadata.id));
   });
 
-  it("renders every delegated account and keeps another person's disconnect owner-only", () => {
+  it("shows every delegated account to an owner with owner disconnect controls", () => {
     const account = (id: string, displayName: string, subjectRef: string) => ({
       metadata: { id },
       spec: {
@@ -277,6 +277,7 @@ describe("Connections", () => {
       ] }}
       currentUserId="person-one"
       currentUserLabel="Current person"
+      canManageConnections
       delegatedConnectionsEnabled
       createConnection={vi.fn()}
       deleteConnection={vi.fn()}
@@ -285,7 +286,7 @@ describe("Connections", () => {
     expect(screen.getByRole("cell", { name: /Own OAuth/u })).toBeVisible();
     expect(screen.getByRole("cell", { name: /Team OAuth/u })).toBeVisible();
     expect(screen.getByRole("button", { name: "Disconnect Own OAuth" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Disconnect Team OAuth" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Disconnect Team OAuth" })).toBeVisible();
   });
 
   it("reopens the encrypted OAuth app form for the assigned failed row", async () => {

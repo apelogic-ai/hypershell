@@ -246,7 +246,7 @@ impl ConnectionStore for AwsConnectionStore {
         {
             Ok(found) => Ok(Some(crate::connection_recipe::ProvisionedProvider {
                 reference: found.credential_provider_arn,
-                authorization_callback_url: found.callback_url.ok_or(StoreError::Unavailable)?,
+                authorization_callback_url: found.callback_url,
             })),
             Err(error) if error.code() == Some("ResourceNotFoundException") => Ok(None),
             Err(error) => Err(failed(&error)),
@@ -285,7 +285,7 @@ impl ConnectionStore for AwsConnectionStore {
             .map_err(|error| failed(&error))?;
         Ok(crate::connection_recipe::ProvisionedProvider {
             reference: created.credential_provider_arn,
-            authorization_callback_url: created.callback_url.ok_or(StoreError::Unavailable)?,
+            authorization_callback_url: created.callback_url,
         })
     }
 

@@ -130,7 +130,8 @@ pub enum ProvisionerOutcome {
 pub enum ProvisionOutcome {
     Provisioned {
         credential_provider_ref: String,
-        authorization_callback_url: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        authorization_callback_url: Option<String>,
         target_ref: String,
     },
     Failed {
@@ -474,7 +475,7 @@ pub trait ConnectionControl: Send + Sync {
         registration: &RegistrationSecret,
         connection: &PendingConnection,
         credential_provider_ref: &str,
-        authorization_callback_url: &str,
+        authorization_callback_url: Option<&str>,
         target_ref: &str,
         now: &str,
     ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
@@ -485,7 +486,7 @@ pub trait ConnectionControl: Send + Sync {
         registration: &RegistrationSecret,
         connection: &PendingConnection,
         credential_provider_ref: &str,
-        authorization_callback_url: &str,
+        authorization_callback_url: Option<&str>,
         target_ref: &str,
         now: &str,
     ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
@@ -579,7 +580,7 @@ pub async fn sync_connections(
                                 registration,
                                 &connection,
                                 &credential_provider_ref,
-                                &authorization_callback_url,
+                                authorization_callback_url.as_deref(),
                                 &target_ref,
                                 now,
                             )
@@ -591,7 +592,7 @@ pub async fn sync_connections(
                                 registration,
                                 &connection,
                                 &credential_provider_ref,
-                                &authorization_callback_url,
+                                authorization_callback_url.as_deref(),
                                 &target_ref,
                                 now,
                             )
@@ -886,28 +887,31 @@ impl ConnectionControl for HttpConnectionControl {
         registration: &RegistrationSecret,
         connection: &PendingConnection,
         credential_provider_ref: &str,
-        authorization_callback_url: &str,
+        authorization_callback_url: Option<&str>,
         target_ref: &str,
         now: &str,
     ) -> Result<(), ConnectionSyncError> {
+        let mut status = json!({
+            "observedGeneration": connection.generation,
+            "phase": ACTIVE_PHASE,
+            "credentialProviderRef": credential_provider_ref,
+            "targetRef": target_ref,
+            "conditions": [{
+                "type": "Provisioned",
+                "status": "True",
+                "reason": "The connection is set up.",
+                "lastTransitionTime": now,
+            }],
+        });
+        if let Some(callback) = authorization_callback_url {
+            status["authorizationCallbackUrl"] = json!(callback);
+        }
         self.put_status(
             registration,
             &connection.id,
             &connection.resource_version,
             "active",
-            json!({
-                "observedGeneration": connection.generation,
-                "phase": ACTIVE_PHASE,
-                "credentialProviderRef": credential_provider_ref,
-                "authorizationCallbackUrl": authorization_callback_url,
-                "targetRef": target_ref,
-                "conditions": [{
-                    "type": "Provisioned",
-                    "status": "True",
-                    "reason": "The connection is set up.",
-                    "lastTransitionTime": now,
-                }],
-            }),
+            status,
         )
         .await
     }
@@ -917,28 +921,31 @@ impl ConnectionControl for HttpConnectionControl {
         registration: &RegistrationSecret,
         connection: &PendingConnection,
         credential_provider_ref: &str,
-        authorization_callback_url: &str,
+        authorization_callback_url: Option<&str>,
         target_ref: &str,
         now: &str,
     ) -> Result<(), ConnectionSyncError> {
+        let mut status = json!({
+            "observedGeneration": connection.generation,
+            "phase": AWAITING_AUTHORIZATION_PHASE,
+            "credentialProviderRef": credential_provider_ref,
+            "targetRef": target_ref,
+            "conditions": [{
+                "type": "Provisioned",
+                "status": "True",
+                "reason": "The connection is ready for delegated authorization.",
+                "lastTransitionTime": now,
+            }],
+        });
+        if let Some(callback) = authorization_callback_url {
+            status["authorizationCallbackUrl"] = json!(callback);
+        }
         self.put_status(
             registration,
             &connection.id,
             &connection.resource_version,
             "awaiting-authorization",
-            json!({
-                "observedGeneration": connection.generation,
-                "phase": AWAITING_AUTHORIZATION_PHASE,
-                "credentialProviderRef": credential_provider_ref,
-                "authorizationCallbackUrl": authorization_callback_url,
-                "targetRef": target_ref,
-                "conditions": [{
-                    "type": "Provisioned",
-                    "status": "True",
-                    "reason": "The connection is ready for delegated authorization.",
-                    "lastTransitionTime": now,
-                }],
-            }),
+            status,
         )
         .await
     }

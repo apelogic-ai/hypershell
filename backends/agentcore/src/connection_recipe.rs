@@ -407,7 +407,7 @@ pub trait ConnectionStore: Send + Sync {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Provisioned {
     pub credential_provider_ref: String,
-    pub authorization_callback_url: String,
+    pub authorization_callback_url: Option<String>,
     pub target_ref: String,
 }
 
@@ -416,7 +416,7 @@ pub struct Provisioned {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProvisionedProvider {
     pub reference: String,
-    pub authorization_callback_url: String,
+    pub authorization_callback_url: Option<String>,
 }
 
 /// How setting a connection up ended when it did not finish.

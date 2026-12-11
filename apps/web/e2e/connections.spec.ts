@@ -234,6 +234,9 @@ for (const viewport of [
       }
       await expect(page.getByText("Failed")).toBeVisible();
       await expect(page.getByText("The account was refused.")).toBeVisible();
+      await users.getByRole("button", { name: "Disconnect Jira OAuth app" }).click();
+      await expect(users.getByText("Disconnect Jira OAuth app?")).toBeVisible();
+      await expect(users.getByRole("button", { name: "Confirm disconnect Jira OAuth app" })).toBeEnabled();
       await expectNoPageOverflow(page);
       if (process.env.WEB_E2E_SCREENSHOTS === "1")
         await page.screenshot({

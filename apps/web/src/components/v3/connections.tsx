@@ -534,7 +534,7 @@ function UserAccountsTable({
     });
   }
   return (
-    <table aria-label="User accounts" className={styles.table}>
+    <table aria-label="User accounts" className={`${styles.table} ${styles.userTable}`}>
       <thead>
         <tr>
           <th>System</th>
