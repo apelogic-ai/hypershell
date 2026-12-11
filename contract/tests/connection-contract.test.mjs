@@ -378,6 +378,12 @@ test("a Governor's driver declares which systems it can verify, by name alone or
   assert.equal(described.properties.modes.items.type, "string");
   assert.equal(described.properties.secretFields.items.type, "string");
   assert.match(described.properties.secretFields.description, /names only/u);
+  const tools = described.properties.tools;
+  assert.equal(tools.type, "array");
+  assert.deepEqual(tools.items.required, ["name", "action"]);
+  assert.equal(tools.items.additionalProperties, false);
+  assert.deepEqual(tools.items.properties.action.enum, ["read", "write", "delete"]);
+  assert.match(tools.description, /unlisted.*high privilege/iu);
 });
 
 test("delegated authorization uses a backend declaration, PKCE S256 and a strict encrypted handoff", () => {

@@ -8,10 +8,12 @@ import { after, before, beforeEach, test } from "node:test";
 
 import { decodeJwt, SignJWT } from "jose";
 import {
+  authorityDigest,
   createApiApplication,
   type ApiApplication,
   type BackendResource,
   hashSecret,
+  signAuthorityPayload,
 } from "../src/api.ts";
 import type { components } from "../src/generated/governor.ts";
 import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
@@ -732,6 +734,127 @@ test("merges tenant discovered and registered agents with per-agent assurance", 
     const hidden = await fetch(`${baseUrl}/api/v1/agents/${id}`, { headers });
     assert.equal(hidden.status, 404);
   }
+});
+
+test("finds high-privilege tools granted to a vouched agent on a shared runtime", async () => {
+  const backend = await insertBackend("tenant-one");
+  const foreignBackend = await insertBackend("tenant-two");
+  const launcherArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/shared-launcher";
+  const otherLauncherArn = `${launcherArn}-other`;
+  const toolDeclarations = [
+    { name: "getItem", action: "read" },
+    { name: "mutateItem", action: "write" },
+    { name: "removeItem", action: "delete" },
+  ];
+  for (const backendId of [backend.backendId, foreignBackend.backendId]) {
+    const resource = backendResource(backendId);
+    (resource.spec.capabilities as Record<string, unknown>).connectionKinds = [{
+      kind: "example",
+      tools: toolDeclarations,
+    }];
+    await sql`
+      UPDATE backend_registrations
+      SET backend_resource = ${sql.json(resource)}
+      WHERE backend_id = ${backendId}
+    `;
+  }
+  const registrations = [
+    ["tenant-one", "write-agent", launcherArn],
+    ["tenant-one", "delete-agent", launcherArn],
+    ["tenant-one", "unmarked-agent", launcherArn],
+    ["tenant-one", "read-agent", launcherArn],
+    ["tenant-one", "expired-agent", launcherArn],
+    ["tenant-one", "other-agent", otherLauncherArn],
+    ["tenant-two", "foreign-agent", launcherArn],
+  ] as const;
+  for (const [tenantId, agentId, registeredLauncher] of registrations) {
+    await sql`
+      INSERT INTO registered_agents (
+        tenant_id, agent_id, launcher_arn, owner_ref, created_at, updated_at
+      ) VALUES (${tenantId}, ${agentId}, ${registeredLauncher}, 'example-team', now(), now())
+    `;
+  }
+  const admitGrant = async (
+    backendId: string,
+    grantId: string,
+    agentId: string,
+    registeredLauncher: string,
+    tools: string[],
+  ) => fetch(`${baseUrl}/api/v1/authority/flow-grants`, {
+    method: "POST",
+    headers: {
+      authorization: "Bearer admission-token",
+      "content-type": "application/json",
+      "idempotency-key": randomUUID(),
+    },
+    body: JSON.stringify({
+      grantId,
+      backendRef: { id: backendId },
+      workflowDigest: `sha256:${grantId}`,
+      principal: {
+        agentRef: { id: agentId },
+        launcherRef: { id: registeredLauncher },
+        allowedHarnesses: ["example-harness"],
+        callerPrincipals: ["arn:aws:iam::example-account:role/example-caller"],
+      },
+      toolsByStep: { "step-one": tools },
+      loopBounds: {},
+      spendCap: { amount: "10.00", currency: "USD" },
+      policySequence: 1,
+      notAfter: "2099-01-01T00:00:00Z",
+    }),
+  });
+  const grants = [
+    [backend.backendId, "grant-write", "write-agent", launcherArn, ["mutateItem"]],
+    [backend.backendId, "grant-delete", "delete-agent", launcherArn, ["removeItem"]],
+    [backend.backendId, "grant-unmarked", "unmarked-agent", launcherArn, ["legacyAdminTool"]],
+    [backend.backendId, "grant-read", "read-agent", launcherArn, ["getItem"]],
+    [backend.backendId, "grant-expired", "expired-agent", launcherArn, ["mutateItem"]],
+    [backend.backendId, "grant-other", "other-agent", otherLauncherArn, ["mutateItem"]],
+    [foreignBackend.backendId, "grant-foreign", "foreign-agent", launcherArn, ["mutateItem"]],
+  ] as const;
+  let expiredDocument: any;
+  for (const [backendId, grantId, agentId, registeredLauncher, tools] of grants) {
+    const response = await admitGrant(backendId, grantId, agentId, registeredLauncher, [...tools]);
+    assert.equal(response.status, 201, grantId);
+    const document = await response.json();
+    if (grantId === "grant-expired") expiredDocument = document;
+  }
+  const expiredSigned = { ...expiredDocument.spec.signed, notAfter: "2020-01-01T00:00:00Z" };
+  expiredDocument.spec = {
+    ...expiredDocument.spec,
+    signed: expiredSigned,
+    signature: signAuthorityPayload(expiredSigned, authorityKey, "authority-key-one"),
+  };
+  await sql`
+    UPDATE authority_resources
+    SET signed_digest = ${authorityDigest(expiredSigned)}, document = ${sql.json(expiredDocument)}
+    WHERE kind = 'FlowGrant' AND resource_id = 'grant-expired'
+  `;
+
+  const headers = portalHeaders(await tokenFor(0));
+  const listed = await fetch(`${baseUrl}/api/v1/agents`, { headers });
+  assert.equal(listed.status, 200);
+  const list = await listed.json() as { agentItems: Array<{ agentId: string; findingCount: number }> };
+  const counts = new Map(list.agentItems.map((agent) => [agent.agentId, agent.findingCount]));
+  assert.equal(counts.get("write-agent"), 1);
+  assert.equal(counts.get("delete-agent"), 1);
+  assert.equal(counts.get("unmarked-agent"), 1);
+  assert.equal(counts.get("read-agent"), 0, "read-only tools are not high privilege");
+  assert.equal(counts.get("expired-agent"), 0, "expired grants are ignored");
+  assert.equal(counts.get("other-agent"), 1, "another registered agent gets only its own finding");
+  assert.equal(counts.has("foreign-agent"), false, "another tenant stays hidden");
+
+  const detail = await fetch(`${baseUrl}/api/v1/agents/unmarked-agent`, { headers });
+  assert.equal(detail.status, 200);
+  const body = await detail.json() as any;
+  assert.equal(body.agent.findingCount, 1);
+  assert.deepEqual(body.findings, [{
+    topic: "tools",
+    code: "agent.shared-runtime.high-privilege",
+    resourceRef: "unmarked-agent",
+    evidence: { tools: [{ name: "legacyAdminTool", action: "unmarked" }] },
+  }]);
 });
 
 test("excludes inventory sections linked to a different agent", async () => {

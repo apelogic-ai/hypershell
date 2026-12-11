@@ -65,7 +65,7 @@ pub struct AgentInventoryCredentialProvider {
 #[doc = "`AgentInventoryFinding`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryFinding {
-    #[doc = "Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, connection.provisioner.network.open, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes."]
+    #[doc = "Known codes are agent.shared-runtime.high-privilege, gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, connection.provisioner.network.open, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes."]
     pub code: std::string::String,
     pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[serde(rename = "resourceRef")]
@@ -961,6 +961,11 @@ pub enum BackendSpecCapabilitiesConnectionKindsItem {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         secret_fields: ::std::option::Option<::std::vec::Vec<std::string::String>>,
+        #[doc = "The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege."]
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        tools: ::std::option::Option<
+            ::std::vec::Vec<BackendSpecCapabilitiesConnectionKindsItemObjectToolsItem>,
+        >,
     },
 }
 impl ::std::convert::From<std::string::String> for BackendSpecCapabilitiesConnectionKindsItem {
@@ -1073,6 +1078,73 @@ impl<'de> ::serde::Deserialize<'de>
             .map_err(|e: self::error::ConversionError| {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
+    }
+}
+#[doc = "Strict because a tool declaration carries only its name and effect classification."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BackendSpecCapabilitiesConnectionKindsItemObjectToolsItem {
+    #[doc = "Strict because every recipe tool must be classified as read, write, or delete."]
+    pub action: BackendSpecCapabilitiesConnectionKindsItemObjectToolsItemAction,
+    pub name: std::string::String,
+}
+#[doc = "Strict because every recipe tool must be classified as read, write, or delete."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum BackendSpecCapabilitiesConnectionKindsItemObjectToolsItemAction {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "write")]
+    Write,
+    #[serde(rename = "delete")]
+    Delete,
+}
+impl ::std::fmt::Display for BackendSpecCapabilitiesConnectionKindsItemObjectToolsItemAction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Read => f.write_str("read"),
+            Self::Write => f.write_str("write"),
+            Self::Delete => f.write_str("delete"),
+        }
+    }
+}
+impl ::std::str::FromStr for BackendSpecCapabilitiesConnectionKindsItemObjectToolsItemAction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "read" => Ok(Self::Read),
+            "write" => Ok(Self::Write),
+            "delete" => Ok(Self::Delete),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+    for BackendSpecCapabilitiesConnectionKindsItemObjectToolsItemAction
+{
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for BackendSpecCapabilitiesConnectionKindsItemObjectToolsItemAction
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 #[doc = "How the function that sets up connections can reach the network. Known values are open, no-route, and no-route-with-dns-firewall; consumers must handle unknown values."]
@@ -2162,6 +2234,11 @@ pub enum RegistrationRequestCapabilitiesConnectionKindsItem {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         secret_fields: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+        #[doc = "The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege."]
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        tools: ::std::option::Option<
+            ::std::vec::Vec<RegistrationRequestCapabilitiesConnectionKindsItemObjectToolsItem>,
+        >,
     },
 }
 impl ::std::convert::From<std::string::String>
@@ -2272,6 +2349,77 @@ impl<'de> ::serde::Deserialize<'de>
             .map_err(|e: self::error::ConversionError| {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
+    }
+}
+#[doc = "Strict because a tool declaration carries only its name and effect classification."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RegistrationRequestCapabilitiesConnectionKindsItemObjectToolsItem {
+    #[doc = "Strict because every recipe tool must be classified as read, write, or delete."]
+    pub action: RegistrationRequestCapabilitiesConnectionKindsItemObjectToolsItemAction,
+    pub name: std::string::String,
+}
+#[doc = "Strict because every recipe tool must be classified as read, write, or delete."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum RegistrationRequestCapabilitiesConnectionKindsItemObjectToolsItemAction {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "write")]
+    Write,
+    #[serde(rename = "delete")]
+    Delete,
+}
+impl ::std::fmt::Display
+    for RegistrationRequestCapabilitiesConnectionKindsItemObjectToolsItemAction
+{
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Read => f.write_str("read"),
+            Self::Write => f.write_str("write"),
+            Self::Delete => f.write_str("delete"),
+        }
+    }
+}
+impl ::std::str::FromStr
+    for RegistrationRequestCapabilitiesConnectionKindsItemObjectToolsItemAction
+{
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "read" => Ok(Self::Read),
+            "write" => Ok(Self::Write),
+            "delete" => Ok(Self::Delete),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+    for RegistrationRequestCapabilitiesConnectionKindsItemObjectToolsItemAction
+{
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for RegistrationRequestCapabilitiesConnectionKindsItemObjectToolsItemAction
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 #[doc = "`RegistrationRequestCapabilitiesDriver`"]

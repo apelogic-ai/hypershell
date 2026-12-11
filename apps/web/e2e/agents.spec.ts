@@ -23,6 +23,11 @@ test.describe("at desktop width", () => {
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "desktop-agents.png"), fullPage: true });
     }
+    await page.goto("/agents/deployment-reviewer");
+    await expect(page.getByRole("heading", { name: "High-privilege tools on a shared runtime" })).toBeVisible();
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "desktop-agent-high-privilege.png"), fullPage: true });
+    }
   });
 });
 
@@ -36,6 +41,10 @@ test.describe("at phone width", () => {
     await expect(main.locator("dd.font-mono").filter({ hasText: "deployment-reviewer" })).toBeVisible();
     await expect(main.getByText("shared-launcher", { exact: false })).toBeVisible();
     await expect(main.getByText("Platform team", { exact: true })).toBeVisible();
+    await expect(main.getByRole("heading", { name: "High-privilege tools on a shared runtime" })).toBeVisible();
+    await expect(main.getByText("createDeployment", { exact: false })).toBeVisible();
+    await expect(main.getByText("legacyAdminTool", { exact: false })).toBeVisible();
+    await expect(main.getByText("Move this agent to its own runtime", { exact: false })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "phone-agent.png"), fullPage: true });

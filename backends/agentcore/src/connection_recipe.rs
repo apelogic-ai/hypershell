@@ -46,11 +46,37 @@ pub struct Parameter {
     pub format: ParameterFormat,
 }
 
+/// The effect a recipe tool can have on its connected system.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolAction {
+    Read,
+    Write,
+    Delete,
+}
+
+impl ToolAction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// One operation exposed by a recipe, classified by its effect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecipeTool {
+    pub name: &'static str,
+    pub action: ToolAction,
+}
+
 /// One system and mode this backend can set up.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Recipe {
     pub template: Template,
     pub parameters: &'static [Parameter],
+    pub tools: &'static [RecipeTool],
 }
 
 const JIRA_READ_SCOPE: &str = "read:jira-work";
@@ -67,6 +93,22 @@ pub const JIRA_SERVICE: Recipe = Recipe {
         description: "The Jira site's cloud ID.",
         format: ParameterFormat::Uuid,
     }],
+    tools: &[
+        // Atlassian does not publish tool annotations for this REST recipe. We classify this as read
+        // because the vendor documents it as GET /rest/api/3/search/jql:
+        // https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/#api-rest-api-3-search-jql-get
+        RecipeTool {
+            name: "searchIssues",
+            action: ToolAction::Read,
+        },
+        // Atlassian does not publish tool annotations for this REST recipe. We classify this as read
+        // because the vendor documents it as GET /rest/api/3/issue/{issueIdOrKey}:
+        // https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-issueidorkey-get
+        RecipeTool {
+            name: "getIssue",
+            action: ToolAction::Read,
+        },
+    ],
 };
 
 /// Every recipe this Governor has.
@@ -133,8 +175,8 @@ impl ConnectionStore for NoStore {
 }
 
 impl Recipe {
-    /// How the heartbeat declares this recipe: the system, its mode, and the names of what a connection to it
-    /// needs. Names only, never a value.
+    /// How the heartbeat declares this recipe: the system, its mode, its tools, and the names of what a
+    /// connection to it needs. Names only, never a value.
     #[must_use]
     pub fn declaration(&self) -> Value {
         json!({
@@ -145,6 +187,10 @@ impl Recipe {
                 "name": parameter.name,
                 "description": parameter.description,
                 "format": parameter.format.name(),
+            })).collect::<Vec<_>>(),
+            "tools": self.tools.iter().map(|tool| json!({
+                "name": tool.name,
+                "action": tool.action.name(),
             })).collect::<Vec<_>>(),
         })
     }

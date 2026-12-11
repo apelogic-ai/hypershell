@@ -217,8 +217,20 @@ const registeredAgent = {
   launcherArn: arn("runtime", "shared-launcher"),
   owner: "Platform team",
   definitionHash: `sha256:${"b".repeat(64)}`,
-  findingCount: 0,
+  findingCount: 1,
 };
+
+const registeredAgentFindings = [{
+  topic: "tools",
+  code: "agent.shared-runtime.high-privilege",
+  resourceRef: registeredAgent.agentId,
+  evidence: {
+    tools: [
+      { name: "createDeployment", action: "write" },
+      { name: "legacyAdminTool", action: "unmarked" },
+    ],
+  },
+}];
 
 function relatedAgentInventory(view, runtime) {
   const gateways = view.inventory.gateways.filter((gateway) =>
@@ -510,7 +522,7 @@ async function handle(request, response) {
     if (agentId === registeredAgent.agentId) {
       return send(200, {
         agent: registeredAgent,
-        runtimes: [], gateways: [], policyEngines: [], workloadIdentities: [], findings: [],
+        runtimes: [], gateways: [], policyEngines: [], workloadIdentities: [], findings: registeredAgentFindings,
       });
     }
     const view = productionInventory();

@@ -379,7 +379,7 @@ interface InventoryRow {
   reported_at: Date;
 }
 
-function registeredAgentReadItem(row: RegisteredAgentRow): AgentReadItem {
+function registeredAgentReadItem(row: RegisteredAgentRow, findings: AgentInventory["findings"] = []): AgentReadItem {
   return {
     agentId: row.agent_id,
     displayName: row.agent_id,
@@ -387,7 +387,7 @@ function registeredAgentReadItem(row: RegisteredAgentRow): AgentReadItem {
     launcherArn: row.launcher_arn,
     owner: row.owner_ref,
     ...(row.definition_hash === null ? {} : { definitionHash: row.definition_hash }),
-    findingCount: 0,
+    findingCount: findings.length,
   };
 }
 
@@ -974,6 +974,7 @@ function connectionKindList(value: unknown): ConnectionKinds {
       throw new ApiError(400, "INVALID_REQUEST", "Connection kind secretFields must be unique.");
     }
     const parameters = kind.parameters === undefined ? undefined : connectionKindParameters(kind.parameters);
+    const tools = kind.tools === undefined ? undefined : connectionKindTools(kind.tools);
     const delegatedAuthorization = kind.delegatedAuthorization === undefined
       ? undefined
       : delegatedAuthorizationDeclaration(kind.delegatedAuthorization);
@@ -982,9 +983,33 @@ function connectionKindList(value: unknown): ConnectionKinds {
       ...(modes === undefined ? {} : { modes }),
       ...(secretFields === undefined ? {} : { secretFields }),
       ...(parameters === undefined ? {} : { parameters }),
+      ...(tools === undefined ? {} : { tools }),
       ...(delegatedAuthorization === undefined ? {} : { delegatedAuthorization }),
     };
   });
+}
+
+function connectionKindTools(value: unknown): Array<{ name: string; action: "read" | "write" | "delete" }> {
+  if (!Array.isArray(value)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The connection kind tools field must be an array.");
+  }
+  const tools = value.map((value) => {
+    const tool = record(value);
+    if (tool === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "Each connection kind tool must be an object.");
+    }
+    exactProperties(tool, ["name", "action"], "connection kind tool");
+    const name = requiredString(tool.name, "connection kind tool name");
+    const action = requiredString(tool.action, "connection kind tool action");
+    if (action !== "read" && action !== "write" && action !== "delete") {
+      throw new ApiError(400, "INVALID_REQUEST", "The connection kind tool action is not supported.");
+    }
+    return { name, action: action as "read" | "write" | "delete" };
+  });
+  if (new Set(tools.map(({ name }) => name)).size !== tools.length) {
+    throw new ApiError(400, "INVALID_REQUEST", "Connection kind tool names must be unique.");
+  }
+  return tools;
 }
 
 const RESERVED_AUTHORIZATION_PARAMETERS = new Set([
@@ -3494,13 +3519,21 @@ class PortalStore {
       const inventories = rows.map((row) =>
         withInferenceRoutes(row.inventory, this.config.modelGateways ?? [])
       );
+      const registeredFindings = await sharedRuntimeToolFindings(
+        transaction,
+        identity.tenantId,
+        registrations,
+        new Date(),
+      );
       return {
         items: inventories.flatMap((inventory) => inventory.runtimes),
         agentItems: [
           ...inventories.flatMap((inventory) =>
             inventory.runtimes.map((runtime) => discoveredAgentReadItem(inventory, runtime))
           ),
-          ...registrations.map(registeredAgentReadItem),
+          ...registrations.map((registration) =>
+            registeredAgentReadItem(registration, registeredFindings.get(registration.agent_id))
+          ),
         ],
       };
     });
@@ -3534,14 +3567,20 @@ class PortalStore {
       `;
       const registration = registrations[0];
       if (registration !== undefined) {
+        const findings = (await sharedRuntimeToolFindings(
+          transaction,
+          identity.tenantId,
+          registrations,
+          new Date(),
+        )).get(registration.agent_id) ?? [];
         await this.audit(transaction, identity, "agents.read", agentId);
         return {
-          agent: registeredAgentReadItem(registration),
+          agent: registeredAgentReadItem(registration, findings),
           runtimes: [],
           gateways: [],
           policyEngines: [],
           workloadIdentities: [],
-          findings: [],
+          findings,
         };
       }
       throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
@@ -4313,6 +4352,108 @@ function flowGrantIsActive(row: AuthorityRow, now: Date): boolean {
     throw new ApiError(409, "INVALID_AUTHORITY", "The stored authority expiry is invalid.");
   }
   return expiresAt.getTime() > now.getTime();
+}
+
+type ToolAction = "read" | "write" | "delete";
+type FindingToolAction = ToolAction | "unmarked";
+
+interface AuthorityWithBackendRow extends AuthorityRow {
+  backend_resource: BackendResource;
+}
+
+function backendToolActions(backend: BackendResource): Map<string, Set<ToolAction>> {
+  const actions = new Map<string, Set<ToolAction>>();
+  const kinds = backend.spec.capabilities.connectionKinds ?? [];
+  for (const kind of kinds) {
+    const declaration = record(kind);
+    if (declaration === undefined || !Array.isArray(declaration.tools)) continue;
+    for (const value of declaration.tools) {
+      const tool = record(value);
+      if (
+        tool === undefined || typeof tool.name !== "string" ||
+        (tool.action !== "read" && tool.action !== "write" && tool.action !== "delete")
+      ) continue;
+      const declared = actions.get(tool.name) ?? new Set<ToolAction>();
+      declared.add(tool.action);
+      actions.set(tool.name, declared);
+    }
+  }
+  return actions;
+}
+
+function highPrivilegeAction(
+  toolName: string,
+  declarations: Map<string, Set<ToolAction>>,
+): FindingToolAction | undefined {
+  const actions = declarations.get(toolName);
+  if (actions === undefined || actions.size === 0) return "unmarked";
+  if (actions.has("delete")) return "delete";
+  if (actions.has("write")) return "write";
+  return undefined;
+}
+
+async function sharedRuntimeToolFindings(
+  transaction: TransactionSql,
+  tenantId: string,
+  registrations: readonly RegisteredAgentRow[],
+  now: Date,
+): Promise<Map<string, AgentInventory["findings"]>> {
+  if (registrations.length === 0) return new Map();
+  const registered = new Map(
+    registrations.map((registration) => [
+      `${registration.agent_id}\u0000${registration.launcher_arn}`,
+      registration.agent_id,
+    ]),
+  );
+  const rows = await transaction<AuthorityWithBackendRow[]>`
+    SELECT authority.kind, authority.resource_id, authority.backend_id,
+           authority.resource_version, authority.signed_digest,
+           authority.signing_key_id, authority.signing_public_key,
+           authority.document, backend.backend_resource
+    FROM authority_resources AS authority
+    JOIN backend_registrations AS backend ON backend.backend_id = authority.backend_id
+    WHERE authority.kind = 'FlowGrant' AND backend.tenant_id = ${tenantId}
+  `;
+  const riskyByAgent = new Map<string, Map<string, FindingToolAction>>();
+  for (const row of rows) {
+    validateStoredAuthority(row);
+    if (!flowGrantIsActive(row, now)) continue;
+    const signed = record(row.document.spec)?.signed;
+    const principal = record(record(signed)?.principal);
+    const agentRef = record(principal?.agentRef);
+    const launcherRef = record(principal?.launcherRef);
+    if (typeof agentRef?.id !== "string" || typeof launcherRef?.id !== "string") continue;
+    const agentId = registered.get(`${agentRef.id}\u0000${launcherRef.id}`);
+    if (agentId === undefined) continue;
+    const toolsByStep = record(record(signed)?.toolsByStep);
+    if (toolsByStep === undefined) continue;
+    const declarations = backendToolActions(row.backend_resource);
+    const riskyTools = riskyByAgent.get(agentId) ?? new Map<string, FindingToolAction>();
+    for (const tools of Object.values(toolsByStep)) {
+      if (!Array.isArray(tools)) continue;
+      for (const toolName of tools) {
+        if (typeof toolName !== "string" || toolName.length === 0) continue;
+        const action = highPrivilegeAction(toolName, declarations);
+        if (action === undefined) continue;
+        const current = riskyTools.get(toolName);
+        if (
+          current === undefined || action === "delete" ||
+          (action === "write" && current !== "delete")
+        ) riskyTools.set(toolName, action);
+      }
+    }
+    if (riskyTools.size > 0) riskyByAgent.set(agentId, riskyTools);
+  }
+  return new Map([...riskyByAgent].map(([agentId, tools]) => [agentId, [{
+    topic: "tools",
+    code: "agent.shared-runtime.high-privilege",
+    resourceRef: agentId,
+    evidence: {
+      tools: [...tools]
+        .sort(([first], [second]) => first.localeCompare(second))
+        .map(([name, action]) => ({ name, action })),
+    },
+  }]]));
 }
 
 function validateGovernorSession(

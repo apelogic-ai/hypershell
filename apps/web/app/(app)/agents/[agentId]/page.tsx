@@ -16,6 +16,19 @@ interface AgentDetail {
   agent: AgentReadItem;
   runtimes: AgentRuntime[];
   gateways?: Array<{ gatewayId: string; name?: string }>;
+  findings?: Array<{ code?: string; evidence?: unknown }>;
+}
+
+function sharedRuntimeTools(detail: AgentDetail): Array<{ name: string; action: string }> {
+  const finding = detail.findings?.find(({ code }) => code === "agent.shared-runtime.high-privilege");
+  if (finding === undefined || typeof finding.evidence !== "object" || finding.evidence === null) return [];
+  const tools = (finding.evidence as { tools?: unknown }).tools;
+  if (!Array.isArray(tools)) return [];
+  return tools.flatMap((tool) => {
+    if (typeof tool !== "object" || tool === null) return [];
+    const { name, action } = tool as { name?: unknown; action?: unknown };
+    return typeof name === "string" && typeof action === "string" ? [{ name, action }] : [];
+  });
 }
 
 async function AgentSummary({ session, agentId, returnPath }: {
@@ -37,6 +50,7 @@ async function AgentSummary({ session, agentId, returnPath }: {
   const [row] = agentRows([detail.agent]);
   const gaps = (runtime?.governanceGaps ?? []).flatMap((gap) => gap.summary ? [gap.summary] : []);
   const gateways = detail.gateways ?? [];
+  const highPrivilegeTools = sharedRuntimeTools(detail);
   return (
     <>
       <dl>
@@ -59,6 +73,19 @@ async function AgentSummary({ session, agentId, returnPath }: {
         <>
           <h2>Reached through</h2>
           <ul className="rows">{gateways.map((gateway) => <li key={gateway.gatewayId}>{gateway.name ?? gateway.gatewayId}</li>)}</ul>
+        </>
+      )}
+      {highPrivilegeTools.length === 0 ? null : (
+        <>
+          <h2>High-privilege tools on a shared runtime</h2>
+          <p>This vouched agent can use high-privilege tools while sharing its launcher runtime.</p>
+          <ul className="rows">
+            {highPrivilegeTools.map(({ name, action }) => (
+              <li key={name}><span className="font-mono">{name}</span> · {action}</li>
+            ))}
+          </ul>
+          <h3>What to do</h3>
+          <p>Move this agent to its own runtime so its high-privilege tools are isolated.</p>
         </>
       )}
     </>
