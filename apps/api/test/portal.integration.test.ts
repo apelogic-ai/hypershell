@@ -443,13 +443,31 @@ test("keeps backend inventory and agent reads inside the credential tenant", asy
 
   const agents = await fetch(`${baseUrl}/api/v1/agents`, { headers: portalHeaders(firstToken) });
   assert.equal(agents.status, 200);
-  assert.deepEqual((await agents.json() as { items: unknown[] }).items, inventory.runtimes);
+  assert.deepEqual(await agents.json(), {
+    items: inventory.runtimes,
+    agentItems: [{
+      agentId: inventory.runtimes[0]!.agentRuntimeArn,
+      displayName: inventory.runtimes[0]!.agentRuntimeName,
+      assurance: "attested",
+      status: inventory.runtimes[0]!.status,
+      governanceState: inventory.runtimes[0]!.governanceState,
+      findingCount: inventory.findings.length,
+    }],
+  });
 
   const detail = await fetch(`${baseUrl}/api/v1/agents/agent-one`, {
     headers: portalHeaders(firstToken),
   });
   assert.equal(detail.status, 200);
   assert.deepEqual(await detail.json(), {
+    agent: {
+      agentId: inventory.runtimes[0]!.agentRuntimeArn,
+      displayName: inventory.runtimes[0]!.agentRuntimeName,
+      assurance: "attested",
+      status: inventory.runtimes[0]!.status,
+      governanceState: inventory.runtimes[0]!.governanceState,
+      findingCount: inventory.findings.length,
+    },
     ...inventory,
     credentialProviders: [],
     inferenceAccess: [],
@@ -624,6 +642,14 @@ test("stores the canonical inventory and returns its agent-linked sections", asy
   });
   assert.equal(detail.status, 200);
   assert.deepEqual(await detail.json(), {
+    agent: {
+      agentId: runtime.agentRuntimeArn,
+      displayName: runtime.agentRuntimeName,
+      assurance: "attested",
+      status: runtime.status,
+      governanceState: runtime.governanceState,
+      findingCount: canonicalInventory.findings.length,
+    },
     // The control plane adds the inference route; the example's endpoint is on no configured gateway.
     runtimes: [{ ...runtime, inference: { ...runtime.inference!, route: "gateway" } }],
     gateways: canonicalInventory.gateways,
@@ -636,6 +662,76 @@ test("stores the canonical inventory and returns its agent-linked sections", asy
     browsers: [],
     findings: canonicalInventory.findings,
   });
+});
+
+test("merges tenant discovered and registered agents with per-agent assurance", async () => {
+  const backend = await insertBackend("tenant-one");
+  const stored = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ inventory: canonicalInventory }),
+  });
+  assert.equal(stored.status, 204);
+
+  const launcherArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/shared-launcher";
+  const definitionHash = `sha256:${"b".repeat(64)}`;
+  await sql`
+    INSERT INTO registered_agents (
+      tenant_id, agent_id, launcher_arn, owner_ref, definition_hash, created_at, updated_at
+    ) VALUES
+      ('tenant-one', 'registered-agent', ${launcherArn}, 'example-team', ${definitionHash}, now(), now()),
+      ('tenant-two', 'foreign-agent', ${launcherArn}, 'other-team', null, now(), now())
+  `;
+
+  const headers = portalHeaders(await tokenFor(0));
+  const listed = await fetch(`${baseUrl}/api/v1/agents`, { headers });
+  assert.equal(listed.status, 200);
+  assert.deepEqual(await listed.json(), {
+    items: [{
+      ...canonicalInventory.runtimes[0]!,
+      inference: { ...canonicalInventory.runtimes[0]!.inference!, route: "gateway" },
+    }],
+    agentItems: [{
+      agentId: canonicalInventory.runtimes[0]!.agentRuntimeArn,
+      displayName: canonicalInventory.runtimes[0]!.agentRuntimeName,
+      assurance: "attested",
+      status: canonicalInventory.runtimes[0]!.status,
+      governanceState: canonicalInventory.runtimes[0]!.governanceState,
+      findingCount: canonicalInventory.findings.length,
+    }, {
+      agentId: "registered-agent",
+      displayName: "registered-agent",
+      assurance: "vouched",
+      launcherArn,
+      owner: "example-team",
+      definitionHash,
+      findingCount: 0,
+    }],
+  });
+
+  const registered = await fetch(`${baseUrl}/api/v1/agents/registered-agent`, { headers });
+  assert.equal(registered.status, 200);
+  assert.deepEqual(await registered.json(), {
+    agent: {
+      agentId: "registered-agent",
+      displayName: "registered-agent",
+      assurance: "vouched",
+      launcherArn,
+      owner: "example-team",
+      definitionHash,
+      findingCount: 0,
+    },
+    runtimes: [],
+    gateways: [],
+    policyEngines: [],
+    workloadIdentities: [],
+    findings: [],
+  });
+
+  for (const id of ["foreign-agent", "missing-agent"]) {
+    const hidden = await fetch(`${baseUrl}/api/v1/agents/${id}`, { headers });
+    assert.equal(hidden.status, 404);
+  }
 });
 
 test("excludes inventory sections linked to a different agent", async () => {
@@ -905,11 +1001,23 @@ test("returns each runtime's inference route, naming a configured gateway by its
     { headers },
   )).json();
 
-  // The route a Governor sent is replaced by the control plane's.
-  for (const routed of [detail.runtimes[0], list.items[0], backendInventory.inventory.runtimes[0]]) {
+  // The route a Governor sent is replaced by the control plane's on inventory reads.
+  for (const routed of [detail.runtimes[0], backendInventory.inventory.runtimes[0]]) {
     assert.equal(routed.inference.route, "HyperShell LiteLLM");
     assert.deepEqual(routed.inference.endpoints, runtime.inference.endpoints);
   }
+  assert.deepEqual(list.items, [{
+    ...runtime,
+    inference: { ...runtime.inference!, route: "HyperShell LiteLLM" },
+  }]);
+  assert.deepEqual(list.agentItems, [{
+    agentId: runtime.agentRuntimeArn,
+    displayName: runtime.agentRuntimeName,
+    assurance: "attested",
+    status: runtime.status,
+    governanceState: runtime.governanceState,
+    findingCount: canonicalInventory.findings.length,
+  }]);
 });
 
 // The Governor tab's scans list every recent report, scheduled ones too, not only the latest.

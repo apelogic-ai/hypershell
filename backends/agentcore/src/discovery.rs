@@ -20,6 +20,7 @@ use aws_sdk_lambda::Client as LambdaClient;
 use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryAgentCoreResource, AgentInventoryCredentialProvider,
     AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
+    AgentInventoryGatewayInterceptorSlot, AgentInventoryGatewayInterceptorSlots,
     AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget,
     AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap, AgentInventoryHarness,
     AgentInventoryHarnessEndpoint, AgentInventoryHarnessEnvironment, AgentInventoryHarnessHook,
@@ -1742,6 +1743,18 @@ impl AwsDiscoveryScanner {
             let expected_interceptor_arn = expected_interceptors.for_entry_gateway(entry_gateway);
             let expected_request_interceptor_present =
                 has_expected_request_interceptor(&interceptors, expected_interceptor_arn);
+            let expected_interceptor_verified = if entry_gateway {
+                admission_interceptor_verification.as_ref()
+            } else {
+                tool_interceptor_verification.as_ref()
+            }
+            .is_some_and(|verification| verification.approved);
+            let interceptor_slots = gateway_interceptor_slots(
+                details.gateway_arn(),
+                &interceptors,
+                expected_interceptor_arn,
+                expected_interceptor_verified,
+            );
             if entry_gateway
                 && expected_request_interceptor_present
                 && let Some(role_arn) = details.role_arn()
@@ -1788,6 +1801,7 @@ impl AwsDiscoveryScanner {
                 status: details.status().as_str().to_owned(),
                 authorizer_type: details.authorizer_type().as_str().to_owned(),
                 targets: targets.inventory,
+                interceptor_slots: Some(interceptor_slots),
                 interceptors,
                 policy_engine: details.policy_engine_configuration().map(|policy| {
                     AgentInventoryGatewayPolicyEngine {
@@ -3232,14 +3246,18 @@ fn evaluate_findings_with_policy_reasons(
             })
             .collect::<Vec<_>>();
         if !expected_request_interceptor_present {
+            let mut evidence = json!({
+                "expectedInterceptorArn": expected_interceptor_arn,
+                "configuredInterceptors": configured_interceptors,
+            });
+            if let Some(interceptor_slots) = gateway.interceptor_slots.as_ref() {
+                evidence["interceptorSlots"] = json!(interceptor_slots);
+            }
             findings.push(finding(
                 "upgrades",
                 GATEWAY_INTERCEPTOR_UNAPPROVED,
                 gateway.gateway_arn.clone(),
-                json!({
-                    "expectedInterceptorArn": expected_interceptor_arn,
-                    "configuredInterceptors": configured_interceptors,
-                }),
+                evidence,
             ));
         }
         if gateway.authorizer_type == "NONE"
@@ -3307,6 +3325,147 @@ fn has_expected_request_interceptor(
                         .any(|point| point == "REQUEST")
             })
     })
+}
+
+fn gateway_interceptor_slots(
+    gateway_arn: &str,
+    interceptors: &[AgentInventoryGatewayInterceptor],
+    expected_interceptor_arn: Option<&str>,
+    expected_interceptor_verified: bool,
+) -> AgentInventoryGatewayInterceptorSlots {
+    let unrecognized_point = interceptors.iter().any(|interceptor| {
+        interceptor.interception_points.is_empty()
+            || interceptor
+                .interception_points
+                .iter()
+                .any(|point| point != "REQUEST" && point != "RESPONSE")
+    });
+    if unrecognized_point {
+        let unknown = || AgentInventoryGatewayInterceptorSlot {
+            classification: "unknown".to_owned(),
+            function_name: None,
+            lambda_arn: None,
+            reason: Some(
+                "The interceptor configuration uses an unrecognized interception point.".to_owned(),
+            ),
+        };
+        return AgentInventoryGatewayInterceptorSlots {
+            request: unknown(),
+            response: unknown(),
+        };
+    }
+
+    let gateway_account = parse_arn_account(gateway_arn, "bedrock-agentcore");
+    AgentInventoryGatewayInterceptorSlots {
+        request: classify_interceptor_slot(
+            "REQUEST",
+            gateway_account,
+            interceptors,
+            expected_interceptor_arn,
+            expected_interceptor_verified,
+        ),
+        response: classify_interceptor_slot(
+            "RESPONSE",
+            gateway_account,
+            interceptors,
+            expected_interceptor_arn,
+            expected_interceptor_verified,
+        ),
+    }
+}
+
+fn classify_interceptor_slot(
+    point: &str,
+    gateway_account: Option<&str>,
+    interceptors: &[AgentInventoryGatewayInterceptor],
+    expected_interceptor_arn: Option<&str>,
+    expected_interceptor_verified: bool,
+) -> AgentInventoryGatewayInterceptorSlot {
+    let matching = interceptors
+        .iter()
+        .filter(|interceptor| {
+            interceptor
+                .interception_points
+                .iter()
+                .any(|configured| configured == point)
+        })
+        .collect::<Vec<_>>();
+    if matching.is_empty() {
+        return AgentInventoryGatewayInterceptorSlot {
+            classification: "empty".to_owned(),
+            function_name: None,
+            lambda_arn: None,
+            reason: None,
+        };
+    }
+    if matching.len() > 1 {
+        return AgentInventoryGatewayInterceptorSlot {
+            classification: "unknown".to_owned(),
+            function_name: None,
+            lambda_arn: None,
+            reason: Some("Several interceptors are configured for this slot.".to_owned()),
+        };
+    }
+
+    let interceptor = matching[0];
+    let Some((account, function_name)) = parse_lambda_function_arn(&interceptor.lambda_arn) else {
+        return AgentInventoryGatewayInterceptorSlot {
+            classification: "unknown".to_owned(),
+            function_name: None,
+            lambda_arn: Some(interceptor.lambda_arn.clone()),
+            reason: Some("The interceptor function could not be identified.".to_owned()),
+        };
+    };
+    let same_account = gateway_account.is_some_and(|gateway| gateway == account);
+    let expected = expected_interceptor_arn.is_some_and(|expected| {
+        expected == interceptor.lambda_arn && parse_lambda_alias_arn(expected).is_some()
+    });
+    let (classification, reason) = if !same_account {
+        (
+            "unknown",
+            Some("The interceptor function is outside this gateway's account.".to_owned()),
+        )
+    } else if expected && expected_interceptor_verified {
+        ("hypershell", None)
+    } else if expected {
+        (
+            "unknown",
+            Some("The configured HyperShell check could not be verified.".to_owned()),
+        )
+    } else {
+        ("customer", None)
+    };
+    AgentInventoryGatewayInterceptorSlot {
+        classification: classification.to_owned(),
+        function_name: Some(function_name.to_owned()),
+        lambda_arn: Some(interceptor.lambda_arn.clone()),
+        reason,
+    }
+}
+
+fn parse_arn_account<'a>(arn: &'a str, service: &str) -> Option<&'a str> {
+    let parts = arn.split(':').collect::<Vec<_>>();
+    (parts.len() >= 6
+        && parts[0] == "arn"
+        && !parts[1].is_empty()
+        && parts[2] == service
+        && !parts[3].is_empty()
+        && !parts[4].is_empty())
+    .then_some(parts[4])
+}
+
+fn parse_lambda_function_arn(arn: &str) -> Option<(&str, &str)> {
+    let parts = arn.split(':').collect::<Vec<_>>();
+    ((parts.len() == 7 || parts.len() == 8)
+        && parts[0] == "arn"
+        && !parts[1].is_empty()
+        && parts[2] == "lambda"
+        && !parts[3].is_empty()
+        && !parts[4].is_empty()
+        && parts[5] == "function"
+        && !parts[6].is_empty()
+        && (parts.len() == 7 || !parts[7].is_empty()))
+    .then_some((parts[4], parts[6]))
 }
 
 fn assess_resource_policy(policy: Option<&str>, runtime_arn: &str) -> ResourcePolicyAssessment {
@@ -4187,6 +4346,13 @@ mod tests {
     use serde::Deserialize;
 
     const RUNTIME_ARN: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example";
+
+    fn raw_interceptor(points: &[&str], lambda_arn: &str) -> AgentInventoryGatewayInterceptor {
+        AgentInventoryGatewayInterceptor {
+            interception_points: points.iter().map(|point| (*point).to_owned()).collect(),
+            lambda_arn: lambda_arn.to_owned(),
+        }
+    }
 
     #[test]
     fn runtime_detail_normalizes_iam_and_public_network_defaults() {
@@ -5780,6 +5946,118 @@ mod tests {
                 "arn:aws:lambda:us-west-2:123456789012:function:governor-interceptor:live"
             ),
             Some(("governor-interceptor", "live"))
+        );
+    }
+
+    #[test]
+    fn interceptor_slots_classify_empty_expected_customer_and_unknown_functions() {
+        const GATEWAY: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example";
+        const EXPECTED: &str =
+            "arn:aws:lambda:us-west-2:123456789012:function:hypershell-admission:live";
+
+        let empty = gateway_interceptor_slots(GATEWAY, &[], Some(EXPECTED), true);
+        assert_eq!(empty.request.classification, "empty");
+        assert_eq!(empty.response.classification, "empty");
+
+        let expected = gateway_interceptor_slots(
+            GATEWAY,
+            &[raw_interceptor(&["REQUEST", "RESPONSE"], EXPECTED)],
+            Some(EXPECTED),
+            true,
+        );
+        assert_eq!(expected.request.classification, "hypershell");
+        assert_eq!(expected.response.classification, "hypershell");
+        assert_eq!(
+            expected.request.function_name.as_deref(),
+            Some("hypershell-admission")
+        );
+
+        let other = "arn:aws:lambda:us-west-2:123456789012:function:customer-check:other";
+        let customer = gateway_interceptor_slots(
+            GATEWAY,
+            &[raw_interceptor(&["REQUEST"], other)],
+            Some(EXPECTED),
+            true,
+        );
+        assert_eq!(customer.request.classification, "customer");
+        assert_eq!(
+            customer.request.function_name.as_deref(),
+            Some("customer-check")
+        );
+        assert_eq!(customer.request.lambda_arn.as_deref(), Some(other));
+
+        let cross_account = "arn:aws:lambda:us-west-2:210987654321:function:outside-check:live";
+        let unknown = gateway_interceptor_slots(
+            GATEWAY,
+            &[raw_interceptor(&["RESPONSE"], cross_account)],
+            Some(EXPECTED),
+            true,
+        );
+        assert_eq!(unknown.response.classification, "unknown");
+        assert_eq!(
+            unknown.response.function_name.as_deref(),
+            Some("outside-check")
+        );
+        assert_eq!(unknown.response.lambda_arn.as_deref(), Some(cross_account));
+        assert_eq!(
+            unknown.response.reason.as_deref(),
+            Some("The interceptor function is outside this gateway's account.")
+        );
+    }
+
+    #[test]
+    fn interceptor_slots_never_approve_wrong_duplicate_or_future_configurations() {
+        const GATEWAY: &str = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/example";
+        const EXPECTED: &str =
+            "arn:aws:lambda:us-west-2:123456789012:function:hypershell-admission:live";
+        let wrong_alias =
+            "arn:aws:lambda:us-west-2:123456789012:function:hypershell-admission:other";
+        let customer = gateway_interceptor_slots(
+            GATEWAY,
+            &[raw_interceptor(&["REQUEST"], wrong_alias)],
+            Some(EXPECTED),
+            true,
+        );
+        assert_eq!(customer.request.classification, "customer");
+
+        let duplicate = gateway_interceptor_slots(
+            GATEWAY,
+            &[
+                raw_interceptor(&["REQUEST"], EXPECTED),
+                raw_interceptor(&["REQUEST"], wrong_alias),
+            ],
+            Some(EXPECTED),
+            true,
+        );
+        assert_eq!(duplicate.request.classification, "unknown");
+        assert_eq!(
+            duplicate.request.reason.as_deref(),
+            Some("Several interceptors are configured for this slot.")
+        );
+
+        let future = gateway_interceptor_slots(
+            GATEWAY,
+            &[raw_interceptor(&["LATER_POINT"], EXPECTED)],
+            Some(EXPECTED),
+            true,
+        );
+        assert_eq!(future.request.classification, "unknown");
+        assert_eq!(future.response.classification, "unknown");
+        assert_eq!(
+            future.request.reason.as_deref(),
+            Some("The interceptor configuration uses an unrecognized interception point.")
+        );
+
+        let unverified = gateway_interceptor_slots(
+            GATEWAY,
+            &[raw_interceptor(&["REQUEST"], EXPECTED)],
+            Some(EXPECTED),
+            false,
+        );
+        assert_eq!(unverified.request.classification, "unknown");
+        assert_eq!(
+            unverified.request.reason.as_deref(),
+            Some("The configured HyperShell check could not be verified.")
         );
     }
 

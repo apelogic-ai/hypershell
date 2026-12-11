@@ -114,14 +114,14 @@ function productionInventory() {
   return {
     backendId: production.id,
     // A requested scan that completed (scan=done) is the latest report, a moment ago.
-    reportedAt: state.scanReportedAt ?? ago(5),
+    reportedAt: state.scanReportedAt ?? ago(5.5),
     source: state.scanReportedAt === undefined ? "scheduled" : "requested",
     // The recent reports, newest first: the latest and two earlier scheduled scans.
     reports: [
       ...(state.scanReportedAt === undefined ? [] : [{
         reportedAt: state.scanReportedAt, source: "requested", requestId: state.scanRequestId, runtimeCount: 2, gatewayCount: 3, findingCount: 4,
       }]),
-      { reportedAt: ago(5), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
+      { reportedAt: ago(5.5), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
       { reportedAt: ago(65), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
       { reportedAt: ago(125), source: "scheduled", runtimeCount: 2, gatewayCount: 2, findingCount: 3 },
     ],
@@ -137,6 +137,14 @@ function productionInventory() {
         {
           gatewayArn: arn("gateway", "triage-entry-p4"), gatewayId: "triage-entry-p4", name: "triage-entry", status: "READY",
           authorizerType: "CUSTOM_JWT", interceptors: [{ interceptionPoints: ["REQUEST"], lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:check" }],
+          ...(state.inventory === "harness" ? { interceptorSlots: {
+            request: {
+              classification: "customer",
+              functionName: "custom-admission-check",
+              lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:custom-admission-check:live",
+            },
+            response: { classification: "empty" },
+          } } : {}),
           targets: [{ targetId: "rt2", name: "triage-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: triage.agentRuntimeArn } }],
         },
         {
@@ -161,10 +169,50 @@ function productionInventory() {
       findings: [
         { topic: "runtime", code: "runtime.resource-policy.unrestricted", resourceRef: support.agentRuntimeArn, evidence: {} },
         { topic: "upgrades", code: "gateway.interceptor.unapproved", resourceRef: arn("gateway", "support-entry-k2"), evidence: {} },
+        ...(state.inventory === "harness" ? [{
+          topic: "upgrades",
+          code: "gateway.interceptor.unapproved",
+          resourceRef: arn("gateway", "triage-entry-p4"),
+          evidence: {},
+        }] : []),
         { topic: "entry", code: "gateway.authorizer.none", resourceRef: arn("gateway", "ticket-tools-m7"), evidence: {} },
         { topic: "upgrades", code: "gateway.interceptor.unapproved", resourceRef: arn("gateway", "ticket-tools-m7"), evidence: {} },
       ],
     },
+  };
+}
+
+const registeredAgent = {
+  agentId: "deployment-reviewer",
+  displayName: "deployment-reviewer",
+  assurance: "vouched",
+  launcherArn: arn("runtime", "shared-launcher"),
+  owner: "Platform team",
+  definitionHash: `sha256:${"b".repeat(64)}`,
+  findingCount: 0,
+};
+
+function relatedAgentInventory(view, runtime) {
+  const gateways = view.inventory.gateways.filter((gateway) =>
+    gateway.targets.some((target) => target.detail?.runtimeArn === runtime.agentRuntimeArn));
+  const references = new Set([runtime.agentRuntimeArn, ...gateways.map((gateway) => gateway.gatewayArn)]);
+  return {
+    runtimes: [runtime],
+    gateways,
+    policyEngines: [],
+    workloadIdentities: [],
+    findings: view.inventory.findings.filter((finding) => references.has(finding.resourceRef)),
+  };
+}
+
+function discoveredAgent(runtime, view) {
+  return {
+    agentId: runtime.agentRuntimeArn,
+    displayName: runtime.agentRuntimeName,
+    assurance: "attested",
+    status: runtime.status,
+    governanceState: runtime.governanceState,
+    findingCount: relatedAgentInventory(view, runtime).findings.length,
   };
 }
 const scans = [{ backendId: production.id, requestId: "disc-1f2e3d4c", status: "failed", createdAt: ago(60 * 26), failureReason: "The account's agents could not be read." }];
@@ -224,7 +272,7 @@ function backendList() {
       },
     })),
     identities: items.map((backend) => ({ backendId: backend.id, backendIdentity: backend.name })),
-    inventories: items.map((backend) => ({ backendId: backend.id, reportedAt: ago(5), source: "requested" })),
+    inventories: items.map((backend) => ({ backendId: backend.id, reportedAt: ago(5.5), source: "requested" })),
     // What each Governor's last heartbeat reported about itself.
     heartbeats: items.map((backend) => ({ backendId: backend.id, lastHeartbeatAt: ago(0.2), governorVersion: "v0.1.4", profile: backend.profile })),
   };
@@ -418,11 +466,31 @@ async function handle(request, response) {
     const backendId = decodeURIComponent(discovery[1]);
     return send(200, { items: scans.filter((scan) => scan.backendId === backendId).map(({ backendId: _, ...scan }) => scan) });
   }
-  if (route === "GET /api/v1/agents") return send(200, { items: agents });
+  if (route === "GET /api/v1/agents") {
+    const view = productionInventory();
+    return send(200, {
+      items: view.inventory.runtimes,
+      agentItems: [
+        ...view.inventory.runtimes.map((runtime) => discoveredAgent(runtime, view)),
+        registeredAgent,
+      ],
+    });
+  }
   const agent = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)$/u);
   if (agent && request.method === "GET") {
-    const runtime = agents.find((item) => item.agentRuntimeId === decodeURIComponent(agent[1]));
-    return runtime ? send(200, { runtimes: [runtime], gateways: [{ gatewayId: "gw-1", name: "Support front door" }] }) : send(404, { error: "not_found" });
+    const agentId = decodeURIComponent(agent[1]);
+    if (agentId === registeredAgent.agentId) {
+      return send(200, {
+        agent: registeredAgent,
+        runtimes: [], gateways: [], policyEngines: [], workloadIdentities: [], findings: [],
+      });
+    }
+    const view = productionInventory();
+    const runtime = view.inventory.runtimes.find((item) =>
+      item.agentRuntimeArn === agentId || item.agentRuntimeId === agentId);
+    return runtime
+      ? send(200, { agent: discoveredAgent(runtime, view), ...relatedAgentInventory(view, runtime) })
+      : send(404, { error: "not_found" });
   }
   if (route === "POST /api/v1/enrollments") {
     state.enrollment = { createdAt: Date.now(), expiresAt: Date.now() + 60 * 60_000 };

@@ -82,6 +82,11 @@ pub struct AgentInventoryGateway {
     pub gateway_arn: std::string::String,
     #[serde(rename = "gatewayId")]
     pub gateway_id: std::string::String,
+    #[serde(
+        rename = "interceptorSlots",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub interceptor_slots: ::std::option::Option<AgentInventoryGatewayInterceptorSlots>,
     pub interceptors: ::std::vec::Vec<AgentInventoryGatewayInterceptor>,
     pub name: std::string::String,
     #[serde(
@@ -104,6 +109,31 @@ pub struct AgentInventoryGatewayInterceptor {
     pub interception_points: ::std::vec::Vec<std::string::String>,
     #[serde(rename = "lambdaArn")]
     pub lambda_arn: std::string::String,
+}
+#[doc = "`AgentInventoryGatewayInterceptorSlot`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayInterceptorSlot {
+    #[doc = "Known classifications are empty, hypershell, customer, and unknown; consumers must handle unknown values. hypershell means the exact expected signed HyperShell alias for this gateway role, customer means another Lambda in the gateway's account, and unknown means the configuration could not be classified safely."]
+    pub classification: std::string::String,
+    #[serde(
+        rename = "functionName",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub function_name: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "lambdaArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub lambda_arn: ::std::option::Option<std::string::String>,
+    #[doc = "Plain-language evidence when the slot is unknown."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryGatewayInterceptorSlots`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayInterceptorSlots {
+    pub request: AgentInventoryGatewayInterceptorSlot,
+    pub response: AgentInventoryGatewayInterceptorSlot,
 }
 #[doc = "`AgentInventoryGatewayPolicyEngine`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

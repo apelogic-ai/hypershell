@@ -74,6 +74,35 @@ describe("backend detail", () => {
     expect(screen.getByTestId("backend-map-canvas")).toBeInTheDocument();
   });
 
+  it("shows both interceptor slots on the gateway card and their full evidence in the selected details", async () => {
+    const user = userEvent.setup();
+    const withSlots = structuredClone(view);
+    withSlots.inventory.gateways[0]!.interceptorSlots = {
+      request: {
+        classification: "customer",
+        functionName: "custom-audit",
+        lambdaArn: "arn:example:lambda/custom-audit:live",
+      },
+      response: {
+        classification: "unknown",
+        reason: "The interceptor function is outside this gateway's account.",
+      },
+    };
+    render(<BackendMap view={withSlots} />);
+
+    const gateway = within(screen.getByTestId("backend-map-mobile")).getByRole("button", { name: /entry/u });
+    expect(gateway).toHaveTextContent("Request check: Your own function · custom-audit");
+    expect(gateway).toHaveTextContent("Response check: Unknown");
+    await user.click(gateway);
+
+    const details = screen.getByRole("complementary", { name: "entry details" });
+    expect(details).toHaveTextContent("Request checkYour own function · custom-audit");
+    expect(details).not.toHaveTextContent("Request check function");
+    expect(details).toHaveTextContent("Request check ARNarn:example:lambda/custom-audit:live");
+    expect(details).toHaveTextContent("Response checkUnknown");
+    expect(details).toHaveTextContent("Response check evidenceThe interceptor function is outside this gateway's account.");
+  });
+
   it("opens a managed harness with its runtime and dependency details", async () => {
     const managed = structuredClone(view);
     managed.inventory.harnesses = [{
@@ -127,7 +156,9 @@ describe("backend detail", () => {
     expect(within(panel).getByText("Reached through").nextSibling).toHaveTextContent("entry");
     expect(panel).toHaveTextContent("One.");
     expect(panel).toHaveTextContent("Two.");
-    expect(within(panel).getByRole("link", { name: "Open agent" })).toHaveAttribute("href", "/agents/support-a1");
+    expect(within(panel).getByRole("link", { name: "Open agent" })).toHaveAttribute(
+      "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
+    );
     expect(within(panel).getByRole("link", { name: "View findings" })).toHaveAttribute("href", "/backends/b1?tab=findings");
 
     await user.keyboard("{Escape}");
@@ -178,7 +209,9 @@ describe("backend detail", () => {
         "Review the resource and update HyperShell for the latest guidance.",
       ],
     ]);
-    expect(within(table).getByRole("link", { name: "Support agent" })).toHaveAttribute("href", "/agents/support-a1");
+    expect(within(table).getByRole("link", { name: "Support agent" })).toHaveAttribute(
+      "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
+    );
     expect(within(table).queryByText("future-topic")).toBeNull();
   });
 
@@ -244,7 +277,9 @@ describe("backend detail", () => {
     expect(within(agents).getAllByRole("columnheader").map((cell) => cell.textContent))
       .toEqual(["Agent", "Backend", "Coverage", "Open findings"]);
     const agent = within(agents).getAllByRole("row")[1]!;
-    expect(within(agent).getByRole("link", { name: "Support agent" })).toHaveAttribute("href", "/agents/support-a1");
+    expect(within(agent).getByRole("link", { name: "Support agent" })).toHaveAttribute(
+      "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
+    );
     expect(cells(agent)).toEqual(["SASupport agentsupport-a1", "example-account", "Not governed2 gaps", "1"]);
 
     const gateways = screen.getByRole("table", { name: "Gateways" });

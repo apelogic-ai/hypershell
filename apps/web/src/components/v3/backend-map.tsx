@@ -108,7 +108,7 @@ function NodeCard({ item, selected, dimmed, onFocus, showHandles = true, showChi
       <span className={`flex size-6 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-bold ${chip}`}>{LETTERS[item.kind]}</span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={`font-mono text-[11px] font-semibold ${item.sub === "" ? "line-clamp-2 whitespace-normal leading-snug [overflow-wrap:anywhere]" : "truncate"}`}>{item.title}</span>
-        {item.sub === "" ? null : <span className="truncate text-[10px] text-muted-foreground">{item.sub}</span>}
+        {item.sub === "" ? null : <span className={`text-[10px] leading-tight text-muted-foreground ${item.sub.includes("\n") ? "line-clamp-2 whitespace-pre-line" : "truncate"}`}>{item.sub}</span>}
         {showChips ? <span className="mt-1 flex flex-wrap gap-1">{item.chips.map((badge) => <ToneChip key={badge.label} chip={badge} />)}</span> : null}
       </span>
       {showHandles ? <>

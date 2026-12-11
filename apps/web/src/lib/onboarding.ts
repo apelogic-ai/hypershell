@@ -33,11 +33,24 @@ export interface BackendList {
 }
 
 export interface AgentRuntime {
+  agentRuntimeArn: string;
   agentRuntimeId: string;
   agentRuntimeName?: string;
   status?: string;
   governanceState?: string;
   governanceGaps?: Array<{ summary?: string }>;
+}
+
+export interface AgentReadItem {
+  agentId: string;
+  displayName: string;
+  assurance: string;
+  status?: string;
+  governanceState?: string;
+  launcherArn?: string;
+  owner?: string;
+  definitionHash?: string;
+  findingCount: number;
 }
 
 export function enrollmentText(view: EnrollmentView): string {
@@ -169,8 +182,10 @@ function heartbeatFacts(list: BackendList, backendId: string) {
 export interface AgentRow {
   id: string;
   name: string;
+  assurance: string;
   status: string | undefined;
   governance: string;
+  findingCount: number;
 }
 
 export function governanceText(state: string | undefined): string {
@@ -179,11 +194,19 @@ export function governanceText(state: string | undefined): string {
   return state ?? "Unknown";
 }
 
-export function agentRows(agents: AgentRuntime[]): AgentRow[] {
+export function assuranceText(assurance: string): string {
+  if (assurance === "attested") return "Attested";
+  if (assurance === "vouched") return "Vouched";
+  return assurance;
+}
+
+export function agentRows(agents: AgentReadItem[]): AgentRow[] {
   return agents.map((agent) => ({
-    id: agent.agentRuntimeId,
-    name: agent.agentRuntimeName ?? agent.agentRuntimeId,
+    id: agent.agentId,
+    name: agent.displayName,
+    assurance: assuranceText(agent.assurance),
     status: agent.status,
     governance: governanceText(agent.governanceState),
+    findingCount: agent.findingCount,
   }));
 }

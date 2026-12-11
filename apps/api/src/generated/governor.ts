@@ -186,8 +186,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List discovered agents
-         * @description Returns agents visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.
+         * List agents
+         * @description Returns discovered and registered agents visible to the tenant carried by the portal access token. X-Acting-User identifies the user represented by this service call.
          */
         get: {
             parameters: {
@@ -201,7 +201,7 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description The tenant's discovered agents are returned. */
+                /** @description The tenant's discovered and registered agents are returned. */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -411,8 +411,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read one discovered agent
-         * @description Returns inventory and findings related to one agent visible to the token's tenant. X-Acting-User identifies the user represented by this service call.
+         * Read one agent
+         * @description Returns one discovered or registered agent and any related inventory and findings visible to the token's tenant. X-Acting-User identifies the user represented by this service call.
          */
         get: {
             parameters: {
@@ -428,13 +428,13 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description The agent's related inventory and findings are returned. */
+                /** @description The agent and its related inventory and findings are returned. */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["agent-inventory.schema"];
+                        "application/json": components["schemas"]["AgentDetail"];
                     };
                 };
                 default: components["responses"]["Error"];
@@ -2450,8 +2450,27 @@ export interface components {
             /** @description Present for token exchange; the RFC 8693 type of the issued token. */
             issued_token_type?: string;
         };
+        /** @description One tenant-visible agent. The shape remains open so later assurance evidence can be added without breaking readers. */
+        AgentReadItem: {
+            /** @description The runtime ARN for a discovered agent, or the registered agent ID for a platform-registered agent. */
+            agentId: string;
+            displayName: string;
+            /** @description Known values are attested for a discovered agent and vouched for a registered agent; readers must handle later values. */
+            assurance: string;
+            status?: string;
+            governanceState?: string;
+            launcherArn?: string;
+            owner?: string;
+            definitionHash?: string;
+            findingCount: number;
+        };
         AgentList: {
             items: components["schemas"]["runtime"][];
+            /** @description The merged discovered and registered agent read model. The legacy items collection remains available for clients that read discovered runtimes directly. */
+            agentItems?: components["schemas"]["AgentReadItem"][];
+        };
+        AgentDetail: components["schemas"]["agent-inventory.schema"] & {
+            agent: components["schemas"]["AgentReadItem"];
         };
         /** @description Strict because unknown fields could submit executable agent content or change the registered identity. */
         AgentRegistrationRequest: {
@@ -3090,6 +3109,14 @@ export interface components {
             /** @description Known sources include INLINE and S3; consumers must handle unknown sources. */
             schemaSource?: string;
         };
+        gatewayInterceptorSlot: {
+            /** @description Known classifications are empty, hypershell, customer, and unknown; consumers must handle unknown values. hypershell means the exact expected signed HyperShell alias for this gateway role, customer means another Lambda in the gateway's account, and unknown means the configuration could not be classified safely. */
+            classification: string;
+            functionName?: string;
+            lambdaArn?: string;
+            /** @description Plain-language evidence when the slot is unknown. */
+            reason?: string;
+        };
         gatewayTarget: {
             targetId: string;
             name: string;
@@ -3102,6 +3129,10 @@ export interface components {
         gatewayInterceptor: {
             interceptionPoints: string[];
             lambdaArn: string;
+        };
+        gatewayInterceptorSlots: {
+            request: components["schemas"]["gatewayInterceptorSlot"];
+            response: components["schemas"]["gatewayInterceptorSlot"];
         };
         gatewayPolicyEngine: {
             arn: string;
@@ -3139,6 +3170,7 @@ export interface components {
             authorizerType: string;
             targets: components["schemas"]["gatewayTarget"][];
             interceptors: components["schemas"]["gatewayInterceptor"][];
+            interceptorSlots?: components["schemas"]["gatewayInterceptorSlots"];
             policyEngine?: components["schemas"]["gatewayPolicyEngine"];
             workloadIdentityArn?: string;
         };
@@ -3357,6 +3389,18 @@ export interface components {
                     interceptionPoints: string[];
                     lambdaArn: string;
                 };
+                gatewayInterceptorSlot: {
+                    /** @description Known classifications are empty, hypershell, customer, and unknown; consumers must handle unknown values. hypershell means the exact expected signed HyperShell alias for this gateway role, customer means another Lambda in the gateway's account, and unknown means the configuration could not be classified safely. */
+                    classification: string;
+                    functionName?: string;
+                    lambdaArn?: string;
+                    /** @description Plain-language evidence when the slot is unknown. */
+                    reason?: string;
+                };
+                gatewayInterceptorSlots: {
+                    request: components["schemas"]["gatewayInterceptorSlot"];
+                    response: components["schemas"]["gatewayInterceptorSlot"];
+                };
                 gatewayPolicyEngine: {
                     arn: string;
                     mode: string;
@@ -3369,6 +3413,7 @@ export interface components {
                     authorizerType: string;
                     targets: components["schemas"]["gatewayTarget"][];
                     interceptors: components["schemas"]["gatewayInterceptor"][];
+                    interceptorSlots?: components["schemas"]["gatewayInterceptorSlots"];
                     policyEngine?: components["schemas"]["gatewayPolicyEngine"];
                     workloadIdentityArn?: string;
                 };

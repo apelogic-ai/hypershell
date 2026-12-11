@@ -4,7 +4,7 @@ import { Page } from "@/components/page.tsx";
 import { ListSkeleton } from "@/components/skeletons.tsx";
 
 import { readWebConfig } from "@/lib/config.ts";
-import { agentRows, type AgentRuntime } from "@/lib/onboarding.ts";
+import { agentRows, type AgentReadItem } from "@/lib/onboarding.ts";
 import type { Session } from "@/lib/session.ts";
 import { userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
@@ -16,9 +16,9 @@ export const dynamic = "force-dynamic";
 const RETURN_PATH = "/agents";
 
 async function AgentList({ session }: { session: Session }) {
-  let items: AgentRuntime[];
+  let items: AgentReadItem[];
   try {
-    ({ items } = await userApiRequest<{ items: AgentRuntime[] }>(readWebConfig(), session, "/api/v1/agents"));
+    ({ agentItems: items } = await userApiRequest<{ agentItems: AgentReadItem[] }>(readWebConfig(), session, "/api/v1/agents"));
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={RETURN_PATH} />;
     throw error;
@@ -32,7 +32,11 @@ async function AgentList({ session }: { session: Session }) {
       {rows.map((row) => (
         <li key={row.id}>
           <Link href={`/agents/${encodeURIComponent(row.id)}`}>{row.name}</Link>
-          <span>{row.governance}{row.status ? ` · ${row.status.toLowerCase()}` : ""}</span>
+          <span>
+            {row.assurance}
+            {row.status ? ` · ${row.status.toLowerCase()}` : ""}
+            {` · ${row.findingCount} ${row.findingCount === 1 ? "finding" : "findings"}`}
+          </span>
         </li>
       ))}
     </ul>
