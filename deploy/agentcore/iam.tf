@@ -488,6 +488,12 @@ locals {
             Resource = [local.connection_provider_arn_pattern]
           },
           {
+            # Fetching a provider also requires access to the vault that contains it.
+            Effect   = "Allow"
+            Action   = ["bedrock-agentcore:GetOauth2CredentialProvider"]
+            Resource = [local.connection_token_vault_arn]
+          },
+          {
             Effect   = "Allow"
             Action   = ["bedrock-agentcore:DeleteOauth2CredentialProvider"]
             Resource = [local.connection_provider_arn_pattern, local.connection_token_vault_arn]
