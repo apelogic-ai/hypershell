@@ -5,6 +5,7 @@ pub mod connection_provisioning;
 pub mod connection_recipe;
 pub mod connection_store;
 pub mod connection_value;
+pub mod delegated_authorization;
 pub mod discovery;
 pub mod entry;
 pub mod entry_identity;

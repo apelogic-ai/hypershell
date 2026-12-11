@@ -18,8 +18,16 @@
       "properties": {
         "connectionRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
         "subjectRef": { "type": "string", "minLength": 1, "description": "The one tenant user this request acts for." },
+        "subjectEmail": { "type": "string", "minLength": 3, "maxLength": 320, "description": "The subject's normalized provider-verified sign-in email, present only for backend-owned consent so the backend can compare it with the consenting provider account." },
         "consentOwner": { "const": "backend", "description": "Present only when the backend vault owns the provider consent session and callback." }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "consentOwner": { "const": "backend" } }, "required": ["consentOwner"] },
+          "then": { "required": ["subjectEmail"] },
+          "else": { "not": { "required": ["subjectEmail"] } }
+        }
+      ]
     },
     "status": {
       "allOf": [

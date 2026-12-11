@@ -27,6 +27,7 @@ export interface VerifiedIdentity {
   provider: IdentityProvider;
   subject: string;
   email?: string;
+  emailVerified: boolean;
 }
 
 export type ProviderKeys = (provider: IdentityProvider) => JWTVerifyGetKey;
@@ -144,7 +145,8 @@ export async function verifyProviderToken(
     if (payload[name] !== value) throw new IdentityRefused({ reason: "required_claim_mismatch", providerId, claim: name });
   }
   const email = payload[provider.claims.email];
-  const hasEmail = typeof email === "string" && email.length > 0;
+  const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  const hasEmail = normalizedEmail.length > 0;
   if (provider.emailVerification === "required") {
     if (!hasEmail) throw new IdentityRefused({ reason: "email_missing", providerId });
     if (payload[provider.claims.emailVerified] !== true) {
@@ -154,7 +156,8 @@ export async function verifyProviderToken(
   return {
     provider,
     subject,
-    ...(hasEmail ? { email: email.toLowerCase() } : {}),
+    ...(hasEmail ? { email: normalizedEmail } : {}),
+    emailVerified: provider.emailVerification === "required",
   };
 }
 

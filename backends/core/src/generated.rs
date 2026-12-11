@@ -776,9 +776,68 @@ pub struct AuthorizationRequestSpec {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub consent_owner: ::std::option::Option<::serde_json::Value>,
+    #[doc = "The subject's normalized provider-verified sign-in email, present only for backend-owned consent so the backend can compare it with the consenting provider account."]
+    #[serde(
+        rename = "subjectEmail",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub subject_email: ::std::option::Option<AuthorizationRequestSpecSubjectEmail>,
     #[doc = "The one tenant user this request acts for."]
     #[serde(rename = "subjectRef")]
     pub subject_ref: std::string::String,
+}
+#[doc = "The subject's normalized provider-verified sign-in email, present only for backend-owned consent so the backend can compare it with the consenting provider account."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct AuthorizationRequestSpecSubjectEmail(::std::string::String);
+impl ::std::ops::Deref for AuthorizationRequestSpecSubjectEmail {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<AuthorizationRequestSpecSubjectEmail> for ::std::string::String {
+    fn from(value: AuthorizationRequestSpecSubjectEmail) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for AuthorizationRequestSpecSubjectEmail {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 320usize {
+            return Err("longer than 320 characters".into());
+        }
+        if value.chars().count() < 3usize {
+            return Err("shorter than 3 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for AuthorizationRequestSpecSubjectEmail {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AuthorizationRequestSpecSubjectEmail {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for AuthorizationRequestSpecSubjectEmail {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 #[doc = "`AuthorizationRequestStatus`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -1316,7 +1375,7 @@ pub struct ConnectionStatus {
     pub credential_provider_ref: ::std::option::Option<std::string::String>,
     #[serde(rename = "observedGeneration")]
     pub observed_generation: u64,
-    #[doc = "Known values are Unverified (no credential has been verified yet), Active, Revoking while backend resources are being removed, and Revoked after removal; consumers must handle unknown values."]
+    #[doc = "Known values are Unverified (backend resources are not ready), AwaitingAuthorization (delegated resources are ready but the named person has not completed consent), Active, Revoking while backend resources are being removed, and Revoked after removal; consumers must handle unknown values."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub phase: ::std::option::Option<std::string::String>,
     #[doc = "Opaque backend reference to the provisioned target."]

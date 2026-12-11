@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { constants, createDecipheriv, createHash, generateKeyPairSync, privateDecrypt, randomBytes, randomUUID } from "node:crypto";
+import { constants, createDecipheriv, createHash, createPrivateKey, generateKeyPairSync, privateDecrypt, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -740,6 +740,14 @@ test("an agent uses exactly the connections bound to it: no default, never anoth
   assert.deepEqual(await agentConnections(owner.token, `idle-agent-${run}`), [], "an unbound agent has no connection");
 
   const bind = (agent: string, id: string, token = owner.token) => call(token, "PUT", `/api/v1/agents/${agent}/connections/${id}`);
+  assert.equal((await bind(`triage-agent-${run}`, a.metadata.id)).status, 409,
+    "a connection cannot be bound before its backend reports it active");
+  for (const connection of [a, b]) {
+    await sql`
+      UPDATE connections SET document = jsonb_set(document, '{status,phase}', '"Active"')
+      WHERE connection_id = ${connection.metadata.id}
+    `;
+  }
   assert.equal((await bind(`triage-agent-${run}`, a.metadata.id)).status, 204);
   assert.equal((await bind(`triage-agent-${run}`, a.metadata.id)).status, 204, "binding again changes nothing");
   assert.equal((await bind(`release-agent-${run}`, b.metadata.id)).status, 204);
@@ -769,6 +777,10 @@ test("a revoked connection is never used, and can't be bound", async () => {
   const backendId = await insertBackend(tenants.one, [`revoked-agent-${run}`]);
   const connection = await create(owner.token, { backendId, connectionKind: "jira", name: `revoked-${run}`, authorization: { mode: "service" } });
   const bound = await create(owner.token, { backendId, connectionKind: "jira", name: `revoked-bound-${run}`, authorization: { mode: "service" } });
+  await sql`
+    UPDATE connections SET document = jsonb_set(document, '{status,phase}', '"Active"')
+    WHERE connection_id = ${bound.metadata.id}
+  `;
   assert.equal((await call(owner.token, "PUT", `/api/v1/agents/revoked-agent-${run}/connections/${bound.metadata.id}`)).status, 204);
 
   for (const id of [connection.metadata.id, bound.metadata.id]) {
@@ -791,6 +803,10 @@ test("the owner requests idempotent deletion only for an unbound connection of t
     name: `delete-bound-${run}`,
     authorization: { mode: "service" },
   });
+  await sql`
+    UPDATE connections SET document = jsonb_set(document, '{status,phase}', '"Active"')
+    WHERE connection_id = ${bound.metadata.id}
+  `;
   assert.equal((await call(
     owner.token,
     "PUT",
@@ -1232,8 +1248,32 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
       },
     },
   );
+  const memberClaims = decodeJwt(member.token);
+  const tokenWithoutVerifiedEmail = async (email: string | undefined, verified: boolean | undefined) => new SignJWT({
+    tenant_id: memberClaims.tenant_id,
+    client_id: memberClaims.client_id,
+    user_id: member.userId,
+    role: memberClaims.role,
+    ...(email === undefined ? {} : { email }),
+    ...(verified === undefined ? {} : { email_verified: verified }),
+  })
+    .setProtectedHeader({ alg: "ES256", kid: "token-key-one" })
+    .setIssuer("https://api.example.test")
+    .setAudience("portal-audience")
+    .setSubject(member.userId)
+    .setIssuedAt()
+    .setExpirationTime("5m")
+    .sign(createPrivateKey(readFileSync(tokenKeyFile)));
   assert.equal((await start(owner.token, `vault-wrong-user-${run}`)).status, 403,
     "a user other than the named subject cannot start consent");
+  assert.equal((await start(
+    await tokenWithoutVerifiedEmail(String(memberClaims.email), false),
+    `vault-unverified-email-${run}`,
+  )).status, 403, "an unverified HyperShell email cannot start backend-owned consent");
+  assert.equal((await start(
+    await tokenWithoutVerifiedEmail(undefined, undefined),
+    `vault-missing-email-${run}`,
+  )).status, 403, "a missing HyperShell email cannot start backend-owned consent");
   const started = await start(member.token, `vault-${run}`);
   assert.equal(started.status, 201, await started.clone().text());
   const accepted = await started.json() as {
@@ -1252,12 +1292,14 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
   const pending = (await (await list()).json() as { items: Array<{
     kind: string;
     metadata: { id: string; resourceVersion: string };
-    spec: { consentOwner?: string; subjectRef?: string };
+    spec: { consentOwner?: string; subjectRef?: string; subjectEmail?: string };
     status: { phase?: string };
   }> }).items.find((item) => item.metadata.id === accepted.authorizationRequestId);
   assert.equal(pending?.kind, "AuthorizationRequest");
   assert.equal(pending?.spec.consentOwner, "backend");
   assert.equal(pending?.spec.subjectRef, member.userId);
+  assert.equal(pending?.spec.subjectEmail, decodeJwt(member.token).email,
+    "the assigned backend receives only the subject's provider-verified normalized email");
   assert.equal(pending?.status.phase, "Pending");
 
   const report = (body: unknown, actor = backend, requestId = accepted.authorizationRequestId) => fetch(
@@ -1394,6 +1436,36 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
   }> }).items.find((item) => item.metadata.id === accepted.authorizationRequestId);
   assert.equal(confirmed?.status.phase, "Confirmed");
   assert.equal(confirmed?.status.sessionUri, consentSessionA);
+
+  const active = await fetch(
+    `${baseUrl}/api/v1/governor/resources/Connection/${connection.metadata.id}/status`,
+    {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${backend.credential}`,
+        ...backend.headers,
+        "x-request-id": randomUUID(),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        updateId: randomUUID(),
+        resourceVersion: "1",
+        status: {
+          observedGeneration: 1,
+          conditions: [],
+          phase: "Active",
+          credentialProviderRef: "provider/opaque",
+          targetRef: "target/opaque",
+        },
+      }),
+    },
+  );
+  assert.equal(active.status, 200, await active.clone().text());
+  assert.equal((await (await list()).json() as { items: Array<{ metadata: { id: string } }> }).items
+    .some((item) => item.metadata.id === accepted.authorizationRequestId), false,
+  "the terminal connection transaction removes the completed request from backend work");
+  assert.equal((await confirm(member.token, accepted.authorizationRequestId, { sessionUri: consentSessionA })).status, 409,
+    "the terminal connection result refuses a replay");
 
   const stored = await sql<Array<{
     state_digest: Buffer | null;

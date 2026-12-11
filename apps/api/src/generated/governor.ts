@@ -3484,7 +3484,7 @@ export interface components {
             status: {
                 observedGeneration: number;
                 conditions: components["schemas"]["condition"][];
-                /** @description Known values are Unverified (no credential has been verified yet), Active, Revoking while backend resources are being removed, and Revoked after removal; consumers must handle unknown values. */
+                /** @description Known values are Unverified (backend resources are not ready), AwaitingAuthorization (delegated resources are ready but the named person has not completed consent), Active, Revoking while backend resources are being removed, and Revoked after removal; consumers must handle unknown values. */
                 phase?: string;
                 /** @description The identity the connection's system confirmed when the backend last verified its credential, kept apart from anything declared. */
                 verifiedIdentity?: {
@@ -3811,12 +3811,14 @@ export interface components {
                 connectionRef: components["schemas"]["strictObjectReference"];
                 /** @description The one tenant user this request acts for. */
                 subjectRef: string;
+                /** @description The subject's normalized provider-verified sign-in email, present only for backend-owned consent so the backend can compare it with the consenting provider account. */
+                subjectEmail?: string;
                 /**
                  * @description Present only when the backend vault owns the provider consent session and callback.
                  * @constant
                  */
                 consentOwner?: "backend";
-            };
+            } & unknown;
             status: components["schemas"]["resourceStatus"] & {
                 /** @description Known values are Pending, AwaitingConfirmation, Confirmed, CodeReceived, Completed and Cancelled; consumers must handle unknown values. */
                 phase?: string;

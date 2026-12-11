@@ -147,8 +147,9 @@ async function identityCount(subject: string): Promise<number> {
   return Number(rows[0]!.count);
 }
 
-test("token exchange issues a short-lived user token bound to the tenant, client and user", async () => {
-  const identityToken = await idToken("workspace", { email: `${randomUUID()}@example.test` });
+test("token exchange issues a short-lived user token bound to the tenant, client and verified email", async () => {
+  const email = `${randomUUID()}@example.test`;
+  const identityToken = await idToken("workspace", { email });
   const response = await exchange(0, identityToken);
 
   assert.equal(response.status, 200);
@@ -168,6 +169,8 @@ test("token exchange issues a short-lived user token bound to the tenant, client
   assert.equal(claims.client_id, "identity-client-one");
   assert.equal(typeof claims.user_id, "string");
   assert.equal(claims.sub, claims.user_id);
+  assert.equal(claims.email, email);
+  assert.equal(claims.email_verified, true);
   assert.ok(claims.role === "admin" || claims.role === "member");
   assert.equal(Number(claims.exp) - Number(claims.iat), 120);
 

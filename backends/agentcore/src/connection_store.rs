@@ -15,7 +15,7 @@ use aws_sdk_secretsmanager::{Client as SecretsClient, types::Tag};
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use hypershell_governor_core::SecretString;
 
-use crate::connection_recipe::{ConnectionStore, StoreError};
+use crate::connection_recipe::{ConnectionStore, StoreError, TargetGrant};
 
 /// The tag every resource of a connection carries, with the install's name prefix as its value. The
 /// provisioner's permissions to create are conditioned on it.
@@ -224,13 +224,19 @@ impl ConnectionStore for AwsConnectionStore {
         provider_ref: &str,
         schema: &str,
         scopes: &[&str],
+        grant: TargetGrant,
     ) -> Result<String, StoreError> {
         let oauth = OAuthCredentialProvider::builder()
             .provider_arn(provider_ref)
             .set_scopes(Some(
                 scopes.iter().map(|scope| (*scope).to_owned()).collect(),
             ))
-            .grant_type(OAuthGrantType::ClientCredentials)
+            .grant_type(match grant {
+                TargetGrant::ClientCredentials => OAuthGrantType::ClientCredentials,
+                // Gateway targets call the interactive vendor flow an authorization-code grant. The runtime
+                // token-vault request for this target uses Oauth2FlowType::UserFederation.
+                TargetGrant::UserFederation => OAuthGrantType::AuthorizationCode,
+            })
             .build()
             .map_err(|_| StoreError::Refused)?;
         let credentials = CredentialProviderConfiguration::builder()

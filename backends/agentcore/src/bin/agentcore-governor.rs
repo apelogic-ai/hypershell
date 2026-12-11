@@ -20,9 +20,13 @@ use hypershell_agentcore::{
         HttpConnectionControl, KmsDataKeyUnwrapper, LambdaProvisioner, ProvisionerOutcome,
         ProvisionerRequest, delete_connection, provision, sync_connections,
     },
-    connection_recipe::{NoStore, Recipe, configured_recipes},
+    connection_recipe::{NoStore, Recipe, configured_recipes, connection_declarations},
     connection_store::AwsConnectionStore,
     connection_value::ValueLimits,
+    delegated_authorization::{
+        AgentCoreAuthorizationVault, HttpAuthorizationControl, HttpConsenterVerifier,
+        sync_authorizations,
+    },
     discovery::{
         AwsDiscoveryScanner, DiscoverySchedule, ExpectedInterceptors, HttpDiscoveryControl,
         PrivateNetworkBoundary, run_discovery,
@@ -60,6 +64,9 @@ const CONNECTION_PROVISIONER_NETWORK_ENV: &str = "HYPERSHELL_CONNECTION_PROVISIO
 const CONNECTION_RECIPES_ENV: &str = "HYPERSHELL_CONNECTION_RECIPES";
 const CONNECTION_GATEWAY_ID_ENV: &str = "HYPERSHELL_CONNECTION_GATEWAY_ID";
 const CONNECTION_NAME_PREFIX_ENV: &str = "HYPERSHELL_CONNECTION_NAME_PREFIX";
+const CONNECTION_AUTHORIZATION_WORKLOAD_ENV: &str = "HYPERSHELL_CONNECTION_AUTHORIZATION_WORKLOAD";
+const CONNECTION_AUTHORIZATION_RETURN_URL_ENV: &str =
+    "HYPERSHELL_CONNECTION_AUTHORIZATION_RETURN_URL";
 const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
 const INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_INTERCEPTOR_ARN";
 const ADMISSION_INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_ADMISSION_INTERCEPTOR_ARN";
@@ -88,12 +95,22 @@ struct RenewalDiscovery {
     held_reports: Option<RenewalHeldReports>,
     approval_sync: Option<RenewalApprovalSync>,
     connections: Option<RenewalConnections>,
+    authorization: Option<RenewalAuthorization>,
 }
 
 #[derive(Clone)]
 struct RenewalConnections {
     control: HttpConnectionControl,
     provisioner: LambdaProvisioner,
+}
+
+#[derive(Clone)]
+struct RenewalAuthorization {
+    control: HttpAuthorizationControl,
+    vault: AgentCoreAuthorizationVault,
+    verifier: HttpConsenterVerifier,
+    recipes: Vec<Recipe>,
+    return_url: String,
 }
 
 #[derive(Clone)]
@@ -210,6 +227,12 @@ async fn main() -> Result<(), lambda_runtime::Error> {
         let connection_provisioner_network = env::var(CONNECTION_PROVISIONER_NETWORK_ENV)
             .ok()
             .filter(|value| !value.is_empty());
+        let connection_authorization_workload = env::var(CONNECTION_AUTHORIZATION_WORKLOAD_ENV)
+            .ok()
+            .filter(|value| !value.is_empty());
+        let connection_authorization_return_url = env::var(CONNECTION_AUTHORIZATION_RETURN_URL_ENV)
+            .ok()
+            .filter(|value| !value.is_empty());
         let mut scanner = AwsDiscoveryScanner::new(
             ControlClient::new(&sdk_config),
             LambdaClient::new(&sdk_config),
@@ -233,12 +256,17 @@ async fn main() -> Result<(), lambda_runtime::Error> {
                         .ok()
                         .filter(|value| !value.is_empty())
                         .map(|_| {
-                            configured_recipes(env::var(CONNECTION_RECIPES_ENV).ok().as_deref())
+                            let mut recipes = configured_recipes(
+                                env::var(CONNECTION_RECIPES_ENV).ok().as_deref(),
+                            );
+                            if connection_authorization_return_url.is_none()
+                                || connection_authorization_workload.is_none()
+                            {
+                                recipes.retain(|recipe| recipe.template.mode != "delegated");
+                            }
+                            connection_declarations(&recipes)
                         })
-                        .unwrap_or_default()
-                        .iter()
-                        .map(Recipe::declaration)
-                        .collect(),
+                        .unwrap_or_default(),
                 )
                 .with_connection_provisioner_network(connection_provisioner_network.as_deref()),
             ),
@@ -256,6 +284,18 @@ async fn main() -> Result<(), lambda_runtime::Error> {
                 .map(|function| RenewalConnections {
                     control: HttpConnectionControl::new(api_url.clone()),
                     provisioner: LambdaProvisioner::new(LambdaClient::new(&sdk_config), function),
+                }),
+            authorization: connection_authorization_workload
+                .zip(connection_authorization_return_url)
+                .map(|(workload, return_url)| RenewalAuthorization {
+                    control: HttpAuthorizationControl::new(api_url.clone()),
+                    vault: AgentCoreAuthorizationVault::new(
+                        RuntimeClient::new(&sdk_config),
+                        workload,
+                    ),
+                    verifier: HttpConsenterVerifier::new(),
+                    recipes: configured_recipes(env::var(CONNECTION_RECIPES_ENV).ok().as_deref()),
+                    return_url,
                 }),
             approval_sync: renewal_approval_sync(&api_url, DynamoClient::new(&sdk_config))?,
         };
@@ -380,6 +420,20 @@ async fn invoke_renew(
             .map_err(lambda_runtime::Error::from),
             None => Ok(()),
         };
+        let authorization = match &discovery.authorization {
+            Some(authorization) => sync_authorizations(
+                &registration,
+                &authorization.control,
+                &authorization.vault,
+                &authorization.verifier,
+                &authorization.recipes,
+                &authorization.return_url,
+                &jiff::Timestamp::now().to_string(),
+            )
+            .await
+            .map_err(lambda_runtime::Error::from),
+            None => Ok(()),
+        };
         if let Some(sync) = &discovery.approval_sync {
             let verifier = AuthorityVerifier::new(
                 sync.keys.clone(),
@@ -395,7 +449,7 @@ async fn invoke_renew(
             )
             .await?;
         }
-        connections
+        connections.and(authorization)
     })
     .await
 }

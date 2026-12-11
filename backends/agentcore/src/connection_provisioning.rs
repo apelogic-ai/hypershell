@@ -33,6 +33,7 @@ use crate::{
 const UNVERIFIED_PHASE: &str = "Unverified";
 const FAILED_PHASE: &str = "Failed";
 const ACTIVE_PHASE: &str = "Active";
+const AWAITING_AUTHORIZATION_PHASE: &str = "AwaitingAuthorization";
 const REVOKING_PHASE: &str = "Revoking";
 const REVOKED_PHASE: &str = "Revoked";
 const KMS_RSA_OAEP_SHA256: &str = "RSA-OAEP-256";
@@ -242,7 +243,15 @@ pub async fn provision(
         return ProvisionOutcome::refused(Refusal::WrongFields);
     }
     let names = ResourceNames::for_connection(name_prefix, &request.connection_id);
-    match set_up_jira_service(store, &names, &request.connection.parameters, fields).await {
+    match set_up_jira_service(
+        store,
+        &names,
+        &request.connection.parameters,
+        fields,
+        recipe,
+    )
+    .await
+    {
         Ok(Provisioned {
             credential_provider_ref,
             target_ref,
@@ -463,6 +472,16 @@ pub trait ConnectionControl: Send + Sync {
         now: &str,
     ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
 
+    /// Reports that delegated backend resources are ready, but the named person has not completed consent.
+    fn report_awaiting_authorization(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &PendingConnection,
+        credential_provider_ref: &str,
+        target_ref: &str,
+        now: &str,
+    ) -> impl Future<Output = Result<(), ConnectionSyncError>> + Send;
+
     fn report_delete_failed(
         &self,
         registration: &RegistrationSecret,
@@ -545,16 +564,29 @@ pub async fn sync_connections(
                     credential_provider_ref,
                     target_ref,
                 } => {
-                    control
-                        .report_active(
-                            registration,
-                            &connection,
-                            &credential_provider_ref,
-                            &target_ref,
-                            now,
-                        )
-                        .await?;
-                    Ok("active")
+                    if connection.slot.mode == "delegated" {
+                        control
+                            .report_awaiting_authorization(
+                                registration,
+                                &connection,
+                                &credential_provider_ref,
+                                &target_ref,
+                                now,
+                            )
+                            .await?;
+                        Ok("awaiting-authorization")
+                    } else {
+                        control
+                            .report_active(
+                                registration,
+                                &connection,
+                                &credential_provider_ref,
+                                &target_ref,
+                                now,
+                            )
+                            .await?;
+                        Ok("active")
+                    }
                 }
                 ProvisionOutcome::Failed { reason } => {
                     control
@@ -860,6 +892,35 @@ impl ConnectionControl for HttpConnectionControl {
                     "type": "Provisioned",
                     "status": "True",
                     "reason": "The connection is set up.",
+                    "lastTransitionTime": now,
+                }],
+            }),
+        )
+        .await
+    }
+
+    async fn report_awaiting_authorization(
+        &self,
+        registration: &RegistrationSecret,
+        connection: &PendingConnection,
+        credential_provider_ref: &str,
+        target_ref: &str,
+        now: &str,
+    ) -> Result<(), ConnectionSyncError> {
+        self.put_status(
+            registration,
+            &connection.id,
+            &connection.resource_version,
+            "awaiting-authorization",
+            json!({
+                "observedGeneration": connection.generation,
+                "phase": AWAITING_AUTHORIZATION_PHASE,
+                "credentialProviderRef": credential_provider_ref,
+                "targetRef": target_ref,
+                "conditions": [{
+                    "type": "Provisioned",
+                    "status": "True",
+                    "reason": "The connection is ready for delegated authorization.",
                     "lastTransitionTime": now,
                 }],
             }),
