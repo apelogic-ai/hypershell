@@ -206,7 +206,7 @@ test("a managed harness replaces its environment runtime as the agent and shows 
   await expect(gatewayPanel).toContainText("Request checkYour own function · custom-admission-check");
   await expect(gatewayPanel).toContainText("Request check ARNarn:aws:lambda:us-east-1:000000000000:function:custom-admission-check:live");
   await expect(gatewayPanel).toContainText("Response checkEmpty");
-  await expect(gatewayPanel).toContainText("Gateway has no approved HyperShell interceptor");
+  await expect(gatewayPanel).toContainText("Gateway has no approved HyperShell request check");
   await page.screenshot({ path: "e2e/screenshots/interceptor-slots-desktop.png", fullPage: true });
 });
 
@@ -326,10 +326,11 @@ test.describe("with a dark operating-system appearance", () => {
 test("the Findings tab orders resources first and says why each finding matters and what to do", async ({ page }) => {
   await page.goto(`${PRODUCTION}?tab=findings`);
   const findings = page.getByRole("table", { name: "Findings" });
-  await expect(findings.getByRole("row")).toHaveCount(5);
+  await expect(findings.locator('[role="row"][data-row-kind="data"]')).toHaveCount(4);
+  await expect(findings.locator('[role="row"][data-row-kind="detail"]')).toHaveCount(4);
   await expect(findings.getByRole("columnheader")).toHaveText(["Resource", "Finding", "Severity", "What to do"]);
   await expect(findings.getByText("Why it matters:")).toHaveCount(4);
-  await expect(findings.getByText("Restore the approved HyperShell interceptor on requests to this gateway.")).toHaveCount(2);
+  await expect(findings.getByText("Add the approved HyperShell request check to this gateway.")).toHaveCount(2);
   await expect(findings.getByRole("link", { name: "Customer support agent" }))
     .toHaveAttribute("href", "/agents/arn%3Aaws%3Abedrock-agentcore%3Aus-east-1%3A000000000000%3Aruntime%2Fsupport-agent-x1y2");
   await expect(findings).not.toContainText("Updates");

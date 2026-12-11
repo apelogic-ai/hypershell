@@ -1,11 +1,16 @@
 import Link from "next/link";
-import type { CSSProperties, ReactNode } from "react";
+import { Fragment, type CSSProperties, type ReactNode } from "react";
+
+export interface DataTableRow {
+  cells: ReactNode[];
+  detail?: ReactNode;
+}
 
 // The prototype's list card: a custard header row and rows on a shared CSS grid, with a dashed empty state.
 export function DataTable({ columns, head, rows, empty, label, stackOnPhone = false }: {
   columns: string;
   head: readonly string[];
-  rows: ReactNode[][];
+  rows: Array<ReactNode[] | DataTableRow>;
   empty: string;
   label: string;
   stackOnPhone?: boolean;
@@ -24,20 +29,31 @@ export function DataTable({ columns, head, rows, empty, label, stackOnPhone = fa
         <div role="row" className={`gap-4 bg-table-head px-4 py-[9px] text-xs font-semibold text-muted-foreground ${stackOnPhone ? "hidden md:grid md:[grid-template-columns:var(--table-columns)]" : "grid"}`} style={stackOnPhone ? responsiveColumns : { gridTemplateColumns: columns }}>
           {head.map((cell) => <span key={cell} role="columnheader">{cell}</span>)}
         </div>
-        {rows.map((row, index) => (
-          <div key={index} role="row" className={`items-center gap-4 border-t border-row-line px-4 py-[11px] ${stackOnPhone ? "grid grid-cols-1 md:[grid-template-columns:var(--table-columns)]" : "grid"}`} style={stackOnPhone ? responsiveColumns : { gridTemplateColumns: columns }}>
-            {row.map((cell, cellIndex) => (
-              <span
-                key={cellIndex}
-                role="cell"
-                data-label={stackOnPhone ? head[cellIndex] : undefined}
-                className={`min-w-0 ${stackOnPhone ? "before:mb-1 before:block before:text-[10px] before:font-bold before:uppercase before:tracking-[.05em] before:text-muted-foreground before:content-[attr(data-label)] md:before:hidden" : ""}`}
-              >
-                {cell}
-              </span>
-            ))}
-          </div>
-        ))}
+        {rows.map((row, index) => {
+          const cells = Array.isArray(row) ? row : row.cells;
+          const detail = Array.isArray(row) ? undefined : row.detail;
+          return (
+            <Fragment key={index}>
+              <div role="row" data-row-kind="data" className={`items-center gap-4 border-t border-row-line px-4 py-[11px] ${stackOnPhone ? "grid grid-cols-1 md:[grid-template-columns:var(--table-columns)]" : "grid"}`} style={stackOnPhone ? responsiveColumns : { gridTemplateColumns: columns }}>
+                {cells.map((cell, cellIndex) => (
+                  <span
+                    key={cellIndex}
+                    role="cell"
+                    data-label={stackOnPhone ? head[cellIndex] : undefined}
+                    className={`min-w-0 ${stackOnPhone ? "before:mb-1 before:block before:text-[10px] before:font-bold before:uppercase before:tracking-[.05em] before:text-muted-foreground before:content-[attr(data-label)] md:before:hidden" : ""}`}
+                  >
+                    {cell}
+                  </span>
+                ))}
+              </div>
+              {detail === undefined ? null : (
+                <div role="row" data-row-kind="detail" className="border-t border-row-line bg-mute/30 px-4 py-3">
+                  <div role="cell" className="min-w-0">{detail}</div>
+                </div>
+              )}
+            </Fragment>
+          );
+        })}
       </div>
     </div>
   );

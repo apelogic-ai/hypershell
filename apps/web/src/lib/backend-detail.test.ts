@@ -31,6 +31,8 @@ import {
   activeScan,
   scanOutcome,
   SCAN_WAIT_MINUTES,
+  governancePlan,
+  findingGovernancePlan,
   type DiscoveryRequestItem,
 } from "./backend-detail.ts";
 
@@ -194,6 +196,7 @@ test("each known finding code reads as a plain sentence, and a new code shows as
     "runtime.resource-policy.unrestricted",
     "runtime.network.public",
     "runtime.network.evidence-missing",
+    "runtime.network.shared-governed-vpc",
     "connection.provisioner.network.open",
     "gateway.policy-enforcement.log-only",
     "gateway.policy-enforcement.evidence-missing",
@@ -227,6 +230,116 @@ test("each known finding code reads as a plain sentence, and a new code shows as
     findingGuidance("gateway.interceptor.unapproved", "discovery").whatToDo,
     "Expected while this backend is discovery only. Switch it to governance to put HyperShell's check in front of it.",
   );
+  assert.equal(
+    findingGuidance("gateway.interceptor.unapproved", "governance").whatToDo,
+    "Add the approved HyperShell request check to this gateway.",
+  );
+});
+
+test("confirmed governance findings have data-driven HyperShell, customer and proof steps", () => {
+  for (const [element, code, context] of [
+    ["gateway", "gateway.interceptor.unapproved", {
+      resourceName: "entry",
+      resourceId: "gateway-1",
+      resourceArn: "arn:example:gateway/gateway-1",
+      expectedInterceptorArn: "arn:example:lambda/admission:live",
+    }],
+    ["runtime", "runtime.resource-policy.unrestricted", {
+      resourceName: "Support agent",
+      resourceId: "runtime-1",
+      resourceArn: "arn:example:runtime/runtime-1",
+      relatedGateways: [{ name: "entry", id: "gateway-1", arn: "arn:example:gateway/gateway-1" }],
+    }],
+    ["harness", "runtime.resource-policy.unrestricted", {
+      resourceName: "Managed support",
+      resourceId: "harness-1",
+      resourceArn: "arn:example:harness/harness-1",
+      relatedGateways: [{ name: "tools", id: "gateway-2", arn: "arn:example:gateway/gateway-2" }],
+    }],
+    ["gateway", "gateway.authorizer.none", {
+      resourceName: "tools",
+      resourceId: "gateway-2",
+      resourceArn: "arn:example:gateway/gateway-2",
+      expectedInterceptorArn: "arn:example:lambda/tools:live",
+    }],
+    ["runtime", "runtime.network.public", {
+      resourceName: "Support agent",
+      resourceId: "runtime-1",
+      resourceArn: "arn:example:runtime/runtime-1",
+    }],
+    ["backend", "connection.provisioner.network.open", {
+      resourceName: "this backend",
+      resourceId: "inventory",
+      resourceArn: "inventory",
+    }],
+    ["gateway", "gateway.policy-enforcement.log-only", {
+      resourceName: "tools",
+      resourceId: "gateway-2",
+      resourceArn: "arn:example:gateway/gateway-2",
+      relatedPolicies: [{ name: "Gateway policy", id: "policy-1", arn: "arn:example:policy/policy-1" }],
+    }],
+    ["policy", "policy.enforcement.log-only", {
+      resourceName: "policy-1",
+      resourceId: "policy-1",
+      resourceArn: "arn:example:policy/policy-1",
+    }],
+    ["network", "runtime.network.shared-governed-vpc", {
+      resourceName: "vpc-1",
+      resourceId: "vpc-1",
+      resourceArn: "vpc-1",
+      relatedResources: [{ name: "Other runtime", id: "other-1", arn: "arn:example:runtime/other-1" }],
+    }],
+  ] as const) {
+    const plan = governancePlan(element, code, context);
+    assert.ok(plan, `${element}:${code}`);
+    assert.match(plan.controlPlane, /HyperShell cannot/u);
+    assert.ok(plan.customer.length >= 2);
+    assert.ok(plan.test.length >= 3);
+    assert.match(plan.test.at(-1)?.instruction ?? "", /Scan now/u);
+    assert.match(plan.customer.map((step) => step.instruction).join(" "), new RegExp(context.resourceId));
+    for (const command of [...plan.customer, ...plan.test].flatMap((step) => step.command ?? [])) {
+      assert.equal(command.language, "shell");
+      assert.doesNotMatch(command.text, /\b(?:module|resource)\s+"/u, "the UI publishes no unvalidated Terraform HCL");
+    }
+  }
+
+  const context = { resourceName: "Support agent", resourceId: "runtime-1", resourceArn: "arn:example:runtime/runtime-1" };
+  assert.deepEqual(
+    governancePlan("runtime", "entry-boundary", context),
+    governancePlan("runtime", "runtime.resource-policy.unrestricted", context),
+  );
+  assert.equal(governancePlan("runtime", "future-gap", context), undefined);
+});
+
+test("evidence-missing findings do not invent a remediation plan", () => {
+  const context = { resourceName: "Support agent", resourceId: "runtime-1", resourceArn: "arn:example:runtime/runtime-1" };
+  assert.equal(governancePlan("runtime", "runtime.network.evidence-missing", context), undefined);
+  assert.equal(governancePlan("policy", "policy.enforcement.evidence-missing", context), undefined);
+  assert.equal(governancePlan("backend", "inventory.evidence-missing", context), undefined);
+});
+
+test("a standalone policy finding selects its plan from the finding code and reported ARN", () => {
+  const plan = findingGovernancePlan(inventory, {
+    code: "policy.enforcement.log-only",
+    resourceRef: "arn:example:policy/standalone-policy",
+    evidence: { enforcementMode: "LOG_ONLY" },
+  });
+  assert.ok(plan);
+  assert.match(plan.customer.map((step) => step.instruction).join(" "), /arn:example:policy\/standalone-policy/u);
+});
+
+test("managed harness guidance is honest that starts stay ungoverned and governs only tool calls", () => {
+  const plan = governancePlan("harness", "entry-boundary", {
+    resourceName: "Managed support",
+    resourceId: "harness-1",
+    resourceArn: "arn:example:harness/harness-1",
+    relatedGateways: [{ name: "tools", id: "gateway-2", arn: "arn:example:gateway/gateway-2" }],
+  });
+  assert.ok(plan);
+  const words = [plan.controlPlane, ...plan.customer.map((step) => step.instruction), ...plan.test.map((step) => step.instruction)].join(" ");
+  assert.match(words, /starts stay ungoverned/u);
+  assert.match(words, /gateway-2/u);
+  assert.doesNotMatch(words, /runtime-closure/u);
 });
 
 test("finding topics read in plain words, and a new topic shows as it is", () => {

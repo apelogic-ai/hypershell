@@ -1,9 +1,16 @@
 import Link from "next/link";
 
-import { findingGuidance, findingResource, type BackendInventoryView, type Chip } from "@/lib/backend-detail.ts";
+import {
+  findingGuidance,
+  findingGovernancePlan,
+  findingResource,
+  type BackendInventoryView,
+  type Chip,
+} from "@/lib/backend-detail.ts";
 import { shortDateTime } from "@/lib/format.ts";
 
 import { DataTable } from "./data-table";
+import { GovernancePlanDetails } from "./governance-plan";
 
 function SeverityChip({ chip }: { chip: Chip }) {
   const palette = chip.label === "High"
@@ -30,20 +37,24 @@ export function BackendFindings({ view, profile }: { view: BackendInventoryView;
       rows={inventory.findings.map((finding) => {
         const resource = findingResource(inventory, finding.resourceRef, view.backendId);
         const guidance = findingGuidance(finding.code, profile);
-        return [
-          <span key="resource" className="flex min-w-0 flex-col gap-0.5">
-            <Link href={resource.href} className="self-start text-sm font-semibold underline decoration-link-underline underline-offset-[3px] hover:bg-link-hover hover:decoration-tangerine">
-              {resource.label}
-            </Link>
-            <span className="text-xs text-muted-foreground">{resource.type}</span>
-          </span>,
-          <span key="finding" className="flex min-w-0 flex-col gap-1">
-            <span className="text-sm font-semibold">{guidance.title}</span>
-            <span className="text-xs text-muted-foreground"><strong className="font-semibold text-foreground">Why it matters:</strong> {guidance.why}</span>
-          </span>,
-          <SeverityChip key="severity" chip={guidance.severity} />,
-          <span key="action" className="text-sm">{guidance.whatToDo}</span>,
-        ];
+        const plan = findingGovernancePlan(inventory, finding);
+        return {
+          cells: [
+            <span key="resource" className="flex min-w-0 flex-col gap-0.5">
+              <Link href={resource.href} className="self-start text-sm font-semibold underline decoration-link-underline underline-offset-[3px] hover:bg-link-hover hover:decoration-tangerine">
+                {resource.label}
+              </Link>
+              <span className="text-xs text-muted-foreground">{resource.type}</span>
+            </span>,
+            <span key="finding" className="flex min-w-0 flex-col gap-1">
+              <span className="text-sm font-semibold">{guidance.title}</span>
+              <span className="text-xs text-muted-foreground"><strong className="font-semibold text-foreground">Why it matters:</strong> {guidance.why}</span>
+            </span>,
+            <SeverityChip key="severity" chip={guidance.severity} />,
+            <span key="action" className="text-sm">{guidance.whatToDo}</span>,
+          ],
+          detail: plan === undefined ? undefined : <GovernancePlanDetails plan={plan} />,
+        };
       })}
     />
   );

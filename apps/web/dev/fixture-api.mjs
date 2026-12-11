@@ -45,7 +45,11 @@ const agents = [
   {
     agentRuntimeId: "support-agent-x1y2", agentRuntimeName: "Customer support agent", status: "READY",
     governanceState: "ungoverned",
-    governanceGaps: [{ summary: "The resource policy admits callers outside the governed entry path." }],
+    governanceGaps: [{
+      kind: "entry-boundary",
+      summary: "The resource policy admits callers outside the governed entry path.",
+      evidence: { present: true, callerRestricted: false },
+    }],
   },
   { agentRuntimeId: "triage-agent-a9b8", agentRuntimeName: "Ticket triage agent", status: "READY", governanceState: "governed", governanceGaps: [] },
 ];
@@ -65,6 +69,14 @@ function productionInventory() {
     ...agent, ...inference[agent.agentRuntimeId], agentRuntimeArn: arn("runtime", agent.agentRuntimeId), agentRuntimeVersion: "1", endpoints: [],
   }));
   const [support, triage] = runtimes;
+  if (state.inventory === "harness") {
+    triage.governanceState = "ungoverned";
+    triage.governanceGaps = [{
+      kind: "entry-boundary",
+      summary: "Managed harness starts do not have a resource policy or entry-gateway target.",
+      evidence: { present: false, callerRestricted: false },
+    }];
+  }
   // inventory=callers: a Governor that also reports who can call each agent and which tool gateway it is set to use.
   if (state.inventory === "callers") {
     support.callers = { evaluation: "open", principals: [] };
@@ -168,15 +180,31 @@ function productionInventory() {
       }],
       findings: [
         { topic: "runtime", code: "runtime.resource-policy.unrestricted", resourceRef: support.agentRuntimeArn, evidence: {} },
-        { topic: "upgrades", code: "gateway.interceptor.unapproved", resourceRef: arn("gateway", "support-entry-k2"), evidence: {} },
+        ...(state.inventory === "harness" ? [{
+          topic: "runtime",
+          code: "runtime.resource-policy.unrestricted",
+          resourceRef: triage.agentRuntimeArn,
+          evidence: {},
+        }] : []),
+        {
+          topic: "upgrades",
+          code: "gateway.interceptor.unapproved",
+          resourceRef: arn("gateway", "support-entry-k2"),
+          evidence: { expectedInterceptorArn: "arn:aws:lambda:us-east-1:000000000000:function:hypershell-admission:live" },
+        },
         ...(state.inventory === "harness" ? [{
           topic: "upgrades",
           code: "gateway.interceptor.unapproved",
           resourceRef: arn("gateway", "triage-entry-p4"),
-          evidence: {},
+          evidence: { expectedInterceptorArn: "arn:aws:lambda:us-east-1:000000000000:function:hypershell-admission:live" },
         }] : []),
         { topic: "entry", code: "gateway.authorizer.none", resourceRef: arn("gateway", "ticket-tools-m7"), evidence: {} },
-        { topic: "upgrades", code: "gateway.interceptor.unapproved", resourceRef: arn("gateway", "ticket-tools-m7"), evidence: {} },
+        {
+          topic: "upgrades",
+          code: "gateway.interceptor.unapproved",
+          resourceRef: arn("gateway", "ticket-tools-m7"),
+          evidence: { expectedInterceptorArn: "arn:aws:lambda:us-east-1:000000000000:function:hypershell-tools:live" },
+        },
       ],
     },
   };
