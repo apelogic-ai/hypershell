@@ -25,11 +25,26 @@ async function expectReadOnly(page: Page) {
 
 test("the backend opens on an interactive factual map", async ({ page }) => {
   await page.goto(PRODUCTION);
-  // The kind and the profile its Governor reports, beside the name.
+  // The header keeps the primary action beside the name and lists the backend identity below it.
   const heading = page.getByRole("heading", { name: "Production", level: 1 });
-  await expect(heading.locator("..")).toContainText("Amazon Bedrock AgentCore");
-  await expect(heading.locator("..")).toContainText("Discovery and governance");
+  await expect(heading.locator("..").locator("..")).toContainText("Connections");
+  await expect(heading.locator("..")).not.toContainText("Discovery and governance");
+  const metadata = page.getByTestId("backend-metadata");
+  await expect(metadata.getByText("Backend ID", { exact: true }).locator("+ dd"))
+    .toHaveText("7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01");
+  await expect(metadata.getByText("Type", { exact: true }).locator("+ dd")).toHaveText("Amazon Bedrock AgentCore");
+  await expect(metadata.getByText("Mode", { exact: true }).locator("+ dd")).toHaveText("Discovery and governance");
+
+  // Scan status and its action share the tab row, after the tabs and in that order.
+  const tabsRow = page.getByTestId("backend-tabs-row");
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
+  await expect(tabsRow.getByTestId("last-scanned")).toContainText("Last scanned");
+  await expect(tabsRow.getByRole("button", { name: "Scan now" })).toBeVisible();
+  await expect(tabsRow.getByRole("link", { name: "Connections" })).toHaveCount(0);
+  const scanOrder = await tabsRow.locator("[data-testid='last-scanned'], button").allInnerTexts();
+  expect(scanOrder).toHaveLength(2);
+  expect(scanOrder[0]).toMatch(/^Last scanned 5 min ago/u);
+  expect(scanOrder[1]).toBe("Scan now");
   await expect(tabs.getByRole("link")).toHaveText(["Map", "Inventory 9", "Findings 4", "Governor"]);
   await expect(tabs.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "Callers" })).toHaveCount(0);
@@ -252,7 +267,8 @@ test("the Findings tab lists each finding with a plain title, its resource and i
 test("the Inventory tab names the backend by its registered identity and lists what it reported", async ({ page }) => {
   await page.goto(`${PRODUCTION}?tab=inventory`);
   await expect(page.getByRole("heading", { level: 1, name: "Production" })).toBeVisible();
-  await expect(page.getByText("Backend ID 7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01")).toBeVisible();
+  await expect(page.getByTestId("backend-metadata").getByText("Backend ID", { exact: true }).locator("+ dd"))
+    .toHaveText("7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01");
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
   await expect(tabs.getByRole("link", { name: "Inventory 9" })).toHaveAttribute("aria-current", "page");
 

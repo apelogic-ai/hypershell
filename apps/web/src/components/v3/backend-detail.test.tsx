@@ -5,9 +5,8 @@ import { describe, expect, it } from "vitest";
 import type { BackendInventoryView } from "@/lib/backend-detail.ts";
 
 import { BackendFindings } from "./backend-findings";
-import { BackendBadges, BackendGovernorFacts, BackendInventoryTables, BackendScans, BackendTabs } from "./backend-detail";
+import { BackendGovernorFacts, BackendInventoryTables, BackendMetadata, BackendScans, BackendTabs } from "./backend-detail";
 import { BackendMap } from "./backend-map";
-import { PageHeader } from "./page-header";
 
 const runtimeArn = "arn:example:runtime/support";
 const view: BackendInventoryView = {
@@ -277,20 +276,12 @@ describe("backend detail", () => {
     expect(screen.getByText("No scans yet. Use Scan now to ask the Governor for one.")).toBeInTheDocument();
   });
 
-  it("shows the backend's kind and install profile as badges beside its name", () => {
-    render(<PageHeader title="Production" badges={<BackendBadges kind="agentcore" profile="discovery" heard />} />);
-    const heading = screen.getByRole("heading", { name: "Production" });
-    const row = heading.parentElement!;
-    expect(within(row).getByText("Amazon Bedrock AgentCore")).toBeInTheDocument();
-    expect(within(row).getByText("Discovery only")).toBeInTheDocument();
-  });
-
-  it("says it's waiting for the Governor before it is heard from, and shows nothing it doesn't know", () => {
-    const { rerender } = render(<BackendBadges kind={undefined} profile={undefined} heard={false} />);
-    expect(screen.getByText("Waiting for Governor")).toBeInTheDocument();
-    rerender(<BackendBadges kind={undefined} profile={undefined} heard />);
-    expect(screen.queryByText("Waiting for Governor")).toBeNull();
-    expect(screen.queryByText(/AgentCore|Discovery/u)).toBeNull();
+  it("lists the backend ID, type and mode, without a profile badge beside the title", () => {
+    render(<BackendMetadata backendId="backend-1" kind="agentcore" profile="discovery" heard />);
+    const metadata = screen.getByTestId("backend-metadata");
+    expect(within(metadata).getAllByRole("term").map((term) => term.textContent)).toEqual(["Backend ID", "Type", "Mode"]);
+    expect(within(metadata).getAllByRole("definition").map((definition) => definition.textContent))
+      .toEqual(["backend-1", "Amazon Bedrock AgentCore", "Discovery only"]);
   });
 
   it("names the Governor version without repeating the profile badge or a constant connection fact", () => {

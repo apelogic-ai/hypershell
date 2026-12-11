@@ -114,30 +114,32 @@ export function ScanNow({ backendId, activeRequestId, lastScanned, start, progre
   // Busy until the scan has ended and the page shows its result.
   const scanning = starting || requestId !== undefined || refreshing;
   return (
-    <div className="flex flex-col items-start gap-1 sm:items-end">
-      <Button
-        type="button"
-        variant="outline"
-        disabled={scanning}
-        aria-busy={scanning}
-        // "asked" until the request is accepted, then "waiting" for the scan itself.
-        data-scan={requestId !== undefined ? "waiting" : starting ? "asked" : "idle"}
-        onClick={() => void scan()}
-      >
-        {scanning ? <LoaderCircle aria-hidden data-testid="scan-progress" className="animate-spin" /> : null}
-        {scanning ? "Scanning…" : "Scan now"}
-      </Button>
-      <p className="m-0 text-xs text-muted-foreground sm:text-right" data-testid="last-scanned">
-        {lastScanned === undefined ? "Last scan time unavailable" : lastScanned === "never" ? "Never scanned" : (
-          <>
-            Last scanned{" "}
-            <time dateTime={lastScanned.at} title={lastScanned.exact}>
-              {aged?.at === lastScanned.at ? aged.ago : lastScanned.ago}
-            </time>
-            <span className="sr-only"> ({lastScanned.exact})</span>
-          </>
-        )}
-      </p>
+    <div className="flex flex-col items-end gap-1">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <p className="m-0 text-xs text-muted-foreground text-right" data-testid="last-scanned">
+          {lastScanned === undefined ? "Last scan time unavailable" : lastScanned === "never" ? "Never scanned" : (
+            <>
+              Last scanned{" "}
+              <time dateTime={lastScanned.at} title={lastScanned.exact}>
+                {aged?.at === lastScanned.at ? aged.ago : lastScanned.ago}
+              </time>
+              <span className="sr-only"> ({lastScanned.exact})</span>
+            </>
+          )}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={scanning}
+          aria-busy={scanning}
+          // "asked" until the request is accepted, then "waiting" for the scan itself.
+          data-scan={requestId !== undefined ? "waiting" : starting ? "asked" : "idle"}
+          onClick={() => void scan()}
+        >
+          {scanning ? <LoaderCircle aria-hidden data-testid="scan-progress" className="animate-spin" /> : null}
+          {scanning ? "Scanning…" : "Scan now"}
+        </Button>
+      </div>
       {message === undefined ? null : <p role="alert" className="m-0 max-w-xs text-xs text-muted-foreground sm:text-right">{message}</p>}
     </div>
   );

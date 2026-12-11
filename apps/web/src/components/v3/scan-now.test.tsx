@@ -131,6 +131,8 @@ describe("Scan now", () => {
       <ScanNow backendId="backend-1" lastScanned={lastScanned} start={vi.fn()} progress={vi.fn()} />,
     );
     const line = screen.getByTestId("last-scanned");
+    const button = screen.getByRole("button", { name: "Scan now" });
+    expect(line.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(line).toHaveTextContent("Last scanned 12 min ago");
     expect(line).toHaveTextContent("(Dec 9 12:00 UTC)");
     expect(line.querySelector("time")).toHaveAttribute("datetime", "2026-12-09T12:00:00Z");

@@ -25,11 +25,12 @@ import { ToneChip } from "./tone-chip";
 export { ToneChip };
 
 // The prototype's tab bar, as links so each tab is its own server-rendered address. Map and Findings come later.
-export function BackendTabs({ backendId, current, inventoryCount, findingCount }: {
+export function BackendTabs({ backendId, current, inventoryCount, findingCount, controls }: {
   backendId: string;
   current: BackendTab;
   inventoryCount?: number | undefined;
   findingCount?: number | undefined;
+  controls?: ReactNode;
 }) {
   const tabs: Array<[BackendTab, string, number | undefined]> = [
     ["map", "Map", undefined],
@@ -38,21 +39,24 @@ export function BackendTabs({ backendId, current, inventoryCount, findingCount }
     ["governor", "Governor", undefined],
   ];
   return (
-    <nav aria-label="Backend sections" className="flex gap-5 overflow-x-auto border-b border-border">
-      {tabs.map(([tab, label, count]) => (
-        <Link
-          key={tab}
-          href={`/backends/${encodeURIComponent(backendId)}?tab=${tab}`}
-          aria-current={tab === current ? "page" : undefined}
-          className={`-mb-px flex h-[38px] items-center gap-1.5 whitespace-nowrap border-b-2 text-sm ${
-            tab === current ? "border-hunter font-bold text-hunter" : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          {label}
-          {count === undefined ? null : <>{" "}<span className="font-mono text-xs">{count}</span></>}
-        </Link>
-      ))}
-    </nav>
+    <div data-testid="backend-tabs-row" className="flex flex-wrap items-end gap-x-4 gap-y-2 border-b border-border">
+      <nav aria-label="Backend sections" className="flex min-w-0 flex-[1_1_420px] gap-5 overflow-x-auto">
+        {tabs.map(([tab, label, count]) => (
+          <Link
+            key={tab}
+            href={`/backends/${encodeURIComponent(backendId)}?tab=${tab}`}
+            aria-current={tab === current ? "page" : undefined}
+            className={`-mb-px flex h-[38px] items-center gap-1.5 whitespace-nowrap border-b-2 text-sm ${
+              tab === current ? "border-hunter font-bold text-hunter" : "border-transparent text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {label}
+            {count === undefined ? null : <>{" "}<span className="font-mono text-xs">{count}</span></>}
+          </Link>
+        ))}
+      </nav>
+      {controls === undefined ? null : <div className="ml-auto shrink-0 pb-1">{controls}</div>}
+    </div>
   );
 }
 
@@ -118,19 +122,28 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
   );
 }
 
-// The backend's kind and the install profile its Governor reports, beside its name.
-export function BackendBadges({ kind, profile, heard }: {
+export function BackendMetadata({ backendId, kind, profile, heard }: {
+  backendId: string;
   kind: string | undefined;
   profile: string | undefined;
   heard: boolean;
 }) {
-  const kindText = backendKindText(kind);
-  const profileBadge = profileChip(profile, heard);
+  const mode = profileChip(profile, heard)?.label ?? "Unknown";
   return (
-    <>
-      {kindText === undefined ? null : <ToneChip chip={{ label: kindText, tone: "mute" }} />}
-      {profileBadge === undefined ? null : <ToneChip chip={profileBadge} />}
-    </>
+    <dl data-testid="backend-metadata" className="m-0 flex flex-col gap-1 text-xs text-muted-foreground">
+      <div className="flex min-w-0 gap-2">
+        <dt className="shrink-0">Backend ID</dt>
+        <dd className="m-0 min-w-0 font-mono [overflow-wrap:anywhere]">{backendId}</dd>
+      </div>
+      <div className="flex min-w-0 gap-2">
+        <dt className="shrink-0">Type</dt>
+        <dd className="m-0 min-w-0">{backendKindText(kind) ?? "Unknown"}</dd>
+      </div>
+      <div className="flex min-w-0 gap-2">
+        <dt className="shrink-0">Mode</dt>
+        <dd className="m-0 min-w-0">{mode}</dd>
+      </div>
+    </dl>
   );
 }
 
