@@ -105,7 +105,8 @@ describe("Connections", () => {
     expect(within(service).getByRole("columnheader", { name: "Used by" })).toBeVisible();
     const row = within(service).getByRole("row", { name: /Work items/u });
     expect(row).toHaveTextContent("Failed");
-    expect(row).toHaveTextContent("The account was refused.");
+    expect(row).toHaveTextContent("Account refused");
+    expect(row).not.toHaveTextContent("The account was refused.");
     expect(within(row).getByText("W", { selector: "span" })).toBeVisible();
     expect(within(row).getByRole("button", { name: "Delete" })).toHaveAttribute("data-variant", "destructiveOutline");
     await user.click(within(users).getByRole("button", { name: "User accounts" }));
@@ -308,11 +309,28 @@ describe("Connections", () => {
       createConnection={vi.fn()}
       deleteConnection={vi.fn()}
     />);
-    expect(screen.getByText("A different account was used.")).toBeVisible();
+    expect(screen.getByText("Different account")).toBeVisible();
+    expect(screen.queryByText("A different account was used.")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Reconnect Source code OAuth" }));
     expect(screen.getByRole("dialog", { name: "Set up Source code OAuth app" })).toBeVisible();
     expect(screen.getByLabelText("Name")).toHaveValue("Source code OAuth");
     expect(screen.getByLabelText("Client secret")).toHaveValue("");
+  });
+
+  it("shortens backend permission failures and keeps the detail in a tooltip", () => {
+    const failed = {
+      ...connections.items[0]!,
+      status: {
+        phase: "Failed",
+        conditions: [{ message: "This backend is not allowed to set up connections. Ask the backend's operator." }],
+      },
+    };
+    render(<Connections backends={[backend]} connections={{ items: [failed] }} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
+    expect(screen.getByText("Backend lacks permission")).toHaveAttribute(
+      "title",
+      "This backend is not allowed to set up connections. Ask the backend's operator.",
+    );
+    expect(screen.queryByText(/Ask the backend's operator/u)).toBeNull();
   });
 
   it("adds a declared service account through a write-only generated form", async () => {
@@ -334,7 +352,7 @@ describe("Connections", () => {
     await waitFor(() => expect(createConnection).toHaveBeenCalledTimes(1));
     expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
     expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
-    expect(screen.getByText("Work items added. Waiting for the backend to set it up.")).toBeVisible();
+    expect(screen.getByText("Work items added.")).toBeVisible();
   });
 
   it("refreshes in place while an account is pending, then stops when it settles", async () => {
@@ -350,7 +368,8 @@ describe("Connections", () => {
     const { rerender } = render(
       <Connections backends={[backend]} connections={pending} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />,
     );
-    expect(screen.getByText("Waiting for the backend (last check-in 3 min ago).")).toBeVisible();
+    expect(screen.getByText("Pending (3 min ago)")).toBeVisible();
+    expect(screen.queryByText(/Waiting for the backend/u)).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     expect(refresh).toHaveBeenCalledTimes(1);
 

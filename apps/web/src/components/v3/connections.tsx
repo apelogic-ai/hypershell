@@ -71,6 +71,23 @@ const reason = (connection: ConnectionSummary) => {
   }
   return undefined;
 };
+const failureReason = (connection: ConnectionSummary) => {
+  const detail = reason(connection);
+  if (!detail) return undefined;
+  const normalized = detail.toLowerCase();
+  const label = normalized.includes("different account")
+    ? "Different account"
+    : normalized.includes("not allowed") && normalized.includes("backend")
+      ? "Backend lacks permission"
+      : normalized.includes("cannot set up connections to this system")
+        ? "System unsupported"
+        : normalized.includes("refus")
+          ? "Account refused"
+          : normalized.includes("email")
+            ? "Email unavailable"
+            : "Setup failed";
+  return { detail, label };
+};
 
 export function Connections({
   backends,
@@ -161,9 +178,7 @@ export function Connections({
       setMessage(
         authorizationMode === "delegated"
           ? `${result.name} saved.`
-          : status.label === "Pending"
-            ? `${result.name} added. Waiting for the backend to set it up.`
-            : `${result.name} added · ${status.label}`,
+          : `${result.name} added${status.label === "Pending" ? "." : ` · ${status.label}`}`,
       );
       router.refresh();
     } catch (error) {
@@ -467,7 +482,7 @@ function SystemCell({ system, name }: { system: string; name?: string }) {
   );
 }
 
-function StatusBadge({ phase, empty = false }: { phase?: string; empty?: boolean }) {
+function StatusBadge({ phase, empty = false, age }: { phase?: string; empty?: boolean; age?: string }) {
   const status = empty ? { label: "Not connected", tone: "neutral" as const } : phaseStatus(phase);
   const palette =
     status.tone === "success"
@@ -479,7 +494,7 @@ function StatusBadge({ phase, empty = false }: { phase?: string; empty?: boolean
   return (
     <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-xs font-semibold ${palette}`}>
       <span aria-hidden="true" className={`size-1.5 rounded-full ${dot}`} />
-      {status.label}
+      {status.label}{age ? ` (${age})` : ""}
     </span>
   );
 }
@@ -553,7 +568,7 @@ function UserAccountsTable({
           const canConnect = own && (connection?.status.phase === "AwaitingAuthorization" || connection?.status.phase === "Active");
           const canDisconnect = connection !== undefined && (own || canManageConnections);
           const failedReconnect = connection?.status.phase === "Failed" && own && canSetUp;
-          const rowFailureReason = connection === undefined ? undefined : reason(connection);
+          const rowFailureReason = connection?.status.phase === "Failed" ? failureReason(connection) : undefined;
           return (
             <tr key={connection?.metadata.id ?? `empty:${kind.kind}`}>
               <td data-label="System"><SystemCell system={system} name={connection?.spec.displayName} /></td>
@@ -563,7 +578,7 @@ function UserAccountsTable({
               <td data-label="Status">
                 <span className="grid gap-1">
                   <StatusBadge empty={!connection} phase={connection?.status.phase} />
-                  {rowFailureReason ? <span className="text-xs text-red-700">{rowFailureReason}</span> : null}
+                  {rowFailureReason ? <span className="text-xs text-red-700" title={rowFailureReason.detail}>{rowFailureReason.label}</span> : null}
                 </span>
               </td>
               <td data-label="OAuth callback">
@@ -653,7 +668,7 @@ function ServiceAccountsTable({
           const inUse = inUseConnectionIds.includes(connection.metadata.id);
           const deleting = isDeletingPhase(connection.status.phase);
           const waiting = isPendingPhase(connection.status.phase);
-          const failureReason = deleting ? undefined : reason(connection);
+          const rowFailureReason = connection.status.phase === "Failed" ? failureReason(connection) : undefined;
           return (
             <tr key={connection.metadata.id}>
               <td data-label="System / Name">
@@ -663,14 +678,8 @@ function ServiceAccountsTable({
               <td data-label="Used by">{inUse ? "Agents" : "-"}</td>
               <td data-label="Status">
                 <span className="grid justify-items-start gap-1">
-                  <StatusBadge phase={connection.status.phase} />
-                  {waiting ? (
-                    <span className="text-xs text-muted-foreground">
-                      {lastHeartbeat
-                        ? `Waiting for the backend (last check-in ${lastHeartbeat.ago}).`
-                        : "Waiting for the backend."}
-                    </span>
-                  ) : failureReason ? <span className="text-xs text-red-700">{failureReason}</span> : null}
+                  <StatusBadge phase={connection.status.phase} age={waiting ? lastHeartbeat?.ago : undefined} />
+                  {rowFailureReason ? <span className="text-xs text-red-700" title={rowFailureReason.detail}>{rowFailureReason.label}</span> : null}
                 </span>
               </td>
               <td className={styles.rowActions}>

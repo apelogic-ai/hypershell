@@ -53,7 +53,7 @@ async function addConnection(page: Page) {
   await page.getByLabel("Client ID").fill("browser-client-id");
   await page.getByLabel("Client secret").fill("browser-client-secret");
   await page.getByRole("dialog", { name: "Add Jira account" }).getByRole("button", { name: "Add account" }).click();
-  await expect(page.getByText("Work items added. Waiting for the backend to set it up.")).toBeVisible();
+  await expect(page.getByText("Work items added.")).toBeVisible();
   await expect(page).toHaveURL(/\/connections$/u);
 
   const request = await connectionRequest();
@@ -233,7 +233,8 @@ for (const viewport of [
         await expect(users.getByRole("columnheader", { name: "Signed in as" })).toBeVisible();
       }
       await expect(page.getByText("Failed")).toBeVisible();
-      await expect(page.getByText("The account was refused.")).toBeVisible();
+      await expect(page.getByText("Account refused")).toBeVisible();
+      await expect(page.getByText("The account was refused.")).toHaveCount(0);
       await users.getByRole("button", { name: "Disconnect Jira OAuth app" }).click();
       await expect(users.getByText("Disconnect Jira OAuth app?")).toBeVisible();
       await expect(users.getByRole("button", { name: "Confirm disconnect Jira OAuth app" })).toBeEnabled();
@@ -253,8 +254,8 @@ for (const viewport of [
       await setFixture("backends=one&connections=pending");
       await page.goto("/connections");
       const row = page.getByRole("row", { name: /Work items/u });
-      await expect(row.getByText("Pending")).toBeVisible();
-      await expect(row.getByText(/Waiting for the backend \(last check-in .+ ago\)\./u)).toBeVisible();
+      await expect(row.getByText(/Pending \(.+ ago\)/u)).toBeVisible();
+      await expect(row.getByText(/Waiting for the backend/u)).toHaveCount(0);
       await expectNoPageOverflow(page);
       if (process.env.WEB_E2E_SCREENSHOTS === "1")
         await page.screenshot({
