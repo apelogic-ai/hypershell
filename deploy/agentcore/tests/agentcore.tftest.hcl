@@ -1862,6 +1862,7 @@ run "enforces_sensitive_role_permissions" {
           ])
           connection_provisioner = [
             "Allow|kms:Decrypt|${aws_kms_key.connection[0].arn}",
+            "Allow|secretsmanager:GetSecretValue|${local.connection_secret_arn_pattern}",
             "Allow|secretsmanager:PutSecretValue|${local.connection_secret_arn_pattern}",
           ]
           governor_renewal = concat([
@@ -2050,6 +2051,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           connection_provisioner = [
             "Allow|kms:Decrypt|${aws_kms_key.connection[0].arn}",
+            "Allow|secretsmanager:GetSecretValue|${local.connection_secret_arn_pattern}",
             "Allow|secretsmanager:PutSecretValue|${local.connection_secret_arn_pattern}",
           ]
           governor_renewal = [
@@ -2174,7 +2176,7 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
         },
         {
           Effect   = "Allow"
-          Action   = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:TagResource", "secretsmanager:DeleteSecret"]
+          Action   = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:TagResource", "secretsmanager:DeleteSecret", "secretsmanager:GetSecretValue"]
           Resource = ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${var.name_prefix}/connections/*"]
         },
         {
@@ -2229,7 +2231,8 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
     error_message = "The connection provisioner's role must allow exactly its own log, decryption with the connection key, and what a recipe makes under the install's own names."
   }
 
-  # The policy's actions are the ones the code says it needs, and none reads a secret back or uses a wildcard.
+  # The policy's actions are the recipe's exact direct and service-dependent calls on its own resources, with
+  # no wildcard action.
   assert {
     condition = (
       toset(flatten([
@@ -2239,10 +2242,10 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
       jsondecode(file("${path.module}/connection-provisioning-actions.json")).renewal == ["lambda:InvokeFunction"] &&
       !anytrue([
         for action in flatten([for statement in jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement : statement.Action]) :
-        action == "secretsmanager:GetSecretValue" || endswith(action, ":*") || action == "*"
+        endswith(action, ":*") || action == "*"
       ])
     )
-    error_message = "The provisioner's permissions must be the recipe's action list, with no reading a secret back and no wildcard action."
+    error_message = "The provisioner's permissions must be the recipe's exact action list with no wildcard action."
   }
 
   # The provisioner is the Governor package in another mode. It is given the keys, the recipes the install is
@@ -2300,10 +2303,10 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
         },
       ] &&
       length(jsondecode(aws_iam_role_policy.execution["gateway"].policy).Statement) == 4 &&
-      # No other role may read a connection's secret.
-      [for role, policy in aws_iam_role_policy.execution : role if strcontains(policy.policy, "secretsmanager:GetSecretValue") && strcontains(policy.policy, "/connections/")] == ["gateway"]
+      # Only provisioning through AgentCore Identity and gateway token use may read a connection's secret.
+      [for role, policy in aws_iam_role_policy.execution : role if strcontains(policy.policy, "secretsmanager:GetSecretValue") && strcontains(policy.policy, "/connections/")] == ["connection_provisioner", "gateway"]
     )
-    error_message = "Only the tool gateway's role may get a connection's token and read its client secret, under the install's own names."
+    error_message = "Only the connection provisioner and tool gateway roles may read a connection's client secret, under the install's own names."
   }
 
   # Only renewal may invoke the provisioner, and that is the only function renewal may invoke.

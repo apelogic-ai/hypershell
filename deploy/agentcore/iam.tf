@@ -482,8 +482,8 @@ locals {
         },
         ],
         # What a recipe makes: a secret under the install's own path, a credential provider under the install's
-        # own name, and a target on the install's one tool gateway. It can remove those same resources, but
-        # cannot read a secret back.
+        # own name, and a target on the install's one tool gateway. AgentCore Identity retrieves the external
+        # client secret with the caller's permission while creating the provider.
         [
           {
             Effect = "Allow"
@@ -493,6 +493,7 @@ locals {
               "secretsmanager:DescribeSecret",
               "secretsmanager:TagResource",
               "secretsmanager:DeleteSecret",
+              "secretsmanager:GetSecretValue",
             ]
             Resource = [local.connection_secret_arn_pattern]
           },
