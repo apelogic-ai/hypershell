@@ -59,7 +59,13 @@ describe("delegated authorization pages", () => {
       })}
       returnMs={0}
     />);
-    expect(await screen.findByText("You approved with a different account than the one you signed in with")).toBeVisible();
+    expect(await screen.findByText(
+      "You approved with a different account than the one you signed in with. Return to Connections and connect again with your own account.",
+    )).toBeVisible();
+    expect(screen.getByRole("link", { name: "Return to Connections" })).toHaveAttribute(
+      "href",
+      `/connections?backend=${state.backendId}`,
+    );
     expect(replace).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(DELEGATED_AUTHORIZATION_STORAGE_KEY)).not.toBeNull();
   });
@@ -74,7 +80,10 @@ describe("delegated authorization pages", () => {
       })}
       readConnectionOutcome={vi.fn()}
     />);
-    expect(await screen.findByText("This authorization return does not match the active request.")).toBeVisible();
+    expect(await screen.findByText(
+      "This authorization return does not match the active request. Return to Connections and connect again with your own account.",
+    )).toBeVisible();
+    expect(screen.getByRole("link", { name: "Return to Connections" })).toBeVisible();
     expect(replace).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(DELEGATED_AUTHORIZATION_STORAGE_KEY)).not.toBeNull();
   });

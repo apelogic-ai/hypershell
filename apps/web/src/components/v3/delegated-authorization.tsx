@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import {
@@ -18,6 +19,10 @@ type ConnectionAuthorizationOutcome =
   | { kind: "waiting" }
   | { kind: "connected" }
   | { kind: "refused"; message: string };
+
+const sentence = (message: string) => /[.!?]$/u.test(message) ? message : `${message}.`;
+const resultRefusal = (message: string) =>
+  `${sentence(message)} Return to Connections and connect again with your own account.`;
 
 export function AuthorizationWaiting({
   readAuthorization,
@@ -70,6 +75,7 @@ export function AuthorizationResult({
 }) {
   const { replace } = useRouter();
   const [message, setMessage] = useState("Finishing the connection…");
+  const [returnPath, setReturnPath] = useState<string>();
 
   useEffect(() => {
     let active = true;
@@ -78,8 +84,10 @@ export function AuthorizationResult({
     const sessionUri = readReturnedSessionId(new URLSearchParams(globalThis.location.search));
     if (state === undefined || sessionUri === undefined) {
       setMessage("This authorization return is missing or invalid. Return to Connections and try again.");
+      setReturnPath("/connections");
       return () => { active = false; };
     }
+    const connectionsPath = `/connections?backend=${encodeURIComponent(state.backendId)}`;
     const checkOutcome = async () => {
       const outcome = await readConnectionOutcome(state.connectionId);
       if (!active) return;
@@ -88,13 +96,16 @@ export function AuthorizationResult({
         return;
       }
       if (outcome.kind === "refused") {
-        setMessage(outcome.message);
+        setMessage(resultRefusal(outcome.message));
+        setReturnPath(connectionsPath);
         return;
       }
-      sessionStorage.removeItem(DELEGATED_AUTHORIZATION_STORAGE_KEY);
       setMessage("Account connected. Returning to Connections…");
       timer = setTimeout(
-        () => replace(`/connections?backend=${encodeURIComponent(state.backendId)}`),
+        () => {
+          sessionStorage.removeItem(DELEGATED_AUTHORIZATION_STORAGE_KEY);
+          replace(connectionsPath);
+        },
         returnMs,
       );
     };
@@ -102,7 +113,8 @@ export function AuthorizationResult({
       const result = await confirmAuthorization(state.connectionId, state.authorizationRequestId, sessionUri);
       if (!active) return;
       if (result.kind === "refused") {
-        setMessage(result.message);
+        setMessage(resultRefusal(result.message));
+        setReturnPath(connectionsPath);
         return;
       }
       setMessage("Checking the connected account…");
@@ -115,5 +127,17 @@ export function AuthorizationResult({
     };
   }, [confirmAuthorization, pollMs, readConnectionOutcome, replace, returnMs]);
 
-  return <p aria-live="polite" className="m-0 text-sm text-muted-foreground">{message}</p>;
+  return (
+    <div className="grid gap-3">
+      <p aria-live="polite" className="m-0 text-sm text-muted-foreground">{message}</p>
+      {returnPath ? (
+        <Link
+          className="self-start text-sm font-semibold underline decoration-link-underline underline-offset-[3px] hover:bg-link-hover hover:decoration-tangerine"
+          href={returnPath}
+        >
+          Return to Connections
+        </Link>
+      ) : null}
+    </div>
+  );
 }

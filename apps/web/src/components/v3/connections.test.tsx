@@ -180,7 +180,7 @@ describe("Connections", () => {
     );
     expect(screen.getByRole("button", { name: "Connect Source code" })).toBeDisabled();
     expect(screen.getByText("Connect is not enabled yet.")).toBeVisible();
-    expect(screen.getByText("Connected account")).toBeVisible();
+    expect(screen.getByText("Not connected yet")).toBeVisible();
     expect(screen.queryByText("person-one")).toBeNull();
   });
 

@@ -79,10 +79,21 @@ async function setUpDelegatedConnection(page: Page) {
   await page.goto("/connections");
   const users = page.getByRole("region", { name: "User accounts" });
   await users.getByRole("button", { name: "Set up Jira OAuth app" }).click();
-  await expect(page.getByRole("dialog", { name: "Set up Jira OAuth app" })).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "Set up Jira OAuth app" });
+  await expect(dialog).toBeVisible();
+  await page.evaluate(async () => {
+    await Promise.all(document.getAnimations().map(async (animation) => {
+      try { await animation.finished; } catch { /* A cancelled animation is already finished for evidence. */ }
+    }));
+  });
+  await expect(dialog).toHaveCSS("opacity", "1");
   if (process.env.WEB_E2E_SCREENSHOTS === "1") {
     const size = page.viewportSize()?.width === 400 ? "phone" : "desktop";
-    await page.screenshot({ path: `e2e/screenshots/connections-oauth-app-form-${size}.png`, fullPage: true });
+    await page.screenshot({
+      path: `e2e/screenshots/connections-oauth-app-form-${size}.png`,
+      animations: "disabled",
+      fullPage: true,
+    });
   }
   await page.getByLabel("Name").fill("Jira OAuth app");
   await page.getByLabel("The Jira site's cloud ID.").fill("3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
@@ -250,7 +261,10 @@ for (const viewport of [
     });
     test("shows the different-account authorization result", async ({ page }) => {
       await openAuthorizationResult(page, "different");
-      await expect(page.getByText("You approved with a different account than the one you signed in with")).toBeVisible();
+      await expect(page.getByText(
+        "You approved with a different account than the one you signed in with. Return to Connections and connect again with your own account.",
+      )).toBeVisible();
+      await expect(page.getByRole("link", { name: "Return to Connections" })).toBeVisible();
       await expectNoPageOverflow(page);
       if (process.env.WEB_E2E_SCREENSHOTS === "1") {
         await page.screenshot({

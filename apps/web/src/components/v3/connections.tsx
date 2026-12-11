@@ -486,7 +486,9 @@ function UserAccountsTable({
           return (
             <tr key={kind.kind}>
               <td data-label="System"><SystemCell system={system} /></td>
-              <td data-label="Signed in as">{connection ? currentUserLabel ?? "Connected account" : "Not connected yet"}</td>
+              <td data-label="Signed in as">
+                {connection?.status.phase === "Active" ? currentUserLabel ?? "Connected account" : "Not connected yet"}
+              </td>
               <td data-label="Status"><StatusBadge empty={!connection} phase={connection?.status.phase} /></td>
               <td className={styles.rowActions}>
                 {connection ? (
