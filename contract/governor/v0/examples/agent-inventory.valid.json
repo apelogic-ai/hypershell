@@ -63,6 +63,74 @@
       ]
     }
   ],
+  "harnesses": [
+    {
+      "harnessArn": "arn:aws:bedrock-agentcore:example-region:example-account:harness/example-harness",
+      "harnessId": "example-harness",
+      "harnessName": "example-harness",
+      "status": "READY",
+      "harnessVersion": "2",
+      "executionRoleArn": "arn:aws:iam::example-account:role/example-harness-role",
+      "model": {
+        "provider": "BEDROCK",
+        "modelId": "example-model"
+      },
+      "environment": {
+        "type": "AGENTCORE_RUNTIME",
+        "runtimeArn": "arn:aws:bedrock-agentcore:example-region:example-account:runtime/example-runtime",
+        "runtimeId": "example-runtime",
+        "runtimeName": "example-runtime"
+      },
+      "endpoints": [
+        {
+          "harnessEndpointArn": "arn:aws:bedrock-agentcore:example-region:example-account:harness/example-harness/endpoint/DEFAULT",
+          "name": "DEFAULT",
+          "status": "READY",
+          "liveVersion": "1",
+          "targetVersion": "2"
+        }
+      ],
+      "versions": [
+        { "harnessVersion": "1", "status": "READY" },
+        { "harnessVersion": "2", "status": "READY" }
+      ],
+      "tools": [
+        {
+          "type": "AGENTCORE_GATEWAY",
+          "name": "tools",
+          "resourceArn": "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway"
+        },
+        {
+          "type": "REMOTE_MCP",
+          "name": "remote-tools",
+          "endpointHost": "mcp.example.test"
+        },
+        {
+          "type": "AGENTCORE_BROWSER",
+          "name": "browser",
+          "resourceArn": "arn:aws:bedrock-agentcore:example-region:example-account:browser/example-browser"
+        },
+        {
+          "type": "AGENTCORE_CODE_INTERPRETER",
+          "name": "code",
+          "resourceArn": "arn:aws:bedrock-agentcore:example-region:example-account:code-interpreter/example-code-interpreter"
+        },
+        { "type": "INLINE_FUNCTION", "name": "lookup" }
+      ],
+      "memory": {
+        "type": "AGENTCORE_MEMORY",
+        "memoryArn": "arn:aws:bedrock-agentcore:example-region:example-account:memory/example-memory"
+      },
+      "hooks": [
+        {
+          "name": "audit",
+          "event": "AFTER_INVOCATION",
+          "targetType": "SNS",
+          "targetArn": "arn:aws:sns:example-region:example-account:example-audit"
+        }
+      ]
+    }
+  ],
   "gateways": [
     {
       "gatewayArn": "arn:aws:bedrock-agentcore:example-region:example-account:gateway/example-gateway",

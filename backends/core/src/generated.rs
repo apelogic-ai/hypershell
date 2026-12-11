@@ -17,6 +17,8 @@ pub struct AgentInventory {
         ::std::option::Option<::std::vec::Vec<AgentInventoryCredentialProvider>>,
     pub findings: ::std::vec::Vec<AgentInventoryFinding>,
     pub gateways: ::std::vec::Vec<AgentInventoryGateway>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub harnesses: ::std::option::Option<::std::vec::Vec<AgentInventoryHarness>>,
     #[serde(
         rename = "inferenceAccess",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -181,6 +183,143 @@ pub struct AgentInventoryGovernanceGap {
     pub kind: std::string::String,
     #[doc = "Plain-language explanation of what keeps the agent from its next governance state."]
     pub summary: std::string::String,
+}
+#[doc = "`AgentInventoryHarness`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryHarness {
+    pub endpoints: ::std::vec::Vec<AgentInventoryHarnessEndpoint>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub environment: ::std::option::Option<AgentInventoryHarnessEnvironment>,
+    #[serde(rename = "executionRoleArn")]
+    pub execution_role_arn: std::string::String,
+    #[serde(rename = "harnessArn")]
+    pub harness_arn: std::string::String,
+    #[serde(rename = "harnessId")]
+    pub harness_id: std::string::String,
+    #[serde(rename = "harnessName")]
+    pub harness_name: std::string::String,
+    #[serde(
+        rename = "harnessVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub harness_version: ::std::option::Option<std::string::String>,
+    pub hooks: ::std::vec::Vec<AgentInventoryHarnessHook>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub memory: ::std::option::Option<AgentInventoryHarnessMemory>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub model: ::std::option::Option<AgentInventoryHarnessModel>,
+    pub status: std::string::String,
+    pub tools: ::std::vec::Vec<AgentInventoryHarnessTool>,
+    pub versions: ::std::vec::Vec<AgentInventoryHarnessVersion>,
+}
+#[doc = "`AgentInventoryHarnessEndpoint`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryHarnessEndpoint {
+    #[serde(rename = "harnessEndpointArn")]
+    pub harness_endpoint_arn: std::string::String,
+    #[serde(
+        rename = "liveVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub live_version: ::std::option::Option<std::string::String>,
+    pub name: std::string::String,
+    pub status: std::string::String,
+    #[serde(
+        rename = "targetVersion",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub target_version: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryHarnessEnvironment`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryHarnessEnvironment {
+    #[serde(
+        rename = "runtimeArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub runtime_arn: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "runtimeId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub runtime_id: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "runtimeName",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub runtime_name: ::std::option::Option<std::string::String>,
+    #[doc = "Known types include AGENTCORE_RUNTIME and UNKNOWN; consumers must handle unknown values."]
+    #[serde(rename = "type")]
+    pub type_: std::string::String,
+}
+#[doc = "`AgentInventoryHarnessHook`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryHarnessHook {
+    #[doc = "Known events include BEFORE_INVOCATION, AFTER_INVOCATION, BEFORE_TOOL_CALL, AFTER_TOOL_CALL, and UNKNOWN; consumers must handle unknown values."]
+    pub event: std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "targetArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub target_arn: ::std::option::Option<std::string::String>,
+    #[doc = "Known target types include LAMBDA, SNS, EVENTBRIDGE, NONE, and UNKNOWN; consumers must handle unknown values."]
+    #[serde(rename = "targetType")]
+    pub target_type: std::string::String,
+}
+#[doc = "`AgentInventoryHarnessMemory`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryHarnessMemory {
+    #[serde(
+        rename = "memoryArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub memory_arn: ::std::option::Option<std::string::String>,
+    #[doc = "Known types include AGENTCORE_MEMORY, MANAGED, DISABLED, and UNKNOWN; consumers must handle unknown values."]
+    #[serde(rename = "type")]
+    pub type_: std::string::String,
+}
+#[doc = "`AgentInventoryHarnessModel`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryHarnessModel {
+    #[doc = "The custom model endpoint's host only. Credentials, scheme, port, path, query, and fragment are never reported."]
+    #[serde(
+        rename = "endpointHost",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub endpoint_host: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "modelId")]
+    pub model_id: std::string::String,
+    #[doc = "Known providers include BEDROCK, OPENAI, GEMINI, LITELLM, and UNKNOWN; consumers must handle unknown values."]
+    pub provider: std::string::String,
+}
+#[doc = "`AgentInventoryHarnessTool`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryHarnessTool {
+    #[doc = "The remote MCP endpoint's host only. Headers, credentials, scheme, port, path, query, and fragment are never reported."]
+    #[serde(
+        rename = "endpointHost",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub endpoint_host: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<std::string::String>,
+    #[serde(
+        rename = "resourceArn",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resource_arn: ::std::option::Option<std::string::String>,
+    #[doc = "Known types include AGENTCORE_GATEWAY, REMOTE_MCP, AGENTCORE_BROWSER, AGENTCORE_CODE_INTERPRETER, INLINE_FUNCTION, and UNKNOWN; consumers must handle unknown values."]
+    #[serde(rename = "type")]
+    pub type_: std::string::String,
+}
+#[doc = "`AgentInventoryHarnessVersion`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryHarnessVersion {
+    #[serde(rename = "harnessVersion")]
+    pub harness_version: std::string::String,
+    pub status: std::string::String,
 }
 #[doc = "`AgentInventoryInferenceResourceAccess`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

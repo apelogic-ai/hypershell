@@ -9,6 +9,10 @@
       "type": "array",
       "items": { "$ref": "#/$defs/runtime" }
     },
+    "harnesses": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/harness" }
+    },
     "gateways": {
       "type": "array",
       "items": { "$ref": "#/$defs/gateway" }
@@ -47,6 +51,145 @@
     }
   },
   "$defs": {
+    "harnessModel": {
+      "type": "object",
+      "required": ["provider", "modelId"],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known providers include BEDROCK, OPENAI, GEMINI, LITELLM, and UNKNOWN; consumers must handle unknown values."
+        },
+        "modelId": { "type": "string", "minLength": 1 },
+        "endpointHost": {
+          "type": "string",
+          "description": "The custom model endpoint's host only. Credentials, scheme, port, path, query, and fragment are never reported.",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$"
+        }
+      }
+    },
+    "harnessEnvironment": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known types include AGENTCORE_RUNTIME and UNKNOWN; consumers must handle unknown values."
+        },
+        "runtimeArn": { "type": "string", "minLength": 1 },
+        "runtimeId": { "type": "string", "minLength": 1 },
+        "runtimeName": { "type": "string", "minLength": 1 }
+      }
+    },
+    "harnessEndpoint": {
+      "type": "object",
+      "required": ["harnessEndpointArn", "name", "status"],
+      "properties": {
+        "harnessEndpointArn": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 },
+        "liveVersion": { "type": "string", "minLength": 1 },
+        "targetVersion": { "type": "string", "minLength": 1 }
+      }
+    },
+    "harnessVersion": {
+      "type": "object",
+      "required": ["harnessVersion", "status"],
+      "properties": {
+        "harnessVersion": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 }
+      }
+    },
+    "harnessTool": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known types include AGENTCORE_GATEWAY, REMOTE_MCP, AGENTCORE_BROWSER, AGENTCORE_CODE_INTERPRETER, INLINE_FUNCTION, and UNKNOWN; consumers must handle unknown values."
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "resourceArn": { "type": "string", "minLength": 1 },
+        "endpointHost": {
+          "type": "string",
+          "description": "The remote MCP endpoint's host only. Headers, credentials, scheme, port, path, query, and fragment are never reported.",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$"
+        }
+      }
+    },
+    "harnessMemory": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known types include AGENTCORE_MEMORY, MANAGED, DISABLED, and UNKNOWN; consumers must handle unknown values."
+        },
+        "memoryArn": { "type": "string", "minLength": 1 }
+      }
+    },
+    "harnessHook": {
+      "type": "object",
+      "required": ["event", "targetType"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "event": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known events include BEFORE_INVOCATION, AFTER_INVOCATION, BEFORE_TOOL_CALL, AFTER_TOOL_CALL, and UNKNOWN; consumers must handle unknown values."
+        },
+        "targetType": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known target types include LAMBDA, SNS, EVENTBRIDGE, NONE, and UNKNOWN; consumers must handle unknown values."
+        },
+        "targetArn": { "type": "string", "minLength": 1 }
+      }
+    },
+    "harness": {
+      "type": "object",
+      "required": [
+        "harnessArn",
+        "harnessId",
+        "harnessName",
+        "status",
+        "executionRoleArn",
+        "endpoints",
+        "versions",
+        "tools",
+        "hooks"
+      ],
+      "properties": {
+        "harnessArn": { "type": "string", "minLength": 1 },
+        "harnessId": { "type": "string", "minLength": 1 },
+        "harnessName": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 },
+        "harnessVersion": { "type": "string", "minLength": 1 },
+        "executionRoleArn": { "type": "string", "minLength": 1 },
+        "model": { "$ref": "#/$defs/harnessModel" },
+        "environment": { "$ref": "#/$defs/harnessEnvironment" },
+        "endpoints": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/harnessEndpoint" }
+        },
+        "versions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/harnessVersion" }
+        },
+        "tools": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/harnessTool" }
+        },
+        "memory": { "$ref": "#/$defs/harnessMemory" },
+        "hooks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/harnessHook" }
+        }
+      }
+    },
     "runtimeEndpoint": {
       "type": "object",
       "required": ["agentRuntimeEndpointArn", "id", "name", "status"],

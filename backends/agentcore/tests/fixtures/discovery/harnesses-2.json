@@ -1,0 +1,1 @@
+{"harnesses":[{"harnessId":"future","harnessName":"future-harness","arn":"arn:aws:bedrock-agentcore:us-west-2:123456789012:harness/future","status":"READY","harnessVersion":"1","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-02T00:00:00Z"}]}

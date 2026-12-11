@@ -253,6 +253,71 @@ test("AgentInventory accepts reports that predate optional site resource reads",
   assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
 });
 
+test("AgentInventory reports harness references without harness content or credentials", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  assert.equal(schema.properties.harnesses.items.$ref, "#/$defs/harness");
+  assert.deepEqual(schema.$defs.harness.required, [
+    "harnessArn",
+    "harnessId",
+    "harnessName",
+    "status",
+    "executionRoleArn",
+    "endpoints",
+    "versions",
+    "tools",
+    "hooks",
+  ]);
+  assert.deepEqual(Object.keys(schema.$defs.harness.properties), [
+    "harnessArn",
+    "harnessId",
+    "harnessName",
+    "status",
+    "harnessVersion",
+    "executionRoleArn",
+    "model",
+    "environment",
+    "endpoints",
+    "versions",
+    "tools",
+    "memory",
+    "hooks",
+  ]);
+  assert.deepEqual(schema.$defs.harnessModel.required, ["provider", "modelId"]);
+  assert.deepEqual(schema.$defs.harnessEnvironment.required, ["type"]);
+  assert.deepEqual(schema.$defs.harnessEndpoint.required, [
+    "harnessEndpointArn",
+    "name",
+    "status",
+  ]);
+  assert.deepEqual(schema.$defs.harnessVersion.required, ["harnessVersion", "status"]);
+  assert.deepEqual(schema.$defs.harnessTool.required, ["type"]);
+  assert.deepEqual(schema.$defs.harnessMemory.required, ["type"]);
+  assert.deepEqual(schema.$defs.harnessHook.required, ["event", "targetType"]);
+
+  const serialized = JSON.stringify(schema.$defs.harness);
+  for (const forbidden of [
+    "systemPrompt",
+    "environmentVariables",
+    "headers",
+    "inputSchema",
+    "additionalParams",
+    "apiKeyArn",
+  ]) {
+    assert.ok(!serialized.includes(forbidden), `harness contract exposed ${forbidden}`);
+  }
+
+  const validate = await validator("agent-inventory.schema.json");
+  const current = await readJson("examples/agent-inventory.valid.json");
+  assert.equal(validate(current), true, validate.errors?.map(String).join("\n"));
+  assert.equal(current.harnesses[0].model.provider, "BEDROCK");
+  assert.equal(current.harnesses[0].tools[1].endpointHost, "mcp.example.test");
+  assert.equal(current.harnesses[0].environment.runtimeId, "example-runtime");
+
+  const previous = structuredClone(current);
+  delete previous.harnesses;
+  assert.equal(validate(previous), true, validate.errors?.map(String).join("\n"));
+});
+
 test("AgentInventory accepts future fields and finding codes", async () => {
   const schema = await readJson("agent-inventory.schema.json");
   const closedObjects = [];

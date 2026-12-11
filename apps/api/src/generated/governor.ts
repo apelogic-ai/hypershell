@@ -2975,6 +2975,52 @@ export interface components {
             generation?: number;
             resourceVersion?: string;
         };
+        harnessModel: {
+            /** @description Known providers include BEDROCK, OPENAI, GEMINI, LITELLM, and UNKNOWN; consumers must handle unknown values. */
+            provider: string;
+            modelId: string;
+            /** @description The custom model endpoint's host only. Credentials, scheme, port, path, query, and fragment are never reported. */
+            endpointHost?: string;
+        };
+        harnessEnvironment: {
+            /** @description Known types include AGENTCORE_RUNTIME and UNKNOWN; consumers must handle unknown values. */
+            type: string;
+            runtimeArn?: string;
+            runtimeId?: string;
+            runtimeName?: string;
+        };
+        harnessEndpoint: {
+            harnessEndpointArn: string;
+            name: string;
+            status: string;
+            liveVersion?: string;
+            targetVersion?: string;
+        };
+        harnessVersion: {
+            harnessVersion: string;
+            status: string;
+        };
+        harnessTool: {
+            /** @description Known types include AGENTCORE_GATEWAY, REMOTE_MCP, AGENTCORE_BROWSER, AGENTCORE_CODE_INTERPRETER, INLINE_FUNCTION, and UNKNOWN; consumers must handle unknown values. */
+            type: string;
+            name?: string;
+            resourceArn?: string;
+            /** @description The remote MCP endpoint's host only. Headers, credentials, scheme, port, path, query, and fragment are never reported. */
+            endpointHost?: string;
+        };
+        harnessMemory: {
+            /** @description Known types include AGENTCORE_MEMORY, MANAGED, DISABLED, and UNKNOWN; consumers must handle unknown values. */
+            type: string;
+            memoryArn?: string;
+        };
+        harnessHook: {
+            name?: string;
+            /** @description Known events include BEFORE_INVOCATION, AFTER_INVOCATION, BEFORE_TOOL_CALL, AFTER_TOOL_CALL, and UNKNOWN; consumers must handle unknown values. */
+            event: string;
+            /** @description Known target types include LAMBDA, SNS, EVENTBRIDGE, NONE, and UNKNOWN; consumers must handle unknown values. */
+            targetType: string;
+            targetArn?: string;
+        };
         gatewayTargetDetail: {
             /** @description Known kinds describe runtime, Lambda, API Gateway, connector, endpoint, inference, OpenAPI, and Smithy targets; consumers must handle unknown kinds. */
             kind: string;
@@ -3014,6 +3060,21 @@ export interface components {
             resourceType: string;
             resourceId: string;
             actions: string[];
+        };
+        harness: {
+            harnessArn: string;
+            harnessId: string;
+            harnessName: string;
+            status: string;
+            harnessVersion?: string;
+            executionRoleArn: string;
+            model?: components["schemas"]["harnessModel"];
+            environment?: components["schemas"]["harnessEnvironment"];
+            endpoints: components["schemas"]["harnessEndpoint"][];
+            versions: components["schemas"]["harnessVersion"][];
+            tools: components["schemas"]["harnessTool"][];
+            memory?: components["schemas"]["harnessMemory"];
+            hooks: components["schemas"]["harnessHook"][];
         };
         gateway: {
             gatewayArn: string;
@@ -3068,6 +3129,7 @@ export interface components {
         /** AgentInventory */
         "agent-inventory.schema": {
             runtimes: components["schemas"]["runtime"][];
+            harnesses?: components["schemas"]["harness"][];
             gateways: components["schemas"]["gateway"][];
             policyEngines: components["schemas"]["policyEngine"][];
             workloadIdentities: components["schemas"]["workloadIdentity"][];
@@ -3078,6 +3140,67 @@ export interface components {
             browsers?: components["schemas"]["agentCoreResource"][];
             findings: components["schemas"]["finding"][];
             $defs: {
+                harnessModel: {
+                    /** @description Known providers include BEDROCK, OPENAI, GEMINI, LITELLM, and UNKNOWN; consumers must handle unknown values. */
+                    provider: string;
+                    modelId: string;
+                    /** @description The custom model endpoint's host only. Credentials, scheme, port, path, query, and fragment are never reported. */
+                    endpointHost?: string;
+                };
+                harnessEnvironment: {
+                    /** @description Known types include AGENTCORE_RUNTIME and UNKNOWN; consumers must handle unknown values. */
+                    type: string;
+                    runtimeArn?: string;
+                    runtimeId?: string;
+                    runtimeName?: string;
+                };
+                harnessEndpoint: {
+                    harnessEndpointArn: string;
+                    name: string;
+                    status: string;
+                    liveVersion?: string;
+                    targetVersion?: string;
+                };
+                harnessVersion: {
+                    harnessVersion: string;
+                    status: string;
+                };
+                harnessTool: {
+                    /** @description Known types include AGENTCORE_GATEWAY, REMOTE_MCP, AGENTCORE_BROWSER, AGENTCORE_CODE_INTERPRETER, INLINE_FUNCTION, and UNKNOWN; consumers must handle unknown values. */
+                    type: string;
+                    name?: string;
+                    resourceArn?: string;
+                    /** @description The remote MCP endpoint's host only. Headers, credentials, scheme, port, path, query, and fragment are never reported. */
+                    endpointHost?: string;
+                };
+                harnessMemory: {
+                    /** @description Known types include AGENTCORE_MEMORY, MANAGED, DISABLED, and UNKNOWN; consumers must handle unknown values. */
+                    type: string;
+                    memoryArn?: string;
+                };
+                harnessHook: {
+                    name?: string;
+                    /** @description Known events include BEFORE_INVOCATION, AFTER_INVOCATION, BEFORE_TOOL_CALL, AFTER_TOOL_CALL, and UNKNOWN; consumers must handle unknown values. */
+                    event: string;
+                    /** @description Known target types include LAMBDA, SNS, EVENTBRIDGE, NONE, and UNKNOWN; consumers must handle unknown values. */
+                    targetType: string;
+                    targetArn?: string;
+                };
+                harness: {
+                    harnessArn: string;
+                    harnessId: string;
+                    harnessName: string;
+                    status: string;
+                    harnessVersion?: string;
+                    executionRoleArn: string;
+                    model?: components["schemas"]["harnessModel"];
+                    environment?: components["schemas"]["harnessEnvironment"];
+                    endpoints: components["schemas"]["harnessEndpoint"][];
+                    versions: components["schemas"]["harnessVersion"][];
+                    tools: components["schemas"]["harnessTool"][];
+                    memory?: components["schemas"]["harnessMemory"];
+                    hooks: components["schemas"]["harnessHook"][];
+                };
                 runtimeEndpoint: {
                     agentRuntimeEndpointArn: string;
                     id: string;

@@ -7,9 +7,11 @@ use aws_sdk_bedrock::Client as BedrockClient;
 use aws_sdk_bedrockagentcorecontrol::{
     Client as ControlClient,
     types::{
-        ApiSchemaConfiguration, AuthorizerConfiguration, HttpTargetConfiguration,
-        InferenceTargetConfiguration, InterceptorConfiguration, McpTargetConfiguration,
-        NetworkConfiguration, PassthroughTargetConfiguration, TargetConfiguration, ToolSchema,
+        ApiSchemaConfiguration, AuthorizerConfiguration, HarnessEnvironmentProvider, HarnessHook,
+        HarnessHookTarget, HarnessMemoryConfiguration, HarnessModelConfiguration,
+        HarnessToolConfiguration, HttpTargetConfiguration, InferenceTargetConfiguration,
+        InterceptorConfiguration, McpTargetConfiguration, NetworkConfiguration,
+        PassthroughTargetConfiguration, TargetConfiguration, ToolSchema,
     },
 };
 use aws_sdk_ec2::Client as Ec2Client;
@@ -19,13 +21,16 @@ use hypershell_governor_core::generated::{
     AgentInventory, AgentInventoryAgentCoreResource, AgentInventoryCredentialProvider,
     AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayInterceptor,
     AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget,
-    AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap,
-    AgentInventoryInferenceResourceAccess, AgentInventoryPolicyEngine,
-    AgentInventoryResourcePolicySummary, AgentInventoryRoleInferenceAccess, AgentInventoryRuntime,
-    AgentInventoryRuntimeCaller, AgentInventoryRuntimeCallers, AgentInventoryRuntimeEndpoint,
-    AgentInventoryRuntimeInference, AgentInventoryRuntimeInferenceEndpoint,
-    AgentInventoryRuntimeNetwork, AgentInventoryWorkloadIdentity, DiscoveryRequest,
-    DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate, StatusUpdateStatus,
+    AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap, AgentInventoryHarness,
+    AgentInventoryHarnessEndpoint, AgentInventoryHarnessEnvironment, AgentInventoryHarnessHook,
+    AgentInventoryHarnessMemory, AgentInventoryHarnessModel, AgentInventoryHarnessTool,
+    AgentInventoryHarnessVersion, AgentInventoryInferenceResourceAccess,
+    AgentInventoryPolicyEngine, AgentInventoryResourcePolicySummary,
+    AgentInventoryRoleInferenceAccess, AgentInventoryRuntime, AgentInventoryRuntimeCaller,
+    AgentInventoryRuntimeCallers, AgentInventoryRuntimeEndpoint, AgentInventoryRuntimeInference,
+    AgentInventoryRuntimeInferenceEndpoint, AgentInventoryRuntimeNetwork,
+    AgentInventoryWorkloadIdentity, DiscoveryRequest, DiscoveryRequestPhase, InventoryReport,
+    ResourceList, StatusUpdate, StatusUpdateStatus,
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
@@ -732,6 +737,152 @@ fn url_host(value: &str) -> Option<String> {
     valid.then_some(host)
 }
 
+fn harness_model(model: Option<&HarnessModelConfiguration>) -> Option<AgentInventoryHarnessModel> {
+    model.map(|model| match model {
+        HarnessModelConfiguration::BedrockModelConfig(config) => AgentInventoryHarnessModel {
+            provider: "BEDROCK".to_owned(),
+            model_id: config.model_id().to_owned(),
+            endpoint_host: None,
+        },
+        HarnessModelConfiguration::OpenAiModelConfig(config) => AgentInventoryHarnessModel {
+            provider: "OPENAI".to_owned(),
+            model_id: config.model_id().to_owned(),
+            endpoint_host: config.api_base().and_then(url_host),
+        },
+        HarnessModelConfiguration::GeminiModelConfig(config) => AgentInventoryHarnessModel {
+            provider: "GEMINI".to_owned(),
+            model_id: config.model_id().to_owned(),
+            endpoint_host: None,
+        },
+        HarnessModelConfiguration::LiteLlmModelConfig(config) => AgentInventoryHarnessModel {
+            provider: "LITELLM".to_owned(),
+            model_id: config.model_id().to_owned(),
+            endpoint_host: config.api_base().and_then(url_host),
+        },
+        _ => AgentInventoryHarnessModel {
+            provider: "UNKNOWN".to_owned(),
+            model_id: "UNKNOWN".to_owned(),
+            endpoint_host: None,
+        },
+    })
+}
+
+fn harness_environment(
+    environment: Option<&HarnessEnvironmentProvider>,
+) -> Option<AgentInventoryHarnessEnvironment> {
+    environment.map(|environment| match environment {
+        HarnessEnvironmentProvider::AgentCoreRuntimeEnvironment(runtime) => {
+            AgentInventoryHarnessEnvironment {
+                type_: "AGENTCORE_RUNTIME".to_owned(),
+                runtime_arn: Some(runtime.agent_runtime_arn().to_owned()),
+                runtime_id: Some(runtime.agent_runtime_id().to_owned()),
+                runtime_name: Some(runtime.agent_runtime_name().to_owned()),
+            }
+        }
+        _ => AgentInventoryHarnessEnvironment {
+            type_: "UNKNOWN".to_owned(),
+            runtime_arn: None,
+            runtime_id: None,
+            runtime_name: None,
+        },
+    })
+}
+
+fn harness_tool(
+    tool: &aws_sdk_bedrockagentcorecontrol::types::HarnessTool,
+) -> AgentInventoryHarnessTool {
+    let (type_, resource_arn, endpoint_host) = match tool.config() {
+        Some(HarnessToolConfiguration::AgentCoreGateway(config)) => (
+            "AGENTCORE_GATEWAY",
+            Some(config.gateway_arn().to_owned()),
+            None,
+        ),
+        Some(HarnessToolConfiguration::RemoteMcp(config)) => {
+            ("REMOTE_MCP", None, url_host(config.url()))
+        }
+        Some(HarnessToolConfiguration::AgentCoreBrowser(config)) => (
+            "AGENTCORE_BROWSER",
+            config.browser_arn().map(str::to_owned),
+            None,
+        ),
+        Some(HarnessToolConfiguration::AgentCoreCodeInterpreter(config)) => (
+            "AGENTCORE_CODE_INTERPRETER",
+            config.code_interpreter_arn().map(str::to_owned),
+            None,
+        ),
+        Some(HarnessToolConfiguration::InlineFunction(_)) => ("INLINE_FUNCTION", None, None),
+        _ => ("UNKNOWN", None, None),
+    };
+    AgentInventoryHarnessTool {
+        type_: type_.to_owned(),
+        name: tool.name().map(str::to_owned),
+        resource_arn,
+        endpoint_host,
+    }
+}
+
+fn harness_memory(
+    memory: Option<&HarnessMemoryConfiguration>,
+) -> Option<AgentInventoryHarnessMemory> {
+    memory.map(|memory| match memory {
+        HarnessMemoryConfiguration::AgentCoreMemoryConfiguration(config) => {
+            AgentInventoryHarnessMemory {
+                type_: "AGENTCORE_MEMORY".to_owned(),
+                memory_arn: Some(config.arn().to_owned()),
+            }
+        }
+        HarnessMemoryConfiguration::ManagedMemoryConfiguration(config) => {
+            AgentInventoryHarnessMemory {
+                type_: "MANAGED".to_owned(),
+                memory_arn: config.arn().map(str::to_owned),
+            }
+        }
+        HarnessMemoryConfiguration::Disabled(_) => AgentInventoryHarnessMemory {
+            type_: "DISABLED".to_owned(),
+            memory_arn: None,
+        },
+        _ => AgentInventoryHarnessMemory {
+            type_: "UNKNOWN".to_owned(),
+            memory_arn: None,
+        },
+    })
+}
+
+fn harness_hook_target(target: Option<&HarnessHookTarget>) -> (String, Option<String>) {
+    match target {
+        Some(HarnessHookTarget::Lambda(target)) => {
+            ("LAMBDA".to_owned(), Some(target.arn().to_owned()))
+        }
+        Some(HarnessHookTarget::Sns(target)) => ("SNS".to_owned(), Some(target.arn().to_owned())),
+        Some(HarnessHookTarget::EventBridge(target)) => {
+            ("EVENTBRIDGE".to_owned(), Some(target.arn().to_owned()))
+        }
+        Some(_) => ("UNKNOWN".to_owned(), None),
+        None => ("NONE".to_owned(), None),
+    }
+}
+
+fn harness_hook(hook: &HarnessHook) -> AgentInventoryHarnessHook {
+    let (event, name, target) = match hook {
+        HarnessHook::BeforeInvocation(hook) => {
+            ("BEFORE_INVOCATION", Some(hook.name()), hook.target())
+        }
+        HarnessHook::AfterInvocation(hook) => {
+            ("AFTER_INVOCATION", Some(hook.name()), hook.target())
+        }
+        HarnessHook::BeforeToolCall(hook) => ("BEFORE_TOOL_CALL", Some(hook.name()), hook.target()),
+        HarnessHook::AfterToolCall(hook) => ("AFTER_TOOL_CALL", Some(hook.name()), hook.target()),
+        _ => ("UNKNOWN", None, None),
+    };
+    let (target_type, target_arn) = harness_hook_target(target);
+    AgentInventoryHarnessHook {
+        event: event.to_owned(),
+        name: name.map(str::to_owned),
+        target_type,
+        target_arn,
+    }
+}
+
 fn network_signal(
     network: Option<&aws_sdk_bedrockagentcorecontrol::types::NetworkConfiguration>,
 ) -> GovernanceSignal {
@@ -1373,6 +1524,7 @@ impl AwsDiscoveryScanner {
             "bedrock-agentcore:GetAgentRuntime",
             "bedrock-agentcore:GetGateway",
             "bedrock-agentcore:GetGatewayTarget",
+            "bedrock-agentcore:GetHarness",
             "bedrock-agentcore:GetResourcePolicy",
             "bedrock-agentcore:ListAgentRuntimeEndpoints",
             "bedrock-agentcore:ListAgentRuntimes",
@@ -1381,6 +1533,9 @@ impl AwsDiscoveryScanner {
             "bedrock-agentcore:ListCodeInterpreters",
             "bedrock-agentcore:ListGatewayTargets",
             "bedrock-agentcore:ListGateways",
+            "bedrock-agentcore:ListHarnessEndpoints",
+            "bedrock-agentcore:ListHarnessVersions",
+            "bedrock-agentcore:ListHarnesses",
             "bedrock-agentcore:ListMemories",
             "bedrock-agentcore:ListOauth2CredentialProviders",
             "bedrock-agentcore:ListPaymentCredentialProviders",
@@ -1495,6 +1650,23 @@ impl AwsDiscoveryScanner {
                 tool_gateway_arns: Vec::new(),
             });
         }
+
+        let harnesses = match self.list_harnesses().await {
+            Ok(harnesses) => harnesses,
+            Err(_) => {
+                supplemental_findings.push(inventory_evidence_missing(
+                    "harnesses",
+                    &[
+                        "bedrock-agentcore:GetHarness",
+                        "bedrock-agentcore:ListHarnessEndpoints",
+                        "bedrock-agentcore:ListHarnessVersions",
+                        "bedrock-agentcore:ListHarnesses",
+                    ],
+                    "inventory",
+                ));
+                Vec::new()
+            }
+        };
 
         let tool_interceptor_verification = scan_stage(
             self.verify_expected_interceptor(
@@ -1770,6 +1942,7 @@ impl AwsDiscoveryScanner {
             browsers: Some(browsers),
             code_interpreters: Some(code_interpreters),
             credential_providers: Some(credential_providers),
+            harnesses: Some(harnesses),
             runtimes,
             gateways,
             inference_access: Some(inference_access),
@@ -1913,6 +2086,114 @@ impl AwsDiscoveryScanner {
             next_token = output.next_token().map(str::to_owned);
             if next_token.is_none() {
                 return Ok(items);
+            }
+        }
+    }
+
+    async fn list_harnesses(&self) -> Result<Vec<AgentInventoryHarness>, DiscoveryError> {
+        let mut summaries = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_harnesses()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            summaries.extend_from_slice(output.harnesses());
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+
+        let mut harnesses = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            let output = self
+                .client
+                .get_harness()
+                .harness_id(summary.harness_id())
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            let harness = output.harness().ok_or(DiscoveryError)?;
+            let endpoints = self.list_harness_endpoints(harness.harness_id()).await?;
+            let versions = self.list_harness_versions(harness.harness_id()).await?;
+            harnesses.push(AgentInventoryHarness {
+                harness_id: harness.harness_id().to_owned(),
+                harness_name: harness.harness_name().to_owned(),
+                harness_arn: harness.arn().to_owned(),
+                status: harness.status().as_str().to_owned(),
+                harness_version: harness.harness_version().map(str::to_owned),
+                execution_role_arn: harness.execution_role_arn().to_owned(),
+                model: harness_model(harness.model()),
+                environment: harness_environment(harness.environment()),
+                endpoints,
+                versions,
+                tools: harness.tools().iter().map(harness_tool).collect(),
+                memory: harness_memory(harness.memory()),
+                hooks: harness.hooks().iter().map(harness_hook).collect(),
+            });
+        }
+        Ok(harnesses)
+    }
+
+    async fn list_harness_endpoints(
+        &self,
+        harness_id: &str,
+    ) -> Result<Vec<AgentInventoryHarnessEndpoint>, DiscoveryError> {
+        let mut endpoints = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_harness_endpoints()
+                .harness_id(harness_id)
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            endpoints.extend(output.endpoints().iter().map(|endpoint| {
+                AgentInventoryHarnessEndpoint {
+                    harness_endpoint_arn: endpoint.arn().to_owned(),
+                    name: endpoint.endpoint_name().to_owned(),
+                    status: endpoint.status().as_str().to_owned(),
+                    live_version: endpoint.live_version().map(str::to_owned),
+                    target_version: endpoint.target_version().map(str::to_owned),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(endpoints);
+            }
+        }
+    }
+
+    async fn list_harness_versions(
+        &self,
+        harness_id: &str,
+    ) -> Result<Vec<AgentInventoryHarnessVersion>, DiscoveryError> {
+        let mut versions = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_harness_versions()
+                .harness_id(harness_id)
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            versions.extend(output.harness_versions().iter().map(|version| {
+                AgentInventoryHarnessVersion {
+                    harness_version: version.harness_version().to_owned(),
+                    status: version.status().as_str().to_owned(),
+                }
+            }));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                return Ok(versions);
             }
         }
     }
