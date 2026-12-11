@@ -104,7 +104,10 @@ async function setUpDelegatedConnection(page: Page) {
   await page.getByLabel("Client secret").fill("browser-client-secret");
   await page.getByRole("button", { name: "Save OAuth app" }).click();
   await expect(page.getByText("Jira OAuth app saved.")).toBeVisible();
-  await expect(users.getByRole("button", { name: "Connect Jira" })).toBeEnabled();
+  await expect(users.getByRole("button", { name: "Connect Jira OAuth app", exact: true })).toBeEnabled();
+  await expect(users.getByText("https://identity.example.test/oauth/callback/provider-1")).toBeVisible();
+  await expect(users.getByRole("button", { name: "Copy Jira OAuth app callback URL" })).toBeVisible();
+  await expect(users.getByRole("button", { name: "Disconnect Jira OAuth app" })).toBeVisible();
   const request = await connectionRequest();
   expect(request).toMatchObject({
     backendId: "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01",
@@ -112,7 +115,7 @@ async function setUpDelegatedConnection(page: Page) {
     authorization: {
       mode: "delegated",
       subjectRef: "3b2a1c0d-0000-4000-8000-000000000001",
-      requestedScopes: ["read:jira-work", "read:jira-user"],
+      requestedScopes: ["read:jira-work", "read:jira-user", "offline_access"],
     },
   });
   expect(JSON.stringify(request)).not.toContain("browser-client-id");
@@ -165,12 +168,14 @@ test.describe("at desktop width", () => {
 
   test("an admin sets up a write-only OAuth app and starts Connect", async ({ page }) => {
     await setUpDelegatedConnection(page);
-    await page.getByRole("button", { name: "Connect Jira" }).click();
+    await page.getByRole("button", { name: "Connect Jira OAuth app", exact: true }).click();
     await expect(page).toHaveURL(/\/connections\/authorize$/u);
     await expect(page.getByText("Preparing the secure sign-in link…")).toBeVisible();
     if (process.env.WEB_E2E_SCREENSHOTS === "1") {
       await page.screenshot({ path: "e2e/screenshots/connections-authorization-waiting-desktop.png", fullPage: true });
       await page.goto("/connections");
+      await expect(page.getByRole("region", { name: "User accounts" })
+        .getByText("https://identity.example.test/oauth/callback/provider-1")).toBeVisible();
       await page.screenshot({ path: "e2e/screenshots/connections-delegated-desktop.png", fullPage: true });
     }
   });
@@ -192,7 +197,7 @@ test.describe("at phone width", () => {
     if (process.env.WEB_E2E_SCREENSHOTS === "1") {
       await page.screenshot({ path: "e2e/screenshots/connections-delegated-phone.png", fullPage: true });
     }
-    await page.getByRole("button", { name: "Connect Jira" }).click();
+    await page.getByRole("button", { name: "Connect Jira OAuth app", exact: true }).click();
     await expect(page).toHaveURL(/\/connections\/authorize$/u);
     await expect(page.getByText("Preparing the secure sign-in link…")).toBeVisible();
     await expectNoPageOverflow(page);
@@ -222,21 +227,27 @@ for (const viewport of [
       await setFixture("backends=one&connections=failed");
       await page.goto("/connections");
       const users = page.getByRole("region", { name: "User accounts" });
-      await expect(users.getByRole("button", { name: "Set up Jira OAuth app" })).toBeEnabled();
-      const services = page.getByRole("region", { name: "Service accounts" });
+      await expect(users.getByRole("button", { name: "Reconnect Jira OAuth app" })).toBeEnabled();
+      await expect(users.getByRole("button", { name: "Disconnect Jira OAuth app" })).toBeEnabled();
       if (viewport.name === "desktop") {
         await expect(users.getByRole("columnheader", { name: "Signed in as" })).toBeVisible();
-        await expect(services.getByRole("columnheader", { name: "Signs in as" })).toBeVisible();
-        await expect(services.getByRole("columnheader", { name: "Used by" })).toBeVisible();
       }
       await expect(page.getByText("Failed")).toBeVisible();
       await expect(page.getByText("The account was refused.")).toBeVisible();
+      await users.getByRole("button", { name: "Disconnect Jira OAuth app" }).click();
+      await expect(users.getByText("Disconnect Jira OAuth app?")).toBeVisible();
+      await expect(users.getByRole("button", { name: "Confirm disconnect Jira OAuth app" })).toBeEnabled();
       await expectNoPageOverflow(page);
       if (process.env.WEB_E2E_SCREENSHOTS === "1")
         await page.screenshot({
           path: `e2e/screenshots/connections-failed-${viewport.name}.png`,
           fullPage: true,
         });
+      await users.getByRole("button", { name: "Reconnect Jira OAuth app" }).click();
+      const reconnect = page.getByRole("dialog", { name: "Set up Jira OAuth app" });
+      await expect(reconnect.getByLabel("Name")).toHaveValue("Jira OAuth app");
+      await expect(reconnect.getByLabel("Jira cloud ID")).toHaveValue("3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
+      await expect(reconnect.getByLabel("Client secret")).toHaveValue("");
     });
     test("explains a Pending connection while its backend catches up", async ({ page }) => {
       await setFixture("backends=one&connections=pending");

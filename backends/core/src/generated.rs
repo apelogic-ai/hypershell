@@ -1487,6 +1487,12 @@ impl<'de> ::serde::Deserialize<'de> for ConnectionSpecParametersValue {
 #[doc = "`ConnectionStatus`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct ConnectionStatus {
+    #[doc = "The non-secret HTTPS callback URL to register in the external OAuth application for this backend-owned provider."]
+    #[serde(
+        rename = "authorizationCallbackUrl",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub authorization_callback_url: ::std::option::Option<::std::string::String>,
     pub conditions: ::std::vec::Vec<Condition>,
     #[doc = "Opaque backend reference to the provisioned credential provider; never credential material."]
     #[serde(
@@ -1525,6 +1531,12 @@ pub struct ConnectionStatusUpdate {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionStatusUpdateStatus {
+    #[doc = "The non-secret HTTPS callback URL to register in the external OAuth application for this backend-owned provider."]
+    #[serde(
+        rename = "authorizationCallbackUrl",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub authorization_callback_url: ::std::option::Option<::std::string::String>,
     pub conditions: ::std::vec::Vec<Condition>,
     #[serde(
         rename = "credentialProviderRef",

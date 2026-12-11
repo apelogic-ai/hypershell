@@ -47,6 +47,7 @@ pub struct DelegatedConnection {
     pub connection_kind: String,
     pub subject_ref: String,
     pub credential_provider_ref: String,
+    pub authorization_callback_url: Option<String>,
     pub target_ref: String,
     pub parameters: BTreeMap<String, String>,
 }
@@ -172,6 +173,10 @@ impl DelegatedConnection {
                 .as_str()?
                 .to_owned(),
             credential_provider_ref: status.get("credentialProviderRef")?.as_str()?.to_owned(),
+            authorization_callback_url: status
+                .get("authorizationCallbackUrl")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             target_ref: status.get("targetRef")?.as_str()?.to_owned(),
             parameters,
         })
@@ -809,21 +814,26 @@ impl AuthorizationControl for HttpAuthorizationControl {
         connection: &DelegatedConnection,
         now: &str,
     ) -> Result<(), AuthorizationError> {
+        let mut status = json!({
+            "observedGeneration": connection.generation,
+            "phase": "Active",
+            "credentialProviderRef": connection.credential_provider_ref,
+            "targetRef": connection.target_ref,
+            "conditions": [{ "type": "Authorized", "status": "True",
+                "reason": "The consenting account matches the signed-in account.", "lastTransitionTime": now }],
+        });
+        if let Some(callback) = &connection.authorization_callback_url {
+            status["authorizationCallbackUrl"] = json!(callback);
+        }
         self.put_status(
             registration,
             "Connection",
             &connection.id,
             &connection.resource_version,
             "active",
-            json!({
-                "observedGeneration": connection.generation,
-                "phase": "Active",
-                "credentialProviderRef": connection.credential_provider_ref,
-                "targetRef": connection.target_ref,
-                "conditions": [{ "type": "Authorized", "status": "True",
-                    "reason": "The consenting account matches the signed-in account.", "lastTransitionTime": now }],
-            }),
-        ).await
+            status,
+        )
+        .await
     }
 
     async fn report_failed(

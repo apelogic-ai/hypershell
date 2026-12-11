@@ -84,6 +84,9 @@ pub struct Recipe {
 
 const JIRA_READ_SCOPE: &str = "read:jira-work";
 const JIRA_USER_SCOPE: &str = "read:jira-user";
+// Atlassian issues a refresh token only when the authorization request includes this scope:
+// https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/#use-a-refresh-token-to-get-another-access-token-and-refresh-token-pair
+const OFFLINE_ACCESS_SCOPE: &str = "offline_access";
 
 /// How AgentCore obtains a token for a target made from a recipe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -154,7 +157,7 @@ pub const JIRA_DELEGATED: Recipe = Recipe {
     },
     parameters: JIRA_SERVICE.parameters,
     tools: JIRA_SERVICE.tools,
-    scopes: &[JIRA_READ_SCOPE, JIRA_USER_SCOPE],
+    scopes: &[JIRA_READ_SCOPE, JIRA_USER_SCOPE, OFFLINE_ACCESS_SCOPE],
     grant: TargetGrant::UserFederation,
     consenter: Some(ConsenterVerification {
         server_prefix: "https://api.atlassian.com/ex/jira/",
@@ -193,11 +196,16 @@ impl ConnectionStore for NoStore {
         Err(StoreError::NotAllowed)
     }
 
-    async fn find_provider(&self, _: &str) -> Result<Option<String>, StoreError> {
+    async fn find_provider(&self, _: &str) -> Result<Option<ProvisionedProvider>, StoreError> {
         Err(StoreError::NotAllowed)
     }
 
-    async fn create_provider(&self, _: &str, _: &str, _: &str) -> Result<String, StoreError> {
+    async fn create_provider(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<ProvisionedProvider, StoreError> {
         Err(StoreError::NotAllowed)
     }
 
@@ -353,14 +361,14 @@ pub trait ConnectionStore: Send + Sync {
     fn find_provider(
         &self,
         name: &str,
-    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send;
+    ) -> impl Future<Output = Result<Option<ProvisionedProvider>, StoreError>> + Send;
 
     fn create_provider(
         &self,
         name: &str,
         client_id: &str,
         secret_ref: &str,
-    ) -> impl Future<Output = Result<String, StoreError>> + Send;
+    ) -> impl Future<Output = Result<ProvisionedProvider, StoreError>> + Send;
 
     fn find_target(
         &self,
@@ -399,7 +407,16 @@ pub trait ConnectionStore: Send + Sync {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Provisioned {
     pub credential_provider_ref: String,
+    pub authorization_callback_url: Option<String>,
     pub target_ref: String,
+}
+
+/// The public fields AgentCore returns for an OAuth application provider. The callback is configuration,
+/// not credential material; the client secret and every person token stay in their stores.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProvisionedProvider {
+    pub reference: String,
+    pub authorization_callback_url: Option<String>,
 }
 
 /// How setting a connection up ended when it did not finish.
@@ -448,7 +465,7 @@ pub async fn set_up_jira_service(
     drop(stored);
     drop(fields);
 
-    let provider_ref = match store.find_provider(&names.provider).await? {
+    let provider = match store.find_provider(&names.provider).await? {
         Some(existing) => existing,
         None => {
             store
@@ -462,7 +479,7 @@ pub async fn set_up_jira_service(
             store
                 .create_target(
                     &names.target,
-                    &provider_ref,
+                    &provider.reference,
                     &jira_read_schema(cloud_id),
                     recipe.scopes,
                     recipe.grant,
@@ -471,7 +488,8 @@ pub async fn set_up_jira_service(
         }
     };
     Ok(Provisioned {
-        credential_provider_ref: provider_ref,
+        credential_provider_ref: provider.reference,
+        authorization_callback_url: provider.authorization_callback_url,
         target_ref,
     })
 }

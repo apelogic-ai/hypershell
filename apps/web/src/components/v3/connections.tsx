@@ -33,6 +33,7 @@ interface ConnectionsProps {
   startAuthorization?(connectionId: string): Promise<StartAuthorizationResult>;
   delegatedConnectionsEnabled?: boolean;
   canManageConnections?: boolean;
+  currentUserId?: string;
   currentUserLabel?: string;
   pollMs?: number;
 }
@@ -80,6 +81,7 @@ export function Connections({
   startAuthorization,
   delegatedConnectionsEnabled = false,
   canManageConnections = false,
+  currentUserId,
   currentUserLabel,
   pollMs = 3_000,
 }: ConnectionsProps) {
@@ -202,6 +204,15 @@ export function Connections({
     }
   }
 
+  async function copyCallback(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setMessage("Callback URL copied.");
+    } catch {
+      setMessage("The callback URL could not be copied. Select and copy it instead.");
+    }
+  }
+
   return (
     <div className="grid w-full min-w-0 gap-6">
       <label className="grid max-w-sm gap-1.5 text-sm font-semibold">
@@ -227,12 +238,27 @@ export function Connections({
                 rows={userRows}
                 canManageConnections={canManageConnections}
                 connectEnabled={delegatedConnectionsEnabled}
+                currentUserId={currentUserId}
                 currentUserLabel={currentUserLabel}
+                confirming={confirming}
                 pending={pending}
                 onConnect={(connection) => void connect(connection)}
-                onSetup={(item) => {
+                onCopyCallback={(url) => void copyCallback(url)}
+                onCancel={() => setConfirming(undefined)}
+                onConfirm={setConfirming}
+                onRemove={(connection) => void remove(connection)}
+                onSetup={(item, connection) => {
                   setAuthorizationMode("delegated");
                   setKind(item);
+                  if (connection !== undefined) {
+                    setValues({
+                      displayName: connection.spec.displayName,
+                      ...Object.fromEntries(item.parameters.map(({ name }) => [
+                        `parameter:${name}`,
+                        connection.spec.parameters?.[name] ?? "",
+                      ])),
+                    });
+                  }
                 }}
               />
             </AccountsSection>
@@ -463,53 +489,118 @@ function UserAccountsTable({
   rows,
   canManageConnections,
   connectEnabled,
+  currentUserId,
   currentUserLabel,
+  confirming,
   pending,
   onConnect,
+  onCopyCallback,
+  onCancel,
+  onConfirm,
+  onRemove,
   onSetup,
 }: {
   kinds: ConnectionKindDeclaration[];
   rows: ConnectionSummary[];
   canManageConnections: boolean;
   connectEnabled: boolean;
+  currentUserId?: string;
   currentUserLabel?: string;
+  confirming?: string;
   pending: boolean;
   onConnect(connection: ConnectionSummary): void;
-  onSetup(kind: ConnectionKindDeclaration): void;
+  onCopyCallback(url: string): void;
+  onCancel(): void;
+  onConfirm(id: string): void;
+  onRemove(connection: ConnectionSummary): void;
+  onSetup(kind: ConnectionKindDeclaration, connection?: ConnectionSummary): void;
 }) {
+  const declaredKinds = new Map(kinds.map((kind) => [kind.kind, kind]));
+  const items: Array<{ kind: ConnectionKindDeclaration; connection?: ConnectionSummary }> = [];
+  for (const kind of kinds) {
+    const connections = rows.filter(({ spec }) => spec.connectionKind === kind.kind);
+    if (connections.length === 0) items.push({ kind });
+    else items.push(...connections.map((connection) => ({ kind, connection })));
+  }
+  for (const connection of rows.filter(({ spec }) => !declaredKinds.has(spec.connectionKind))) {
+    items.push({
+      connection,
+      kind: {
+        kind: connection.spec.connectionKind,
+        modes: ["delegated"],
+        secretFields: [],
+        parameters: [],
+      },
+    });
+  }
   return (
-    <table aria-label="User accounts" className={styles.table}>
+    <table aria-label="User accounts" className={`${styles.table} ${styles.userTable}`}>
       <thead>
         <tr>
           <th>System</th>
           <th>Signed in as</th>
           <th>Status</th>
+          <th>OAuth callback</th>
           <th><span className="sr-only">Action</span></th>
         </tr>
       </thead>
       <tbody>
-        {kinds.map((kind) => {
-          const connection = rows.find(({ spec }) => spec.connectionKind === kind.kind);
+        {items.map(({ kind, connection }) => {
           const system = systemName(kind.kind);
+          const account = connection?.spec.displayName ?? system;
           const canSetUp = connectEnabled && canManageConnections && kind.secretFields.length > 0 && kind.delegatedAuthorization?.owner === "backend";
-          const canConnect = connection?.status.phase === "AwaitingAuthorization" || connection?.status.phase === "Active";
+          const own = connection?.spec.authorization.subjectRef === currentUserId;
+          const canConnect = own && (connection?.status.phase === "AwaitingAuthorization" || connection?.status.phase === "Active");
+          const canDisconnect = connection !== undefined && (own || canManageConnections);
+          const failedReconnect = connection?.status.phase === "Failed" && own && canSetUp;
+          const rowFailureReason = connection === undefined ? undefined : reason(connection);
           return (
-            <tr key={kind.kind}>
-              <td data-label="System"><SystemCell system={system} /></td>
+            <tr key={connection?.metadata.id ?? `empty:${kind.kind}`}>
+              <td data-label="System"><SystemCell system={system} name={connection?.spec.displayName} /></td>
               <td data-label="Signed in as">
-                {connection?.status.phase === "Active" ? currentUserLabel ?? "Connected account" : "Not connected yet"}
+                {connection?.status.phase === "Active" ? (own ? currentUserLabel : undefined) ?? "Connected account" : "Not connected yet"}
               </td>
-              <td data-label="Status"><StatusBadge empty={!connection} phase={connection?.status.phase} /></td>
+              <td data-label="Status">
+                <span className="grid gap-1">
+                  <StatusBadge empty={!connection} phase={connection?.status.phase} />
+                  {rowFailureReason ? <span className="text-xs text-red-700">{rowFailureReason}</span> : null}
+                </span>
+              </td>
+              <td data-label="OAuth callback">
+                {connection?.status.authorizationCallbackUrl ? (
+                  <span className="grid max-w-md gap-1">
+                    <code className="break-all text-xs">{connection.status.authorizationCallbackUrl}</code>
+                    <Button
+                      aria-label={`Copy ${account} callback URL`}
+                      variant="outline"
+                      onClick={() => onCopyCallback(connection.status.authorizationCallbackUrl!)}
+                    >Copy</Button>
+                  </span>
+                ) : <span className="text-xs text-muted-foreground">Waiting for setup</span>}
+              </td>
               <td className={styles.rowActions}>
                 {connection ? (
                   <span className="inline-grid justify-items-end gap-1">
-                    <Button
-                      aria-label={`${connection.status.phase === "Active" ? "Reconnect" : "Connect"} ${system}`}
-                      disabled={!connectEnabled || !canConnect || pending}
-                      onClick={() => onConnect(connection)}
-                    >
-                      {connection.status.phase === "Active" ? "Reconnect" : "Connect"}
-                    </Button>
+                    {failedReconnect ? (
+                      <Button aria-label={`Reconnect ${account}`} disabled={pending} onClick={() => onSetup(kind, connection)}>Reconnect</Button>
+                    ) : (
+                      <Button
+                        aria-label={`${connection.status.phase === "Active" ? "Reconnect" : "Connect"} ${account}`}
+                        disabled={!connectEnabled || !canConnect || pending}
+                        onClick={() => onConnect(connection)}
+                      >
+                        {connection.status.phase === "Active" ? "Reconnect" : "Connect"}
+                      </Button>
+                    )}
+                    {canDisconnect ? confirming === connection.metadata.id ? (
+                      <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                        <span className="text-sm">Disconnect {account}?</span>
+                        <Button aria-label={`Confirm disconnect ${account}`} variant="destructiveOutline" disabled={pending} onClick={() => onRemove(connection)}>Disconnect</Button>
+                        <Button variant="outline" onClick={onCancel}>Cancel</Button>
+                      </span>
+                    ) : (
+                      <Button aria-label={`Disconnect ${account}`} variant="destructiveOutline" disabled={pending} onClick={() => onConfirm(connection.metadata.id)}>Disconnect</Button>
+                    ) : null}
                     {!connectEnabled ? <span className="text-xs text-muted-foreground">Connect is not enabled yet.</span> : null}
                   </span>
                 ) : canSetUp ? (

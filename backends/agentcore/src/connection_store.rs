@@ -233,7 +233,10 @@ impl ConnectionStore for AwsConnectionStore {
         }
     }
 
-    async fn find_provider(&self, name: &str) -> Result<Option<String>, StoreError> {
+    async fn find_provider(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::connection_recipe::ProvisionedProvider>, StoreError> {
         match self
             .control
             .get_oauth2_credential_provider()
@@ -241,7 +244,10 @@ impl ConnectionStore for AwsConnectionStore {
             .send()
             .await
         {
-            Ok(found) => Ok(Some(found.credential_provider_arn)),
+            Ok(found) => Ok(Some(crate::connection_recipe::ProvisionedProvider {
+                reference: found.credential_provider_arn,
+                authorization_callback_url: found.callback_url,
+            })),
             Err(error) if error.code() == Some("ResourceNotFoundException") => Ok(None),
             Err(error) => Err(failed(&error)),
         }
@@ -252,7 +258,7 @@ impl ConnectionStore for AwsConnectionStore {
         name: &str,
         client_id: &str,
         secret_ref: &str,
-    ) -> Result<String, StoreError> {
+    ) -> Result<crate::connection_recipe::ProvisionedProvider, StoreError> {
         let secret = SecretReference::builder()
             .secret_id(secret_ref)
             .json_key(SECRET_JSON_KEY)
@@ -265,7 +271,8 @@ impl ConnectionStore for AwsConnectionStore {
             .client_secret_config(secret)
             .build()
             .map_err(|_| StoreError::Refused)?;
-        self.control
+        let created = self
+            .control
             .create_oauth2_credential_provider()
             .name(name)
             .credential_provider_vendor(CredentialProviderVendorType::AtlassianOauth2)
@@ -275,8 +282,11 @@ impl ConnectionStore for AwsConnectionStore {
             .tags(INSTALL_TAG, &self.install)
             .send()
             .await
-            .map(|created| created.credential_provider_arn)
-            .map_err(|error| failed(&error))
+            .map_err(|error| failed(&error))?;
+        Ok(crate::connection_recipe::ProvisionedProvider {
+            reference: created.credential_provider_arn,
+            authorization_callback_url: created.callback_url,
+        })
     }
 
     async fn find_target(&self, name: &str) -> Result<Option<String>, StoreError> {

@@ -622,6 +622,20 @@ function requiredString(value: unknown, field: string): string {
   return value;
 }
 
+function httpsUrl(value: unknown, field: string): string {
+  const text = requiredString(value, field);
+  let parsed: URL;
+  try {
+    parsed = new URL(text);
+  } catch {
+    throw new ApiError(400, "INVALID_REQUEST", `The ${field} field must be an HTTPS URL without credentials.`);
+  }
+  if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
+    throw new ApiError(400, "INVALID_REQUEST", `The ${field} field must be an HTTPS URL without credentials.`);
+  }
+  return parsed.toString();
+}
+
 function stringArray(value: unknown, field: string): string[] {
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || item.length === 0)) {
     throw new ApiError(400, "INVALID_REQUEST", `The ${field} field must contain strings.`);
@@ -2533,13 +2547,19 @@ class PortalStore {
     identity: PortalIdentity & { userId: string },
     reason = "Only the tenant owner can manage connections.",
   ) {
+    if (await this.isTenantOwner(transaction, identity)) return;
+    throw new ApiError(403, "PERMISSION_DENIED", reason);
+  }
+
+  private async isTenantOwner(
+    transaction: TransactionSql,
+    identity: PortalIdentity & { userId: string },
+  ): Promise<boolean> {
     const owner = await transaction<Array<{ user_id: string }>>`
       SELECT user_id FROM tenant_owners
       WHERE tenant_id = ${identity.tenantId} AND user_id = ${transaction.uuid(identity.userId)}
     `;
-    if (owner.length === 0) {
-      throw new ApiError(403, "PERMISSION_DENIED", reason);
-    }
+    return owner.length !== 0;
   }
 
   // The tenant's backends whose latest inventory lists this agent; none means the agent is unknown to the tenant.
@@ -2638,7 +2658,40 @@ class PortalStore {
         RETURNING connection_id
       `;
       if (inserted.length === 0) {
-        throw new ApiError(409, "RESOURCE_CONFLICT", "The tenant already has a connection with this name for this system.");
+        const existing = await transaction<Array<{ document: ConnectionResource }>>`
+          SELECT document FROM connections
+          WHERE tenant_id = ${identity.tenantId}
+            AND connection_kind = ${input.connectionKind}
+            AND name = ${input.name}
+          FOR UPDATE
+        `;
+        const current = existing[0]?.document;
+        const sameDelegatedSlot = current?.status.phase === "Failed" &&
+          input.authorization.mode === "delegated" && input.encryptedValue !== undefined &&
+          current.spec.backendRef.id === input.backendId &&
+          canonicalJson(current.spec.authorization) === canonicalJson(input.authorization) &&
+          canonicalJson(current.spec.parameters ?? {}) === canonicalJson(input.parameters ?? {});
+        if (!sameDelegatedSlot || current === undefined) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The tenant already has a connection with this name for this system.");
+        }
+        const recovered: ConnectionResource = {
+          ...current,
+          metadata: {
+            ...current.metadata,
+            generation: current.metadata.generation + 1,
+            resourceVersion: randomUUID(),
+            updatedAt: timestamp,
+          },
+          status: { observedGeneration: current.status.observedGeneration, conditions: [], phase: "Unverified" },
+        };
+        await transaction`
+          UPDATE connections
+          SET document = ${transaction.json(recovered)}, encrypted_value = ${transaction.json(input.encryptedValue)}::jsonb,
+              updated_at = ${now}
+          WHERE connection_id = ${current.metadata.id}
+        `;
+        await this.audit(transaction, identity, "connections.reconnect", current.metadata.id);
+        return recovered;
       }
       await this.audit(transaction, identity, "connections.create", connectionId);
       return document;
@@ -2660,10 +2713,19 @@ class PortalStore {
         WHERE tenant_id = ${identity.tenantId}
         ORDER BY connection_id
       `;
+      const signedIn = identity.userId === undefined ? undefined : { ...identity, userId: identity.userId };
+      const owner = signedIn === undefined ? false : await this.isTenantOwner(transaction, signedIn);
+      const visible = rows
+        .map((row) => row.document)
+        .filter((connection) => connection.spec.authorization.mode !== "delegated" || owner ||
+          connection.spec.authorization.subjectRef === identity.userId);
+      const visibleIds = new Set(visible.map((connection) => connection.metadata.id));
       await this.audit(transaction, identity, "connections.list");
       return {
-        items: rows.map((row) => row.document),
-        inUseConnectionIds: bindings.map((binding) => binding.connection_id),
+        items: visible,
+        inUseConnectionIds: bindings
+          .map((binding) => binding.connection_id)
+          .filter((connectionId) => visibleIds.has(connectionId)),
       };
     });
   }
@@ -2671,6 +2733,13 @@ class PortalStore {
   async readConnection(identity: PortalIdentity, connectionId: string): Promise<ConnectionResource> {
     return this.sql.begin(async (transaction) => {
       const { document } = await this.tenantConnection(transaction, identity.tenantId, connectionId);
+      const signedIn = identity.userId === undefined ? undefined : { ...identity, userId: identity.userId };
+      const readsDelegated = document.spec.authorization.mode === "delegated";
+      const readsOwn = signedIn !== undefined && document.spec.authorization.subjectRef === signedIn.userId;
+      if (readsDelegated && !readsOwn &&
+        (signedIn === undefined || !(await this.isTenantOwner(transaction, signedIn)))) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
       await this.audit(transaction, identity, "connections.read", connectionId);
       return document;
     });
@@ -3197,7 +3266,6 @@ class PortalStore {
     connectionId: string,
   ): Promise<ConnectionResource> {
     return this.sql.begin(async (transaction) => {
-      await this.requireTenantOwner(transaction, identity);
       const rows = await transaction<Array<{ document: ConnectionResource }>>`
         SELECT document FROM connections
         WHERE connection_id = ${connectionId} AND tenant_id = ${identity.tenantId}
@@ -3207,16 +3275,27 @@ class PortalStore {
       if (current === undefined) {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
       }
+      const deletesOwnDelegated = current.spec.authorization.mode === "delegated" &&
+        current.spec.authorization.subjectRef === identity.userId;
+      if (!deletesOwnDelegated && !(await this.isTenantOwner(transaction, identity))) {
+        throw new ApiError(403, "PERMISSION_DENIED", "Only the assigned person or organization owner can disconnect this account.");
+      }
       if (["Revoking", "Revoked"].includes(current.status.phase ?? "")) return current;
       const bindings = await transaction<Array<{ connection_id: string }>>`
         SELECT connection_id FROM agent_connections
         WHERE tenant_id = ${identity.tenantId} AND connection_id = ${connectionId}
         LIMIT 1
       `;
-      if (bindings.length !== 0) {
+      if (bindings.length !== 0 && current.spec.authorization.mode !== "delegated") {
         throw new ApiError(409, "RESOURCE_CONFLICT", "This connection cannot be deleted because agents are using it.");
       }
       const now = new Date();
+      if (current.spec.authorization.mode === "delegated") {
+        await transaction`
+          DELETE FROM agent_connections
+          WHERE tenant_id = ${identity.tenantId} AND connection_id = ${connectionId}
+        `;
+      }
       const document: ConnectionResource = {
         ...current,
         metadata: {
@@ -4644,7 +4723,7 @@ function validateConnectionStatusUpdate(value: unknown): {
   }
   exactProperties(
     status,
-    ["observedGeneration", "conditions", "phase", "credentialProviderRef", "targetRef"],
+    ["observedGeneration", "conditions", "phase", "credentialProviderRef", "authorizationCallbackUrl", "targetRef"],
     "connection status",
   );
   const common = validateStatusUpdate({
@@ -4659,6 +4738,9 @@ function validateConnectionStatusUpdate(value: unknown): {
   const credentialProviderRef = status.credentialProviderRef === undefined
     ? undefined
     : requiredString(status.credentialProviderRef, "credentialProviderRef");
+  const authorizationCallbackUrl = status.authorizationCallbackUrl === undefined
+    ? undefined
+    : httpsUrl(status.authorizationCallbackUrl, "authorizationCallbackUrl");
   const targetRef = status.targetRef === undefined ? undefined : requiredString(status.targetRef, "targetRef");
   if (["Active", "AwaitingAuthorization"].includes(phase) &&
     (credentialProviderRef === undefined || targetRef === undefined)) {
@@ -4672,6 +4754,7 @@ function validateConnectionStatusUpdate(value: unknown): {
       conditions: common.status.conditions as ConnectionResource["status"]["conditions"],
       phase,
       ...(credentialProviderRef === undefined ? {} : { credentialProviderRef }),
+      ...(authorizationCallbackUrl === undefined ? {} : { authorizationCallbackUrl }),
       ...(targetRef === undefined ? {} : { targetRef }),
     },
   };

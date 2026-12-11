@@ -18,8 +18,9 @@ use hypershell_agentcore::{
         delete_connection, is_connection_id, provision, sync_connections, unwrap_error_for,
     },
     connection_recipe::{
-        ConnectionStore, JIRA_DELEGATED, JIRA_SERVICE, NoStore, RECIPES, Recipe, ResourceNames,
-        StoreError, TargetGrant, configured_recipes, connection_declarations, jira_read_schema,
+        ConnectionStore, JIRA_DELEGATED, JIRA_SERVICE, NoStore, ProvisionedProvider, RECIPES,
+        Recipe, ResourceNames, StoreError, TargetGrant, configured_recipes,
+        connection_declarations, jira_read_schema,
     },
     connection_store::{AwsConnectionStore, store_error_for},
     connection_value::{
@@ -35,7 +36,7 @@ use std::{
     net::TcpListener,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
 };
@@ -199,6 +200,7 @@ struct FakeStore {
     providers: Mutex<Vec<(String, String, String)>>,
     targets: Mutex<Vec<MadeTarget>>,
     fail: Mutex<Option<(&'static str, StoreError)>>,
+    omit_callback: AtomicBool,
 }
 
 impl FakeStore {
@@ -237,7 +239,7 @@ impl ConnectionStore for FakeStore {
         Ok(format!("secret-ref:{name}"))
     }
 
-    async fn find_provider(&self, name: &str) -> Result<Option<String>, StoreError> {
+    async fn find_provider(&self, name: &str) -> Result<Option<ProvisionedProvider>, StoreError> {
         self.step("find_provider", name)?;
         Ok(self
             .providers
@@ -245,7 +247,11 @@ impl ConnectionStore for FakeStore {
             .expect("providers")
             .iter()
             .find(|(existing, _, _)| existing == name)
-            .map(|(existing, _, _)| format!("provider-ref:{existing}")))
+            .map(|(existing, _, _)| ProvisionedProvider {
+                reference: format!("provider-ref:{existing}"),
+                authorization_callback_url: (!self.omit_callback.load(Ordering::SeqCst))
+                    .then(|| format!("https://identity.example.test/callback/{existing}")),
+            }))
     }
 
     async fn create_provider(
@@ -253,14 +259,18 @@ impl ConnectionStore for FakeStore {
         name: &str,
         client_id: &str,
         secret_ref: &str,
-    ) -> Result<String, StoreError> {
+    ) -> Result<ProvisionedProvider, StoreError> {
         self.step("create_provider", name)?;
         self.providers.lock().expect("providers").push((
             name.to_owned(),
             client_id.to_owned(),
             secret_ref.to_owned(),
         ));
-        Ok(format!("provider-ref:{name}"))
+        Ok(ProvisionedProvider {
+            reference: format!("provider-ref:{name}"),
+            authorization_callback_url: (!self.omit_callback.load(Ordering::SeqCst))
+                .then(|| format!("https://identity.example.test/callback/{name}")),
+        })
     }
 
     async fn find_target(&self, name: &str) -> Result<Option<String>, StoreError> {
@@ -449,6 +459,7 @@ impl ConnectionControl for FakeControl {
         _: &RegistrationSecret,
         connection: &PendingConnection,
         credential_provider_ref: &str,
+        _: Option<&str>,
         target_ref: &str,
         _: &str,
     ) -> Result<(), ConnectionSyncError> {
@@ -464,6 +475,7 @@ impl ConnectionControl for FakeControl {
         _: &RegistrationSecret,
         connection: &PendingConnection,
         credential_provider_ref: &str,
+        _: Option<&str>,
         target_ref: &str,
         _: &str,
     ) -> Result<(), ConnectionSyncError> {
@@ -521,6 +533,9 @@ impl Provisioner for FakeProvisioner {
             "later" => Ok(ProvisionOutcome::Retry),
             "ready" => Ok(ProvisionOutcome::Provisioned {
                 credential_provider_ref: "provider-1".to_owned(),
+                authorization_callback_url: Some(
+                    "https://identity.example.test/callback/provider-1".to_owned(),
+                ),
                 target_ref: "target-1".to_owned(),
             }),
             _ => Err(ConnectionSyncError),
@@ -933,6 +948,10 @@ async fn a_jira_service_connection_is_set_up_from_its_recipe_and_nothing_else() 
         outcome,
         ProvisionOutcome::Provisioned {
             credential_provider_ref: format!("provider-ref:{}", names.provider),
+            authorization_callback_url: Some(format!(
+                "https://identity.example.test/callback/{}",
+                names.provider
+            )),
             target_ref: format!("target-ref:{}", names.target),
         }
     );
@@ -999,13 +1018,48 @@ async fn a_jira_delegated_connection_uses_user_federation_for_the_same_write_onl
     ));
     let targets = store.targets.lock().expect("targets");
     assert_eq!(targets.len(), 1);
-    assert_eq!(targets[0].3, ["read:jira-work", "read:jira-user"]);
+    assert_eq!(
+        targets[0].3,
+        ["read:jira-work", "read:jira-user", "offline_access"]
+    );
     assert_eq!(targets[0].4, TargetGrant::UserFederation);
     assert_eq!(
         targets[0].2,
         jira_read_schema(CLOUD_ID),
         "the agent target does not expose the verifier operation"
     );
+}
+
+#[tokio::test]
+async fn a_provider_without_a_callback_is_still_adopted_and_can_be_cleaned_up() {
+    let example = jira_delegated();
+    let store = FakeStore::default();
+    assert!(matches!(
+        run(&example, RECIPES, &TestKey::new(), &store).await,
+        ProvisionOutcome::Provisioned {
+            authorization_callback_url: Some(_),
+            ..
+        }
+    ));
+    store.omit_callback.store(true, Ordering::SeqCst);
+    let outcome = run(&example, RECIPES, &TestKey::new(), &store).await;
+    assert!(matches!(
+        outcome,
+        ProvisionOutcome::Provisioned {
+            authorization_callback_url: None,
+            ..
+        }
+    ));
+
+    let request = DeleteRequest {
+        operation: "delete".to_owned(),
+        connection_id: example.request.connection_id,
+    };
+    assert_eq!(
+        delete_connection(&request, &store, PREFIX).await,
+        DeleteOutcome::Deleted,
+    );
+    assert!(store.providers.lock().expect("providers").is_empty());
 }
 
 #[test]
@@ -1391,6 +1445,23 @@ async fn what_the_provisioner_says_and_logs_carries_nothing_of_the_value() {
     assert_eq!(
         serde_json::to_value(ProvisionOutcome::Provisioned {
             credential_provider_ref: "p".to_owned(),
+            authorization_callback_url: Some(
+                "https://identity.example.test/callback/p".to_owned(),
+            ),
+            target_ref: "t".to_owned(),
+        })
+        .expect("answer"),
+        json!({
+            "outcome": "provisioned",
+            "credentialProviderRef": "p",
+            "authorizationCallbackUrl": "https://identity.example.test/callback/p",
+            "targetRef": "t"
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(ProvisionOutcome::Provisioned {
+            credential_provider_ref: "p".to_owned(),
+            authorization_callback_url: None,
             target_ref: "t".to_owned(),
         })
         .expect("answer"),
@@ -1399,6 +1470,7 @@ async fn what_the_provisioner_says_and_logs_carries_nothing_of_the_value() {
     // The line the provisioner logs names the connection and the outcome, not the references.
     let line = ProvisionOutcome::Provisioned {
         credential_provider_ref: "p-ref".to_owned(),
+        authorization_callback_url: Some("https://identity.example.test/callback/p".to_owned()),
         target_ref: "t-ref".to_owned(),
     }
     .log_line("connection-1");
@@ -1486,7 +1558,7 @@ fn the_heartbeat_declares_the_recipe_by_names_only() {
             ],
             "delegatedAuthorization": {
                 "owner": "backend",
-                "scopes": ["read:jira-work", "read:jira-user"],
+                "scopes": ["read:jira-work", "read:jira-user", "offline_access"],
             },
         })]
     );

@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 
-import { readWebConfig } from "@/lib/config.ts";
+import { delegatedConnectionsEnabled, readWebConfig } from "@/lib/config.ts";
 import { delegatedAuthorizationReadResult } from "@/lib/delegated-authorization.ts";
 import {
   connectionRequestBody,
@@ -30,8 +30,8 @@ export type ConnectionAuthorizationOutcome =
   | { kind: "connected" }
   | { kind: "refused"; message: string; system?: string };
 
-function delegatedConnectionsEnabled(): boolean {
-  return readWebConfig().delegatedConnectionsEnabled;
+function connectEnabledFor(tenantId: string): boolean {
+  return delegatedConnectionsEnabled(readWebConfig(), tenantId);
 }
 
 export async function deleteConnection(connectionId: string): Promise<DeleteConnectionResult> {
@@ -61,11 +61,11 @@ export async function deleteConnection(connectionId: string): Promise<DeleteConn
 }
 
 export async function createConnection(input: CreateConnectionInput): Promise<CreateConnectionResult> {
-  if (input?.mode === "delegated" && !delegatedConnectionsEnabled()) {
-    return { kind: "refused", message: "Connect is not enabled yet." };
-  }
   const session = await currentUserSession();
   if (session === undefined) return { kind: "refused", message: "Sign in again, then try adding the connection." };
+  if (input?.mode === "delegated" && !connectEnabledFor(session.tenantId)) {
+    return { kind: "refused", message: "Connect is not enabled for this organization." };
+  }
   if (input?.mode === "delegated" && session.role !== "admin") {
     return { kind: "refused", message: "Only an organization admin can set up an OAuth app." };
   }
@@ -103,9 +103,9 @@ export async function createConnection(input: CreateConnectionInput): Promise<Cr
 }
 
 export async function readConnectionAuthorizationOutcome(connectionId: string): Promise<ConnectionAuthorizationOutcome> {
-  if (!delegatedConnectionsEnabled()) return { kind: "refused", message: "Connect is not enabled yet." };
   const session = await currentUserSession();
   if (session === undefined) return { kind: "refused", message: "Sign in again, then try connecting the account." };
+  if (!connectEnabledFor(session.tenantId)) return { kind: "refused", message: "Connect is not enabled for this organization." };
   if (!isConnectionId(connectionId)) return { kind: "refused", message: "That account could not be checked." };
   try {
     const connection = await userApiRequest<{
@@ -132,9 +132,9 @@ export async function readConnectionAuthorizationOutcome(connectionId: string): 
 }
 
 export async function startAuthorization(connectionId: string): Promise<StartAuthorizationResult> {
-  if (!delegatedConnectionsEnabled()) return { kind: "refused", message: "Connect is not enabled yet." };
   const session = await currentUserSession();
   if (session === undefined) return { kind: "refused", message: "Sign in again, then try connecting the account." };
+  if (!connectEnabledFor(session.tenantId)) return { kind: "refused", message: "Connect is not enabled for this organization." };
   if (!isConnectionId(connectionId)) return { kind: "refused", message: "That account could not be connected." };
   try {
     const accepted = await userApiRequest<{ authorizationRequestId: string }>(
@@ -158,9 +158,9 @@ export async function startAuthorization(connectionId: string): Promise<StartAut
 }
 
 export async function readAuthorization(connectionId: string, requestId: string): Promise<ReadAuthorizationResult> {
-  if (!delegatedConnectionsEnabled()) return { kind: "refused", message: "Connect is not enabled yet." };
   const session = await currentUserSession();
   if (session === undefined) return { kind: "refused", message: "Sign in again, then try connecting the account." };
+  if (!connectEnabledFor(session.tenantId)) return { kind: "refused", message: "Connect is not enabled for this organization." };
   if (!isConnectionId(connectionId) || !isConnectionId(requestId)) {
     return { kind: "refused", message: "That authorization request is invalid." };
   }
@@ -188,9 +188,9 @@ export async function confirmAuthorization(
   requestId: string,
   sessionUri: string,
 ): Promise<ConfirmAuthorizationResult> {
-  if (!delegatedConnectionsEnabled()) return { kind: "refused", message: "Connect is not enabled yet." };
   const session = await currentUserSession();
   if (session === undefined) return { kind: "refused", message: "Sign in again, then try connecting the account." };
+  if (!connectEnabledFor(session.tenantId)) return { kind: "refused", message: "Connect is not enabled for this organization." };
   if (!isConnectionId(connectionId) || !isConnectionId(requestId) || typeof sessionUri !== "string" || sessionUri.length === 0 || sessionUri.length > 2048) {
     return { kind: "refused", message: "That authorization return is invalid." };
   }

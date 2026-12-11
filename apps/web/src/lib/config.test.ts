@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readWebConfig } from "./config.ts";
+import { delegatedConnectionsEnabled, readWebConfig } from "./config.ts";
 
 const environment = {
   WEB_APP_ORIGIN: "https://web.example.test",
@@ -12,9 +12,15 @@ const environment = {
   WEB_IDENTITY_PROVIDERS_JSON: JSON.stringify([{ id: "idp", label: "Identity", issuer: "https://idp.example.test", clientId: "client" }]),
 };
 
-test("delegated Connect is false by default and accepts only explicit booleans", () => {
-  assert.equal(readWebConfig(environment).delegatedConnectionsEnabled, false);
-  assert.equal(readWebConfig({ ...environment, WEB_DELEGATED_CONNECTIONS_ENABLED: "true" }).delegatedConnectionsEnabled, true);
-  assert.equal(readWebConfig({ ...environment, WEB_DELEGATED_CONNECTIONS_ENABLED: "false" }).delegatedConnectionsEnabled, false);
-  assert.throws(() => readWebConfig({ ...environment, WEB_DELEGATED_CONNECTIONS_ENABLED: "yes" }), /WEB_DELEGATED_CONNECTIONS_ENABLED/u);
+test("delegated Connect is off by default and enabled only for named tenants", () => {
+  const off = readWebConfig(environment);
+  assert.deepEqual(off.delegatedConnectionTenants, []);
+  assert.equal(delegatedConnectionsEnabled(off, "tenant-one"), false);
+  const selected = readWebConfig({
+    ...environment,
+    WEB_DELEGATED_CONNECTIONS_TENANTS: " tenant-one,tenant-two,tenant-one ",
+  });
+  assert.deepEqual(selected.delegatedConnectionTenants, ["tenant-one", "tenant-two"]);
+  assert.equal(delegatedConnectionsEnabled(selected, "tenant-one"), true);
+  assert.equal(delegatedConnectionsEnabled(selected, "tenant-three"), false);
 });
