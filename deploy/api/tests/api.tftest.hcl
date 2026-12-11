@@ -834,7 +834,7 @@ run "passes_trusted_identity_providers_to_the_api" {
         required_claims = { hd = "example.test" }
       },
     ]
-    user_token_valid_seconds = 120
+    user_token_valid_seconds = 86400
   }
 
   assert {
@@ -867,7 +867,7 @@ run "passes_trusted_identity_providers_to_the_api" {
   }
 
   assert {
-    condition     = aws_lambda_function.api.environment[0].variables["USER_TOKEN_VALID_FOR_SECONDS"] == "120"
+    condition     = aws_lambda_function.api.environment[0].variables["USER_TOKEN_VALID_FOR_SECONDS"] == "86400"
     error_message = "The configured user token lifetime must reach the API."
   }
 }
@@ -956,7 +956,7 @@ run "refuses_an_out_of_range_user_token_lifetime" {
   command = plan
 
   variables {
-    user_token_valid_seconds = 0
+    user_token_valid_seconds = 86401
   }
 
   expect_failures = [var.user_token_valid_seconds]

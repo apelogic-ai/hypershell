@@ -77,8 +77,8 @@ identity providers each tenant trusts for the API's token exchange (see
 
 Each issuer and audience pair must map to one provider.
 `user_token_valid_seconds` sets the lifetime of the issued user tokens and
-defaults to 300. Leaving `trusted_identity_providers` empty keeps end-user
-sign-in unconfigured.
+defaults to 300, with a maximum of 86400 (24 hours). Leaving
+`trusted_identity_providers` empty keeps end-user sign-in unconfigured.
 
 `model_gateways` optionally names model gateways the control plane knows, such
 as a hosted LiteLLM: each has a bare `host`, listed once, and a plain `label`

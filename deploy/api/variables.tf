@@ -366,8 +366,8 @@ variable "user_token_valid_seconds" {
   default     = 300
 
   validation {
-    condition     = floor(var.user_token_valid_seconds) == var.user_token_valid_seconds && var.user_token_valid_seconds >= 1 && var.user_token_valid_seconds <= 3600
-    error_message = "user_token_valid_seconds must be a whole number from 1 through 3600."
+    condition     = floor(var.user_token_valid_seconds) == var.user_token_valid_seconds && var.user_token_valid_seconds >= 1 && var.user_token_valid_seconds <= 86400
+    error_message = "user_token_valid_seconds must be a whole number from 1 through 86400."
   }
 }
 

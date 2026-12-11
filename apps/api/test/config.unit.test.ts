@@ -85,6 +85,22 @@ test("server configuration reads required values and defaults only optional sett
   );
 });
 
+test("server configuration accepts user tokens through 24 hours and refuses anything longer", () => {
+  const environment = {
+    DATABASE_URL: databaseUrl,
+    GOVERNOR_LEASE_DURATION_SECONDS: "90",
+    ...authorityEnvironment,
+  };
+  assert.equal(
+    readServerConfig({ ...environment, USER_TOKEN_VALID_FOR_SECONDS: "86400" }).userTokenValidForSeconds,
+    86400,
+  );
+  assert.throws(
+    () => readServerConfig({ ...environment, USER_TOKEN_VALID_FOR_SECONDS: "86401" }),
+    /USER_TOKEN_VALID_FOR_SECONDS must be an integer from 1 through 86400/u,
+  );
+});
+
 test("server configuration reads an optional enrollment code lifetime", () => {
   assert.equal(
     readServerConfig({
