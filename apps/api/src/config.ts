@@ -351,7 +351,7 @@ export function readServerConfig(environment: Environment = process.env): Server
     userTokenValidForSeconds: integer(environment, "USER_TOKEN_VALID_FOR_SECONDS", {
       defaultValue: 300,
       minimum: 1,
-      maximum: 3600,
+      maximum: 86_400,
     }),
     enrollmentTokenValidForSeconds: integer(environment, "ENROLLMENT_TOKEN_TTL_SECONDS", {
       defaultValue: 3600,
