@@ -138,6 +138,10 @@
       "name": "example-gateway",
       "status": "READY",
       "authorizerType": "NONE",
+    "callers": {
+      "evaluation": "open",
+      "subjects": []
+    },
       "targets": [
         {
           "targetId": "example-target",

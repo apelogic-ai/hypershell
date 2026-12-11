@@ -688,6 +688,51 @@ test("AgentInventory reports a runtime's callers and tool gateways, open to late
   assert.equal(validate(inventory), true, "reports from older Governors have neither field");
 });
 
+test("AgentInventory reports each gateway's caller selectors, open to later values", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  const schema = await readJson("agent-inventory.schema.json");
+  assert.equal(schema.$defs.gateway.properties.callers.$ref, "#/$defs/gatewayCallers");
+  assert.deepEqual(schema.$defs.gatewayCallers.required, ["evaluation", "subjects"]);
+  assert.deepEqual(schema.$defs.gatewayCaller.required, ["kind", "value"]);
+
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  inventory.gateways[0].callers = {
+    evaluation: "listed",
+    subjects: [
+      { kind: "iamPrincipal", value: "arn:aws:iam::example-account:role/example-caller" },
+      { kind: "jwtAudience", value: "example-audience" },
+      { kind: "jwtClient", value: "example-client" },
+    ],
+  };
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+
+  inventory.gateways[0].callers.evaluation = "future-evaluation";
+  inventory.gateways[0].callers.subjects[0].kind = "future-kind";
+  inventory.gateways[0].callers.subjects[0].futureField = true;
+  assert.equal(validate(inventory), true, "later evaluations, kinds and fields are accepted");
+
+  delete inventory.gateways[0].callers;
+  assert.equal(validate(inventory), true, "reports from older Governors remain valid");
+});
+
+test("AgentInventory refuses gateway callers without an evaluation or a complete subject", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  for (const change of [
+    (gateway) => { delete gateway.callers.evaluation; },
+    (gateway) => { delete gateway.callers.subjects; },
+    (gateway) => { delete gateway.callers.subjects[0].kind; },
+    (gateway) => { gateway.callers.subjects[0].value = ""; },
+  ]) {
+    const inventory = await readJson("examples/agent-inventory.valid.json");
+    inventory.gateways[0].callers = {
+      evaluation: "listed",
+      subjects: [{ kind: "iamPrincipal", value: "arn:aws:iam::example-account:role/example-caller" }],
+    };
+    change(inventory.gateways[0]);
+    assert.equal(validate(inventory), false);
+  }
+});
+
 test("AgentInventory refuses callers without an evaluation or a principal without its route", async () => {
   const validate = await validator("agent-inventory.schema.json");
   for (const change of [

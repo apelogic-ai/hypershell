@@ -362,6 +362,35 @@
         }
       }
     },
+    "gatewayCallers": {
+      "type": "object",
+      "description": "Who may invoke the gateway, as far as its inbound authorizer and resource policy state it. Identity policies elsewhere in the account are not read.",
+      "required": ["evaluation", "subjects"],
+      "properties": {
+        "evaluation": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known evaluations are listed (the subjects name the exact IAM-principal or JWT selectors the gateway states), open (the gateway authorizer admits callers without an exact list), and unknown (the configuration or policy could not be read exactly); consumers must handle unknown evaluations."
+        },
+        "subjects": {
+          "type": "array",
+          "description": "Exact caller selectors stated by the gateway. Empty unless the evaluation is listed.",
+          "items": { "$ref": "#/$defs/gatewayCaller" }
+        }
+      }
+    },
+    "gatewayCaller": {
+      "type": "object",
+      "required": ["kind", "value"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known kinds are iamPrincipal, jwtAudience, and jwtClient; consumers must handle unknown kinds."
+        },
+        "value": { "type": "string", "minLength": 1 }
+      }
+    },
     "gatewayTargetDetail": {
       "type": "object",
       "required": ["kind"],
@@ -466,6 +495,7 @@
         "name": { "type": "string", "minLength": 1 },
         "status": { "type": "string", "minLength": 1 },
         "authorizerType": { "type": "string", "minLength": 1 },
+        "callers": { "$ref": "#/$defs/gatewayCallers" },
         "targets": {
           "type": "array",
           "items": { "$ref": "#/$defs/gatewayTarget" }

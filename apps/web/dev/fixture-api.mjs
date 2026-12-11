@@ -146,11 +146,19 @@ function productionInventory() {
         {
           gatewayArn: arn("gateway", "support-entry-k2"), gatewayId: "support-entry-k2", name: "support-entry", status: "READY",
           authorizerType: "CUSTOM_JWT", interceptors: [],
+          ...(state.inventory === "callers" ? { callers: {
+            evaluation: "listed",
+            subjects: [
+              { kind: "jwtAudience", value: "support-portal" },
+              { kind: "jwtClient", value: "support-console" },
+            ],
+          } } : {}),
           targets: [{ targetId: "rt1", name: "support-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: support.agentRuntimeArn } }],
         },
         {
           gatewayArn: arn("gateway", "triage-entry-p4"), gatewayId: "triage-entry-p4", name: "triage-entry", status: "READY",
           authorizerType: "CUSTOM_JWT", interceptors: [{ interceptionPoints: ["REQUEST"], lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:check" }],
+          ...(state.inventory === "callers" ? { callers: { evaluation: "unknown", subjects: [] } } : {}),
           ...(state.inventory === "harness" ? { interceptorSlots: {
             request: {
               classification: "customer",
@@ -161,6 +169,15 @@ function productionInventory() {
           } } : {}),
           targets: [{ targetId: "rt2", name: "triage-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: triage.agentRuntimeArn } }],
         },
+        ...(state.inventory === "callers" ? [{
+          gatewayArn: arn("gateway", "audit-entry-r8"), gatewayId: "audit-entry-r8", name: "audit-entry", status: "READY",
+          authorizerType: "AWS_IAM", interceptors: [],
+          callers: {
+            evaluation: "listed",
+            subjects: [{ kind: "iamPrincipal", value: role("gateway-operator") }],
+          },
+          targets: [{ targetId: "rt3", name: "audit-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: support.agentRuntimeArn } }],
+        }] : []),
         {
           gatewayArn: arn("gateway", "ticket-tools-m7"), gatewayId: "ticket-tools-m7", name: "ticket-tools", status: "READY",
           authorizerType: "NONE", interceptors: [],

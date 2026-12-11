@@ -158,6 +158,48 @@ describe("backend map model", () => {
     expect(model.edges.some((edge) => edge.source === gatewayArn("tools-checked"))).toBe(false);
   });
 
+  it("draws the reported inbound callers to each entry gateway and says Unknown plainly", () => {
+    const facts = view();
+    facts.inventory.gateways[0]!.callers = {
+      evaluation: "listed",
+      subjects: [
+        { kind: "iamPrincipal", value: "arn:example:iam::role/team/operator" },
+        { kind: "jwtAudience", value: "runtime-audience" },
+        { kind: "jwtClient", value: "entry-client" },
+      ],
+    };
+    facts.inventory.gateways[1]!.callers = { evaluation: "unknown", subjects: [] };
+
+    const model = buildBackendMapModel(facts);
+
+    expect(model.columns.map(({ label, nodeIds }) => [label, nodeIds.length])).toEqual([
+      ["Callers", 3],
+      ["Entry gateways", 2],
+      ["Agents", 2],
+      ["Tool gateways", 2],
+      ["Tool targets", 2],
+    ]);
+    expect(model.nodes.filter((node) => node.kind === "caller").map(({ title, sub, gap }) => [title, sub, gap])).toEqual([
+      ["operator", "arn:example:iam::role/team/operator", false],
+      ["Accepted JWT", "Audience runtime-audience · Client entry-client", false],
+      ["Unknown", "Who may enter entry-bypass", false],
+    ]);
+    expect(model.edges.filter((edge) => edge.source.startsWith("gateway-caller:")).map(({ source, target }) => [source, target])).toEqual([
+      ["gateway-caller:iamPrincipal:arn:example:iam::role/team/operator", gatewayArn("entry-checked")],
+      [`gateway-caller:jwt:${gatewayArn("entry-checked")}`, gatewayArn("entry-checked")],
+      [`gateway-caller:unknown:${gatewayArn("entry-bypass")}`, gatewayArn("entry-bypass")],
+    ]);
+    expect(model.nodeById[`gateway-caller:jwt:${gatewayArn("entry-checked")}`]!.facts).toEqual([
+      { label: "Route", value: "Calls through a reported entry gateway" },
+      { label: "JWT audience", value: "runtime-audience" },
+      { label: "JWT client", value: "entry-client" },
+    ]);
+    const checkedFacts = Object.fromEntries(model.nodeById[gatewayArn("entry-checked")]!.facts.map(({ label, value }) => [label, value]));
+    const unknownFacts = Object.fromEntries(model.nodeById[gatewayArn("entry-bypass")]!.facts.map(({ label, value }) => [label, value]));
+    expect(checkedFacts["Who can call"]).toBe("operator, runtime-audience, entry-client");
+    expect(unknownFacts["Who can call"]).toBe("Unknown");
+  });
+
   it("draws direct callers and agent-to-tool-gateway paths only from reported facts", () => {
     const facts = view();
     const [checked, bypass] = facts.inventory.runtimes;
@@ -220,7 +262,7 @@ describe("backend map model", () => {
     const model = buildBackendMapModel(facts);
 
     expect(model.nodes.filter((node) => node.kind === "caller").map(({ title, sub }) => [title, sub])).toEqual([
-      ["Any principal this account's IAM allows", ""],
+      ["Any IAM-allowed principal; access may extend beyond this account", ""],
       ["Anyone with an accepted token", ""],
     ]);
     for (const node of model.nodes.filter((candidate) => candidate.kind === "caller")) {
@@ -233,11 +275,26 @@ describe("backend map model", () => {
     ]);
     const whoCanCall = (name: string) =>
       model.nodeById[runtimeArn(name)]!.facts.find((fact) => fact.label === "Who can call")?.value;
-    expect(whoCanCall("checked")).toBe("Any principal this account's IAM allows");
+    expect(whoCanCall("checked")).toBe("Any IAM-allowed principal; access may extend beyond this account");
     expect(whoCanCall("token")).toBe("Anyone with an accepted token");
     expect(whoCanCall("unknown")).toBe("Not known");
     expect(whoCanCall("later")).toBe("Not known");
     expect(whoCanCall("closed")).toBe("No one");
+  });
+
+  it("uses the same account-neutral warning for an open IAM entry gateway", () => {
+    const facts = view();
+    facts.inventory.gateways[0]!.authorizerType = "AWS_IAM";
+    facts.inventory.gateways[0]!.callers = { evaluation: "open", subjects: [] };
+
+    const model = buildBackendMapModel(facts);
+    const gateway = model.nodeById[gatewayArn("entry-checked")]!;
+    expect(gateway.facts).toContainEqual({
+      label: "Who can call",
+      value: "Any IAM-allowed principal; access may extend beyond this account",
+    });
+    expect(model.nodeById["gateway-caller:any-iam-principal"]?.title)
+      .toBe("Any IAM-allowed principal; access may extend beyond this account");
   });
 
   it("renders a report without caller or tool-gateway facts as before", () => {

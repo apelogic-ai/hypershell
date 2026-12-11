@@ -80,6 +80,8 @@ pub struct AgentInventoryFinding {
 pub struct AgentInventoryGateway {
     #[serde(rename = "authorizerType")]
     pub authorizer_type: std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub callers: ::std::option::Option<AgentInventoryGatewayCallers>,
     #[serde(rename = "gatewayArn")]
     pub gateway_arn: std::string::String,
     #[serde(rename = "gatewayId")]
@@ -103,6 +105,21 @@ pub struct AgentInventoryGateway {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub workload_identity_arn: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryGatewayCaller`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayCaller {
+    #[doc = "Known kinds are iamPrincipal, jwtAudience, and jwtClient; consumers must handle unknown kinds."]
+    pub kind: std::string::String,
+    pub value: std::string::String,
+}
+#[doc = "Who may invoke the gateway, as far as its inbound authorizer and resource policy state it. Identity policies elsewhere in the account are not read."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayCallers {
+    #[doc = "Known evaluations are listed (the subjects name the exact IAM-principal or JWT selectors the gateway states), open (the gateway authorizer admits callers without an exact list), and unknown (the configuration or policy could not be read exactly); consumers must handle unknown evaluations."]
+    pub evaluation: std::string::String,
+    #[doc = "Exact caller selectors stated by the gateway. Empty unless the evaluation is listed."]
+    pub subjects: ::std::vec::Vec<AgentInventoryGatewayCaller>,
 }
 #[doc = "`AgentInventoryGatewayInterceptor`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
