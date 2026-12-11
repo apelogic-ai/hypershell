@@ -2385,13 +2385,17 @@ class PortalStore {
     });
   }
 
-  private async requireTenantOwner(transaction: TransactionSql, identity: PortalIdentity & { userId: string }) {
+  private async requireTenantOwner(
+    transaction: TransactionSql,
+    identity: PortalIdentity & { userId: string },
+    reason = "Only the tenant owner can manage connections.",
+  ) {
     const owner = await transaction<Array<{ user_id: string }>>`
       SELECT user_id FROM tenant_owners
       WHERE tenant_id = ${identity.tenantId} AND user_id = ${transaction.uuid(identity.userId)}
     `;
     if (owner.length === 0) {
-      throw new ApiError(403, "PERMISSION_DENIED", "Only the tenant owner can manage connections.");
+      throw new ApiError(403, "PERMISSION_DENIED", reason);
     }
   }
 
@@ -3327,11 +3331,12 @@ class PortalStore {
   }
 
   async registerAgent(
-    identity: PortalIdentity,
+    identity: PortalIdentity & { userId: string },
     value: unknown,
   ): Promise<{ status: 200 | 201; response: RegisteredAgent }> {
     const registration = agentRegistrationRequest(value);
     return this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(transaction, identity, "Only the tenant owner can register agents.");
       const now = new Date();
       const inserted = await transaction<Array<{ agent_id: string }>>`
         INSERT INTO registered_agents (
@@ -5454,7 +5459,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
       }
       if (request.method === "POST" && url.pathname === "/api/v1/agents") {
         const result = await portal.registerAgent(
-          await portal.authenticate(request),
+          await portal.authenticateUser(request),
           await readJson(request),
         );
         sendJson(response, result.status, result.response);

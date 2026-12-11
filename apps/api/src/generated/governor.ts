@@ -216,7 +216,7 @@ export interface paths {
         put?: never;
         /**
          * Register a platform agent
-         * @description Registers the tenant's platform agent identity and its shared launcher. The executable agent definition stays outside HyperShell; only its optional hash is accepted.
+         * @description Lets the signed-in tenant owner register a platform agent identity and its shared launcher. The executable agent definition stays outside HyperShell; only its optional hash is accepted.
          */
         post: {
             parameters: {

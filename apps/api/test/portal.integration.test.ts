@@ -112,6 +112,23 @@ async function tokenFor(index: number): Promise<string> {
   return body.access_token;
 }
 
+async function userTokenFor(index: number, userId: string): Promise<string> {
+  const client = clients[index]!;
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    tenant_id: client.tenantId,
+    client_id: client.clientId,
+    user_id: userId,
+  })
+    .setProtectedHeader({ alg: "ES256", kid: "token-key-one", typ: "JWT" })
+    .setIssuer(publicOrigin)
+    .setAudience("portal-audience")
+    .setSubject(userId)
+    .setIssuedAt(now)
+    .setExpirationTime(now + 300)
+    .sign(tokenKey);
+}
+
 function portalHeaders(token: string, actingUser = "user-one"): Record<string, string> {
   return { authorization: `Bearer ${token}`, "x-acting-user": actingUser };
 }
@@ -207,7 +224,7 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE held_run_decisions, held_runs, portal_read_audit, inventory_reports, agent_connections, registered_agents, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
+    TRUNCATE held_run_decisions, held_runs, tenant_owners, end_user_identities, end_users, portal_read_audit, inventory_reports, agent_connections, registered_agents, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts,
              runs, authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts, governor_credentials,
@@ -216,8 +233,22 @@ beforeEach(async () => {
 });
 
 test("registers only an agent identity, tenant-scoped and idempotent", async () => {
-  const firstToken = await tokenFor(0);
-  const secondToken = await tokenFor(1);
+  const firstOwner = randomUUID();
+  const secondOwner = randomUUID();
+  const firstMember = randomUUID();
+  await sql`
+    INSERT INTO end_users (user_id, tenant_id, created_at) VALUES
+      (${sql.uuid(firstOwner)}, 'tenant-one', now()),
+      (${sql.uuid(firstMember)}, 'tenant-one', now()),
+      (${sql.uuid(secondOwner)}, 'tenant-two', now())
+  `;
+  await sql`
+    INSERT INTO tenant_owners (tenant_id, user_id, created_at) VALUES
+      ('tenant-one', ${sql.uuid(firstOwner)}, now()),
+      ('tenant-two', ${sql.uuid(secondOwner)}, now())
+  `;
+  const firstToken = await userTokenFor(0, firstOwner);
+  const secondToken = await userTokenFor(1, secondOwner);
   const registration = {
     agentId: "agent-shared",
     launcherArn: "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/launcher-one",
@@ -226,9 +257,27 @@ test("registers only an agent identity, tenant-scoped and idempotent", async () 
   };
   const create = (token: string, body: unknown) => fetch(`${baseUrl}/api/v1/agents`, {
     method: "POST",
-    headers: { ...portalHeaders(token), "content-type": "application/json" },
+    headers: { ...portalHeaders(token, decodeJwt(token).user_id as string), "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+
+  const unauthenticated = await fetch(`${baseUrl}/api/v1/agents`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-acting-user": firstOwner },
+    body: JSON.stringify(registration),
+  });
+  assert.equal(unauthenticated.status, 401);
+  assert.equal((await unauthenticated.json() as { code: string }).code, "AUTHENTICATION_FAILED");
+
+  const serviceClient = await fetch(`${baseUrl}/api/v1/agents`, {
+    method: "POST",
+    headers: { ...portalHeaders(await tokenFor(0)), "content-type": "application/json" },
+    body: JSON.stringify(registration),
+  });
+  assert.equal(serviceClient.status, 403);
+  const member = await create(await userTokenFor(0, firstMember), registration);
+  assert.equal(member.status, 403);
+  assert.equal((await member.json() as { code: string }).code, "PERMISSION_DENIED");
 
   const first = await create(firstToken, registration);
   assert.equal(first.status, 201);
