@@ -76,7 +76,10 @@ describe("Connections", () => {
     expect(within(users).getByRole("columnheader", { name: "System" })).toBeVisible();
     expect(within(users).getByRole("columnheader", { name: "Signed in as" })).toBeVisible();
     expect(within(users).getByRole("columnheader", { name: "Agent" })).toBeVisible();
-    expect(within(users).getByRole("row", { name: /Source code/u })).toHaveTextContent("Coming soon");
+    const delegated = within(users).getByRole("row", { name: /Source code/u });
+    expect(delegated).toHaveTextContent("Not connected");
+    expect(delegated).not.toHaveTextContent("Pending");
+    expect(delegated).toHaveTextContent("Coming soon");
     expect(within(users).getByRole("button", { name: "Connect Source code" })).toBeDisabled();
     expect(within(users).getByText("S", { selector: "span" })).toBeVisible();
     const service = screen.getByRole("region", { name: "Service accounts" });

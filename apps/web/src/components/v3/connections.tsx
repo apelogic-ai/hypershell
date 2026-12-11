@@ -347,8 +347,8 @@ function SystemCell({ system, name }: { system: string; name?: string }) {
   );
 }
 
-function StatusBadge({ phase }: { phase?: string }) {
-  const status = phaseStatus(phase);
+function StatusBadge({ phase, empty = false }: { phase?: string; empty?: boolean }) {
+  const status = empty ? { label: "Not connected", tone: "neutral" as const } : phaseStatus(phase);
   const palette =
     status.tone === "success"
       ? "bg-green-50 text-green-800"
@@ -385,7 +385,7 @@ function UserAccountsTable({ kinds, rows }: { kinds: ConnectionKindDeclaration[]
               <td data-label="System"><SystemCell system={system} /></td>
               <td data-label="Signed in as">{connection?.spec.authorization.subjectRef ?? "-"}</td>
               <td data-label="Agent">-</td>
-              <td data-label="Status"><StatusBadge phase={connection?.status.phase} /></td>
+              <td data-label="Status"><StatusBadge empty={!connection} phase={connection?.status.phase} /></td>
               <td className={styles.rowActions}>
                 <span className="inline-flex flex-wrap items-center justify-end gap-2">
                   <span className="text-xs text-muted-foreground">Coming soon</span>
