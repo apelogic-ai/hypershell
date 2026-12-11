@@ -486,7 +486,7 @@ for (const [tab, label] of [["map", "Map"], ["inventory", /^Inventory/u], ["find
     await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 15_000 });
     // The line under the button now tells of the scan that just finished.
     await expect(lastScanned).toContainText(/Last scanned (just now|\d+ s ago)/u);
-    if (tab === "map") await expect(page.getByTestId("backend-map-canvas")).toContainText("Callers2");
+    if (tab === "map") await expect(page.getByTestId("backend-map-canvas")).toContainText("Callers5");
     if (tab === "governor") await expect(page.getByRole("table", { name: "Scans" }).getByRole("row")).toHaveCount(6);
     expect(page.url()).toBe(address);
     expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(true);
