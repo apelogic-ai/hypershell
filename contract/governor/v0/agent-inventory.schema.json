@@ -415,6 +415,32 @@
         "lambdaArn": { "type": "string", "minLength": 1 }
       }
     },
+    "gatewayInterceptorSlot": {
+      "type": "object",
+      "required": ["classification"],
+      "properties": {
+        "classification": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known classifications are empty, hypershell, customer, and unknown; consumers must handle unknown values. hypershell means the exact expected signed HyperShell alias for this gateway role, customer means another Lambda in the gateway's account, and unknown means the configuration could not be classified safely."
+        },
+        "functionName": { "type": "string", "minLength": 1 },
+        "lambdaArn": { "type": "string", "minLength": 1 },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain-language evidence when the slot is unknown."
+        }
+      }
+    },
+    "gatewayInterceptorSlots": {
+      "type": "object",
+      "required": ["request", "response"],
+      "properties": {
+        "request": { "$ref": "#/$defs/gatewayInterceptorSlot" },
+        "response": { "$ref": "#/$defs/gatewayInterceptorSlot" }
+      }
+    },
     "gatewayPolicyEngine": {
       "type": "object",
       "required": ["arn", "mode"],
@@ -448,6 +474,7 @@
           "type": "array",
           "items": { "$ref": "#/$defs/gatewayInterceptor" }
         },
+        "interceptorSlots": { "$ref": "#/$defs/gatewayInterceptorSlots" },
         "policyEngine": { "$ref": "#/$defs/gatewayPolicyEngine" },
         "workloadIdentityArn": { "type": "string", "minLength": 1 }
       }

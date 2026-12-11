@@ -74,6 +74,35 @@ describe("backend detail", () => {
     expect(screen.getByTestId("backend-map-canvas")).toBeInTheDocument();
   });
 
+  it("shows both interceptor slots on the gateway card and their full evidence in the selected details", async () => {
+    const user = userEvent.setup();
+    const withSlots = structuredClone(view);
+    withSlots.inventory.gateways[0]!.interceptorSlots = {
+      request: {
+        classification: "customer",
+        functionName: "custom-audit",
+        lambdaArn: "arn:example:lambda/custom-audit:live",
+      },
+      response: {
+        classification: "unknown",
+        reason: "The interceptor function is outside this gateway's account.",
+      },
+    };
+    render(<BackendMap view={withSlots} />);
+
+    const gateway = within(screen.getByTestId("backend-map-mobile")).getByRole("button", { name: /entry/u });
+    expect(gateway).toHaveTextContent("REQUEST: Your own function · custom-audit");
+    expect(gateway).toHaveTextContent("RESPONSE: Unknown");
+    await user.click(gateway);
+
+    const details = screen.getByRole("complementary", { name: "entry details" });
+    expect(details).toHaveTextContent("REQUESTYour own function · custom-audit");
+    expect(details).toHaveTextContent("REQUEST functioncustom-audit");
+    expect(details).toHaveTextContent("REQUEST ARNarn:example:lambda/custom-audit:live");
+    expect(details).toHaveTextContent("RESPONSEUnknown");
+    expect(details).toHaveTextContent("RESPONSE evidenceThe interceptor function is outside this gateway's account.");
+  });
+
   it("opens a managed harness with its runtime and dependency details", async () => {
     const managed = structuredClone(view);
     managed.inventory.harnesses = [{

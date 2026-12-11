@@ -114,14 +114,14 @@ function productionInventory() {
   return {
     backendId: production.id,
     // A requested scan that completed (scan=done) is the latest report, a moment ago.
-    reportedAt: state.scanReportedAt ?? ago(5),
+    reportedAt: state.scanReportedAt ?? ago(5.5),
     source: state.scanReportedAt === undefined ? "scheduled" : "requested",
     // The recent reports, newest first: the latest and two earlier scheduled scans.
     reports: [
       ...(state.scanReportedAt === undefined ? [] : [{
         reportedAt: state.scanReportedAt, source: "requested", requestId: state.scanRequestId, runtimeCount: 2, gatewayCount: 3, findingCount: 4,
       }]),
-      { reportedAt: ago(5), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
+      { reportedAt: ago(5.5), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
       { reportedAt: ago(65), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
       { reportedAt: ago(125), source: "scheduled", runtimeCount: 2, gatewayCount: 2, findingCount: 3 },
     ],
@@ -137,6 +137,14 @@ function productionInventory() {
         {
           gatewayArn: arn("gateway", "triage-entry-p4"), gatewayId: "triage-entry-p4", name: "triage-entry", status: "READY",
           authorizerType: "CUSTOM_JWT", interceptors: [{ interceptionPoints: ["REQUEST"], lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:check" }],
+          ...(state.inventory === "harness" ? { interceptorSlots: {
+            request: {
+              classification: "customer",
+              functionName: "custom-admission-check",
+              lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:custom-admission-check:live",
+            },
+            response: { classification: "empty" },
+          } } : {}),
           targets: [{ targetId: "rt2", name: "triage-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: triage.agentRuntimeArn } }],
         },
         {
@@ -224,7 +232,7 @@ function backendList() {
       },
     })),
     identities: items.map((backend) => ({ backendId: backend.id, backendIdentity: backend.name })),
-    inventories: items.map((backend) => ({ backendId: backend.id, reportedAt: ago(5), source: "requested" })),
+    inventories: items.map((backend) => ({ backendId: backend.id, reportedAt: ago(5.5), source: "requested" })),
     // What each Governor's last heartbeat reported about itself.
     heartbeats: items.map((backend) => ({ backendId: backend.id, lastHeartbeatAt: ago(0.2), governorVersion: "v0.1.4", profile: backend.profile })),
   };

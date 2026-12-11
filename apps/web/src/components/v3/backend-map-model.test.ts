@@ -248,6 +248,34 @@ describe("backend map model", () => {
       .toEqual(["Runtime", "Status", "Coverage", "Reached through"]);
   });
 
+  it("shows both interceptor slots on a gateway card and the complete slot evidence in its details", () => {
+    const facts = view();
+    facts.inventory.gateways[0]!.interceptorSlots = {
+      request: {
+        classification: "customer",
+        functionName: "custom-audit",
+        lambdaArn: "arn:example:lambda/custom-audit:live",
+      },
+      response: { classification: "unknown", reason: "The function is outside this gateway's account." },
+    };
+
+    const node = buildBackendMapModel(facts).nodeById[gatewayArn("entry-checked")]!;
+    expect(node.sub).toBe("REQUEST: Your own function · custom-audit\nRESPONSE: Unknown");
+    expect(Object.fromEntries(node.facts.map(({ label, value }) => [label, value]))).toMatchObject({
+      REQUEST: "Your own function · custom-audit",
+      "REQUEST function": "custom-audit",
+      "REQUEST ARN": "arn:example:lambda/custom-audit:live",
+      RESPONSE: "Unknown",
+      "RESPONSE evidence": "The function is outside this gateway's account.",
+    });
+  });
+
+  it("leaves older gateway cards and details unchanged when slot evidence is absent", () => {
+    const node = buildBackendMapModel(view()).nodeById[gatewayArn("entry-checked")]!;
+    expect(node.sub).toBe("Token sign-in · 1 target · 1 interceptor");
+    expect(node.facts.map(({ label }) => label)).toEqual(["Role", "Status", "Setup"]);
+  });
+
   it("projects a harness as the agent and its reported references as relationships", () => {
     const facts = view();
     const harnessArn = "arn:example:harness/managed";

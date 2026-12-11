@@ -171,6 +171,21 @@ test("AgentInventory documents its required discovery fields and known finding c
     "targets",
     "interceptors",
   ]);
+  assert.equal(schema.$defs.gateway.properties.interceptorSlots.$ref, "#/$defs/gatewayInterceptorSlots");
+  assert.deepEqual(schema.$defs.gatewayInterceptorSlots.required, ["request", "response"]);
+  assert.deepEqual(schema.$defs.gatewayInterceptorSlot.required, ["classification"]);
+  assert.deepEqual(Object.keys(schema.$defs.gatewayInterceptorSlot.properties), [
+    "classification",
+    "functionName",
+    "lambdaArn",
+    "reason",
+  ]);
+  for (const classification of ["empty", "hypershell", "customer", "unknown"]) {
+    assert.match(
+      schema.$defs.gatewayInterceptorSlot.properties.classification.description,
+      new RegExp(classification),
+    );
+  }
 });
 
 test("AgentInventory accepts the previous runtime shape without governance fields", async () => {

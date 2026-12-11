@@ -59,6 +59,13 @@ export interface InventoryGatewayTarget {
   toolCount?: number;
 }
 
+export interface InventoryGatewayInterceptorSlot {
+  classification: string;
+  functionName?: string;
+  lambdaArn?: string;
+  reason?: string;
+}
+
 export interface InventoryGateway {
   gatewayArn: string;
   gatewayId: string;
@@ -67,6 +74,11 @@ export interface InventoryGateway {
   authorizerType?: string;
   targets: InventoryGatewayTarget[];
   interceptors?: unknown[];
+  // A Governor's safe projection of the two gateway interceptor positions. Absent from older reports.
+  interceptorSlots?: {
+    request: InventoryGatewayInterceptorSlot;
+    response: InventoryGatewayInterceptorSlot;
+  };
   policyEngine?: { arn: string; mode?: string };
   workloadIdentityArn?: string;
 }
@@ -205,6 +217,19 @@ export function gatewayConfiguration(gateway: InventoryGateway): string {
     interceptors === 0 ? "no interceptor" : plural(interceptors, "interceptor"),
     ...(gateway.policyEngine === undefined ? [] : [`policy engine ${gateway.policyEngine.mode ?? "attached"}`]),
   ].join(" · ");
+}
+
+export function interceptorSlotText(slot: InventoryGatewayInterceptorSlot): string {
+  const classification = slot.classification === "empty"
+    ? "Empty"
+    : slot.classification === "hypershell"
+      ? "HyperShell check"
+      : slot.classification === "customer"
+        ? "Your own function"
+        : "Unknown";
+  return slot.functionName === undefined || slot.classification === "empty"
+    ? classification
+    : `${classification} · ${slot.functionName}`;
 }
 
 // The same references the API uses for one agent's findings: its runtime, identity and endpoints, and the
