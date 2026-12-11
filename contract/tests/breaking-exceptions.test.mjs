@@ -54,15 +54,18 @@ POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the request property \`resourceVersion\` became required
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the \`resourceVersion\` request property's minLength was set to \`1\`
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the \`authorizationRequestId\` request property \`format\` changed from \`none\` to \`uuid\`
+GET /api/v1/backends added \`subschema #1, subschema #2\` to the \`items/items/spec/capabilities/connectionKinds/items/oneOf[subschema #2]/delegatedAuthorization\` response property \`oneOf\` list for the response status \`200\`
+POST /api/v1/connections/{connection_id}/authorization-requests the response property \`authorizationUrl\` became optional for the status \`201\`
 `;
 
 // The last four entries open a published connection key's algorithm and public key in the Backend document, so a
 // later algorithm needs no new contract version. No reader of those fields existed when they were opened.
 // The nine after those replace the first format of a submitted connection value, one RSA ciphertext of the whole
 // value that no backend could ever decrypt, with the version 2 envelope. No caller of the first format exists.
-// The last six make the previously unimplemented delegated-authorization placeholders match the authenticated,
-// subject-bound, resource-versioned lifecycle before a contract release or caller exists.
-test("the breaking-change exception is limited to 49 pre-release changes", async () => {
+// The six before the final two make the previously unimplemented delegated-authorization placeholders match the
+// authenticated, subject-bound, resource-versioned lifecycle before a contract release or caller exists. The final
+// two let that pre-release lifecycle add a backend-owned consent variant whose URL arrives asynchronously.
+test("the breaking-change exception is limited to 51 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",

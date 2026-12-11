@@ -317,8 +317,12 @@ test("a Governor fetches encrypted material separately and reports an idempotent
   assert.match(result.description, /idempotent/u);
   assert.deepEqual(
     result.requestBody.content["application/json"].schema.anyOf.map((schema) => schema.$ref),
-    ["#/components/schemas/StatusUpdate", "#/components/schemas/ConnectionStatusUpdate"],
-    "the shared status operation includes the connection provisioning result",
+    [
+      "#/components/schemas/StatusUpdate",
+      "#/components/schemas/ConnectionStatusUpdate",
+      "#/components/schemas/AuthorizationRequestStatusUpdate",
+    ],
+    "the shared status operation includes connection provisioning and vault consent results",
   );
   const update = schemas.ConnectionStatusUpdate;
   assert.equal(update.additionalProperties, false);
@@ -380,12 +384,13 @@ test("delegated authorization uses a backend declaration, PKCE S256 and a strict
   const kinds = schemas.RegistrationRequest.properties.capabilities.properties.connectionKinds;
   const described = kinds.items.oneOf[1];
   const authorization = described.properties.delegatedAuthorization;
-  assert.equal(authorization.additionalProperties, false);
-  assert.deepEqual([...authorization.required].sort(), ["authorizationEndpoint", "clientIdParameter", "scopes"]);
-  assert.equal(authorization.properties.authorizationEndpoint.format, "uri");
-  assert.equal(authorization.properties.clientIdParameter.pattern, "^[A-Za-z][A-Za-z0-9]{0,31}$");
-  assert.equal(authorization.properties.scopes.uniqueItems, true);
-  assert.equal(authorization.properties.queryParameters.additionalProperties.type, "string");
+  const apiOwned = authorization.oneOf.find((candidate) => candidate.properties?.authorizationEndpoint);
+  assert.equal(apiOwned.additionalProperties, false);
+  assert.deepEqual([...apiOwned.required].sort(), ["authorizationEndpoint", "clientIdParameter", "scopes"]);
+  assert.equal(apiOwned.properties.authorizationEndpoint.format, "uri");
+  assert.equal(apiOwned.properties.clientIdParameter.pattern, "^[A-Za-z][A-Za-z0-9]{0,31}$");
+  assert.equal(apiOwned.properties.scopes.uniqueItems, true);
+  assert.equal(apiOwned.properties.queryParameters.additionalProperties.type, "string");
 
   const start = openApi.paths["/api/v1/connections/{connection_id}/authorization-requests"].post;
   assert.deepEqual(start.security, [{ PortalAccessToken: [] }]);
@@ -397,7 +402,7 @@ test("delegated authorization uses a backend declaration, PKCE S256 and a strict
 
   const accepted = schemas.AuthorizationRequestAccepted;
   assert.equal(accepted.additionalProperties, false);
-  assert.deepEqual([...accepted.required].sort(), ["authorizationRequestId", "authorizationUrl", "expiresAt", "resourceVersion"]);
+  assert.deepEqual([...accepted.required].sort(), ["authorizationRequestId", "expiresAt", "resourceVersion"]);
   assert.equal(accepted.properties.authorizationUrl.format, "uri");
 
   const callback = openApi.paths["/api/v1/oauth/callback"].get;
@@ -416,8 +421,11 @@ test("delegated authorization uses a backend declaration, PKCE S256 and a strict
   assert.ok(confirm.parameters.some((parameter) => parameter.$ref === "#/components/parameters/ActingUser"));
   assert.equal(confirm.requestBody.content["application/json"].schema.$ref,
     "#/components/schemas/AuthorizationRequestConfirmRequest");
-  assert.equal(schemas.AuthorizationRequestConfirmRequest.additionalProperties, false);
-  assert.deepEqual(schemas.AuthorizationRequestConfirmRequest.required, ["confirmationToken"]);
+  const apiConfirmation = schemas.AuthorizationRequestConfirmRequest.oneOf.find((candidate) =>
+    candidate.required?.includes("confirmationToken")
+  );
+  assert.equal(apiConfirmation.additionalProperties, false);
+  assert.deepEqual(apiConfirmation.required, ["confirmationToken"]);
 
   const resolve = openApi.paths["/api/v1/governor/connections/{connection_id}/authorization-code:resolve"].post;
   assert.equal(resolve.responses["200"].content["application/json"].schema.$ref,
@@ -435,4 +443,50 @@ test("delegated authorization uses a backend declaration, PKCE S256 and a strict
   assert.equal(schemas.EncryptedAuthorizationMaterial.$ref,
     "#/components/schemas/ConnectionCreateRequest/properties/encryptedValue");
   assert.equal(schemas.AuthorizationRequest.$ref, "./authorization-request.schema.json");
+});
+
+test("a vault backend owns delegated consent without exposing tokens to HyperShell", async () => {
+  const kinds = schemas.RegistrationRequest.properties.capabilities.properties.connectionKinds;
+  const authorization = kinds.items.oneOf[1].properties.delegatedAuthorization;
+  const backendOwned = authorization.oneOf.find((candidate) =>
+    candidate.properties?.owner?.const === "backend"
+  );
+  assert.ok(backendOwned, "the declaration has a neutral backend-owned consent variant");
+  assert.equal(backendOwned.additionalProperties, false);
+  assert.deepEqual([...backendOwned.required].sort(), ["owner", "scopes"]);
+  assert.equal(backendOwned.properties.scopes.uniqueItems, true);
+  assert.equal(JSON.stringify(backendOwned), JSON.stringify(backendOwned).replace(/jira|agentcore/giu, ""),
+    "the bridge is not tied to a system or backend implementation");
+
+  const request = await readJson("authorization-request.schema.json");
+  assert.equal(request.properties.spec.properties.consentOwner.const, "backend");
+  const status = request.properties.status.allOf[1].properties;
+  assert.equal(status.authorizationUrl.format, "uri");
+  assert.equal(status.sessionUri.type, "string");
+  assert.match(status.sessionUri.description, /opaque/u);
+  assert.match(status.sessionUri.description, /never by the subject read/u);
+  assert.doesNotMatch(JSON.stringify(status), /access.?token|refresh.?token|authorization.?code/iu);
+
+  const requestPath = "/api/v1/connections/{connection_id}/authorization-requests/{authorization_request_id}";
+  const read = openApi.paths[requestPath]?.get;
+  assert.ok(read, "the returning browser can read its own authorization request");
+  assert.deepEqual(read.security, [{ PortalAccessToken: [] }]);
+  assert.ok(read.parameters.some((parameter) => parameter.$ref === "#/components/parameters/ActingUser"));
+  assert.equal(read.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/AuthorizationRequest");
+
+  const confirm = schemas.AuthorizationRequestConfirmRequest;
+  const backendConfirmation = confirm.oneOf.find((candidate) => candidate.required?.includes("sessionUri"));
+  assert.ok(backendConfirmation, "backend consent confirmation requires the returned consent session");
+  assert.equal(backendConfirmation.additionalProperties, false);
+  assert.deepEqual(backendConfirmation.required, ["sessionUri"]);
+
+  const statusUpdate = schemas.AuthorizationRequestStatusUpdate;
+  assert.equal(statusUpdate.additionalProperties, false);
+  assert.deepEqual([...statusUpdate.required].sort(), ["resourceVersion", "status", "updateId"]);
+  assert.deepEqual([...statusUpdate.properties.status.required].sort(), [
+    "authorizationUrl", "conditions", "observedGeneration", "phase", "sessionUri",
+  ]);
+  assert.equal(statusUpdate.properties.status.properties.phase.const, "AwaitingConfirmation");
+  assert.doesNotMatch(JSON.stringify(statusUpdate), /access.?token|refresh.?token|authorization.?code/iu);
 });

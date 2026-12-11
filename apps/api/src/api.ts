@@ -208,16 +208,19 @@ interface AuthorizationRequestRow {
   subject_ref: string;
   idempotency_key: string;
   request_digest: Buffer;
-  state_digest: Buffer;
+  state_digest: Buffer | null;
   resource_version: string;
   resource: AuthorizationRequestResource;
-  encryption_key: EncryptionKeys[number];
-  phase: "pending" | "awaiting-confirmation" | "code-received" | "completed" | "cancelled";
+  encryption_key: EncryptionKeys[number] | null;
+  phase: "pending" | "awaiting-confirmation" | "confirmed" | "code-received" | "completed" | "cancelled";
   confirmation_digest: Buffer | null;
   pkce_verifier: EncryptedAuthorizationMaterial | null;
   authorization_code: EncryptedAuthorizationMaterial | null;
   authorization_code_digest: Buffer | null;
-  authorization_url: string;
+  authorization_url: string | null;
+  status_update_id: string | null;
+  status_update_digest: Buffer | null;
+  status_update_response: AuthorizationRequestResource | null;
   expires_at: Date;
   created_at: Date;
   updated_at: Date;
@@ -887,6 +890,10 @@ function delegatedAuthorizationDeclaration(value: unknown): NonNullable<
   if (input === undefined) {
     throw new ApiError(400, "INVALID_REQUEST", "The delegatedAuthorization field must be an object.");
   }
+  if (input.owner === "backend") {
+    exactProperties(input, ["owner", "scopes"], "delegatedAuthorization");
+    return { owner: "backend", scopes: delegatedAuthorizationScopes(input.scopes) };
+  }
   exactProperties(input, ["authorizationEndpoint", "clientIdParameter", "scopes", "queryParameters"], "delegatedAuthorization");
   const endpointText = requiredString(input.authorizationEndpoint, "delegated authorization endpoint");
   let endpoint: URL;
@@ -903,11 +910,7 @@ function delegatedAuthorizationDeclaration(value: unknown): NonNullable<
   if (!CONNECTION_PARAMETER_NAME.test(clientIdParameter)) {
     throw new ApiError(400, "INVALID_REQUEST", "The delegated authorization clientIdParameter must name a connection parameter.");
   }
-  const scopes = stringArray(input.scopes, "delegated authorization scopes");
-  if (scopes.length === 0 || scopes.some((scope) => scope.trim() !== scope || scope === "" || /\s/u.test(scope)) ||
-    new Set(scopes).size !== scopes.length) {
-    throw new ApiError(400, "INVALID_REQUEST", "Delegated authorization scopes must be unique non-empty values without spaces.");
-  }
+  const scopes = delegatedAuthorizationScopes(input.scopes);
   const query = input.queryParameters === undefined ? undefined : record(input.queryParameters);
   if (input.queryParameters !== undefined && query === undefined) {
     throw new ApiError(400, "INVALID_REQUEST", "Delegated authorization queryParameters must be an object.");
@@ -924,6 +927,15 @@ function delegatedAuthorizationDeclaration(value: unknown): NonNullable<
     scopes,
     ...(queryParameters === undefined ? {} : { queryParameters }),
   };
+}
+
+function delegatedAuthorizationScopes(value: unknown): string[] {
+  const scopes = stringArray(value, "delegated authorization scopes");
+  if (scopes.length === 0 || scopes.some((scope) => scope.trim() !== scope || scope === "" || /\s/u.test(scope)) ||
+    new Set(scopes).size !== scopes.length) {
+    throw new ApiError(400, "INVALID_REQUEST", "Delegated authorization scopes must be unique non-empty values without spaces.");
+  }
+  return scopes;
 }
 
 const CONNECTION_PARAMETER_NAME = /^[A-Za-z][A-Za-z0-9]{0,31}$/u;
@@ -1220,16 +1232,22 @@ function authorizationResult(
 
 function acceptedAuthorizationRequest(
   row: Pick<AuthorizationRequestRow, "authorization_request_id" | "resource_version" | "authorization_url" | "expires_at">,
-  state: string,
+  state?: string,
 ): components["schemas"]["AuthorizationRequestAccepted"] {
-  const authorizationUrl = new URL(row.authorization_url);
-  authorizationUrl.searchParams.set("state", state);
   return {
     authorizationRequestId: row.authorization_request_id,
     resourceVersion: row.resource_version,
-    authorizationUrl: authorizationUrl.toString(),
     expiresAt: row.expires_at.toISOString(),
+    ...(row.authorization_url === null || state === undefined ? {} : {
+      authorizationUrl: withAuthorizationState(row.authorization_url, state),
+    }),
   };
+}
+
+function withAuthorizationState(authorizationUrl: string, state: string): string {
+  const url = new URL(authorizationUrl);
+  url.searchParams.set("state", state);
+  return url.toString();
 }
 
 // The keys a registration request offers. They are checked here, and used only to return the Governor's
@@ -2484,7 +2502,7 @@ class PortalStore {
     identity: PortalIdentity & { userId: string },
     connectionId: string,
     idempotencyKey: string,
-    origin: string,
+    origin?: string,
   ): Promise<components["schemas"]["AuthorizationRequestAccepted"]> {
     if (idempotencyKey.length > 256) {
       throw new ApiError(400, "INVALID_REQUEST", "The Idempotency-Key header is longer than 256 characters.");
@@ -2525,15 +2543,19 @@ class PortalStore {
       if (canonicalJson(connection.spec.authorization.requestedScopes ?? []) !== canonicalJson(authorization.scopes)) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The connection's requested scopes do not match the backend declaration.");
       }
-      const clientId = connection.spec.parameters?.[authorization.clientIdParameter];
-      if (clientId === undefined) {
+      const apiAuthorization = "owner" in authorization ? undefined : authorization;
+      const backendOwned = apiAuthorization === undefined;
+      const clientId = apiAuthorization === undefined
+        ? undefined
+        : connection.spec.parameters?.[apiAuthorization.clientIdParameter];
+      if (!backendOwned && clientId === undefined) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The connection does not name its OAuth application client ID.");
       }
       const digest = hashSecret(canonicalJson({
         connectionId,
         subjectRef: identity.userId,
         authorization,
-        clientId,
+        ...(clientId === undefined ? {} : { clientId }),
       }));
       await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`${identity.tenantId}:${idempotencyKey}`}, 0))`;
       const previous = await transaction<AuthorizationRequestRow[]>`
@@ -2547,8 +2569,9 @@ class PortalStore {
       `;
       if (previous[0] !== undefined) {
         if (previous[0].connection_id === connectionId && equalDigest(previous[0].request_digest, digest)) {
+          if (backendOwned) return acceptedAuthorizationRequest(previous[0]);
           const state = authorizationState(this.authorizationHmacKey(), previous[0].authorization_request_id);
-          if (!equalDigest(previous[0].state_digest, hashSecret(state))) {
+          if (previous[0].state_digest === null || !equalDigest(previous[0].state_digest, hashSecret(state))) {
             throw new ApiError(409, "RESOURCE_CONFLICT", "This authorization request cannot be replayed after an authorization-key change.");
           }
           return acceptedAuthorizationRequest(previous[0], state);
@@ -2560,21 +2583,6 @@ class PortalStore {
       const expiresAt = new Date(now.getTime() + 10 * 60 * 1_000);
       const authorizationRequestId = randomUUID();
       const resourceVersion = randomUUID();
-      const state = authorizationState(this.authorizationHmacKey(), authorizationRequestId);
-      const pkceVerifier = randomBytes(32).toString("base64url");
-      const challenge = createHash("sha256").update(pkceVerifier, "ascii").digest("base64url");
-      const redirectUri = `${origin}/api/v1/oauth/callback`;
-      const authorizationUrl = new URL(authorization.authorizationEndpoint);
-      for (const [name, value] of Object.entries(authorization.queryParameters ?? {})) {
-        authorizationUrl.searchParams.set(name, value);
-      }
-      authorizationUrl.searchParams.set("response_type", "code");
-      authorizationUrl.searchParams.set("client_id", clientId);
-      authorizationUrl.searchParams.set("redirect_uri", redirectUri);
-      authorizationUrl.searchParams.set("scope", authorization.scopes.join(" "));
-      authorizationUrl.searchParams.set("code_challenge", challenge);
-      authorizationUrl.searchParams.set("code_challenge_method", "S256");
-      const authorizationUrlWithoutState = authorizationUrl.toString();
       const timestamp = now.toISOString();
       const resource: AuthorizationRequestResource = {
         apiVersion: "v0",
@@ -2593,9 +2601,53 @@ class PortalStore {
             resourceVersion: connection.metadata.resourceVersion,
           },
           subjectRef: identity.userId,
+          ...(backendOwned ? { consentOwner: "backend" as const } : {}),
         },
         status: { observedGeneration: 1, conditions: [], phase: "Pending" },
       };
+      if (backendOwned) {
+        await transaction`
+          INSERT INTO connection_authorization_requests (
+            authorization_request_id, tenant_id, connection_id, backend_id, subject_ref,
+            idempotency_key, request_digest, state_digest, resource_version, resource, encryption_key, phase,
+            confirmation_digest, pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
+            expires_at, created_at, updated_at
+          ) VALUES (
+            ${transaction.uuid(authorizationRequestId)}, ${identity.tenantId}, ${connectionId},
+            ${connection.spec.backendRef.id}, ${transaction.uuid(identity.userId)}, ${idempotencyKey},
+            ${digest}, null, ${resourceVersion}, ${transaction.json(resource)}, null, 'pending',
+            null, null, null, null, null, ${expiresAt}, ${now}, ${now}
+          )
+        `;
+        await this.audit(transaction, identity, "connections.authorize", connectionId);
+        return acceptedAuthorizationRequest({
+          authorization_request_id: authorizationRequestId,
+          resource_version: resourceVersion,
+          authorization_url: null,
+          expires_at: expiresAt,
+        });
+      }
+      if (origin === undefined) {
+        throw new ApiError(503, "SERVICE_UNAVAILABLE", "Delegated authorization requires a configured public origin.");
+      }
+      if (apiAuthorization === undefined) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The authorization owner changed while the request was being created.");
+      }
+      const state = authorizationState(this.authorizationHmacKey(), authorizationRequestId);
+      const pkceVerifier = randomBytes(32).toString("base64url");
+      const challenge = createHash("sha256").update(pkceVerifier, "ascii").digest("base64url");
+      const redirectUri = `${origin}/api/v1/oauth/callback`;
+      const authorizationUrl = new URL(apiAuthorization.authorizationEndpoint);
+      for (const [name, value] of Object.entries(apiAuthorization.queryParameters ?? {})) {
+        authorizationUrl.searchParams.set(name, value);
+      }
+      authorizationUrl.searchParams.set("response_type", "code");
+      authorizationUrl.searchParams.set("client_id", clientId!);
+      authorizationUrl.searchParams.set("redirect_uri", redirectUri);
+      authorizationUrl.searchParams.set("scope", authorization.scopes.join(" "));
+      authorizationUrl.searchParams.set("code_challenge", challenge);
+      authorizationUrl.searchParams.set("code_challenge_method", "S256");
+      const authorizationUrlWithoutState = authorizationUrl.toString();
       const response = acceptedAuthorizationRequest({
         authorization_request_id: authorizationRequestId,
         resource_version: resourceVersion,
@@ -2706,7 +2758,7 @@ class PortalStore {
         }
         throw new ApiError(409, "RESOURCE_CONFLICT", "The authorization callback was already completed with a different code.");
       }
-      if (row.phase !== "pending" || row.pkce_verifier === null ||
+      if (row.phase !== "pending" || row.pkce_verifier === null || row.encryption_key === null ||
         ["Revoking", "Revoked"].includes(row.document.status.phase ?? "")) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "This authorization request is no longer active.");
       }
@@ -2755,11 +2807,6 @@ class PortalStore {
     if (input === undefined) {
       throw new ApiError(400, "INVALID_REQUEST", "The authorization confirmation must be an object.");
     }
-    exactProperties(input, ["confirmationToken"], "authorization confirmation");
-    const confirmationToken = requiredString(input.confirmationToken, "confirmationToken");
-    if (!/^[A-Za-z0-9_-]{43}$/u.test(confirmationToken)) {
-      throw new ApiError(400, "INVALID_REQUEST", "The authorization confirmation value is not valid.");
-    }
     const outcome = await this.sql.begin(async (transaction): Promise<"confirmed" | "expired" | "wrong-subject"> => {
       const rows = await transaction<AuthorizationRequestRow[]>`
         SELECT authorization_request_id, tenant_id, connection_id, backend_id, subject_ref,
@@ -2785,6 +2832,42 @@ class PortalStore {
           WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
         `;
         return "expired";
+      }
+      if (row.resource.spec.consentOwner === "backend") {
+        exactProperties(input, ["sessionUri"], "authorization confirmation");
+        const sessionUri = requiredString(input.sessionUri, "sessionUri");
+        if (sessionUri.length > 2048) {
+          throw new ApiError(400, "INVALID_REQUEST", "The consent-session value is longer than 2048 characters.");
+        }
+        if (row.subject_ref !== identity.userId) {
+          await this.audit(transaction, identity, "connections.authorization.refuse", connectionId);
+          return "wrong-subject";
+        }
+        if (row.phase !== "awaiting-confirmation" || row.resource.status.sessionUri === undefined) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "This authorization request is not awaiting confirmation.");
+        }
+        if (!equalDigest(hashSecret(row.resource.status.sessionUri), hashSecret(sessionUri))) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The consent-session value is not valid.");
+        }
+        const resourceVersion = randomUUID();
+        const resource: AuthorizationRequestResource = {
+          ...row.resource,
+          metadata: { ...row.resource.metadata, resourceVersion, updatedAt: now.toISOString() },
+          status: { ...row.resource.status, phase: "Confirmed" },
+        };
+        await transaction`
+          UPDATE connection_authorization_requests
+          SET resource_version = ${resourceVersion}, resource = ${transaction.json(resource)},
+              phase = 'confirmed', updated_at = ${now}
+          WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+        `;
+        await this.audit(transaction, identity, "connections.authorization.confirm", connectionId);
+        return "confirmed";
+      }
+      exactProperties(input, ["confirmationToken"], "authorization confirmation");
+      const confirmationToken = requiredString(input.confirmationToken, "confirmationToken");
+      if (!/^[A-Za-z0-9_-]{43}$/u.test(confirmationToken)) {
+        throw new ApiError(400, "INVALID_REQUEST", "The authorization confirmation value is not valid.");
       }
       if (row.phase !== "awaiting-confirmation" || row.confirmation_digest === null ||
         row.pkce_verifier === null || row.authorization_code === null) {
@@ -2824,6 +2907,39 @@ class PortalStore {
     if (outcome === "wrong-subject") {
       throw new ApiError(403, "PERMISSION_DENIED", "Only the user named by this connection can confirm authorization.");
     }
+  }
+
+  async readAuthorizationRequest(
+    identity: PortalIdentity & { userId: string },
+    connectionId: string,
+    authorizationRequestId: string,
+  ): Promise<AuthorizationRequestResource> {
+    if (!UUID.test(authorizationRequestId)) {
+      throw new ApiError(400, "INVALID_REQUEST", "The authorization request ID must be a UUID.");
+    }
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<Array<{
+        tenant_id: string;
+        connection_id: string;
+        subject_ref: string;
+        resource: AuthorizationRequestResource;
+      }>>`
+        SELECT tenant_id, connection_id, subject_ref, resource
+        FROM connection_authorization_requests
+        WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+          AND connection_id = ${connectionId}
+          AND tenant_id = ${identity.tenantId}
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (row.subject_ref !== identity.userId) {
+        throw new ApiError(403, "PERMISSION_DENIED", "Only the user named by this connection can read authorization.");
+      }
+      const { sessionUri: _sessionUri, ...status } = row.resource.status;
+      return { ...row.resource, status };
+    });
   }
 
   async resolveAuthorizationCode(
@@ -2933,7 +3049,7 @@ class PortalStore {
         SET phase = 'cancelled', confirmation_digest = null, pkce_verifier = null, authorization_code = null,
             authorization_code_digest = null, updated_at = ${now}
         WHERE connection_id = ${connectionId}
-          AND phase IN ('pending', 'awaiting-confirmation', 'code-received')
+          AND phase IN ('pending', 'awaiting-confirmation', 'confirmed', 'code-received')
       `;
       await this.audit(transaction, identity, "connections.delete", connectionId);
       return document;
@@ -3046,7 +3162,7 @@ class PortalStore {
               confirmation_digest = null, pkce_verifier = null, authorization_code = null,
               authorization_code_digest = null, updated_at = ${now}
           WHERE connection_id = ${connectionId}
-            AND phase IN ('pending', 'awaiting-confirmation', 'code-received')
+            AND phase IN ('pending', 'awaiting-confirmation', 'confirmed', 'code-received')
         `;
       }
       await transaction`
@@ -3057,6 +3173,71 @@ class PortalStore {
         )
       `;
       return document;
+    });
+  }
+
+  async updateAuthorizationRequestStatus(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    authorizationRequestId: string,
+    value: unknown,
+  ): Promise<AuthorizationRequestResource> {
+    if (!UUID.test(authorizationRequestId)) {
+      throw new ApiError(400, "INVALID_REQUEST", "The authorization request ID must be a UUID.");
+    }
+    const update = validateAuthorizationRequestStatusUpdate(value);
+    const digest = hashSecret(canonicalJson({ authorizationRequestId, update }));
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      const rows = await transaction<AuthorizationRequestRow[]>`
+        SELECT authorization_request_id, tenant_id, connection_id, backend_id, subject_ref,
+               idempotency_key, request_digest, state_digest, resource_version, resource, encryption_key, phase,
+               confirmation_digest, pkce_verifier, authorization_code, authorization_code_digest, authorization_url,
+               status_update_id, status_update_digest, status_update_response,
+               expires_at, created_at, updated_at
+        FROM connection_authorization_requests
+        WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+        FOR UPDATE
+      `;
+      const row = rows[0];
+      if (row === undefined || row.backend_id !== backend.backend_id || row.resource.spec.consentOwner !== "backend") {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (row.status_update_id !== null) {
+        if (row.status_update_id === update.updateId && row.status_update_digest !== null &&
+          row.status_update_response !== null && equalDigest(row.status_update_digest, digest)) {
+          return row.status_update_response;
+        }
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The update identity was used for different status data.");
+      }
+      const now = new Date();
+      if (row.expires_at.getTime() <= now.getTime()) {
+        await transaction`
+          UPDATE connection_authorization_requests
+          SET phase = 'cancelled', updated_at = ${now}
+          WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+        `;
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The authorization request has expired.");
+      }
+      if (row.phase !== "pending" || row.resource_version !== update.resourceVersion) {
+        throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The authorization request is not pending at this resource version.");
+      }
+      const resourceVersion = randomUUID();
+      const resource: AuthorizationRequestResource = {
+        ...row.resource,
+        metadata: { ...row.resource.metadata, resourceVersion, updatedAt: now.toISOString() },
+        status: update.status,
+      };
+      await transaction`
+        UPDATE connection_authorization_requests
+        SET resource_version = ${resourceVersion}, resource = ${transaction.json(resource)},
+            phase = 'awaiting-confirmation', status_update_id = ${update.updateId},
+            status_update_digest = ${digest}, status_update_response = ${transaction.json(resource)},
+            updated_at = ${now}
+        WHERE authorization_request_id = ${transaction.uuid(authorizationRequestId)}
+      `;
+      return resource;
     });
   }
 
@@ -3447,13 +3628,16 @@ class PortalStore {
         SET phase = 'cancelled', confirmation_digest = null, pkce_verifier = null, authorization_code = null,
             authorization_code_digest = null, updated_at = ${now}
         WHERE backend_id = ${backend.backend_id}
-          AND phase IN ('pending', 'awaiting-confirmation', 'code-received')
+          AND phase IN ('pending', 'awaiting-confirmation', 'confirmed', 'code-received')
           AND expires_at <= ${now}
       `;
       const authorizationRequests = await transaction<Array<{ resource: AuthorizationRequestResource }>>`
         SELECT resource FROM connection_authorization_requests
         WHERE backend_id = ${backend.backend_id}
-          AND phase = 'code-received'
+          AND (
+            phase = 'code-received'
+            OR (resource #>> '{spec,consentOwner}' = 'backend' AND phase IN ('pending', 'awaiting-confirmation', 'confirmed'))
+          )
           AND expires_at > ${now}
       `;
       for (const approval of approvals) validateStoredAuthority(approval);
@@ -4148,6 +4332,64 @@ function validateConnectionStatusUpdate(value: unknown): {
       phase,
       ...(credentialProviderRef === undefined ? {} : { credentialProviderRef }),
       ...(targetRef === undefined ? {} : { targetRef }),
+    },
+  };
+}
+
+function validateAuthorizationRequestStatusUpdate(value: unknown): {
+  updateId: string;
+  resourceVersion: string;
+  status: AuthorizationRequestResource["status"] & {
+    phase: "AwaitingConfirmation";
+    authorizationUrl: string;
+    sessionUri: string;
+  };
+} {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The status update must be a JSON object.");
+  }
+  exactProperties(input, ["updateId", "resourceVersion", "status"], "authorization request status update");
+  const status = record(input.status);
+  if (status === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The status field must be an object.");
+  }
+  exactProperties(
+    status,
+    ["observedGeneration", "conditions", "phase", "authorizationUrl", "sessionUri"],
+    "authorization request status",
+  );
+  const common = validateStatusUpdate({
+    updateId: input.updateId,
+    resourceVersion: input.resourceVersion,
+    status: { observedGeneration: status.observedGeneration, conditions: status.conditions },
+  });
+  if (status.phase !== "AwaitingConfirmation") {
+    throw new ApiError(400, "INVALID_REQUEST", "The authorization request status phase is not supported.");
+  }
+  const authorizationUrlText = requiredString(status.authorizationUrl, "authorizationUrl");
+  let authorizationUrl: URL;
+  try {
+    authorizationUrl = new URL(authorizationUrlText);
+  } catch {
+    throw new ApiError(400, "INVALID_REQUEST", "The authorization URL must be an HTTPS URL.");
+  }
+  if (authorizationUrl.protocol !== "https:" || authorizationUrl.username !== "" || authorizationUrl.password !== "") {
+    throw new ApiError(400, "INVALID_REQUEST", "The authorization URL must be an HTTPS URL without credentials.");
+  }
+  const sessionUri = requiredString(status.sessionUri, "sessionUri");
+  if (sessionUri.length > 2048) {
+    throw new ApiError(400, "INVALID_REQUEST", "The consent-session reference is longer than 2048 characters.");
+  }
+  return {
+    updateId: common.updateId,
+    resourceVersion: common.resourceVersion,
+    status: {
+      observedGeneration: common.status.observedGeneration as number,
+      conditions: common.status.conditions as AuthorizationRequestResource["status"]["conditions"],
+      phase: "AwaitingConfirmation",
+      authorizationUrl: authorizationUrl.toString(),
+      sessionUri,
     },
   };
 }
@@ -5038,6 +5280,17 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         ), { "cache-control": "no-store" });
         return;
       }
+      const authorizationReadMatch = url.pathname.match(
+        /^\/api\/v1\/connections\/([^/]+)\/authorization-requests\/([^/:]+)$/,
+      );
+      if (authorizationReadMatch !== null && request.method === "GET") {
+        sendJson(response, 200, await portal.readAuthorizationRequest(
+          await portal.authenticateUser(request),
+          decodeURIComponent(authorizationReadMatch[1]!),
+          decodeURIComponent(authorizationReadMatch[2]!),
+        ), { "cache-control": "no-store" });
+        return;
+      }
       const authorizationConfirmMatch = url.pathname.match(
         /^\/api\/v1\/connections\/([^/]+)\/authorization-requests\/([^/]+):confirm$/,
       );
@@ -5456,6 +5709,17 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           sendJson(response, 200, result, { "cache-control": "no-store" });
           return;
         }
+        if (kindName === "AuthorizationRequest") {
+          const result = await portal.updateAuthorizationRequestStatus(
+            identity.token,
+            identity.sessionId,
+            identity.leaseGeneration,
+            decodeURIComponent(statusMatch[2]!),
+            await readJson(request),
+          );
+          sendJson(response, 200, result, { "cache-control": "no-store" });
+          return;
+        }
         const kind = authorityKind(kindName);
         if (kind === undefined) {
           throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
@@ -5569,6 +5833,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/011_connection_provisioning.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/012_published_connection_keys.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/013_delegated_authorization.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/014_backend_owned_authorization.sql", import.meta.url)));
   } finally {
     await sql.end();
   }
