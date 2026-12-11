@@ -123,8 +123,21 @@ test("an agent's open findings are those about its runtime, endpoints and the ga
   assert.equal(openFindingCount(inventory, inventory.runtimes[0]!), 2);
 });
 
-test("the inventory count is agents, gateways and tool targets together", () => {
+test("the inventory count includes reported harnesses while older reports still count as before", () => {
   assert.equal(inventoryCount(inventory), 1 + 2 + 3);
+  assert.equal(inventoryCount({
+    ...inventory,
+    harnesses: [{
+      harnessArn: "arn:example:harness/managed",
+      harnessId: "managed",
+      harnessName: "Managed triage",
+      executionRoleArn: "arn:example:iam::role/harness",
+      endpoints: [],
+      versions: [],
+      tools: [],
+      hooks: [],
+    }],
+  }), 1 + 1 + 2 + 3);
 });
 
 test("scans are the latest report and each requested discovery, newest first, without repeating a request", () => {
@@ -251,6 +264,7 @@ test("a map card takes the strongest tone of its chips", () => {
   assert.equal(cardTone([{ label: "Ready", tone: "good" }]), "plain");
   assert.equal(cardTone([{ label: "Ready", tone: "good" }, { label: "Unchecked", tone: "warn" }]), "warn");
   assert.equal(cardTone([{ label: "Unchecked", tone: "warn" }, { label: "Not governed", tone: "bad" }]), "bad");
+  assert.equal(cardTone([{ label: "2 gaps", tone: "high" }]), "bad");
 });
 
 const roleArn = "arn:example:role/support";
