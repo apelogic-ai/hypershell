@@ -238,12 +238,13 @@ for (const viewport of [
       if (viewport.name === "desktop") {
         const [statusBox, callbackBox] = await Promise.all([
           failed.boundingBox(),
-          users.getByText("Waiting for setup").boundingBox(),
+          users.locator('td[data-label="OAuth callback"]').boundingBox(),
         ]);
         expect(statusBox).not.toBeNull();
         expect(callbackBox).not.toBeNull();
         expect(statusBox!.x + statusBox!.width).toBeLessThanOrEqual(callbackBox!.x);
       }
+      await expect(users.getByText("Waiting for setup")).toHaveCount(0);
       await users.getByRole("button", { name: "Disconnect Jira OAuth app" }).click();
       await expect(users.getByText("Disconnect Jira OAuth app?")).toHaveCount(0);
       await expect(users.getByRole("button", { name: "Confirm disconnect Jira OAuth app" })).toBeEnabled();

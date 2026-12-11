@@ -358,6 +358,7 @@ describe("Connections", () => {
 
   it("refreshes in place while an account is pending, then stops when it settles", async () => {
     vi.useFakeTimers();
+    const recentBackend = { ...backend, lastHeartbeat: { ...backend.lastHeartbeat!, ago: "12 s ago" } };
     const pending = {
       ...connections,
       items: [{ ...connections.items[0]!, status: { phase: "Provisioning", conditions: [] } }],
@@ -367,14 +368,14 @@ describe("Connections", () => {
       items: [{ ...pending.items[0]!, status: { phase: "Active", conditions: [] } }],
     };
     const { rerender } = render(
-      <Connections backends={[backend]} connections={pending} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />,
+      <Connections backends={[recentBackend]} connections={pending} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />,
     );
-    expect(screen.getByText("Pending (3 min ago)")).toBeVisible();
+    expect(screen.getByText("Pending (12s ago)")).toBeVisible();
     expect(screen.queryByText(/Waiting for the backend/u)).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     expect(refresh).toHaveBeenCalledTimes(1);
 
-    rerender(<Connections backends={[backend]} connections={settled} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />);
+    rerender(<Connections backends={[recentBackend]} connections={settled} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />);
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
     expect(refresh).toHaveBeenCalledTimes(1);
   });
