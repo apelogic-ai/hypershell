@@ -231,6 +231,29 @@ fn launcher_run_uses_the_overlap_of_launcher_and_agent_tools() {
 }
 
 #[test]
+fn launcher_run_explains_an_empty_tool_overlap() {
+    let fixture = Fixture::new();
+    let grant = fixture.launcher_grant(
+        "grant-empty-overlap",
+        AGENT_ID,
+        json!([HARNESS_ID]),
+        json!({ "step-example": ["agent-only"] }),
+        json!({ "step-example": ["launcher-only"] }),
+    );
+
+    let error = fixture
+        .verifier
+        .admit_launcher_run(&[grant], RUNTIME_ARN, ROLE_ARN, AGENT_ID, HARNESS_ID)
+        .expect_err("an empty launcher and agent overlap is refused");
+
+    assert!(error.is_empty_tool_intersection());
+    assert_eq!(
+        error.to_string(),
+        "The launcher and agent have no tools in common."
+    );
+}
+
+#[test]
 fn launcher_run_refuses_an_unregistered_agent_or_disallowed_harness() {
     let fixture = Fixture::new();
     for (agent_id, harness_id) in [

@@ -148,7 +148,9 @@ where
             .await
             .map(|admitted| admitted.token().to_owned())
             .map_err(|error| {
-                if error.is_authority_refusal() {
+                if error.is_empty_tool_intersection() {
+                    EntryError::empty_tool_intersection()
+                } else if error.is_authority_refusal() {
                     EntryError::no_grant_match()
                 } else {
                     EntryError::refused()
@@ -349,7 +351,7 @@ where
                 token_header_attached: true,
             },
             Err(error) => EntryAdmissionResult {
-                output: refusal(),
+                output: refusal(error.refusal_reason()),
                 outcome: if error.is_no_grant_match() {
                     EntryAdmissionOutcome::NoGrantMatch
                 } else {
@@ -504,6 +506,7 @@ fn runtime_target_name(path: &str) -> Option<&str> {
 enum EntryErrorKind {
     Refused,
     NoGrantMatch,
+    EmptyToolIntersection,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -526,14 +529,35 @@ impl EntryError {
         }
     }
 
+    #[must_use]
+    pub fn empty_tool_intersection() -> Self {
+        Self {
+            kind: EntryErrorKind::EmptyToolIntersection,
+        }
+    }
+
     const fn is_no_grant_match(&self) -> bool {
         matches!(self.kind, EntryErrorKind::NoGrantMatch)
+    }
+
+    const fn refusal_reason(&self) -> &'static str {
+        match self.kind {
+            EntryErrorKind::EmptyToolIntersection => {
+                "The launcher and agent have no tools in common."
+            }
+            EntryErrorKind::Refused | EntryErrorKind::NoGrantMatch => "This run was not admitted.",
+        }
     }
 }
 
 impl fmt::Display for EntryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("The run was not admitted.")
+        formatter.write_str(match self.kind {
+            EntryErrorKind::EmptyToolIntersection => {
+                "The launcher and agent have no tools in common."
+            }
+            EntryErrorKind::Refused | EntryErrorKind::NoGrantMatch => "The run was not admitted.",
+        })
     }
 }
 
@@ -552,11 +576,11 @@ fn http_headers(headers: &Map<String, Value>) -> Result<HeaderMap, EntryError> {
     Ok(parsed)
 }
 
-fn refusal() -> Value {
+fn refusal(reason: &str) -> Value {
     let body = STANDARD.encode(
         serde_json::to_vec(&json!({
             "code": "not_admitted",
-            "reason": "This run was not admitted."
+            "reason": reason
         }))
         .expect("static refusal body is valid JSON"),
     );

@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use http::HeaderMap;
 use hypershell_agentcore::{
     admission::{AdmissionError, HeldAuthorityWriter, RunAdmitter, RunTokenSigner},
@@ -460,6 +461,39 @@ async fn refuses_a_partial_launcher_subject_before_admission() {
     assert!(output.pointer("/http/transformedGatewayResponse").is_some());
     assert!(direct_calls.lock().await.is_empty());
     assert!(launcher_calls.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn explains_an_empty_launcher_and_agent_tool_overlap() {
+    let output = service(
+        Ok(CALLER.to_owned()),
+        Ok(vec![json!({ "kind": "FlowGrant" })]),
+        Ok(None),
+        StubAdmitter {
+            result: Err(EntryError::empty_tool_intersection()),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            launcher_calls: Arc::new(Mutex::new(Vec::new())),
+            continuations: Arc::new(Mutex::new(Vec::new())),
+        },
+    )
+    .handle(
+        launcher_event(Some("agent-authorized"), Some("harness-authorized")),
+        ENTRY_GATEWAY_ARN,
+    )
+    .await;
+    let encoded = output
+        .pointer("/http/transformedGatewayResponse/body")
+        .and_then(Value::as_str)
+        .expect("refusal body");
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .expect("base64 refusal body");
+    let body: Value = serde_json::from_slice(&decoded).expect("JSON refusal body");
+
+    assert_eq!(
+        body["reason"],
+        "The launcher and agent have no tools in common."
+    );
 }
 
 #[tokio::test]

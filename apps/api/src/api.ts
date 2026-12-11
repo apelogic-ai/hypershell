@@ -280,6 +280,13 @@ interface PortalIdentity {
   userId?: string;
 }
 
+interface RegisteredAgent {
+  agentId: string;
+  launcherArn: string;
+  owner: string;
+  definitionHash?: string;
+}
+
 interface HeldRunRow {
   run_id: string;
   tenant_id: string;
@@ -597,12 +604,15 @@ function validateAuthorityAdmission(
   if (kind === "FlowGrant") {
     exactProperties(input, [
       "grantId", "backendRef", "workflowDigest", "principal", "toolsByStep",
-      "loopBounds", "spendCap", "policySequence", "notAfter",
+      "launcherToolsByStep", "loopBounds", "spendCap", "policySequence", "notAfter",
     ], "FlowGrant request");
     requiredString(input.grantId, "grantId");
     objectReference(input.backendRef, "backendRef");
     requiredString(input.workflowDigest, "workflowDigest");
-    if (record(input.principal) === undefined || record(input.toolsByStep) === undefined) {
+    if (
+      record(input.principal) === undefined || record(input.toolsByStep) === undefined ||
+      (input.launcherToolsByStep !== undefined && record(input.launcherToolsByStep) === undefined)
+    ) {
       throw new ApiError(400, "INVALID_REQUEST", "The principal and toolsByStep fields must be objects.");
     }
     const bounds = record(input.loopBounds);
@@ -1983,6 +1993,26 @@ export interface ConnectionCreate {
   parameters?: Record<string, string>;
 }
 
+function agentRegistrationRequest(value: unknown): RegisteredAgent {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The agent registration must be a JSON object.");
+  }
+  exactProperties(input, ["agentId", "launcherArn", "owner", "definitionHash"], "agent registration");
+  const definitionHash = input.definitionHash === undefined
+    ? undefined
+    : requiredString(input.definitionHash, "definitionHash");
+  if (definitionHash !== undefined && !/^sha256:[0-9a-f]{64}$/u.test(definitionHash)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The definitionHash field must be a SHA-256 digest.");
+  }
+  return {
+    agentId: requiredString(input.agentId, "agentId"),
+    launcherArn: requiredString(input.launcherArn, "launcherArn"),
+    owner: requiredString(input.owner, "owner"),
+    ...(definitionHash === undefined ? {} : { definitionHash }),
+  };
+}
+
 // A connection request names a system, a name, a backend and how it's authorized, and nothing else: a credential
 // value or reference is refused, and refusals never echo what was sent. A service connection is the agent's own
 // credential and never names a user; a delegated one names its contributing user.
@@ -2355,13 +2385,17 @@ class PortalStore {
     });
   }
 
-  private async requireTenantOwner(transaction: TransactionSql, identity: PortalIdentity & { userId: string }) {
+  private async requireTenantOwner(
+    transaction: TransactionSql,
+    identity: PortalIdentity & { userId: string },
+    reason = "Only the tenant owner can manage connections.",
+  ) {
     const owner = await transaction<Array<{ user_id: string }>>`
       SELECT user_id FROM tenant_owners
       WHERE tenant_id = ${identity.tenantId} AND user_id = ${transaction.uuid(identity.userId)}
     `;
     if (owner.length === 0) {
-      throw new ApiError(403, "PERMISSION_DENIED", "Only the tenant owner can manage connections.");
+      throw new ApiError(403, "PERMISSION_DENIED", reason);
     }
   }
 
@@ -3293,6 +3327,50 @@ class PortalStore {
         WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId} AND connection_id = ${connectionId}
       `;
       await this.audit(transaction, identity, "agents.connections.unbind", connectionId);
+    });
+  }
+
+  async registerAgent(
+    identity: PortalIdentity & { userId: string },
+    value: unknown,
+  ): Promise<{ status: 200 | 201; response: RegisteredAgent }> {
+    const registration = agentRegistrationRequest(value);
+    return this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(transaction, identity, "Only the tenant owner can register agents.");
+      const now = new Date();
+      const inserted = await transaction<Array<{ agent_id: string }>>`
+        INSERT INTO registered_agents (
+          tenant_id, agent_id, launcher_arn, owner_ref, definition_hash, created_at, updated_at
+        ) VALUES (
+          ${identity.tenantId}, ${registration.agentId}, ${registration.launcherArn},
+          ${registration.owner}, ${registration.definitionHash ?? null}, ${now}, ${now}
+        )
+        ON CONFLICT (tenant_id, agent_id) DO NOTHING
+        RETURNING agent_id
+      `;
+      if (inserted.length === 0) {
+        const rows = await transaction<Array<{
+          launcher_arn: string;
+          owner_ref: string;
+          definition_hash: string | null;
+        }>>`
+          SELECT launcher_arn, owner_ref, definition_hash
+          FROM registered_agents
+          WHERE tenant_id = ${identity.tenantId} AND agent_id = ${registration.agentId}
+        `;
+        const existing = rows[0];
+        if (
+          existing === undefined || existing.launcher_arn !== registration.launcherArn ||
+          existing.owner_ref !== registration.owner ||
+          existing.definition_hash !== (registration.definitionHash ?? null)
+        ) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The agent is already registered with different identity data.");
+        }
+        await this.audit(transaction, identity, "agents.register", registration.agentId);
+        return { status: 200, response: registration };
+      }
+      await this.audit(transaction, identity, "agents.register", registration.agentId);
+      return { status: 201, response: registration };
     });
   }
 
@@ -4434,8 +4512,29 @@ class AuthorityStore {
 
       const signed = validateAuthorityAdmission(kind, value, pathRunId);
       const backendId = objectReference(signed.backendRef, "backendRef").id;
-      if ((await backendRow(transaction, backendId)) === undefined) {
+      const backend = await backendRow(transaction, backendId);
+      if (backend === undefined) {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The referenced Backend was not found.");
+      }
+      if (kind === "FlowGrant") {
+        const principal = record(signed.principal)!;
+        const launcherRef = record(principal.launcherRef);
+        if (launcherRef !== undefined) {
+          const agentRef = record(principal.agentRef);
+          const agentId = agentRef === undefined ? undefined : requiredString(agentRef.id, "principal.agentRef.id");
+          const launcherArn = requiredString(launcherRef.id, "principal.launcherRef.id");
+          const registrations = backend.tenant_id === null || agentId === undefined
+            ? []
+            : await transaction<Array<{ agent_id: string }>>`
+                SELECT agent_id FROM registered_agents
+                WHERE tenant_id = ${backend.tenant_id}
+                  AND agent_id = ${agentId}
+                  AND launcher_arn = ${launcherArn}
+              `;
+          if (registrations.length === 0) {
+            throw new ApiError(400, "INVALID_REQUEST", "The agent is not registered to this launcher.");
+          }
+        }
       }
       const id = authorityId(kind, signed);
       const now = new Date();
@@ -5358,6 +5457,14 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         response.writeHead(204).end();
         return;
       }
+      if (request.method === "POST" && url.pathname === "/api/v1/agents") {
+        const result = await portal.registerAgent(
+          await portal.authenticateUser(request),
+          await readJson(request),
+        );
+        sendJson(response, result.status, result.response);
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/v1/agents") {
         sendJson(response, 200, await portal.listAgents(await portal.authenticate(request)));
         return;
@@ -5834,6 +5941,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/012_published_connection_keys.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/013_delegated_authorization.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/014_backend_owned_authorization.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/015_registered_agents.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

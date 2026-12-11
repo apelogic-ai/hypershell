@@ -249,6 +249,19 @@ export const agentConnections = pgTable("agent_connections", {
   primaryKey({ columns: [table.tenantId, table.agentId, table.connectionId] }),
 ]);
 
+export const registeredAgents = pgTable("registered_agents", {
+  tenantId: text("tenant_id").notNull(),
+  agentId: text("agent_id").notNull(),
+  launcherArn: text("launcher_arn").notNull(),
+  ownerRef: text("owner_ref").notNull(),
+  definitionHash: text("definition_hash"),
+  createdAt: timestampWithTimezone("created_at").notNull(),
+  updatedAt: timestampWithTimezone("updated_at").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.tenantId, table.agentId] }),
+  index("registered_agents_launcher_idx").on(table.tenantId, table.launcherArn, table.agentId),
+]);
+
 export const portalReadAudit = pgTable("portal_read_audit", {
   auditId: uuid("audit_id").primaryKey(),
   tenantId: text("tenant_id").notNull(),
@@ -334,6 +347,7 @@ export const apiSchema = {
   connectionStatusUpdates,
   connectionAuthorizationRequests,
   agentConnections,
+  registeredAgents,
   portalReadAudit,
   endUsers,
   endUserIdentities,

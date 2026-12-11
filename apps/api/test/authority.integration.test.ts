@@ -165,7 +165,7 @@ function assertAuthoritySignature(resource: any): void {
   );
 }
 
-async function insertBackend(backend: typeof backends.first): Promise<void> {
+async function insertBackend(backend: typeof backends.first, tenantId: string): Promise<void> {
   const [credentialId, secret] = backend.credential.split(".", 2) as [string, string];
   const document = {
     apiVersion: "v0",
@@ -176,10 +176,10 @@ async function insertBackend(backend: typeof backends.first): Promise<void> {
   };
   await sql`
     INSERT INTO backend_registrations (
-      backend_id, instance_id, lease_generation, active_session_id,
+      backend_id, tenant_id, instance_id, lease_generation, active_session_id,
       resource_version, backend_resource, created_at, updated_at
     ) VALUES (
-      ${backend.id}, ${`instance-${backend.id}`}, ${sql.numeric(backend.leaseGeneration)},
+      ${backend.id}, ${tenantId}, ${`instance-${backend.id}`}, ${sql.numeric(backend.leaseGeneration)},
       ${backend.session}, ${document.metadata.resourceVersion}, ${sql.json(document)},
       now(), now()
     )
@@ -214,14 +214,14 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE held_run_decisions, held_runs, portal_read_audit, inventory_reports, agent_connections, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
+    TRUNCATE held_run_decisions, held_runs, portal_read_audit, inventory_reports, agent_connections, registered_agents, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts, runs,
              authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts,
              governor_credentials, backend_registrations, enrollment_tokens
   `;
-  await insertBackend(backends.first);
-  await insertBackend(backends.second);
+  await insertBackend(backends.first, "tenant-one");
+  await insertBackend(backends.second, "tenant-two");
 });
 
 after(async () => {
@@ -245,6 +245,57 @@ test("admits and signs each authority resource", async () => {
     assert.equal(resource.spec.signed.backendRef.id, backends.first.id);
     assertAuthoritySignature(resource);
   }
+});
+
+test("admits shared-launcher authority only for its tenant registration", async () => {
+  const launcherArn = "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/launcher-one";
+  await sql`
+    INSERT INTO registered_agents (tenant_id, agent_id, launcher_arn, owner_ref, created_at, updated_at)
+    VALUES ('tenant-one', 'agent-one', ${launcherArn}, 'platform-team', now(), now())
+  `;
+  const launcherGrant = (overrides: Record<string, unknown> = {}) => flowGrant({
+    principal: {
+      agentRef: { id: "agent-one" },
+      launcherRef: { id: launcherArn },
+      allowedHarnesses: ["harness-one"],
+      callerPrincipals: ["arn:aws:iam::111122223333:role/launcher-caller"],
+    },
+    toolsByStep: { "step-one": ["shared-tool"] },
+    launcherToolsByStep: { "step-one": ["shared-tool"] },
+    ...overrides,
+  });
+
+  const admitted = await admit("/api/v1/authority/flow-grants", launcherGrant());
+  assert.equal(admitted.status, 201);
+
+  for (const [label, principal] of [
+    ["agent", { agentRef: { id: "agent-other" }, launcherRef: { id: launcherArn } }],
+    ["launcher", { agentRef: { id: "agent-one" }, launcherRef: { id: `${launcherArn}-other` } }],
+  ] as const) {
+    const result = await admit("/api/v1/authority/flow-grants", launcherGrant({
+      grantId: `grant-wrong-${label}`,
+      principal: {
+        ...principal,
+        allowedHarnesses: ["harness-one"],
+        callerPrincipals: ["arn:aws:iam::111122223333:role/launcher-caller"],
+      },
+    }));
+    assert.equal(result.status, 400);
+    assert.equal(
+      (await result.json() as { reason: string }).reason,
+      "The agent is not registered to this launcher.",
+    );
+  }
+
+  const otherTenant = await admit("/api/v1/authority/flow-grants", launcherGrant({
+    grantId: "grant-other-tenant",
+    backendRef: { id: backends.second.id },
+  }));
+  assert.equal(otherTenant.status, 400);
+  assert.equal(
+    (await otherTenant.json() as { reason: string }).reason,
+    "The agent is not registered to this launcher.",
+  );
 });
 
 test("refuses authority admission without the configured bearer", async () => {
