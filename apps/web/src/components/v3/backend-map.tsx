@@ -61,6 +61,7 @@ const LETTERS: Record<MapNodeKind, string> = {
   caller: "C",
   "entry-gateway": "E",
   agent: "A",
+  dependency: "D",
   "tool-gateway": "G",
   "tool-target": "T",
   "missing-entry": "!",
@@ -69,6 +70,7 @@ const KINDS: Record<MapNodeKind, string> = {
   caller: "Caller",
   "entry-gateway": "Entry gateway",
   agent: "Agent",
+  dependency: "Dependency",
   "tool-gateway": "Tool gateway",
   "tool-target": "Tool target",
   "missing-entry": "Missing entry gateway",
@@ -87,7 +89,7 @@ function NodeCard({ item, selected, dimmed, onFocus, showHandles = true, showChi
   const tone = cardTone(item.chips);
   const chip = item.kind === "agent"
     ? "bg-hunter text-white"
-    : item.kind === "tool-target"
+    : item.kind === "tool-target" || item.kind === "dependency"
       ? "border border-muted-foreground bg-white text-foreground"
       : item.kind === "missing-entry" || item.kind === "caller"
         ? "bg-foreground text-background"

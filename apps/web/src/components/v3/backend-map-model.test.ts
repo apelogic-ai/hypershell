@@ -247,4 +247,73 @@ describe("backend map model", () => {
     expect(model.nodeById[runtimeArn("checked")]!.facts.map((fact) => fact.label))
       .toEqual(["Runtime", "Status", "Coverage", "Reached through"]);
   });
+
+  it("projects a harness as the agent and its reported references as relationships", () => {
+    const facts = view();
+    const harnessArn = "arn:example:harness/managed";
+    const environmentRuntimeArn = runtimeArn("checked");
+    (facts.inventory as typeof facts.inventory & { harnesses: unknown[] }).harnesses = [{
+      harnessArn,
+      harnessId: "managed",
+      harnessName: "Managed triage",
+      harnessVersion: "3",
+      status: "READY",
+      executionRoleArn: "arn:example:iam::role/harness",
+      model: { provider: "OPENAI", modelId: "model-public", endpointHost: "models.example.test" },
+      environment: {
+        type: "AGENTCORE_RUNTIME",
+        runtimeArn: environmentRuntimeArn,
+        runtimeId: "checked-agent",
+        runtimeName: "Checked agent",
+      },
+      endpoints: [{ harnessEndpointArn: "arn:example:harness-endpoint/live", name: "live", status: "READY", liveVersion: "2", targetVersion: "3" }],
+      versions: [{ harnessVersion: "2", status: "READY" }, { harnessVersion: "3", status: "READY" }],
+      tools: [
+        { type: "AGENTCORE_GATEWAY", name: "gateway", resourceArn: gatewayArn("tools-checked") },
+        { type: "REMOTE_MCP", name: "remote", endpointHost: "mcp.example.test" },
+        { type: "AGENTCORE_BROWSER", name: "browser", resourceArn: "arn:example:browser/tool" },
+        { type: "AGENTCORE_CODE_INTERPRETER", name: "code", resourceArn: "arn:example:code-interpreter/tool" },
+        { type: "INLINE_FUNCTION", name: "lookup" },
+      ],
+      memory: { type: "AGENTCORE_MEMORY", memoryArn: "arn:example:memory/managed" },
+      hooks: [{ event: "AFTER_INVOCATION", name: "audit", targetType: "SNS", targetArn: "arn:example:sns/audit" }],
+    }];
+
+    const model = buildBackendMapModel(facts);
+    const harness = model.nodeById[harnessArn]!;
+
+    expect(model.nodes.filter((node) => node.kind === "agent").map((node) => node.title))
+      .toEqual(["Bypass agent", "Managed triage"]);
+    expect(model.nodeById[environmentRuntimeArn]).toMatchObject({ kind: "dependency", title: "Checked agent" });
+    expect(harness).toMatchObject({ kind: "agent", title: "Managed triage", sub: "Managed harness · managed" });
+    expect(Object.fromEntries(harness.facts.map(({ label, value }) => [label, value]))).toMatchObject({
+      "Agent type": "Managed harness",
+      "Execution role": "arn:example:iam::role/harness",
+      Model: "OpenAI · model-public",
+      "Environment runtime": "Checked agent · checked-agent",
+      Endpoints: "live: 2 → 3",
+      Versions: "2, 3",
+      Memory: "AgentCore memory · arn:example:memory/managed",
+      Hooks: "After invocation audit → Amazon SNS",
+    });
+    expect(model.edges.filter((edge) => edge.source === harnessArn).map((edge) => edge.target)).toEqual([
+      "harness-model:OPENAI:model-public",
+      "arn:example:iam::role/harness",
+      environmentRuntimeArn,
+      gatewayArn("tools-checked"),
+      "remote-mcp:mcp.example.test",
+      "arn:example:browser/tool",
+      "arn:example:code-interpreter/tool",
+      "harness-inline:arn:example:harness/managed:lookup",
+      "arn:example:memory/managed",
+      "arn:example:sns/audit",
+    ]);
+  });
+
+  it("does not add harness or dependency presentation to an older report", () => {
+    const model = buildBackendMapModel(view());
+    expect(model.columns.map((column) => column.id)).not.toContain("dependencies");
+    expect(model.nodes.map((node) => node.kind)).not.toContain("dependency");
+    expect(model.nodes.filter((node) => node.kind === "agent")).toHaveLength(2);
+  });
 });

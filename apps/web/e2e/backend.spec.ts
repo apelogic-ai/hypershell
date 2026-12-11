@@ -19,7 +19,7 @@ async function expectReadOnly(page: Page) {
   const buttons = page.locator("main").getByRole("button");
   await expect(buttons.filter({ hasText: "Scan now" })).toHaveCount(1);
   for (const label of await buttons.evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") || item.textContent?.trim()))) {
-    expect(label).toMatch(/^(Scan now|Scanning…|(Show|Hide) the targets of .+|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Caller|Entry gateway|Agent|Tool gateway|Tool target|Missing entry gateway) .+)$/u);
+    expect(label).toMatch(/^(Scan now|Scanning…|(Show|Hide) the targets of .+|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Caller|Entry gateway|Agent|Dependency|Tool gateway|Tool target|Missing entry gateway) .+)$/u);
   }
 }
 
@@ -166,6 +166,35 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await expect(viewport).not.toHaveAttribute("style", beforeZoom ?? "");
   await mapControls.getByRole("button", { name: "Reset layout" }).click();
   await expectReadOnly(page);
+});
+
+test("a managed harness replaces its environment runtime as the agent and shows every reported dependency", async ({ page }) => {
+  await setFixture("backends=one&inventory=harness&scans=reset");
+  await page.goto(PRODUCTION);
+
+  const canvas = page.getByTestId("backend-map-canvas");
+  await expect(canvas).toContainText("Agents2");
+  await expect(canvas).toContainText("Dependencies7");
+  await expect(canvas.getByRole("button", { name: "Agent Managed ticket triage" })).toBeVisible();
+  await expect(canvas.getByRole("button", { name: "Agent Ticket triage agent" })).toHaveCount(0);
+  for (const dependency of [
+    "Dependency example.model-large",
+    "Dependency managed-triage-harness",
+    "Dependency Ticket triage agent",
+    "Dependency browser",
+    "Dependency code",
+    "Dependency managed-triage-memory-m6",
+    "Dependency audit",
+  ]) await expect(canvas.getByRole("button", { name: dependency })).toBeVisible();
+
+  await canvas.getByRole("button", { name: "Agent Managed ticket triage" }).click();
+  const panel = page.getByRole("complementary", { name: "Managed ticket triage details" });
+  await expect(panel).toContainText("Amazon Bedrock · example.model-large");
+  await expect(panel).toContainText("AgentCore gateway ticket tools");
+  await expect(panel).toContainText("AgentCore browser browser");
+  await expect(panel).toContainText("AgentCore code interpreter code");
+  await expect(panel).toContainText("AgentCore memory");
+  await page.screenshot({ path: "e2e/screenshots/harness-map-desktop.png", fullPage: true });
 });
 
 // A Governor that reports callers and each agent's tool gateway: direct callers get their own column and a
@@ -545,6 +574,18 @@ test.describe("at phone width", () => {
       expect((await card.boundingBox())!.height).toBeLessThan(90);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test("a managed harness and its dependencies stay readable at phone width", async ({ page }) => {
+    await setFixture("backends=one&inventory=harness&scans=reset");
+    await page.goto(PRODUCTION);
+    const mobile = page.getByTestId("backend-map-mobile");
+    await expect(mobile.getByRole("region", { name: "Agents" }).getByRole("button")).toHaveCount(2);
+    await expect(mobile.getByRole("region", { name: "Dependencies" }).getByRole("button")).toHaveCount(7);
+    await mobile.getByRole("button", { name: "Agent Managed ticket triage" }).click();
+    await expect(page.getByRole("complementary", { name: "Managed ticket triage details" })).toContainText("Ticket triage agent · triage-agent-a9b8");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: "e2e/screenshots/harness-map-phone.png", fullPage: true });
   });
 
   test("Scan now stays on the page at phone width, busy until the scan ends", async ({ page }) => {

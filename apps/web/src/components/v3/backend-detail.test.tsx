@@ -74,6 +74,37 @@ describe("backend detail", () => {
     expect(screen.getByTestId("backend-map-canvas")).toBeInTheDocument();
   });
 
+  it("opens a managed harness with its runtime and dependency details", async () => {
+    const managed = structuredClone(view);
+    managed.inventory.harnesses = [{
+      harnessArn: "arn:example:harness/managed",
+      harnessId: "managed",
+      harnessName: "Managed support",
+      harnessVersion: "4",
+      status: "READY",
+      executionRoleArn: "arn:example:role/harness",
+      model: { provider: "BEDROCK", modelId: "model-public" },
+      environment: { type: "AGENTCORE_RUNTIME", runtimeArn, runtimeId: "support-a1", runtimeName: "Support runtime" },
+      endpoints: [{ harnessEndpointArn: "arn:example:harness-endpoint/live", name: "live", status: "READY", liveVersion: "3", targetVersion: "4" }],
+      versions: [{ harnessVersion: "3", status: "READY" }, { harnessVersion: "4", status: "READY" }],
+      tools: [{ type: "AGENTCORE_BROWSER", name: "browser", resourceArn: "arn:example:browser/managed" }],
+      memory: { type: "AGENTCORE_MEMORY", memoryArn: "arn:example:memory/managed" },
+      hooks: [{ event: "AFTER_INVOCATION", name: "audit", targetType: "SNS", targetArn: "arn:example:sns/audit" }],
+    }];
+
+    render(<BackendMap view={managed} />);
+    const mobile = screen.getByTestId("backend-map-mobile");
+    expect(within(within(mobile).getByRole("region", { name: "Agents" })).queryByText("Support agent")).toBeNull();
+    await userEvent.setup().click(within(mobile).getByRole("button", { name: "Agent Managed support" }));
+
+    const panel = screen.getByRole("complementary", { name: "Managed support details" });
+    expect(within(panel).getByText("Agent type").nextSibling).toHaveTextContent("Managed harness");
+    expect(within(panel).getByText("Environment runtime").nextSibling).toHaveTextContent("Support runtime · support-a1");
+    expect(within(panel).getByText("Endpoints").nextSibling).toHaveTextContent("live: 3 → 4");
+    expect(within(panel).getByText("Memory").nextSibling).toHaveTextContent("AgentCore memory · arn:example:memory/managed");
+    expect(within(panel).queryByRole("link", { name: "Open agent" })).toBeNull();
+  });
+
   it("filters gaps and closes a selected node's fact panel with Escape or its close button", async () => {
     const user = userEvent.setup();
     render(<BackendMap view={view} />);
