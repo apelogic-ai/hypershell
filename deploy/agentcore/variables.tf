@@ -66,18 +66,35 @@ variable "names" {
     governor_renewal_schedule  = optional(string)
 
     # The connection provisioner's names.
-    connection_provisioner_function  = optional(string)
-    connection_provisioner_role      = optional(string)
-    connection_provisioner_policy    = optional(string)
-    connection_provisioner_log_group = optional(string)
-    tool_function                    = optional(string)
-    tool_role                        = optional(string)
-    tool_policy                      = optional(string)
-    tool_log_group                   = optional(string)
+    connection_provisioner_function   = optional(string)
+    connection_provisioner_role       = optional(string)
+    connection_provisioner_policy     = optional(string)
+    connection_provisioner_log_group  = optional(string)
+    connection_authorization_workload = optional(string)
+    tool_function                     = optional(string)
+    tool_role                         = optional(string)
+    tool_policy                       = optional(string)
+    tool_log_group                    = optional(string)
   })
   default  = {}
   nullable = false
 
+}
+
+variable "connection_authorization" {
+  description = "Optional backend-owned delegated authorization return URL. When set, the module creates one install-owned workload identity allowed to return only to this exact HTTPS URL and enables delegated connection declarations."
+  type = object({
+    return_url = string
+  })
+  default  = null
+  nullable = true
+
+  validation {
+    condition = var.connection_authorization == null || (
+      can(regex("^https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[^?#]*)?$", var.connection_authorization.return_url))
+    )
+    error_message = "connection_authorization.return_url must be an exact HTTPS URL without credentials, query parameters or a fragment."
+  }
 }
 
 variable "admission_alias_version" {

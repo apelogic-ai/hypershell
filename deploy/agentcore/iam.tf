@@ -3,6 +3,7 @@ locals {
   entry_gateway_update_actions = jsondecode(file("${path.module}/entry-gateway-update-actions.json"))
   renewal_authority_actions    = jsondecode(file("${path.module}/renewal-authority-actions.json"))
   connection_provisioning      = jsondecode(file("${path.module}/connection-provisioning-actions.json"))
+  connection_authorization     = jsondecode(file("${path.module}/connection-authorization-actions.json"))
   create_install_runtime       = !var.discovery_only && var.runtime != null
   install_runtime_endpoint     = "DEFAULT"
   existing_governed_runtimes = {
@@ -151,6 +152,7 @@ locals {
   connection_gateway_arn_pattern               = var.discovery_only ? "" : "${local.connection_arn_prefix}:bedrock-agentcore:${local.connection_account}:gateway/${local.names.gateway}-*"
   connection_workload_directory_arn            = "${local.connection_arn_prefix}:bedrock-agentcore:${local.connection_account}:workload-identity-directory/default"
   connection_gateway_workload_identity_pattern = var.discovery_only ? "" : "${local.connection_workload_directory_arn}/workload-identity/${local.names.gateway}-*"
+  connection_authorization_workload_arn        = var.discovery_only || var.connection_authorization == null ? "" : "${local.connection_workload_directory_arn}/workload-identity/${local.names.connection_authorization_workload}"
   # The systems this module sets the install up to provision. The Governor has the recipes; the install lists
   # the ones its permissions cover.
   connection_recipes = "jira"
@@ -357,6 +359,29 @@ locals {
             Effect   = "Allow"
             Action   = local.connection_provisioning.renewal
             Resource = [local.connection_provisioner_function_arn]
+          },
+        ],
+        var.discovery_only || var.connection_authorization == null ? [] : [
+          {
+            Effect   = "Allow"
+            Action   = [local.connection_authorization.vault[0]]
+            Resource = [local.connection_workload_directory_arn, local.connection_authorization_workload_arn]
+          },
+          {
+            Effect = "Allow"
+            Action = slice(local.connection_authorization.vault, 1, 3)
+            Resource = [
+              local.connection_token_vault_arn,
+              local.connection_provider_arn_pattern,
+              local.connection_workload_directory_arn,
+              local.connection_authorization_workload_arn,
+            ]
+          },
+          {
+            # A refused consent is terminal only after its connection-specific provider and bound token are gone.
+            Effect   = "Allow"
+            Action   = local.connection_authorization.cleanup
+            Resource = [local.connection_token_vault_arn, local.connection_provider_arn_pattern]
           },
         ],
         local.governor_credential_kms_key_arn == null ? [] : [{

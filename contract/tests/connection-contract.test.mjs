@@ -330,7 +330,10 @@ test("a Governor fetches encrypted material separately and reports an idempotent
   assert.ok(update.properties.status.properties.credentialProviderRef);
   assert.ok(update.properties.status.properties.targetRef);
   assert.deepEqual(update.properties.status.allOf, [{
-    if: { properties: { phase: { const: "Active" } }, required: ["phase"] },
+    if: { properties: { phase: {
+      enum: ["Active", "AwaitingAuthorization"],
+      description: "Strict because only phases with provisioned backend references may require those references.",
+    } }, required: ["phase"] },
     then: { required: ["credentialProviderRef", "targetRef"] },
   }]);
 });
@@ -460,6 +463,13 @@ test("a vault backend owns delegated consent without exposing tokens to HyperShe
 
   const request = await readJson("authorization-request.schema.json");
   assert.equal(request.properties.spec.properties.consentOwner.const, "backend");
+  assert.equal(request.properties.spec.properties.subjectEmail.type, "string");
+  assert.match(request.properties.spec.properties.subjectEmail.description, /provider-verified/u);
+  const backendSubject = request.properties.spec.allOf.find((candidate) =>
+    candidate.if?.properties?.consentOwner?.const === "backend"
+  );
+  assert.ok(backendSubject, "backend-owned consent requires the verified subject email");
+  assert.deepEqual(backendSubject.then.required, ["subjectEmail"]);
   const status = request.properties.status.allOf[1].properties;
   assert.equal(status.authorizationUrl.format, "uri");
   assert.equal(status.sessionUri.type, "string");

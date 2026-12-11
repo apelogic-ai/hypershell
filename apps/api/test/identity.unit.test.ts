@@ -85,6 +85,7 @@ test("a token from a trusted provider resolves to its provider, subject and emai
   assert.equal(identity.provider.providerId, "workspace");
   assert.equal(identity.subject, "subject-one");
   assert.equal(identity.email, "person@example.test");
+  assert.equal(identity.emailVerified, true);
 });
 
 test("tokens from untrusted issuers or audiences are refused", async () => {

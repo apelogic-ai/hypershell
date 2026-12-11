@@ -15,7 +15,7 @@ use aws_sdk_secretsmanager::{Client as SecretsClient, types::Tag};
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use hypershell_governor_core::SecretString;
 
-use crate::connection_recipe::{ConnectionStore, StoreError};
+use crate::connection_recipe::{ConnectionStore, StoreError, TargetGrant};
 
 /// The tag every resource of a connection carries, with the install's name prefix as its value. The
 /// provisioner's permissions to create are conditioned on it.
@@ -79,6 +79,12 @@ pub struct AwsConnectionStore {
     install: String,
 }
 
+#[derive(Clone)]
+pub struct AwsConnectionProviderCleanup {
+    control: ControlClient,
+    install: String,
+}
+
 impl AwsConnectionStore {
     #[must_use]
     pub fn new(
@@ -118,6 +124,77 @@ impl AwsConnectionStore {
             "bedrock-agentcore:DeleteGatewayTarget",
             "bedrock-agentcore:ListGatewayTargets",
         ]
+    }
+}
+
+impl AwsConnectionProviderCleanup {
+    #[must_use]
+    pub fn new(control: ControlClient, install: impl Into<String>) -> Self {
+        Self {
+            control,
+            install: install.into(),
+        }
+    }
+
+    /// The exact control-plane calls renewal needs to remove a provider after delegated consent is refused.
+    #[must_use]
+    pub const fn required_iam_actions() -> [&'static str; 3] {
+        [
+            "bedrock-agentcore:GetOauth2CredentialProvider",
+            "bedrock-agentcore:ListTagsForResource",
+            "bedrock-agentcore:DeleteOauth2CredentialProvider",
+        ]
+    }
+
+    /// Removes only the provider named by its exact stored ARN, retaining the same ownership checks as full
+    /// connection deletion. The target and write-only app secret stay for an administrator to inspect or retry.
+    pub async fn delete_provider(&self, provider_ref: &str) -> Result<(), StoreError> {
+        let name = provider_ref
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty() && !name.contains(':'))
+            .ok_or(StoreError::Refused)?;
+        delete_owned_provider(&self.control, &self.install, name, provider_ref).await
+    }
+}
+
+async fn delete_owned_provider(
+    control: &ControlClient,
+    install: &str,
+    name: &str,
+    provider_ref: &str,
+) -> Result<(), StoreError> {
+    let found = match control
+        .get_oauth2_credential_provider()
+        .name(name)
+        .send()
+        .await
+    {
+        Ok(found) => found,
+        Err(error) if error.code() == Some("ResourceNotFoundException") => return Ok(()),
+        Err(error) => return Err(failed(&error)),
+    };
+    if found.credential_provider_arn != provider_ref {
+        return Err(StoreError::Refused);
+    }
+    let tags = control
+        .list_tags_for_resource()
+        .resource_arn(provider_ref)
+        .send()
+        .await
+        .map_err(|error| failed(&error))?;
+    if !provider_belongs_to_install(tags.tags(), install) {
+        return Err(StoreError::Refused);
+    }
+    match control
+        .delete_oauth2_credential_provider()
+        .name(name)
+        .send()
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.code() == Some("ResourceNotFoundException") => Ok(()),
+        Err(error) => Err(failed(&error)),
     }
 }
 
@@ -224,13 +301,19 @@ impl ConnectionStore for AwsConnectionStore {
         provider_ref: &str,
         schema: &str,
         scopes: &[&str],
+        grant: TargetGrant,
     ) -> Result<String, StoreError> {
         let oauth = OAuthCredentialProvider::builder()
             .provider_arn(provider_ref)
             .set_scopes(Some(
                 scopes.iter().map(|scope| (*scope).to_owned()).collect(),
             ))
-            .grant_type(OAuthGrantType::ClientCredentials)
+            .grant_type(match grant {
+                TargetGrant::ClientCredentials => OAuthGrantType::ClientCredentials,
+                // Gateway targets call the interactive vendor flow an authorization-code grant. The runtime
+                // token-vault request for this target uses Oauth2FlowType::UserFederation.
+                TargetGrant::UserFederation => OAuthGrantType::AuthorizationCode,
+            })
             .build()
             .map_err(|_| StoreError::Refused)?;
         let credentials = CredentialProviderConfiguration::builder()
@@ -276,41 +359,7 @@ impl ConnectionStore for AwsConnectionStore {
     }
 
     async fn delete_provider(&self, name: &str, provider_ref: &str) -> Result<(), StoreError> {
-        let found = match self
-            .control
-            .get_oauth2_credential_provider()
-            .name(name)
-            .send()
-            .await
-        {
-            Ok(found) => found,
-            Err(error) if error.code() == Some("ResourceNotFoundException") => return Ok(()),
-            Err(error) => return Err(failed(&error)),
-        };
-        if found.credential_provider_arn != provider_ref {
-            return Err(StoreError::Refused);
-        }
-        let tags = self
-            .control
-            .list_tags_for_resource()
-            .resource_arn(provider_ref)
-            .send()
-            .await
-            .map_err(|error| failed(&error))?;
-        if !provider_belongs_to_install(tags.tags(), &self.install) {
-            return Err(StoreError::Refused);
-        }
-        match self
-            .control
-            .delete_oauth2_credential_provider()
-            .name(name)
-            .send()
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) if error.code() == Some("ResourceNotFoundException") => Ok(()),
-            Err(error) => Err(failed(&error)),
-        }
+        delete_owned_provider(&self.control, &self.install, name, provider_ref).await
     }
 
     async fn delete_secret(&self, name: &str) -> Result<(), StoreError> {
