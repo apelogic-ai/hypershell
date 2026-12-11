@@ -482,8 +482,19 @@ function SystemCell({ system, name }: { system: string; name?: string }) {
   );
 }
 
-function StatusBadge({ phase, empty = false, age }: { phase?: string; empty?: boolean; age?: string }) {
+function StatusBadge({
+  phase,
+  empty = false,
+  age,
+  failure,
+}: {
+  phase?: string;
+  empty?: boolean;
+  age?: string;
+  failure?: { detail: string; label: string };
+}) {
   const status = empty ? { label: "Not connected", tone: "neutral" as const } : phaseStatus(phase);
+  const context = failure?.label.toLowerCase() ?? age;
   const palette =
     status.tone === "success"
       ? "bg-green-50 text-green-800"
@@ -492,9 +503,9 @@ function StatusBadge({ phase, empty = false, age }: { phase?: string; empty?: bo
         : "bg-mute text-muted-foreground";
   const dot = status.tone === "success" ? "bg-green-600" : status.tone === "danger" ? "bg-red-600" : "bg-muted-foreground";
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-xs font-semibold ${palette}`}>
+    <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${palette}`} title={failure?.detail}>
       <span aria-hidden="true" className={`size-1.5 rounded-full ${dot}`} />
-      {status.label}{age ? ` (${age})` : ""}
+      {status.label}{context ? ` (${context})` : ""}
     </span>
   );
 }
@@ -573,12 +584,11 @@ function UserAccountsTable({
             <tr key={connection?.metadata.id ?? `empty:${kind.kind}`}>
               <td data-label="System"><SystemCell system={system} name={connection?.spec.displayName} /></td>
               <td data-label="Signed in as">
-                {connection?.status.phase === "Active" ? (own ? currentUserLabel : undefined) ?? "Connected account" : "Not connected yet"}
+                {connection?.status.phase === "Active" ? (own ? currentUserLabel : undefined) ?? "Connected account" : "Not connected"}
               </td>
               <td data-label="Status">
                 <span className="grid gap-1">
-                  <StatusBadge empty={!connection} phase={connection?.status.phase} />
-                  {rowFailureReason ? <span className="text-xs text-red-700" title={rowFailureReason.detail}>{rowFailureReason.label}</span> : null}
+                  <StatusBadge empty={!connection} phase={connection?.status.phase} failure={rowFailureReason} />
                 </span>
               </td>
               <td data-label="OAuth callback">
@@ -608,10 +618,9 @@ function UserAccountsTable({
                       </Button>
                     )}
                     {canDisconnect ? confirming === connection.metadata.id ? (
-                      <span className="inline-flex flex-wrap items-center justify-end gap-2">
-                        <span className="text-sm">Disconnect {account}?</span>
-                        <Button aria-label={`Confirm disconnect ${account}`} variant="destructiveOutline" disabled={pending} onClick={() => onRemove(connection)}>Disconnect</Button>
-                        <Button variant="outline" onClick={onCancel}>Cancel</Button>
+                      <span className="inline-flex flex-nowrap items-center justify-end gap-2">
+                        <Button aria-label={`Confirm disconnect ${account}`} variant="destructiveOutline" size="sm" disabled={pending} onClick={() => onRemove(connection)}>Disconnect</Button>
+                        <Button aria-label={`Cancel disconnect ${account}`} variant="outline" size="sm" onClick={onCancel}>Cancel</Button>
                       </span>
                     ) : (
                       <Button aria-label={`Disconnect ${account}`} variant="destructiveOutline" disabled={pending} onClick={() => onConfirm(connection.metadata.id)}>Disconnect</Button>
@@ -678,8 +687,7 @@ function ServiceAccountsTable({
               <td data-label="Used by">{inUse ? "Agents" : "-"}</td>
               <td data-label="Status">
                 <span className="grid justify-items-start gap-1">
-                  <StatusBadge phase={connection.status.phase} age={waiting ? lastHeartbeat?.ago : undefined} />
-                  {rowFailureReason ? <span className="text-xs text-red-700" title={rowFailureReason.detail}>{rowFailureReason.label}</span> : null}
+                  <StatusBadge phase={connection.status.phase} age={waiting ? lastHeartbeat?.ago : undefined} failure={rowFailureReason} />
                 </span>
               </td>
               <td className={styles.rowActions}>

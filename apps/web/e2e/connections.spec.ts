@@ -232,12 +232,29 @@ for (const viewport of [
       if (viewport.name === "desktop") {
         await expect(users.getByRole("columnheader", { name: "Signed in as" })).toBeVisible();
       }
-      await expect(page.getByText("Failed")).toBeVisible();
-      await expect(page.getByText("Account refused")).toBeVisible();
+      const failed = page.getByText("Failed (account refused)");
+      await expect(failed).toBeVisible();
       await expect(page.getByText("The account was refused.")).toHaveCount(0);
+      if (viewport.name === "desktop") {
+        const [statusBox, callbackBox] = await Promise.all([
+          failed.boundingBox(),
+          users.getByText("Waiting for setup").boundingBox(),
+        ]);
+        expect(statusBox).not.toBeNull();
+        expect(callbackBox).not.toBeNull();
+        expect(statusBox!.x + statusBox!.width).toBeLessThanOrEqual(callbackBox!.x);
+      }
       await users.getByRole("button", { name: "Disconnect Jira OAuth app" }).click();
-      await expect(users.getByText("Disconnect Jira OAuth app?")).toBeVisible();
+      await expect(users.getByText("Disconnect Jira OAuth app?")).toHaveCount(0);
       await expect(users.getByRole("button", { name: "Confirm disconnect Jira OAuth app" })).toBeEnabled();
+      const cancelDisconnect = users.getByRole("button", { name: "Cancel disconnect Jira OAuth app" });
+      await expect(cancelDisconnect).toBeEnabled();
+      if (viewport.name === "desktop") {
+        const [cancelBox, usersBox] = await Promise.all([cancelDisconnect.boundingBox(), users.boundingBox()]);
+        expect(cancelBox).not.toBeNull();
+        expect(usersBox).not.toBeNull();
+        expect(cancelBox!.x + cancelBox!.width).toBeLessThanOrEqual(usersBox!.x + usersBox!.width);
+      }
       await expectNoPageOverflow(page);
       if (process.env.WEB_E2E_SCREENSHOTS === "1")
         await page.screenshot({

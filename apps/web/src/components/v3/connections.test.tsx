@@ -104,8 +104,7 @@ describe("Connections", () => {
     expect(within(service).getByRole("columnheader", { name: "Signs in as" })).toBeVisible();
     expect(within(service).getByRole("columnheader", { name: "Used by" })).toBeVisible();
     const row = within(service).getByRole("row", { name: /Work items/u });
-    expect(row).toHaveTextContent("Failed");
-    expect(row).toHaveTextContent("Account refused");
+    expect(row).toHaveTextContent("Failed (account refused)");
     expect(row).not.toHaveTextContent("The account was refused.");
     expect(within(row).getByText("W", { selector: "span" })).toBeVisible();
     expect(within(row).getByRole("button", { name: "Delete" })).toHaveAttribute("data-variant", "destructiveOutline");
@@ -186,7 +185,8 @@ describe("Connections", () => {
     );
     expect(screen.getByRole("button", { name: "Connect Source code OAuth" })).toBeDisabled();
     expect(screen.getByText("Connect is not enabled yet.")).toBeVisible();
-    expect(screen.getByText("Not connected yet")).toBeVisible();
+    expect(screen.getByText("Not connected")).toBeVisible();
+    expect(screen.queryByText("Not connected yet")).toBeNull();
     expect(screen.queryByText("person-one")).toBeNull();
   });
 
@@ -256,7 +256,8 @@ describe("Connections", () => {
     expect(writeText).toHaveBeenCalledWith(delegated.status.authorizationCallbackUrl);
     expect(screen.getByText("Callback URL copied.")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Disconnect Source code OAuth" }));
-    expect(screen.getByText("Disconnect Source code OAuth?")).toBeVisible();
+    expect(screen.queryByText("Disconnect Source code OAuth?")).toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel disconnect Source code OAuth" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Confirm disconnect Source code OAuth" }));
     await waitFor(() => expect(deleteConnection).toHaveBeenCalledWith(delegated.metadata.id));
   });
@@ -309,7 +310,7 @@ describe("Connections", () => {
       createConnection={vi.fn()}
       deleteConnection={vi.fn()}
     />);
-    expect(screen.getByText("Different account")).toBeVisible();
+    expect(screen.getByText("Failed (different account)")).toBeVisible();
     expect(screen.queryByText("A different account was used.")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Reconnect Source code OAuth" }));
     expect(screen.getByRole("dialog", { name: "Set up Source code OAuth app" })).toBeVisible();
@@ -326,7 +327,7 @@ describe("Connections", () => {
       },
     };
     render(<Connections backends={[backend]} connections={{ items: [failed] }} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
-    expect(screen.getByText("Backend lacks permission")).toHaveAttribute(
+    expect(screen.getByText("Failed (backend lacks permission)")).toHaveAttribute(
       "title",
       "This backend is not allowed to set up connections. Ask the backend's operator.",
     );
