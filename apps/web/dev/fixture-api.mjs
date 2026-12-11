@@ -469,7 +469,11 @@ async function handle(request, response) {
       },
       status: {
         observedGeneration: 1,
-        conditions: phase === "Failed" ? [{ reason: "ProviderRefused", message: "The account was refused." }] : [],
+        conditions: phase === "Failed"
+          ? [{ reason: "ProviderRefused", message: "The account was refused." }]
+          : phase === "Active"
+            ? [{ message: "The connection is set up." }]
+            : [],
         phase,
         ...(details.authorizationCallbackUrl ? { authorizationCallbackUrl: details.authorizationCallbackUrl } : {}),
       },

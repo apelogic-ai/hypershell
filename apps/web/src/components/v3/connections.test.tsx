@@ -142,7 +142,7 @@ describe("Connections", () => {
     expect(createConnection.mock.calls[0]![0].mode).toBe("delegated");
     expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
     expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
-    expect(screen.getByText("Source code OAuth saved.")).toBeVisible();
+    expect(screen.queryByText(/Source code OAuth saved/u)).toBeNull();
   });
 
   it("hides delegated setup while the feature flag is off", () => {
@@ -355,7 +355,20 @@ describe("Connections", () => {
     await waitFor(() => expect(createConnection).toHaveBeenCalledTimes(1));
     expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
     expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
-    expect(screen.getByText("Work items added.")).toBeVisible();
+    expect(screen.queryByText(/Work items added/u)).toBeNull();
+  });
+
+  it("renders a Ready row as only its chip even when the backend reports a message", () => {
+    const ready = {
+      ...connections.items[0]!,
+      status: { phase: "Active", conditions: [{ message: "The connection is set up." }] },
+    };
+    render(<Connections backends={[backend]} connections={{ items: [ready] }} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
+    const row = screen.getByRole("row", { name: /Work items/u });
+    const status = row.querySelector('td[data-label="Status"]');
+    expect(status).toHaveTextContent(/^Ready$/u);
+    expect(status).not.toHaveTextContent("The connection is set up.");
+    expect(status?.querySelector(".text-red-700")).toBeNull();
   });
 
   it("refreshes in place while an account is pending, then stops when it settles", async () => {

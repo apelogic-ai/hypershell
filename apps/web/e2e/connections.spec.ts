@@ -53,7 +53,8 @@ async function addConnection(page: Page) {
   await page.getByLabel("Client ID").fill("browser-client-id");
   await page.getByLabel("Client secret").fill("browser-client-secret");
   await page.getByRole("dialog", { name: "Add Jira account" }).getByRole("button", { name: "Add account" }).click();
-  await expect(page.getByText("Work items added.")).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Add Jira account" })).toHaveCount(0);
+  await expect(page.getByText(/Work items added/u)).toHaveCount(0);
   await expect(page).toHaveURL(/\/connections$/u);
 
   const request = await connectionRequest();
@@ -103,7 +104,7 @@ async function setUpDelegatedConnection(page: Page) {
   await page.getByLabel("Client ID").fill("browser-client-id");
   await page.getByLabel("Client secret").fill("browser-client-secret");
   await page.getByRole("button", { name: "Save OAuth app" }).click();
-  await expect(page.getByText("Jira OAuth app saved.")).toBeVisible();
+  await expect(page.getByText(/Jira OAuth app saved/u)).toHaveCount(0);
   await expect(users.getByRole("button", { name: "Connect Jira OAuth app", exact: true })).toBeEnabled();
   await expect(users.getByText("https://identity.example.test/oauth/callback/provider-1")).toBeVisible();
   await expect(users.getByRole("button", { name: "Copy Jira OAuth app callback URL" })).toBeVisible();
@@ -267,6 +268,21 @@ for (const viewport of [
       await expect(reconnect.getByLabel("Name")).toHaveValue("Jira OAuth app");
       await expect(reconnect.getByLabel("Jira cloud ID")).toHaveValue("3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
       await expect(reconnect.getByLabel("Client secret")).toHaveValue("");
+    });
+    test("shows a Ready service connection without a message line", async ({ page }) => {
+      await setFixture("backends=one&connections=existing");
+      await page.goto("/connections");
+      const row = page.getByRole("row", { name: /Release notes/u });
+      const status = row.locator('td[data-label="Status"]');
+      await expect(status).toHaveText("Ready");
+      await expect(page.getByText("The connection is set up.")).toHaveCount(0);
+      await expect(status.locator(".text-red-700")).toHaveCount(0);
+      await expectNoPageOverflow(page);
+      if (process.env.WEB_E2E_SCREENSHOTS === "1")
+        await page.screenshot({
+          path: `e2e/screenshots/connections-ready-${viewport.name}.png`,
+          fullPage: true,
+        });
     });
     test("explains a Pending connection while its backend catches up", async ({ page }) => {
       await setFixture("backends=one&connections=pending");

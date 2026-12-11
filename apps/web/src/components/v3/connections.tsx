@@ -174,12 +174,6 @@ export function Connections({
       setValues({});
       setKind(undefined);
       setPicker(false);
-      const status = phaseStatus(result.phase);
-      setMessage(
-        authorizationMode === "delegated"
-          ? `${result.name} saved.`
-          : `${result.name} added${status.label === "Pending" ? "." : ` · ${status.label}`}`,
-      );
       router.refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "The account could not be added. Try again.");
