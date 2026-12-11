@@ -814,7 +814,7 @@
       "put": {
         "x-hypershell-stability": "internal",
         "summary": "Replace a resource's observed status",
-        "description": "Accepts an idempotent status update for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection. Connection producers use ConnectionStatusUpdate; a terminal Connection update removes its submitted ciphertext.",
+        "description": "Accepts an idempotent status update for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AuthorizationRequest, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection. Connection producers use ConnectionStatusUpdate; a terminal Connection update removes its submitted ciphertext. A vault backend uses AuthorizationRequestStatusUpdate to publish only its consent URL and opaque session reference.",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
           { "$ref": "#/components/parameters/Kind" },
@@ -834,7 +834,8 @@
               "schema": {
                 "anyOf": [
                   { "$ref": "#/components/schemas/StatusUpdate" },
-                  { "$ref": "#/components/schemas/ConnectionStatusUpdate" }
+                  { "$ref": "#/components/schemas/ConnectionStatusUpdate" },
+                  { "$ref": "#/components/schemas/AuthorizationRequestStatusUpdate" }
                 ]
               }
             }
@@ -1124,6 +1125,30 @@
         },
         "responses": {
           "204": { "description": "The encrypted authorization material is ready for the Connection's backend." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}/authorization-requests/{authorization_request_id}": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "Read a delegated authorization request",
+        "description": "Returns only a request owned by the signed-in user named by its Connection. A vault-backed request may contain the backend's authorization URL and opaque session reference, but never provider or workload tokens.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ConnectionId" },
+          { "$ref": "#/components/parameters/AuthorizationRequestId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The subject's authorization request.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AuthorizationRequest" } }
+            }
+          },
           "default": { "$ref": "#/components/responses/Error" }
         }
       }
@@ -2309,16 +2334,31 @@
                         },
                         "parameters": {"type": "array", "description": "The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential.", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$"}, "description": {"type": "string", "maxLength": 256, "description": "What the value is, for the person who enters it."}, "format": {"type": "string", "minLength": 1, "description": "The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values."}}}},
                         "delegatedAuthorization": {
-                          "type": "object",
-                          "additionalProperties": false,
-                          "description": "Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system.",
-                          "required": ["authorizationEndpoint", "clientIdParameter", "scopes"],
-                          "properties": {
-                            "authorizationEndpoint": { "type": "string", "format": "uri" },
-                            "clientIdParameter": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$" },
-                            "scopes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
-                            "queryParameters": { "type": "object", "additionalProperties": { "type": "string" } }
-                          }
+                          "description": "Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange.",
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "description": "Strict because unknown API-owned authorization fields could replace the fixed callback, scopes or PKCE S256 parameters.",
+                              "required": ["authorizationEndpoint", "clientIdParameter", "scopes"],
+                              "properties": {
+                                "authorizationEndpoint": { "type": "string", "format": "uri" },
+                                "clientIdParameter": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$" },
+                                "scopes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+                                "queryParameters": { "type": "object", "additionalProperties": { "type": "string" } }
+                              }
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "description": "Strict because unknown backend-owned authorization fields could change who owns consent or introduce provider material into the control plane.",
+                              "required": ["owner", "scopes"],
+                              "properties": {
+                                "owner": { "const": "backend" },
+                                "scopes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+                              }
+                            }
+                          ]
                         }
                       }
                     }
@@ -2656,7 +2696,7 @@
         "type": "object",
         "additionalProperties": false,
         "description": "Strict because unknown acceptance fields could redirect a user or expose authorization state outside the fixed flow.",
-        "required": ["authorizationRequestId", "resourceVersion", "authorizationUrl", "expiresAt"],
+        "required": ["authorizationRequestId", "resourceVersion", "expiresAt"],
         "properties": {
           "authorizationRequestId": { "type": "string", "format": "uuid" },
           "resourceVersion": { "type": "string", "minLength": 1 },
@@ -2665,12 +2705,47 @@
         }
       },
       "AuthorizationRequestConfirmRequest": {
+        "description": "Strict because unknown confirmation fields could release provider authorization material outside the returning subject's browser.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Strict because an API-owned authorization request accepts only the one-time value delivered to its returning browser.",
+            "required": ["confirmationToken"],
+            "properties": {
+              "confirmationToken": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Strict because backend-owned consent confirmation carries no browser or provider material.",
+            "required": [],
+            "properties": {}
+          }
+        ]
+      },
+      "AuthorizationRequestStatusUpdate": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Strict because unknown confirmation fields could release provider authorization material outside the returning subject's browser.",
-        "required": ["confirmationToken"],
+        "description": "Strict because a vault backend may publish only the browser URL and opaque consent-session reference; credentials and provider callback material are never accepted.",
+        "required": ["updateId", "resourceVersion", "status"],
         "properties": {
-          "confirmationToken": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }
+          "updateId": { "type": "string", "minLength": 1 },
+          "resourceVersion": { "type": "string", "minLength": 1 },
+          "status": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Strict because consent status may carry only the browser URL and opaque session reference needed by the subject-bound handoff.",
+            "required": ["observedGeneration", "conditions", "phase", "authorizationUrl", "sessionUri"],
+            "properties": {
+              "observedGeneration": { "type": "integer", "minimum": 0 },
+              "conditions": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/condition" } },
+              "phase": { "const": "AwaitingConfirmation" },
+              "authorizationUrl": { "type": "string", "format": "uri" },
+              "sessionUri": { "type": "string", "minLength": 1, "maxLength": 2048 }
+            }
+          }
         }
       },
       "EncryptedAuthorizationMaterial": {

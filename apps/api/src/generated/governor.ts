@@ -1235,7 +1235,7 @@ export interface paths {
         get?: never;
         /**
          * Replace a resource's observed status
-         * @description Accepts an idempotent status update for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection. Connection producers use ConnectionStatusUpdate; a terminal Connection update removes its submitted ciphertext.
+         * @description Accepts an idempotent status update for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AuthorizationRequest, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection. Connection producers use ConnectionStatusUpdate; a terminal Connection update removes its submitted ciphertext. A vault backend uses AuthorizationRequestStatusUpdate to publish only its consent URL and opaque session reference.
          */
         put: {
             parameters: {
@@ -1251,7 +1251,7 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": components["schemas"]["StatusUpdate"] | components["schemas"]["ConnectionStatusUpdate"];
+                    "application/json": components["schemas"]["StatusUpdate"] | components["schemas"]["ConnectionStatusUpdate"] | components["schemas"]["AuthorizationRequestStatusUpdate"];
                 };
             };
             responses: {
@@ -1690,6 +1690,52 @@ export interface paths {
                 default: components["responses"]["Error"];
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}/authorization-requests/{authorization_request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a delegated authorization request
+         * @description Returns only a request owned by the signed-in user named by its Connection. A vault-backed request may contain the backend's authorization URL and opaque session reference, but never provider or workload tokens.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    connection_id: components["parameters"]["ConnectionId"];
+                    authorization_request_id: components["parameters"]["AuthorizationRequestId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The subject's authorization request. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["authorization-request.schema"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2538,7 +2584,7 @@ export interface components {
                         /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                         format?: string;
                     }[];
-                    /** @description Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system. */
+                    /** @description Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange. */
                     delegatedAuthorization?: {
                         /** Format: uri */
                         authorizationEndpoint: string;
@@ -2547,6 +2593,10 @@ export interface components {
                         queryParameters?: {
                             [key: string]: string;
                         };
+                    } | {
+                        /** @constant */
+                        owner: "backend";
+                        scopes: string[];
                     };
                 })[];
                 webhookSources?: unknown[];
@@ -2720,13 +2770,28 @@ export interface components {
             authorizationRequestId: string;
             resourceVersion: string;
             /** Format: uri */
-            authorizationUrl: string;
+            authorizationUrl?: string;
             /** Format: date-time */
             expiresAt: string;
         };
         /** @description Strict because unknown confirmation fields could release provider authorization material outside the returning subject's browser. */
         AuthorizationRequestConfirmRequest: {
             confirmationToken: string;
+        } | Record<string, never>;
+        /** @description Strict because a vault backend may publish only the browser URL and opaque consent-session reference; credentials and provider callback material are never accepted. */
+        AuthorizationRequestStatusUpdate: {
+            updateId: string;
+            resourceVersion: string;
+            /** @description Strict because consent status may carry only the browser URL and opaque session reference needed by the subject-bound handoff. */
+            status: {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @constant */
+                phase: "AwaitingConfirmation";
+                /** Format: uri */
+                authorizationUrl: string;
+                sessionUri: string;
+            };
         };
         EncryptedAuthorizationMaterial: components["schemas"]["ConnectionCreateRequest"]["encryptedValue"];
         /** @description Strict because unknown handoff fields could change the subject or provider authorization material the backend receives. */
@@ -3320,7 +3385,7 @@ export interface components {
                             /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                             format?: string;
                         }[];
-                        /** @description Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system. */
+                        /** @description Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange. */
                         delegatedAuthorization?: {
                             /**
                              * Format: uri
@@ -3335,6 +3400,14 @@ export interface components {
                             queryParameters?: {
                                 [key: string]: string;
                             };
+                        } | {
+                            /**
+                             * @description The backend's token vault starts, completes, stores and refreshes this person's authorization.
+                             * @constant
+                             */
+                            owner: "backend";
+                            /** @description The fixed scopes requested through the backend's token vault. */
+                            scopes: string[];
                         };
                     })[];
                     /** @description How the function that sets up connections can reach the network. Known values are open, no-route, and no-route-with-dns-firewall; consumers must handle unknown values. */
@@ -3414,7 +3487,7 @@ export interface components {
                 /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                 format?: string;
             }[];
-            /** @description Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system. */
+            /** @description Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange. */
             delegatedAuthorization?: {
                 /**
                  * Format: uri
@@ -3429,6 +3502,14 @@ export interface components {
                 queryParameters?: {
                     [key: string]: string;
                 };
+            } | {
+                /**
+                 * @description The backend's token vault starts, completes, stores and refreshes this person's authorization.
+                 * @constant
+                 */
+                owner: "backend";
+                /** @description The fixed scopes requested through the backend's token vault. */
+                scopes: string[];
             };
         };
         /** InventoryReport */
@@ -3534,6 +3615,39 @@ export interface components {
                 mediaType: string;
                 digest: components["schemas"]["strictDigest"];
             }[];
+        };
+        /**
+         * AuthorizationRequest
+         * @description Strict because unknown request fields could change which connection or subject receives provider authorization material.
+         */
+        "authorization-request.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "AuthorizationRequest";
+            metadata: components["schemas"]["metadata"];
+            /** @description Strict because unknown request fields could change which connection or subject receives provider authorization material. */
+            spec: {
+                connectionRef: components["schemas"]["strictObjectReference"];
+                /** @description The one tenant user this request acts for. */
+                subjectRef: string;
+                /**
+                 * @description Present only when the backend vault owns the provider consent session and callback.
+                 * @constant
+                 */
+                consentOwner?: "backend";
+            };
+            status: components["schemas"]["resourceStatus"] & {
+                /** @description Known values are Pending, AwaitingConfirmation, Confirmed, CodeReceived, Completed and Cancelled; consumers must handle unknown values. */
+                phase?: string;
+                /**
+                 * Format: uri
+                 * @description The backend vault's authorization URL. It is present only while this request is waiting for the person.
+                 */
+                authorizationUrl?: string;
+                /** @description The backend vault's opaque consent-session reference. It is not a credential or provider token. */
+                sessionUri?: string;
+            };
         };
         /** @description Strict because unknown fields would change the meaning of a signed grant. */
         quantity: {
@@ -3879,27 +3993,6 @@ export interface components {
                 };
             };
             status: components["schemas"]["resourceStatus"];
-        };
-        /**
-         * AuthorizationRequest
-         * @description Strict because unknown request fields could change which connection or subject receives provider authorization material.
-         */
-        "authorization-request.schema": {
-            /** @constant */
-            apiVersion: "v0";
-            /** @constant */
-            kind: "AuthorizationRequest";
-            metadata: components["schemas"]["metadata"];
-            /** @description Strict because unknown request fields could change which connection or subject receives provider authorization material. */
-            spec: {
-                connectionRef: components["schemas"]["strictObjectReference"];
-                /** @description The one tenant user this request acts for. */
-                subjectRef: string;
-            };
-            status: components["schemas"]["resourceStatus"] & {
-                /** @description Known values are Pending, AwaitingConfirmation, CodeReceived, Completed and Cancelled; consumers must handle unknown values. */
-                phase?: string;
-            };
         };
         status: {
             observedGeneration: number;

@@ -151,16 +151,31 @@
                         }
                       },
                       "delegatedAuthorization": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "description": "Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system.",
-                        "required": ["authorizationEndpoint", "clientIdParameter", "scopes"],
-                        "properties": {
-                          "authorizationEndpoint": { "type": "string", "format": "uri", "description": "The provider's HTTPS authorization endpoint." },
-                          "clientIdParameter": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$", "description": "The connection parameter that contains the customer-owned OAuth application's client ID." },
-                          "scopes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "The fixed scopes requested for this definition." },
-                          "queryParameters": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Fixed provider query parameters. Reserved OAuth and PKCE parameters cannot be declared here." }
-                        }
+                        "description": "Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange.",
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "Strict because unknown API-owned authorization fields could replace the fixed callback, scopes or PKCE S256 parameters.",
+                            "required": ["authorizationEndpoint", "clientIdParameter", "scopes"],
+                            "properties": {
+                              "authorizationEndpoint": { "type": "string", "format": "uri", "description": "The provider's HTTPS authorization endpoint." },
+                              "clientIdParameter": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$", "description": "The connection parameter that contains the customer-owned OAuth application's client ID." },
+                              "scopes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "The fixed scopes requested for this definition." },
+                              "queryParameters": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Fixed provider query parameters. Reserved OAuth and PKCE parameters cannot be declared here." }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "Strict because unknown backend-owned authorization fields could change who owns consent or introduce provider material into the control plane.",
+                            "required": ["owner", "scopes"],
+                            "properties": {
+                              "owner": { "const": "backend", "description": "The backend's token vault starts, completes, stores and refreshes this person's authorization." },
+                              "scopes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "The fixed scopes requested through the backend's token vault." }
+                            }
+                          }
+                        ]
                       }
                     }
                   }

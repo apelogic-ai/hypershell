@@ -1197,6 +1197,197 @@ test("the named user starts one PKCE authorization and its backend resolves only
   })).status, 409, "cleared authorization material cannot be resolved again");
 });
 
+test("a vault backend owns consent while HyperShell binds confirmation to the same user", async () => {
+  const { owner, member } = await tenantPeople(tenants.one);
+  const backend = await insertProvisioningBackend(tenants.one, [{
+    kind: "vault-system",
+    modes: ["delegated"],
+    delegatedAuthorization: { owner: "backend", scopes: ["work:read"] },
+  }]);
+  const connection = await create(owner.token, {
+    backendId: backend.backendId,
+    connectionKind: "vault-system",
+    name: `vault-delegated-${run}`,
+    authorization: {
+      mode: "delegated",
+      subjectRef: member.userId,
+      requestedScopes: ["work:read"],
+    },
+  });
+  const start = (token: string, key: string) => fetch(
+    `${baseUrl}/api/v1/connections/${connection.metadata.id}/authorization-requests`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-acting-user": String(decodeJwt(token).user_id),
+        "idempotency-key": key,
+      },
+    },
+  );
+  assert.equal((await start(owner.token, `vault-wrong-user-${run}`)).status, 403,
+    "a user other than the named subject cannot start consent");
+  const started = await start(member.token, `vault-${run}`);
+  assert.equal(started.status, 201, await started.clone().text());
+  const accepted = await started.json() as {
+    authorizationRequestId: string;
+    resourceVersion: string;
+    authorizationUrl?: string;
+    expiresAt: string;
+  };
+  assert.equal(accepted.authorizationUrl, undefined, "the API does not invent or proxy a provider URL");
+  assert.deepEqual(await (await start(member.token, `vault-${run}`)).json(), accepted,
+    "a start retry returns the same pending request");
+
+  const list = () => fetch(`${baseUrl}/api/v1/governor/resources?limit=100`, {
+    headers: { authorization: `Bearer ${backend.credential}`, ...backend.headers },
+  });
+  const pending = (await (await list()).json() as { items: Array<{
+    kind: string;
+    metadata: { id: string; resourceVersion: string };
+    spec: { consentOwner?: string; subjectRef?: string };
+    status: { phase?: string };
+  }> }).items.find((item) => item.metadata.id === accepted.authorizationRequestId);
+  assert.equal(pending?.kind, "AuthorizationRequest");
+  assert.equal(pending?.spec.consentOwner, "backend");
+  assert.equal(pending?.spec.subjectRef, member.userId);
+  assert.equal(pending?.status.phase, "Pending");
+
+  const report = (body: unknown, actor = backend, requestId = accepted.authorizationRequestId) => fetch(
+    `${baseUrl}/api/v1/governor/resources/AuthorizationRequest/${requestId}/status`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${actor.credential}`,
+      ...actor.headers,
+      "x-request-id": randomUUID(),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(body),
+    },
+  );
+  const sensitive = "must-never-enter-hypershell";
+  assert.equal((await report({
+    updateId: randomUUID(),
+    resourceVersion: pending!.metadata.resourceVersion,
+    status: {
+      observedGeneration: 1,
+      conditions: [],
+      phase: "AwaitingConfirmation",
+      authorizationUrl: "https://vault.example.test/authorize",
+      sessionUri: "urn:example:consent-session",
+      accessToken: sensitive,
+    },
+  })).status, 400, "the neutral bridge refuses token-shaped status fields");
+  const statusUpdateId = randomUUID();
+  const statusUpdate = {
+    updateId: statusUpdateId,
+    resourceVersion: pending!.metadata.resourceVersion,
+    status: {
+      observedGeneration: 1,
+      conditions: [],
+      phase: "AwaitingConfirmation",
+      authorizationUrl: "https://vault.example.test/authorize",
+      sessionUri: "urn:example:consent-session",
+    },
+  };
+  const otherBackend = await insertProvisioningBackend(tenants.one, [{
+    kind: "vault-system",
+    modes: ["delegated"],
+    delegatedAuthorization: { owner: "backend", scopes: ["work:read"] },
+  }]);
+  assert.equal((await report(statusUpdate, otherBackend)).status, 404,
+    "another backend cannot update the consent session");
+  assert.equal((await report({ ...statusUpdate, resourceVersion: randomUUID() })).status, 409,
+    "a stale authorization-request version is refused");
+  const reported = await report(statusUpdate);
+  assert.equal(reported.status, 200, await reported.clone().text());
+  const waiting = await reported.json() as {
+    metadata: { resourceVersion: string };
+    status: { authorizationUrl?: string; sessionUri?: string; phase?: string };
+  };
+  assert.equal(waiting.status.phase, "AwaitingConfirmation");
+  const replayed = await report(statusUpdate);
+  assert.equal(replayed.status, 200, await replayed.clone().text());
+  assert.deepEqual(await replayed.json(), waiting, "the identical backend update is idempotent");
+  assert.equal((await report({
+    ...statusUpdate,
+    status: { ...statusUpdate.status, sessionUri: "urn:example:different-session" },
+  })).status, 409, "an update identity cannot be replayed with another session");
+
+  const read = (token: string) => call(token, "GET",
+    `/api/v1/connections/${connection.metadata.id}/authorization-requests/${accepted.authorizationRequestId}`);
+  assert.equal((await read(owner.token)).status, 403, "another signed-in user cannot inspect the consent session");
+  const subjectRead = await read(member.token);
+  assert.equal(subjectRead.status, 200, await subjectRead.clone().text());
+  assert.deepEqual((await subjectRead.json() as { status: unknown }).status, waiting.status);
+
+  const confirm = (token: string) => call(token, "POST",
+    `/api/v1/connections/${connection.metadata.id}/authorization-requests/${accepted.authorizationRequestId}:confirm`, {});
+  const otherConnection = await create(owner.token, {
+    backendId: backend.backendId,
+    connectionKind: "vault-system",
+    name: `another-vault-delegated-${run}`,
+    authorization: {
+      mode: "delegated",
+      subjectRef: member.userId,
+      requestedScopes: ["work:read"],
+    },
+  });
+  assert.equal((await call(member.token, "GET",
+    `/api/v1/connections/${otherConnection.metadata.id}/authorization-requests/${accepted.authorizationRequestId}`)).status,
+  404, "another connection cannot inspect the consent session");
+  assert.equal((await call(member.token, "POST",
+    `/api/v1/connections/${otherConnection.metadata.id}/authorization-requests/${accepted.authorizationRequestId}:confirm`, {})).status,
+  404, "another connection cannot complete the consent session");
+  assert.equal((await confirm(owner.token)).status, 403, "only the request's user can confirm it");
+  assert.equal((await confirm(member.token)).status, 204);
+  assert.equal((await confirm(member.token)).status, 409, "confirmation is one-use");
+
+  const confirmed = (await (await list()).json() as { items: Array<{
+    metadata: { id: string };
+    status: { phase?: string; sessionUri?: string };
+  }> }).items.find((item) => item.metadata.id === accepted.authorizationRequestId);
+  assert.equal(confirmed?.status.phase, "Confirmed");
+  assert.equal(confirmed?.status.sessionUri, "urn:example:consent-session");
+
+  const stored = await sql<Array<{
+    state_digest: Buffer | null;
+    encryption_key: unknown;
+    pkce_verifier: unknown;
+    authorization_code: unknown;
+    resource: unknown;
+  }>>`
+    SELECT state_digest, encryption_key, pkce_verifier, authorization_code, resource
+    FROM connection_authorization_requests
+    WHERE authorization_request_id = ${sql.uuid(accepted.authorizationRequestId)}
+  `;
+  assert.deepEqual({
+    state_digest: stored[0]?.state_digest,
+    encryption_key: stored[0]?.encryption_key,
+    pkce_verifier: stored[0]?.pkce_verifier,
+    authorization_code: stored[0]?.authorization_code,
+  }, { state_digest: null, encryption_key: null, pkce_verifier: null, authorization_code: null });
+  assert.equal(JSON.stringify(stored[0]?.resource).includes(sensitive), false,
+    "a refused token-shaped field is absent from storage");
+
+  const expiring = await start(member.token, `vault-expired-${run}`);
+  const expiredAccepted = await expiring.json() as typeof accepted;
+  await sql`
+    UPDATE connection_authorization_requests
+    SET expires_at = ${new Date(Date.now() - 1_000)}
+    WHERE authorization_request_id = ${sql.uuid(expiredAccepted.authorizationRequestId)}
+  `;
+  assert.equal((await report({
+    ...statusUpdate,
+    updateId: randomUUID(),
+    resourceVersion: expiredAccepted.resourceVersion,
+  }, backend, expiredAccepted.authorizationRequestId)).status, 409,
+  "an expired vault session cannot accept a backend update");
+  assert.equal((await call(member.token, "POST",
+    `/api/v1/connections/${connection.metadata.id}/authorization-requests/${expiredAccepted.authorizationRequestId}:confirm`, {})).status,
+  409, "an expired vault session cannot be confirmed");
+});
+
 test("another tenant's connections and agents are not found", async () => {
   const { owner } = await tenantPeople(tenants.one);
   const { owner: otherOwner } = await tenantPeople(tenants.two);
