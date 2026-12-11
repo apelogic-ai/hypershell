@@ -494,7 +494,7 @@ function StatusBadge({
   failure?: { detail: string; label: string };
 }) {
   const status = empty ? { label: "Not connected", tone: "neutral" as const } : phaseStatus(phase);
-  const context = failure?.label.toLowerCase() ?? age?.replace(/^(\d+) s ago$/u, "$1s").replace(/ ago$/u, "");
+  const context = failure?.label.toLowerCase() ?? age?.replace(/^(\d+) s ago$/u, "$1s ago");
   const palette =
     status.tone === "success"
       ? "bg-green-50 text-green-800"

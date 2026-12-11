@@ -272,7 +272,7 @@ for (const viewport of [
       await setFixture("backends=one&connections=pending");
       await page.goto("/connections");
       const row = page.getByRole("row", { name: /Work items/u });
-      await expect(row.getByText(/Pending \((?:\d+s|\d+ min)\)/u)).toBeVisible();
+      await expect(row.getByText(/Pending \((?:\d+s|\d+ min) ago\)/u)).toBeVisible();
       await expect(row.getByText(/Waiting for the backend/u)).toHaveCount(0);
       await expectNoPageOverflow(page);
       if (process.env.WEB_E2E_SCREENSHOTS === "1")

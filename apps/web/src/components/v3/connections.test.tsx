@@ -372,7 +372,7 @@ describe("Connections", () => {
     const { rerender } = render(
       <Connections backends={[recentBackend]} connections={pending} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />,
     );
-    expect(screen.getByText("Pending (12s)")).toBeVisible();
+    expect(screen.getByText("Pending (12s ago)")).toBeVisible();
     expect(screen.queryByText(/Waiting for the backend/u)).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     expect(refresh).toHaveBeenCalledTimes(1);
