@@ -63,6 +63,10 @@ export interface ConnectionList {
   items: ConnectionSummary[];
   inUseConnectionIds?: string[];
 }
+
+export function visibleConnections(list: ConnectionList): ConnectionList {
+  return { ...list, items: list.items.filter(({ status }) => status.phase !== "Revoked") };
+}
 export interface CreateConnectionInput {
   backendId: string;
   connectionKind: string;
