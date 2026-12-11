@@ -37,6 +37,7 @@ import {
   type MapNodeKind,
 } from "./backend-map-model";
 import { ToneChip } from "./tone-chip";
+import { GovernancePlanDetails } from "./governance-plan";
 
 const elk = new ELK();
 const NODE_WIDTH = 292;
@@ -461,6 +462,7 @@ function DetailPanel({ backendId, node, onClose }: { backendId: string; node: Ba
           ? <p className="m-0 text-xs text-muted-foreground">No gaps reported.</p>
           : <ul className="m-0 flex flex-col gap-1.5 pl-4 text-xs">{node.gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>}
       </div>
+      {node.plans?.map((plan, index) => <GovernancePlanDetails key={index} plan={plan} />)}
       <div className="mt-auto flex flex-wrap gap-2 pt-1">
         {node.href === undefined ? null : <Button asChild><Link href={node.href}>Open agent</Link></Button>}
         {node.gaps.length === 0 ? null : <Button asChild variant="outline"><Link href={`/backends/${encodeURIComponent(backendId)}?tab=findings`}>View findings</Link></Button>}

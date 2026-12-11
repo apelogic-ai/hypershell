@@ -565,6 +565,12 @@ export function governancePlan(
   return GOVERNANCE_PLANS[`${element}:${GOVERNANCE_GAP_ALIASES[code] ?? code}`]?.(context);
 }
 
+function governancePlanKey(element: GovernanceElement, code: string | undefined): string | undefined {
+  if (code === undefined) return undefined;
+  const key = `${element}:${GOVERNANCE_GAP_ALIASES[code] ?? code}`;
+  return GOVERNANCE_PLANS[key] === undefined ? undefined : key;
+}
+
 export function governanceElement(
   inventory: BackendInventoryView["inventory"],
   resourceRef: string,
@@ -583,7 +589,7 @@ function evidenceString(evidence: unknown, key: string): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-function relatedGateway(
+export function governancePlanContext(
   inventory: BackendInventoryView["inventory"],
   resourceRef: string,
 ): GovernancePlanContext | undefined {
@@ -619,12 +625,37 @@ function relatedGateway(
   };
 }
 
+export function governancePlansForResource(
+  inventory: BackendInventoryView["inventory"],
+  element: GovernanceElement,
+  resourceRef: string,
+  gapCodes: readonly (string | undefined)[],
+  findings: readonly BackendInventoryView["inventory"]["findings"][number][] = [],
+): GovernancePlan[] {
+  const context = governancePlanContext(inventory, resourceRef);
+  if (context === undefined) return [];
+  const seen = new Set<string>();
+  return [
+    ...findings.map((finding) => ({ code: finding.code, evidence: finding.evidence })),
+    ...gapCodes.map((code) => ({ code, evidence: undefined })),
+  ].flatMap(({ code, evidence }) => {
+    const key = governancePlanKey(element, code);
+    if (key === undefined || seen.has(key)) return [];
+    seen.add(key);
+    const plan = governancePlan(element, code, {
+      ...context,
+      expectedInterceptorArn: evidenceString(evidence, "expectedInterceptorArn"),
+    });
+    return plan === undefined ? [] : [plan];
+  });
+}
+
 export function findingGovernancePlan(
   inventory: BackendInventoryView["inventory"],
   finding: BackendInventoryView["inventory"]["findings"][number],
 ): GovernancePlan | undefined {
   const element = governanceElement(inventory, finding.resourceRef);
-  const context = relatedGateway(inventory, finding.resourceRef);
+  const context = governancePlanContext(inventory, finding.resourceRef);
   if (element === undefined || context === undefined) return undefined;
   return governancePlan(element, finding.code, {
     ...context,

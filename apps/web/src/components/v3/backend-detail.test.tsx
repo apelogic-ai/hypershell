@@ -21,7 +21,7 @@ const view: BackendInventoryView = {
       status: "READY",
       endpoints: [],
       governanceState: "ungoverned",
-      governanceGaps: [{ summary: "One." }, { summary: "Two." }],
+      governanceGaps: [{ kind: "entry-boundary", summary: "One." }, { summary: "Two." }],
     }],
     gateways: [{
       gatewayArn: "arn:example:gateway/entry",
@@ -88,6 +88,11 @@ describe("backend detail", () => {
         reason: "The interceptor function is outside this gateway's account.",
       },
     };
+    withSlots.inventory.findings.push({
+      code: "gateway.interceptor.unapproved",
+      resourceRef: withSlots.inventory.gateways[0]!.gatewayArn,
+      evidence: { expectedInterceptorArn: "arn:example:lambda/admission:live" },
+    });
     render(<BackendMap view={withSlots} />);
 
     const gateway = within(screen.getByTestId("backend-map-mobile")).getByRole("button", { name: /entry/u });
@@ -101,6 +106,9 @@ describe("backend detail", () => {
     expect(details).toHaveTextContent("Request check ARNarn:example:lambda/custom-audit:live");
     expect(details).toHaveTextContent("Response checkUnknown");
     expect(details).toHaveTextContent("Response check evidenceThe interceptor function is outside this gateway's account.");
+    expect(within(details).getByText("Govern this")).toBeInTheDocument();
+    expect(details).toHaveTextContent("entry-1");
+    expect(details).toHaveTextContent("arn:example:lambda/admission:live");
   });
 
   it("opens a managed harness with its runtime and dependency details", async () => {
@@ -132,6 +140,9 @@ describe("backend detail", () => {
     expect(within(panel).getByText("Endpoints").nextSibling).toHaveTextContent("live: 3 → 4");
     expect(within(panel).getByText("Memory").nextSibling).toHaveTextContent("AgentCore memory · arn:example:memory/managed");
     expect(within(panel).queryByRole("link", { name: "Open agent" })).toBeNull();
+    expect(within(panel).getByText("Govern this")).toBeInTheDocument();
+    expect(panel).toHaveTextContent("starts stay ungoverned");
+    expect(panel).toHaveTextContent("no HyperShell tool gateway");
   });
 
   it("filters gaps and closes a selected node's fact panel with Escape or its close button", async () => {
@@ -156,6 +167,9 @@ describe("backend detail", () => {
     expect(within(panel).getByText("Reached through").nextSibling).toHaveTextContent("entry");
     expect(panel).toHaveTextContent("One.");
     expect(panel).toHaveTextContent("Two.");
+    expect(within(panel).getByText("Govern this")).toBeInTheDocument();
+    expect(panel).toHaveTextContent("support-a1");
+    expect(panel).toHaveTextContent("entry (entry-1, arn:example:gateway/entry)");
     expect(within(panel).getByRole("link", { name: "Open agent" })).toHaveAttribute(
       "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
     );

@@ -3,6 +3,7 @@ import {
   findingTitle,
   gatewayConfiguration,
   gatewayRole,
+  governancePlansForResource,
   interceptorSlotText,
   statusChip,
   targetCheckChip,
@@ -10,6 +11,7 @@ import {
   targetTypeText,
   type BackendInventoryView,
   type Chip,
+  type GovernancePlan,
   type InventoryGateway,
   type InventoryHarness,
   type InventoryRuntime,
@@ -31,6 +33,7 @@ export interface BackendMapNode {
   gap: boolean;
   facts: MapFact[];
   gaps: string[];
+  plans?: GovernancePlan[];
   href?: string;
 }
 
@@ -93,17 +96,21 @@ function targetEdgeTone(inventory: BackendInventoryView["inventory"], gateway: I
 }
 
 function findingGaps(view: BackendInventoryView, references: ReadonlySet<string>): string[] {
-  return view.inventory.findings
-    .filter((finding) => references.has(finding.resourceRef))
-    .map((finding) => findingTitle(finding.code));
+  return matchingFindings(view, references).map((finding) => findingTitle(finding.code));
+}
+
+function matchingFindings(view: BackendInventoryView, references: ReadonlySet<string>) {
+  return view.inventory.findings.filter((finding) => references.has(finding.resourceRef));
 }
 
 function gatewayNode(view: BackendInventoryView, gateway: InventoryGateway, entry: boolean): BackendMapNode {
-  const gaps = findingGaps(view, new Set([
+  const references = new Set([
     gateway.gatewayArn,
     ...(gateway.workloadIdentityArn === undefined ? [] : [gateway.workloadIdentityArn]),
     ...(gateway.policyEngine === undefined ? [] : [gateway.policyEngine.arn]),
-  ]));
+  ]);
+  const findings = matchingFindings(view, references);
+  const gaps = findings.map((finding) => findingTitle(finding.code));
   const slotFacts = gateway.interceptorSlots === undefined
     ? []
     : ([
@@ -134,6 +141,7 @@ function gatewayNode(view: BackendInventoryView, gateway: InventoryGateway, entr
       ...slotFacts,
     ],
     gaps,
+    plans: governancePlansForResource(view.inventory, "gateway", gateway.gatewayArn, [], findings),
   };
 }
 
@@ -186,13 +194,15 @@ function toolGatewayText(runtime: InventoryRuntime, named: string[]): string | u
 
 function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reachedThrough: string[], toolGateways: string[]): BackendMapNode {
   const toolGatewayRow = toolGatewayText(runtime, toolGateways);
-  const governanceGaps = (runtime.governanceGaps ?? []).flatMap((gap) => gap.summary === undefined ? [] : [gap.summary]);
-  const findings = findingGaps(view, new Set([
+  const reportedGaps = runtime.governanceGaps ?? [];
+  const governanceGaps = reportedGaps.flatMap((gap) => gap.summary === undefined ? [] : [gap.summary]);
+  const references = new Set([
     runtime.agentRuntimeArn,
     ...(runtime.workloadIdentityArn === undefined ? [] : [runtime.workloadIdentityArn]),
     ...(runtime.endpoints ?? []).map((endpoint) => endpoint.agentRuntimeEndpointArn),
-  ]));
-  const gaps = [...new Set([...governanceGaps, ...findings])];
+  ]);
+  const findings = matchingFindings(view, references);
+  const gaps = [...new Set([...governanceGaps, ...findings.map((finding) => findingTitle(finding.code))])];
   const coverage = coverageChip(runtime.governanceState);
   return {
     id: runtime.agentRuntimeArn,
@@ -214,6 +224,13 @@ function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reac
       ...(toolGatewayRow === undefined ? [] : [{ label: "Calls tools through", value: toolGatewayRow }]),
     ],
     gaps,
+    plans: governancePlansForResource(
+      view.inventory,
+      "runtime",
+      runtime.agentRuntimeArn,
+      reportedGaps.map((gap) => gap.kind),
+      findings,
+    ),
     href: `/agents/${encodeURIComponent(runtime.agentRuntimeArn)}`,
   };
 }
@@ -244,9 +261,11 @@ function harnessNode(
     ...(harness.memory?.memoryArn === undefined ? [] : [harness.memory.memoryArn]),
     ...harness.hooks.flatMap((hook) => hook.targetArn === undefined ? [] : [hook.targetArn]),
   ]);
-  const governanceGaps = (environmentRuntime?.governanceGaps ?? [])
+  const reportedGaps = environmentRuntime?.governanceGaps ?? [];
+  const governanceGaps = reportedGaps
     .flatMap((gap) => gap.summary === undefined ? [] : [gap.summary]);
-  const gaps = [...new Set([...governanceGaps, ...findingGaps(view, references)])];
+  const findings = matchingFindings(view, references);
+  const gaps = [...new Set([...governanceGaps, ...findings.map((finding) => findingTitle(finding.code))])];
   return {
     id: harness.harnessArn,
     kind: "agent",
@@ -277,6 +296,13 @@ function harnessNode(
       { label: "Hooks", value: harness.hooks.map((hook) => `${harnessLabel(hook.event)}${hook.name === undefined ? "" : ` ${hook.name}`} → ${harnessLabel(hook.targetType)}`).join(", ") || "None reported" },
     ],
     gaps,
+    plans: governancePlansForResource(
+      view.inventory,
+      "harness",
+      harness.harnessArn,
+      reportedGaps.map((gap) => gap.kind),
+      findings,
+    ),
   };
 }
 
