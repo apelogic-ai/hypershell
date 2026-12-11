@@ -231,7 +231,7 @@ test("a finding's resource is named by the agent or gateway it is about", () => 
   assert.equal(findingResourceText(inventory, "arn:aws:iam::123456789012:role/example-runtime"), "example-runtime");
   assert.equal(findingResourceText(inventory, "plain-ref"), "plain-ref");
   assert.deepEqual(findingResource(inventory, runtimeArn, "backend-1"), {
-    label: "Support agent", type: "Agent", href: "/agents/support",
+    label: "Support agent", type: "Agent", href: "/agents/arn%3Aexample%3Aruntime%2Fsupport",
   });
   assert.deepEqual(findingResource(inventory, inventory.gateways[0]!.gatewayArn, "backend-1"), {
     label: inventory.gateways[0]!.name, type: "Gateway", href: "/backends/backend-1?tab=map",

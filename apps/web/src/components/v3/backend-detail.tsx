@@ -86,7 +86,7 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
             const name = runtime.agentRuntimeName ?? runtime.agentRuntimeId;
             const gaps = runtime.governanceGaps?.length ?? 0;
             return [
-              <MainCell key="agent" initials={initials(name)} title={name} href={`/agents/${encodeURIComponent(runtime.agentRuntimeId)}`} sub={runtime.agentRuntimeId} />,
+              <MainCell key="agent" initials={initials(name)} title={name} href={`/agents/${encodeURIComponent(runtime.agentRuntimeArn)}`} sub={runtime.agentRuntimeId} />,
               <span key="backend">{muted(backendName)}</span>,
               <span key="coverage" className="flex flex-wrap gap-1.5">
                 <ToneChip chip={coverageChip(runtime.governanceState)} />
@@ -107,7 +107,7 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
             const name = runtime.agentRuntimeName ?? runtime.agentRuntimeId;
             const access = bedrockAccessText(view.inventory, runtime);
             return [
-              <MainCell key="agent" initials={initials(name)} title={name} href={`/agents/${encodeURIComponent(runtime.agentRuntimeId)}`} sub={runtime.agentRuntimeId} />,
+              <MainCell key="agent" initials={initials(name)} title={name} href={`/agents/${encodeURIComponent(runtime.agentRuntimeArn)}`} sub={runtime.agentRuntimeId} />,
               <span key="route" className="text-sm">{inferenceRouteText(runtime)}</span>,
               <span key="endpoint" className="font-mono text-sm [overflow-wrap:anywhere]">{inferenceEndpointText(runtime)}</span>,
               <span key="access" className="text-sm text-muted-foreground" title={access.detail}>{access.text}</span>,

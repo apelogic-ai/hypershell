@@ -454,7 +454,7 @@ export function findingResource(
     return {
       label: runtime.agentRuntimeName ?? runtime.agentRuntimeId,
       type: "Agent",
-      href: `/agents/${encodeURIComponent(runtime.agentRuntimeId)}`,
+      href: `/agents/${encodeURIComponent(runtime.agentRuntimeArn)}`,
     };
   }
   const gateway = inventory.gateways.find((item) => item.gatewayArn === resourceRef);

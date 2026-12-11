@@ -3,7 +3,7 @@ import { Page } from "@/components/page.tsx";
 import { DetailSkeleton } from "@/components/skeletons.tsx";
 
 import { readWebConfig } from "@/lib/config.ts";
-import { agentRows, type AgentRuntime } from "@/lib/onboarding.ts";
+import { agentRows, type AgentReadItem, type AgentRuntime } from "@/lib/onboarding.ts";
 import type { Session } from "@/lib/session.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
@@ -13,6 +13,7 @@ import { SignInAgain } from "@/components/sections.tsx";
 export const dynamic = "force-dynamic";
 
 interface AgentDetail {
+  agent: AgentReadItem;
   runtimes: AgentRuntime[];
   gateways?: Array<{ gatewayId: string; name?: string }>;
 }
@@ -33,16 +34,20 @@ async function AgentSummary({ session, agentId, returnPath }: {
     throw error;
   }
   const runtime = detail.runtimes[0];
-  if (runtime === undefined) return <p className="notice">This agent was not found.</p>;
-  const [row] = agentRows([runtime]);
-  const gaps = (runtime.governanceGaps ?? []).flatMap((gap) => gap.summary ? [gap.summary] : []);
+  const [row] = agentRows([detail.agent]);
+  const gaps = (runtime?.governanceGaps ?? []).flatMap((gap) => gap.summary ? [gap.summary] : []);
   const gateways = detail.gateways ?? [];
   return (
     <>
       <dl>
         <dt>Name</dt><dd>{row!.name}</dd>
-        <dt>Status</dt><dd>{row!.status?.toLowerCase() ?? "Unknown"}</dd>
-        <dt>Governance</dt><dd>{row!.governance}</dd>
+        <dt>Assurance</dt><dd>{row!.assurance}</dd>
+        <dt>Agent ID</dt><dd className="break-all font-mono text-sm">{row!.id}</dd>
+        {row!.status === undefined ? null : <><dt>Status</dt><dd>{row!.status.toLowerCase()}</dd></>}
+        {runtime === undefined ? null : <><dt>Governance</dt><dd>{row!.governance}</dd></>}
+        {detail.agent.launcherArn === undefined ? null : <><dt>Launcher</dt><dd className="break-all font-mono text-sm">{detail.agent.launcherArn}</dd></>}
+        {detail.agent.owner === undefined ? null : <><dt>Owner</dt><dd>{detail.agent.owner}</dd></>}
+        {detail.agent.definitionHash === undefined ? null : <><dt>Definition hash</dt><dd className="break-all font-mono text-sm">{detail.agent.definitionHash}</dd></>}
       </dl>
       {gaps.length === 0 ? null : (
         <>

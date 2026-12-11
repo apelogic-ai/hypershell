@@ -71,7 +71,7 @@ test("portal token and inventory read operations are internal", () => {
 
   for (const [path, responseSchema] of [
     ["/api/v1/agents", "AgentList"],
-    ["/api/v1/agents/{agent_id}", "AgentInventory"],
+    ["/api/v1/agents/{agent_id}", "AgentDetail"],
     ["/api/v1/backends", "BackendList"],
     ["/api/v1/backends/{backend_id}/inventory", "BackendInventoryView"],
   ]) {
@@ -86,6 +86,23 @@ test("portal token and inventory read operations are internal", () => {
       `#/components/schemas/${responseSchema}`,
     );
   }
+});
+
+test("agent reads merge discovered and registered identities without closing future fields", () => {
+  const item = openApi.components.schemas.AgentReadItem;
+  assert.deepEqual(item.required, ["agentId", "displayName", "assurance", "findingCount"]);
+  assert.equal(item.additionalProperties, undefined);
+  assert.match(item.properties.agentId.description, /ARN.*discovered.*registered agent ID/iu);
+  assert.match(item.properties.assurance.description, /attested.*vouched/iu);
+
+  const list = openApi.components.schemas.AgentList;
+  assert.equal(list.properties.items.items.$ref, "./agent-inventory.schema.json#/$defs/runtime");
+  assert.equal(list.properties.agentItems.items.$ref, "#/components/schemas/AgentReadItem");
+
+  const detail = openApi.components.schemas.AgentDetail;
+  assert.equal(detail.allOf[0].$ref, "#/components/schemas/AgentInventory");
+  assert.equal(detail.allOf[1].properties.agent.$ref, "#/components/schemas/AgentReadItem");
+  assert.deepEqual(detail.allOf[1].required, ["agent"]);
 });
 
 test("the platform registers an agent identity without its definition", () => {

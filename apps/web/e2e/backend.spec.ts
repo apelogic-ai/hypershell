@@ -118,7 +118,9 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await selectedAgent.click();
   const panel = page.getByRole("complementary", { name: "Customer support agent details" });
   await expect(panel).toContainText("The resource policy admits callers outside the governed entry path.");
-  await expect(panel.getByRole("link", { name: "Open agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
+    await expect(panel.getByRole("link", { name: "Open agent" })).toHaveAttribute(
+      "href", "/agents/arn%3Aaws%3Abedrock-agentcore%3Aus-east-1%3A000000000000%3Aruntime%2Fsupport-agent-x1y2",
+    );
   const after = (await canvas.boundingBox())!;
   const panelBox = (await panel.boundingBox())!;
   const selectedAgentBox = (await selectedAgent.boundingBox())!;
@@ -318,7 +320,7 @@ test("the Findings tab orders resources first and says why each finding matters 
   await expect(findings.getByText("Why it matters:")).toHaveCount(4);
   await expect(findings.getByText("Restore the approved HyperShell interceptor on requests to this gateway.")).toHaveCount(2);
   await expect(findings.getByRole("link", { name: "Customer support agent" }))
-    .toHaveAttribute("href", "/agents/support-agent-x1y2");
+    .toHaveAttribute("href", "/agents/arn%3Aaws%3Abedrock-agentcore%3Aus-east-1%3A000000000000%3Aruntime%2Fsupport-agent-x1y2");
   await expect(findings).not.toContainText("Updates");
   await expectReadOnly(page);
 });
@@ -339,7 +341,9 @@ test("the Inventory tab names the backend by its registered identity and lists w
     ["Production", "Not governed\n1 gap", "2"],
     ["Production", "Governed", "0"],
   ]);
-  await expect(agents.getByRole("link", { name: "Customer support agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
+  await expect(agents.getByRole("link", { name: "Customer support agent" })).toHaveAttribute(
+    "href", "/agents/arn%3Aaws%3Abedrock-agentcore%3Aus-east-1%3A000000000000%3Aruntime%2Fsupport-agent-x1y2",
+  );
 
   const inference = page.getByRole("table", { name: "Inference" });
   await expect(inference.getByRole("row")).toHaveCount(3);

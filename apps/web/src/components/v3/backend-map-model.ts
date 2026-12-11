@@ -200,7 +200,7 @@ function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reac
       ...(toolGatewayRow === undefined ? [] : [{ label: "Calls tools through", value: toolGatewayRow }]),
     ],
     gaps,
-    href: `/agents/${encodeURIComponent(runtime.agentRuntimeId)}`,
+    href: `/agents/${encodeURIComponent(runtime.agentRuntimeArn)}`,
   };
 }
 

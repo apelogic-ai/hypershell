@@ -127,7 +127,9 @@ describe("backend detail", () => {
     expect(within(panel).getByText("Reached through").nextSibling).toHaveTextContent("entry");
     expect(panel).toHaveTextContent("One.");
     expect(panel).toHaveTextContent("Two.");
-    expect(within(panel).getByRole("link", { name: "Open agent" })).toHaveAttribute("href", "/agents/support-a1");
+    expect(within(panel).getByRole("link", { name: "Open agent" })).toHaveAttribute(
+      "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
+    );
     expect(within(panel).getByRole("link", { name: "View findings" })).toHaveAttribute("href", "/backends/b1?tab=findings");
 
     await user.keyboard("{Escape}");
@@ -178,7 +180,9 @@ describe("backend detail", () => {
         "Review the resource and update HyperShell for the latest guidance.",
       ],
     ]);
-    expect(within(table).getByRole("link", { name: "Support agent" })).toHaveAttribute("href", "/agents/support-a1");
+    expect(within(table).getByRole("link", { name: "Support agent" })).toHaveAttribute(
+      "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
+    );
     expect(within(table).queryByText("future-topic")).toBeNull();
   });
 
@@ -244,7 +248,9 @@ describe("backend detail", () => {
     expect(within(agents).getAllByRole("columnheader").map((cell) => cell.textContent))
       .toEqual(["Agent", "Backend", "Coverage", "Open findings"]);
     const agent = within(agents).getAllByRole("row")[1]!;
-    expect(within(agent).getByRole("link", { name: "Support agent" })).toHaveAttribute("href", "/agents/support-a1");
+    expect(within(agent).getByRole("link", { name: "Support agent" })).toHaveAttribute(
+      "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
+    );
     expect(cells(agent)).toEqual(["SASupport agentsupport-a1", "example-account", "Not governed2 gaps", "1"]);
 
     const gateways = screen.getByRole("table", { name: "Gateways" });
