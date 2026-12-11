@@ -441,7 +441,10 @@ function relatedAgentInventory(inventory: AgentInventory, runtime: AgentRuntime)
   };
 }
 
-function discoveredAgentReadItem(inventory: AgentInventory, runtime: AgentRuntime): AgentReadItem {
+function discoveredAgentReadItem(
+  inventory: AgentInventory,
+  runtime: AgentRuntime,
+): AgentReadItem {
   return {
     agentId: runtime.agentRuntimeArn,
     displayName: runtime.agentRuntimeName,
@@ -3470,7 +3473,10 @@ class PortalStore {
     });
   }
 
-  async listAgents(identity: PortalIdentity): Promise<{ items: AgentReadItem[] }> {
+  async listAgents(identity: PortalIdentity): Promise<{
+    items: AgentRuntime[];
+    agentItems: AgentReadItem[];
+  }> {
     return this.sql.begin(async (transaction) => {
       const rows = await transaction<InventoryRow[]>`
         SELECT backend_id, request_id, inventory, reported_at
@@ -3485,12 +3491,15 @@ class PortalStore {
         ORDER BY agent_id
       `;
       await this.audit(transaction, identity, "agents.list");
+      const inventories = rows.map((row) =>
+        withInferenceRoutes(row.inventory, this.config.modelGateways ?? [])
+      );
       return {
-        items: [
-          ...rows.flatMap((row) => {
-            const inventory = withInferenceRoutes(row.inventory, this.config.modelGateways ?? []);
-            return inventory.runtimes.map((runtime) => discoveredAgentReadItem(inventory, runtime));
-          }),
+        items: inventories.flatMap((inventory) => inventory.runtimes),
+        agentItems: [
+          ...inventories.flatMap((inventory) =>
+            inventory.runtimes.map((runtime) => discoveredAgentReadItem(inventory, runtime))
+          ),
           ...registrations.map(registeredAgentReadItem),
         ],
       };

@@ -443,14 +443,17 @@ test("keeps backend inventory and agent reads inside the credential tenant", asy
 
   const agents = await fetch(`${baseUrl}/api/v1/agents`, { headers: portalHeaders(firstToken) });
   assert.equal(agents.status, 200);
-  assert.deepEqual((await agents.json() as { items: unknown[] }).items, [{
-    agentId: inventory.runtimes[0]!.agentRuntimeArn,
-    displayName: inventory.runtimes[0]!.agentRuntimeName,
-    assurance: "attested",
-    status: inventory.runtimes[0]!.status,
-    governanceState: inventory.runtimes[0]!.governanceState,
-    findingCount: inventory.findings.length,
-  }]);
+  assert.deepEqual(await agents.json(), {
+    items: inventory.runtimes,
+    agentItems: [{
+      agentId: inventory.runtimes[0]!.agentRuntimeArn,
+      displayName: inventory.runtimes[0]!.agentRuntimeName,
+      assurance: "attested",
+      status: inventory.runtimes[0]!.status,
+      governanceState: inventory.runtimes[0]!.governanceState,
+      findingCount: inventory.findings.length,
+    }],
+  });
 
   const detail = await fetch(`${baseUrl}/api/v1/agents/agent-one`, {
     headers: portalHeaders(firstToken),
@@ -685,6 +688,10 @@ test("merges tenant discovered and registered agents with per-agent assurance", 
   assert.equal(listed.status, 200);
   assert.deepEqual(await listed.json(), {
     items: [{
+      ...canonicalInventory.runtimes[0]!,
+      inference: { ...canonicalInventory.runtimes[0]!.inference!, route: "gateway" },
+    }],
+    agentItems: [{
       agentId: canonicalInventory.runtimes[0]!.agentRuntimeArn,
       displayName: canonicalInventory.runtimes[0]!.agentRuntimeName,
       assurance: "attested",
@@ -1000,6 +1007,10 @@ test("returns each runtime's inference route, naming a configured gateway by its
     assert.deepEqual(routed.inference.endpoints, runtime.inference.endpoints);
   }
   assert.deepEqual(list.items, [{
+    ...runtime,
+    inference: { ...runtime.inference!, route: "HyperShell LiteLLM" },
+  }]);
+  assert.deepEqual(list.agentItems, [{
     agentId: runtime.agentRuntimeArn,
     displayName: runtime.agentRuntimeName,
     assurance: "attested",

@@ -455,7 +455,8 @@ async function handle(request, response) {
   if (route === "GET /api/v1/agents") {
     const view = productionInventory();
     return send(200, {
-      items: [
+      items: view.inventory.runtimes,
+      agentItems: [
         ...view.inventory.runtimes.map((runtime) => discoveredAgent(runtime, view)),
         registeredAgent,
       ],

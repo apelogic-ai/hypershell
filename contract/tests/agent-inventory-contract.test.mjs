@@ -96,7 +96,8 @@ test("agent reads merge discovered and registered identities without closing fut
   assert.match(item.properties.assurance.description, /attested.*vouched/iu);
 
   const list = openApi.components.schemas.AgentList;
-  assert.equal(list.properties.items.items.$ref, "#/components/schemas/AgentReadItem");
+  assert.equal(list.properties.items.items.$ref, "./agent-inventory.schema.json#/$defs/runtime");
+  assert.equal(list.properties.agentItems.items.$ref, "#/components/schemas/AgentReadItem");
 
   const detail = openApi.components.schemas.AgentDetail;
   assert.equal(detail.allOf[0].$ref, "#/components/schemas/AgentInventory");

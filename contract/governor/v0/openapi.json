@@ -2055,6 +2055,11 @@
         "properties": {
           "items": {
             "type": "array",
+            "items": { "$ref": "./agent-inventory.schema.json#/$defs/runtime" }
+          },
+          "agentItems": {
+            "type": "array",
+            "description": "The merged discovered and registered agent read model. The legacy items collection remains available for clients that read discovered runtimes directly.",
             "items": { "$ref": "#/components/schemas/AgentReadItem" }
           }
         }

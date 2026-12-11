@@ -18,7 +18,7 @@ const RETURN_PATH = "/agents";
 async function AgentList({ session }: { session: Session }) {
   let items: AgentReadItem[];
   try {
-    ({ items } = await userApiRequest<{ items: AgentReadItem[] }>(readWebConfig(), session, "/api/v1/agents"));
+    ({ agentItems: items } = await userApiRequest<{ agentItems: AgentReadItem[] }>(readWebConfig(), session, "/api/v1/agents"));
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={RETURN_PATH} />;
     throw error;
