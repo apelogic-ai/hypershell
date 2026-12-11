@@ -165,7 +165,7 @@ async function InventorySection({ session, backendId, returnPath, show }: Sectio
     return <p className="notice">This backend hasn&apos;t reported its inventory yet. Use Scan now to ask for it.</p>;
   }
   if (show === "map") return <BackendMap view={view} />;
-  if (show === "findings") return <BackendFindings view={view} />;
+  if (show === "findings") return <BackendFindings view={view} profile={backend.row.profile} />;
   return <BackendInventoryTables view={view} backendName={backend.row.name} />;
 }
 

@@ -1,13 +1,14 @@
 import Link from "next/link";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 // The prototype's list card: a custard header row and rows on a shared CSS grid, with a dashed empty state.
-export function DataTable({ columns, head, rows, empty, label }: {
+export function DataTable({ columns, head, rows, empty, label, stackOnPhone = false }: {
   columns: string;
   head: readonly string[];
   rows: ReactNode[][];
   empty: string;
   label: string;
+  stackOnPhone?: boolean;
 }) {
   if (rows.length === 0) {
     return (
@@ -16,15 +17,25 @@ export function DataTable({ columns, head, rows, empty, label }: {
       </div>
     );
   }
+  const responsiveColumns = { "--table-columns": columns } as CSSProperties;
   return (
     <div className="overflow-x-auto rounded-card border border-border bg-card">
-      <div role="table" aria-label={label} className="min-w-[720px]">
-        <div role="row" className="grid gap-4 bg-table-head px-4 py-[9px] text-xs font-semibold text-muted-foreground" style={{ gridTemplateColumns: columns }}>
+      <div role="table" aria-label={label} className={stackOnPhone ? "" : "min-w-[720px]"}>
+        <div role="row" className={`gap-4 bg-table-head px-4 py-[9px] text-xs font-semibold text-muted-foreground ${stackOnPhone ? "hidden md:grid md:[grid-template-columns:var(--table-columns)]" : "grid"}`} style={stackOnPhone ? responsiveColumns : { gridTemplateColumns: columns }}>
           {head.map((cell) => <span key={cell} role="columnheader">{cell}</span>)}
         </div>
         {rows.map((row, index) => (
-          <div key={index} role="row" className="grid items-center gap-4 border-t border-row-line px-4 py-[11px]" style={{ gridTemplateColumns: columns }}>
-            {row.map((cell, cellIndex) => <span key={cellIndex} role="cell" className="min-w-0">{cell}</span>)}
+          <div key={index} role="row" className={`items-center gap-4 border-t border-row-line px-4 py-[11px] ${stackOnPhone ? "grid grid-cols-1 md:[grid-template-columns:var(--table-columns)]" : "grid"}`} style={stackOnPhone ? responsiveColumns : { gridTemplateColumns: columns }}>
+            {row.map((cell, cellIndex) => (
+              <span
+                key={cellIndex}
+                role="cell"
+                data-label={stackOnPhone ? head[cellIndex] : undefined}
+                className={`min-w-0 ${stackOnPhone ? "before:mb-1 before:block before:text-[10px] before:font-bold before:uppercase before:tracking-[.05em] before:text-muted-foreground before:content-[attr(data-label)] md:before:hidden" : ""}`}
+              >
+                {cell}
+              </span>
+            ))}
           </div>
         ))}
       </div>

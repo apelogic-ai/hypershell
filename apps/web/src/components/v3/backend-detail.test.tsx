@@ -118,7 +118,7 @@ describe("backend detail", () => {
     }
   });
 
-  it("lists each finding with a plain title, the resource it is about and its topic", () => {
+  it("orders findings by resource, explains why each matters and says what to do", () => {
     render(<BackendFindings view={{
       ...view,
       inventory: {
@@ -130,17 +130,50 @@ describe("backend detail", () => {
       },
     }} />);
     const table = screen.getByRole("table", { name: "Findings" });
-    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Finding", "Resource", "Topic"]);
+    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent))
+      .toEqual(["Resource", "Finding", "Severity", "What to do"]);
     const rows = within(table).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
     expect(rows).toEqual([
-      ["Agent can be started outside the governed entry point", "Support agent", "Agent runtime"],
-      ["future.finding.code", "Whole backend", "future-topic"],
+      [
+        "Support agentAgent",
+        "Agent can be started outside the governed entry pointWhy it matters: Callers can start this agent without going through the governed entry point.",
+        "High",
+        "Restrict the agent's resource policy to the governed entry gateway.",
+      ],
+      [
+        "Whole backendBackend",
+        "future.finding.codeWhy it matters: This finding is not described by this version of HyperShell.",
+        "Needs review",
+        "Review the resource and update HyperShell for the latest guidance.",
+      ],
     ]);
+    expect(within(table).getByRole("link", { name: "Support agent" })).toHaveAttribute("href", "/agents/support-a1");
+    expect(within(table).queryByText("future-topic")).toBeNull();
   });
 
   it("says plainly when there are no findings", () => {
     render(<BackendFindings view={{ ...view, inventory: { ...view.inventory, findings: [] } }} />);
-    expect(screen.getByText("No findings for this backend.")).toBeInTheDocument();
+    expect(screen.getByText("No findings. Last scanned Dec 7 21:10 UTC.")).toBeInTheDocument();
+  });
+
+  it("uses red for high severity, orange for medium and neutral for low and review", () => {
+    render(<BackendFindings view={{
+      ...view,
+      inventory: {
+        ...view.inventory,
+        findings: [
+          { code: "gateway.authorizer.none", resourceRef: "inventory" },
+          { code: "gateway.interceptor.unapproved", resourceRef: "inventory" },
+          { code: "runtime.network.evidence-missing", resourceRef: "inventory" },
+          { code: "future.finding.code", resourceRef: "inventory" },
+        ],
+      },
+    }} />);
+
+    expect(screen.getByText("High")).toHaveClass("bg-red-50", "text-red-700");
+    expect(screen.getByText("Medium")).toHaveClass("bg-warn", "text-warn-foreground");
+    expect(screen.getByText("Low")).toHaveClass("bg-mute", "text-mute-foreground");
+    expect(screen.getByText("Needs review")).toHaveClass("bg-mute", "text-mute-foreground");
   });
 
   it("shows where each agent's model calls go: the route, the endpoint and the Bedrock models its role may call", () => {

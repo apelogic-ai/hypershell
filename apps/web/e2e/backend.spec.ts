@@ -281,17 +281,16 @@ test.describe("with a dark operating-system appearance", () => {
   });
 });
 
-test("the Findings tab lists each finding with a plain title, its resource and its topic", async ({ page }) => {
+test("the Findings tab orders resources first and says why each finding matters and what to do", async ({ page }) => {
   await page.goto(`${PRODUCTION}?tab=findings`);
   const findings = page.getByRole("table", { name: "Findings" });
   await expect(findings.getByRole("row")).toHaveCount(5);
-  const rows = await Promise.all(await rowTexts(findings));
-  expect(rows).toEqual([
-    ["Agent can be started outside the governed entry point", "Customer support agent", "Agent runtime"],
-    ["Gateway has no approved HyperShell interceptor", "support-entry", "Updates"],
-    ["Gateway accepts calls with no sign-in check", "ticket-tools", "Entry point"],
-    ["Gateway has no approved HyperShell interceptor", "ticket-tools", "Updates"],
-  ]);
+  await expect(findings.getByRole("columnheader")).toHaveText(["Resource", "Finding", "Severity", "What to do"]);
+  await expect(findings.getByText("Why it matters:")).toHaveCount(4);
+  await expect(findings.getByText("Restore the approved HyperShell interceptor on requests to this gateway.")).toHaveCount(2);
+  await expect(findings.getByRole("link", { name: "Customer support agent" }))
+    .toHaveAttribute("href", "/agents/support-agent-x1y2");
+  await expect(findings).not.toContainText("Updates");
   await expectReadOnly(page);
 });
 
