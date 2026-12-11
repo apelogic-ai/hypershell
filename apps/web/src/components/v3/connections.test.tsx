@@ -68,16 +68,28 @@ const connections: ConnectionList = {
 };
 
 describe("Connections", () => {
-  it("shows backend-scoped user and service account tables with delegated Connect coming soon", () => {
+  it("matches the account-card tables for declared user and service systems", async () => {
+    const user = userEvent.setup();
     render(<Connections backends={[backend]} selectedBackendId="backend-1" connections={connections} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
-    expect(screen.getByLabelText("Backend")).toHaveValue("backend-1");
-    expect(screen.getByRole("region", { name: "User accounts" })).toHaveTextContent("Source code");
-    expect(within(screen.getByRole("region", { name: "User accounts" })).getByRole("button", { name: "Connect Source code" })).toBeDisabled();
-    expect(screen.getByText("Coming soon")).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "Backend" })).toHaveTextContent("Production");
+    const users = screen.getByRole("region", { name: "User accounts" });
+    expect(within(users).getByRole("columnheader", { name: "System" })).toBeVisible();
+    expect(within(users).getByRole("columnheader", { name: "Signed in as" })).toBeVisible();
+    expect(within(users).getByRole("columnheader", { name: "Agent" })).toBeVisible();
+    expect(within(users).getByRole("row", { name: /Source code/u })).toHaveTextContent("Coming soon");
+    expect(within(users).getByRole("button", { name: "Connect Source code" })).toBeDisabled();
+    expect(within(users).getByText("S", { selector: "span" })).toBeVisible();
     const service = screen.getByRole("region", { name: "Service accounts" });
-    expect(service).toHaveTextContent("Work items");
-    expect(service).toHaveTextContent("Failed");
-    expect(service).toHaveTextContent("The account was refused.");
+    expect(service).toHaveTextContent("Tenant admins");
+    expect(within(service).getByRole("columnheader", { name: "Signs in as" })).toBeVisible();
+    expect(within(service).getByRole("columnheader", { name: "Used by" })).toBeVisible();
+    const row = within(service).getByRole("row", { name: /Work items/u });
+    expect(row).toHaveTextContent("Failed");
+    expect(row).toHaveTextContent("The account was refused.");
+    expect(within(row).getByText("W", { selector: "span" })).toBeVisible();
+    expect(within(row).getByRole("button", { name: "Delete" })).toHaveAttribute("data-variant", "destructiveOutline");
+    await user.click(within(users).getByRole("button", { name: "User accounts" }));
+    expect(within(users).queryByRole("table")).toBeNull();
   });
 
   it("adds a declared service account through a write-only generated form", async () => {

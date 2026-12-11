@@ -29,7 +29,7 @@ test.beforeEach(async ({ context, baseURL }) => {
 async function openForm(page: Page) {
   await page.goto("/connections");
   await expect(page.getByRole("heading", { level: 1, name: "Connections" })).toBeVisible();
-  await expect(page.getByLabel("Backend")).toHaveValue("7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01");
+  await expect(page.getByRole("combobox", { name: "Backend" })).toHaveText("Production");
   await page.getByRole("region", { name: "Service accounts" }).getByRole("button", { name: "Add account" }).click();
   await page.getByRole("dialog", { name: "Add a service account" }).getByRole("button", { name: "Jira" }).click();
   await expect(page).toHaveURL(/\/connections$/u);
@@ -43,7 +43,7 @@ async function addConnection(page: Page) {
   await page.getByLabel("Client ID").fill("browser-client-id");
   await page.getByLabel("Client secret").fill("browser-client-secret");
   await page.getByRole("dialog", { name: "Add Jira account" }).getByRole("button", { name: "Add account" }).click();
-  await expect(page.getByText("Work items added · Setting up")).toBeVisible();
+  await expect(page.getByText("Work items added · Pending")).toBeVisible();
   await expect(page).toHaveURL(/\/connections$/u);
 
   const request = await connectionRequest();
@@ -128,6 +128,14 @@ for (const viewport of [
     test("shows a Failed connection and its reason", async ({ page }) => {
       await setFixture("backends=one&connections=failed");
       await page.goto("/connections");
+      const users = page.getByRole("region", { name: "User accounts" });
+      await expect(users.getByRole("button", { name: "Connect Jira" })).toBeDisabled();
+      const services = page.getByRole("region", { name: "Service accounts" });
+      if (viewport.name === "desktop") {
+        await expect(users.getByRole("columnheader", { name: "Signed in as" })).toBeVisible();
+        await expect(services.getByRole("columnheader", { name: "Signs in as" })).toBeVisible();
+        await expect(services.getByRole("columnheader", { name: "Used by" })).toBeVisible();
+      }
       await expect(page.getByText("Failed")).toBeVisible();
       await expect(page.getByText("The account was refused.")).toBeVisible();
       await expectNoPageOverflow(page);

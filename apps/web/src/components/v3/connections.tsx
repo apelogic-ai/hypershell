@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { encryptConnectionValue } from "@/lib/connection-value.ts";
 import {
   connectionName,
@@ -15,7 +16,7 @@ import {
   type ConnectionSummary,
   type CreateConnectionInput,
 } from "@/lib/connections.ts";
-import { ToneChip } from "./tone-chip";
+import styles from "./connections.module.css";
 
 export type CreateConnectionResult = { kind: "created"; name: string; phase?: string } | { kind: "refused"; message: string };
 export type DeleteConnectionResult = { kind: "accepted"; phase?: string } | { kind: "refused"; message: string };
@@ -34,18 +35,18 @@ const fieldLabel = (name: string) => {
     .toLowerCase();
   return `${words[0]?.toUpperCase() ?? ""}${words.slice(1)}`;
 };
-const phaseChip = (phase?: string) =>
+const phaseStatus = (phase?: string) =>
   phase === "Active"
-    ? { label: "Ready", tone: "good" as const }
+    ? { label: "Ready", tone: "success" as const }
     : phase === "Failed"
-      ? { label: "Failed", tone: "bad" as const }
+      ? { label: "Failed", tone: "danger" as const }
       : phase === "Revoking"
-        ? { label: "Deleting", tone: "warn" as const }
+        ? { label: "Deleting", tone: "neutral" as const }
         : phase === "Revoked"
-          ? { label: "Deleted", tone: "mute" as const }
+          ? { label: "Deleted", tone: "neutral" as const }
           : phase === "Provisioning" || phase === "Unverified"
-            ? { label: "Setting up", tone: "info" as const }
-            : { label: phase || "Not reported", tone: "mute" as const };
+            ? { label: "Pending", tone: "neutral" as const }
+            : { label: phase || "Pending", tone: "neutral" as const };
 const reason = (connection: ConnectionSummary) => {
   const conditions = connection.status.conditions ?? [];
   for (let index = conditions.length - 1; index >= 0; index -= 1) {
@@ -116,7 +117,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
       setValues({});
       setKind(undefined);
       setPicker(false);
-      setMessage(`${result.name} added · ${phaseChip(result.phase).label}`);
+      setMessage(`${result.name} added · ${phaseStatus(result.phase).label}`);
       router.refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "The account could not be added. Try again.");
@@ -138,18 +139,13 @@ export function Connections({ backends, selectedBackendId, connections, createCo
     <div className="grid w-full min-w-0 gap-6">
       <label className="grid max-w-sm gap-1.5 text-sm font-semibold">
         Backend
-        <select
-          aria-label="Backend"
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+        <Select
           value={backend.id}
-          onChange={(event) => globalThis.location.assign(`/connections?backend=${encodeURIComponent(event.target.value)}`)}
+          onValueChange={(value) => globalThis.location.assign(`/connections?backend=${encodeURIComponent(value)}`)}
         >
-          {backends.map((backend) => (
-            <option key={backend.id} value={backend.id}>
-              {backend.name}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger aria-label="Backend"><SelectValue /></SelectTrigger>
+          <SelectContent>{backends.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
+        </Select>
       </label>
       {backend.kinds.length === 0 ? (
         <p className="m-0 rounded-card border border-dashed border-input px-6 py-8 text-center text-sm text-muted-foreground">
@@ -159,59 +155,29 @@ export function Connections({ backends, selectedBackendId, connections, createCo
         <>
           {delegatedKinds.length > 0 || userRows.length > 0 ? (
             <AccountsSection title="User accounts" count={userRows.length}>
-              <AccountsTable label="User accounts" rows={userRows} empty="No user accounts yet." action={() => null} />
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                {delegatedKinds.map((item) => (
-                  <div className="flex items-center justify-between rounded-md border px-3 py-2" key={item.kind}>
-                    <span className="font-semibold">{systemName(item.kind)}</span>
-                    <span className="flex items-center gap-2">
-                      <span className="text-xs text-muted-foreground">Coming soon</span>
-                      <Button aria-label={`Connect ${systemName(item.kind)}`} disabled>
-                        Connect
-                      </Button>
-                    </span>
-                  </div>
-                ))}
-              </div>
+              <UserAccountsTable kinds={delegatedKinds} rows={userRows} />
             </AccountsSection>
           ) : null}
           <AccountsSection
             title="Service accounts"
             count={serviceRows.length}
+            badge="Tenant admins"
             add={
               serviceKinds.length ? (
                 <Button aria-label="Add account" onClick={() => setPicker(true)}>
-                  + Add account
+                  <PlusIcon /> Add account
                 </Button>
               ) : undefined
             }
           >
-            <AccountsTable
-              label="Service accounts"
+            <ServiceAccountsTable
               rows={serviceRows}
-              empty="No service accounts yet."
-              detail={(connection) => ((connections.inUseConnectionIds ?? []).includes(connection.metadata.id) ? "Agents are using this connection." : reason(connection))}
-              action={(connection) =>
-                confirming === connection.metadata.id ? (
-                  <span className="flex flex-wrap items-center justify-end gap-2">
-                    <span>Delete {connection.spec.displayName}?</span>
-                    <Button variant="destructive" disabled={pending} onClick={() => void remove(connection)}>
-                      Delete
-                    </Button>
-                    <Button variant="outline" onClick={() => setConfirming(undefined)}>
-                      Cancel
-                    </Button>
-                  </span>
-                ) : (
-                  <Button
-                    variant="outline"
-                    disabled={(connections.inUseConnectionIds ?? []).includes(connection.metadata.id)}
-                    onClick={() => setConfirming(connection.metadata.id)}
-                  >
-                    Delete
-                  </Button>
-                )
-              }
+              inUseConnectionIds={connections.inUseConnectionIds ?? []}
+              confirming={confirming}
+              pending={pending}
+              onCancel={() => setConfirming(undefined)}
+              onConfirm={setConfirming}
+              onRemove={(connection) => void remove(connection)}
             />
           </AccountsSection>
         </>
@@ -310,61 +276,195 @@ export function Connections({ backends, selectedBackendId, connections, createCo
   );
 }
 
-function AccountsSection({ title, count, add, children }: { title: string; count: number; add?: React.ReactNode; children: React.ReactNode }) {
+function AccountsSection({
+  title,
+  count,
+  badge,
+  add,
+  children,
+}: {
+  title: string;
+  count: number;
+  badge?: string;
+  add?: ReactNode;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(true);
+  const contentId = useId();
   return (
-    <section aria-label={title} className="grid w-full min-w-0 gap-3" role="region">
-      <header className="flex items-center gap-3">
-        <h2 className="m-0 text-lg font-semibold">{title}</h2>
-        <span className="rounded-full bg-mute px-2 py-0.5 text-xs font-semibold">{count}</span>
-        <span className="ml-auto">{add}</span>
+    <section aria-label={title} className="w-full min-w-0 overflow-hidden rounded-card border bg-card" role="region">
+      <header className="flex min-h-16 flex-wrap items-center gap-3 px-4 py-3">
+        <h2 className="m-0">
+          <button
+            aria-controls={contentId}
+            aria-expanded={open}
+            className="flex cursor-pointer items-center gap-3 border-0 bg-transparent p-0 text-left text-lg font-semibold text-inherit"
+            onClick={() => setOpen((current) => !current)}
+            type="button"
+          >
+            <ChevronIcon open={open} />
+            {title}
+          </button>
+        </h2>
+        <span aria-label={`${count} ${count === 1 ? "account" : "accounts"}`} className="text-xs text-muted-foreground">{count}</span>
+        {badge ? <span className="rounded-full bg-mute px-2 py-1 text-xs font-semibold text-muted-foreground">{badge}</span> : null}
+        {add ? <span className="ml-auto">{add}</span> : null}
       </header>
-      {children}
+      <div hidden={!open} id={contentId}>
+        {children}
+      </div>
     </section>
   );
 }
-function AccountsTable({
-  label,
-  rows,
-  empty,
-  detail = reason,
-  action,
-}: {
-  label: string;
-  rows: ConnectionSummary[];
-  empty: string;
-  detail?(connection: ConnectionSummary): string | undefined;
-  action(connection: ConnectionSummary): React.ReactNode;
-}) {
-  if (!rows.length) return <p className="m-0 rounded-card border border-dashed border-input px-6 py-8 text-center text-sm text-muted-foreground">{empty}</p>;
+
+function ChevronIcon({ open }: { open: boolean }) {
   return (
-    <div className="w-full min-w-0 rounded-card border">
-      <table aria-label={label} className="w-full table-fixed text-left text-sm">
-        <thead className="bg-table-head text-xs text-muted-foreground">
-          <tr>
-            <th className="w-[30%] px-2 py-2 sm:px-4">System / Name</th>
-            <th className="w-[18%] px-2 py-2 sm:px-4">Status</th>
-            <th className="w-[27%] px-2 py-2 sm:px-4">Detail</th>
-            <th className="w-[25%] px-2 py-2 sm:px-4">
-              <span className="sr-only">Actions</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((connection) => (
-            <tr className="border-t" key={connection.metadata.id}>
-              <td className="break-words px-2 py-3 sm:px-4">
-                <strong>{systemName(connection.spec.connectionKind)}</strong> · {connection.spec.displayName}
+    <svg aria-hidden="true" className={`size-4 transition-transform ${open ? "rotate-90" : ""}`} fill="none" viewBox="0 0 16 16">
+      <path d="m6 3 5 5-5 5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 16 16">
+      <path d="M8 3v10M3 8h10" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function SystemCell({ system, name }: { system: string; name?: string }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span aria-hidden="true" className="inline-flex size-7 shrink-0 items-center justify-center rounded-control bg-primary text-xs font-bold text-primary-foreground">
+        {system.slice(0, 1).toUpperCase()}
+      </span>
+      <span className="min-w-0 break-words">
+        <strong>{system}</strong>
+        {name ? <> · {name}</> : null}
+      </span>
+    </span>
+  );
+}
+
+function StatusBadge({ phase }: { phase?: string }) {
+  const status = phaseStatus(phase);
+  const palette =
+    status.tone === "success"
+      ? "bg-green-50 text-green-800"
+      : status.tone === "danger"
+        ? "bg-red-50 text-red-700"
+        : "bg-mute text-muted-foreground";
+  const dot = status.tone === "success" ? "bg-green-600" : status.tone === "danger" ? "bg-red-600" : "bg-muted-foreground";
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-xs font-semibold ${palette}`}>
+      <span aria-hidden="true" className={`size-1.5 rounded-full ${dot}`} />
+      {status.label}
+    </span>
+  );
+}
+
+function UserAccountsTable({ kinds, rows }: { kinds: ConnectionKindDeclaration[]; rows: ConnectionSummary[] }) {
+  return (
+    <table aria-label="User accounts" className={styles.table}>
+      <thead>
+        <tr>
+          <th>System</th>
+          <th>Signed in as</th>
+          <th>Agent</th>
+          <th>Status</th>
+          <th><span className="sr-only">Action</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {kinds.map((kind) => {
+          const connection = rows.find(({ spec }) => spec.connectionKind === kind.kind);
+          const system = systemName(kind.kind);
+          return (
+            <tr key={kind.kind}>
+              <td data-label="System"><SystemCell system={system} /></td>
+              <td data-label="Signed in as">{connection?.spec.authorization.subjectRef ?? "-"}</td>
+              <td data-label="Agent">-</td>
+              <td data-label="Status"><StatusBadge phase={connection?.status.phase} /></td>
+              <td className={styles.rowActions}>
+                <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                  <span className="text-xs text-muted-foreground">Coming soon</span>
+                  <Button aria-label={`Connect ${system}`} disabled>Connect</Button>
+                </span>
               </td>
-              <td className="px-2 py-3 sm:px-4">
-                <ToneChip chip={phaseChip(connection.status.phase)} />
-              </td>
-              <td className="break-words px-2 py-3 text-muted-foreground sm:px-4">{detail(connection) ?? "-"}</td>
-              <td className="px-2 py-3 text-right sm:px-4">{action(connection)}</td>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function ServiceAccountsTable({
+  rows,
+  inUseConnectionIds,
+  confirming,
+  pending,
+  onCancel,
+  onConfirm,
+  onRemove,
+}: {
+  rows: ConnectionSummary[];
+  inUseConnectionIds: string[];
+  confirming?: string;
+  pending: boolean;
+  onCancel(): void;
+  onConfirm(id: string): void;
+  onRemove(connection: ConnectionSummary): void;
+}) {
+  if (!rows.length) return <p className="m-0 border-t px-4 py-6 text-sm text-muted-foreground">No service accounts yet.</p>;
+  return (
+    <table aria-label="Service accounts" className={styles.table}>
+      <thead>
+        <tr>
+          <th>System / Name</th>
+          <th>Signs in as</th>
+          <th>Used by</th>
+          <th>Status</th>
+          <th><span className="sr-only">Action</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((connection) => {
+          const inUse = inUseConnectionIds.includes(connection.metadata.id);
+          const failureReason = reason(connection);
+          return (
+            <tr key={connection.metadata.id}>
+              <td data-label="System / Name">
+                <SystemCell system={systemName(connection.spec.connectionKind)} name={connection.spec.displayName} />
+              </td>
+              <td data-label="Signs in as">-</td>
+              <td data-label="Used by">{inUse ? "Agents" : "-"}</td>
+              <td data-label="Status">
+                <span className="grid justify-items-start gap-1">
+                  <StatusBadge phase={connection.status.phase} />
+                  {failureReason ? <span className="text-xs text-red-700">{failureReason}</span> : null}
+                </span>
+              </td>
+              <td className={styles.rowActions}>
+                {confirming === connection.metadata.id ? (
+                  <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                    <span className="text-sm">Delete {connection.spec.displayName}?</span>
+                    <Button variant="destructiveOutline" disabled={pending} onClick={() => onRemove(connection)}>Delete</Button>
+                    <Button variant="outline" onClick={onCancel}>Cancel</Button>
+                  </span>
+                ) : (
+                  <span className="inline-grid justify-items-end gap-1">
+                    <Button variant="destructiveOutline" disabled={inUse} onClick={() => onConfirm(connection.metadata.id)}>Delete</Button>
+                    {inUse ? <span className="text-xs text-muted-foreground">Agents are using this connection.</span> : null}
+                  </span>
+                )}
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 function Field({ label, value, onChange, secret = false }: { label: string; value: string; onChange(value: string): void; secret?: boolean }) {
