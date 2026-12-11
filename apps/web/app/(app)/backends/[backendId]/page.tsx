@@ -6,9 +6,9 @@ import { SectionBoundary } from "@/components/section-boundary.tsx";
 import { SignInAgain } from "@/components/sections.tsx";
 import { DetailSkeleton, ListSkeleton } from "@/components/skeletons.tsx";
 import {
-  BackendBadges,
   BackendGovernorFacts,
   BackendInventoryTables,
+  BackendMetadata,
   BackendScans,
   BackendTabs,
 } from "@/components/v3/backend-detail";
@@ -90,14 +90,8 @@ async function lastScanned(session: Session, backendId: string) {
 
 async function BackendHeader({ session, backendId, returnPath }: SectionProps) {
   let backend: Awaited<ReturnType<typeof connectedBackend>>;
-  let activeRequestId: string | undefined;
-  let scanned: Awaited<ReturnType<typeof lastScanned>>;
   try {
-    [backend, activeRequestId, scanned] = await Promise.all([
-      connectedBackend(session, backendId),
-      scanInProgress(session, backendId),
-      lastScanned(session, backendId),
-    ]);
+    backend = await connectedBackend(session, backendId);
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
     throw error;
@@ -115,32 +109,42 @@ async function BackendHeader({ session, backendId, returnPath }: SectionProps) {
       <PageHeader
         title={backend.row.name}
         back={{ href: "/backends", label: "← Backends" }}
-        badges={<BackendBadges kind={backend.row.kind} profile={backend.row.profile} heard={backend.row.lastHeartbeatAt !== undefined} />}
-        actions={<div className="flex items-center gap-2">
-          <Button asChild variant="outline"><Link href={`/connections?backend=${encodeURIComponent(backendId)}`}>Connections</Link></Button>
-          <ScanNow
-            backendId={backendId}
-            activeRequestId={activeRequestId}
-            lastScanned={scanned}
-            start={startScan}
-            progress={scanProgress}
-          />
-        </div>}
+        actions={<Button asChild variant="outline"><Link href={`/connections?backend=${encodeURIComponent(backendId)}`}>Connections</Link></Button>}
       />
-      <p className="m-0 font-mono text-xs text-muted-foreground">Backend ID {backendId}</p>
+      <BackendMetadata
+        backendId={backendId}
+        kind={backend.row.kind}
+        profile={backend.row.profile}
+        heard={backend.row.lastHeartbeatAt !== undefined}
+      />
     </div>
   );
 }
 
 async function TabsWithCount({ session, backendId, current }: { session: Session; backendId: string; current: BackendTab }) {
   const connected = await connectedBackend(session, backendId).catch(() => undefined);
-  const view = connected === undefined ? undefined : await readInventory(session, backendId).catch(() => undefined);
+  const [view, activeRequestId, scanned] = connected === undefined
+    ? [undefined, undefined, undefined] as const
+    : await Promise.all([
+      readInventory(session, backendId).catch(() => undefined),
+      scanInProgress(session, backendId),
+      lastScanned(session, backendId),
+    ]);
   return (
     <BackendTabs
       backendId={backendId}
       current={current}
       inventoryCount={view && inventoryCount(view.inventory)}
       findingCount={view?.inventory.findings.length}
+      controls={connected === undefined ? undefined : (
+        <ScanNow
+          backendId={backendId}
+          activeRequestId={activeRequestId}
+          lastScanned={scanned}
+          start={startScan}
+          progress={scanProgress}
+        />
+      )}
     />
   );
 }
@@ -161,7 +165,7 @@ async function InventorySection({ session, backendId, returnPath, show }: Sectio
     return <p className="notice">This backend hasn&apos;t reported its inventory yet. Use Scan now to ask for it.</p>;
   }
   if (show === "map") return <BackendMap view={view} />;
-  if (show === "findings") return <BackendFindings view={view} />;
+  if (show === "findings") return <BackendFindings view={view} profile={backend.row.profile} />;
   return <BackendInventoryTables view={view} backendName={backend.row.name} />;
 }
 

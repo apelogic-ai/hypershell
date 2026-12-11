@@ -25,11 +25,26 @@ async function expectReadOnly(page: Page) {
 
 test("the backend opens on an interactive factual map", async ({ page }) => {
   await page.goto(PRODUCTION);
-  // The kind and the profile its Governor reports, beside the name.
+  // The header keeps the primary action beside the name and lists the backend identity below it.
   const heading = page.getByRole("heading", { name: "Production", level: 1 });
-  await expect(heading.locator("..")).toContainText("Amazon Bedrock AgentCore");
-  await expect(heading.locator("..")).toContainText("Discovery and governance");
+  await expect(heading.locator("..").locator("..")).toContainText("Connections");
+  await expect(heading.locator("..")).not.toContainText("Discovery and governance");
+  const metadata = page.getByTestId("backend-metadata");
+  await expect(metadata.getByText("Backend ID", { exact: true }).locator("+ dd"))
+    .toHaveText("7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01");
+  await expect(metadata.getByText("Type", { exact: true }).locator("+ dd")).toHaveText("Amazon Bedrock AgentCore");
+  await expect(metadata.getByText("Mode", { exact: true }).locator("+ dd")).toHaveText("Discovery and governance");
+
+  // Scan status and its action share the tab row, after the tabs and in that order.
+  const tabsRow = page.getByTestId("backend-tabs-row");
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
+  await expect(tabsRow.getByTestId("last-scanned")).toContainText("Last scanned");
+  await expect(tabsRow.getByRole("button", { name: "Scan now" })).toBeVisible();
+  await expect(tabsRow.getByRole("link", { name: "Connections" })).toHaveCount(0);
+  const scanOrder = await tabsRow.locator("[data-testid='last-scanned'], button").allInnerTexts();
+  expect(scanOrder).toHaveLength(2);
+  expect(scanOrder[0]).toMatch(/^Last scanned 5 min ago/u);
+  expect(scanOrder[1]).toBe("Scan now");
   await expect(tabs.getByRole("link")).toHaveText(["Map", "Inventory 9", "Findings 4", "Governor"]);
   await expect(tabs.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "Callers" })).toHaveCount(0);
@@ -99,14 +114,47 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await expect.poll(graphTopGap).toBeLessThan(70);
 
   const before = (await canvas.boundingBox())!;
-  await canvas.getByRole("button", { name: "Agent Customer support agent" }).click();
+  const selectedAgent = canvas.getByRole("button", { name: "Agent Customer support agent" });
+  await selectedAgent.click();
   const panel = page.getByRole("complementary", { name: "Customer support agent details" });
   await expect(panel).toContainText("The resource policy admits callers outside the governed entry path.");
   await expect(panel.getByRole("link", { name: "Open agent" })).toHaveAttribute("href", "/agents/support-agent-x1y2");
   const after = (await canvas.boundingBox())!;
   const panelBox = (await panel.boundingBox())!;
-  expect(after.width).toBeLessThan(before.width);
-  expect(after.x + after.width).toBeLessThanOrEqual(panelBox.x);
+  const selectedAgentBox = (await selectedAgent.boundingBox())!;
+  expect(after).toEqual(before);
+  expect(panelBox.x).toBeGreaterThanOrEqual(selectedAgentBox.x + selectedAgentBox.width);
+  expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(after.x + after.width);
+  await expect(selectedAgent).toHaveAttribute("aria-pressed", "true");
+
+  const target = canvas.getByRole("button", { name: "Tool target tickets" });
+  await target.click();
+  const targetPanel = page.getByRole("complementary", { name: "tickets details" });
+  const targetPanelPosition = page.getByTestId("backend-map-detail-position");
+  const [targetBox, targetPanelBox] = [(await target.boundingBox())!, (await targetPanelPosition.boundingBox())!];
+  expect((await canvas.boundingBox())!).toEqual(before);
+  expect(targetPanelBox.x + targetPanelBox.width).toBeLessThanOrEqual(targetBox.x);
+  expect(targetPanelBox.y).toBeGreaterThanOrEqual(after.y + 12);
+  expect(targetPanelBox.y + targetPanelBox.height).toBeLessThanOrEqual(after.y + after.height - 12);
+  expect(await targetPanelPosition.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+  await expect(target).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(targetPanel).toHaveCount(0);
+
+  await selectedAgent.click();
+  await mapControls.getByRole("button", { name: "Zoom in" }).click();
+  await expect(panel).toHaveCount(0);
+
+  await selectedAgent.click();
+  const panningPanel = page.getByRole("complementary", { name: "Customer support agent details" });
+  const pane = canvas.locator(".react-flow__pane");
+  const paneBox = (await pane.boundingBox())!;
+  await page.mouse.move(paneBox.x + 80, paneBox.y + paneBox.height - 100);
+  await page.mouse.down();
+  await page.mouse.move(paneBox.x + 120, paneBox.y + paneBox.height - 80, { steps: 4 });
+  await page.mouse.up();
+  await expect(panningPanel).toHaveCount(0);
+  await mapControls.getByRole("button", { name: "Reset layout" }).click();
 
   await page.getByRole("button", { name: "Gaps only" }).click();
   await expect(canvas.getByRole("button", { name: "Agent Ticket triage agent" })).toHaveAttribute("data-dimmed", "true");
@@ -117,8 +165,6 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await mapControls.getByRole("button", { name: "Zoom in" }).click();
   await expect(viewport).not.toHaveAttribute("style", beforeZoom ?? "");
   await mapControls.getByRole("button", { name: "Reset layout" }).click();
-  await panel.getByRole("button", { name: "Close" }).click();
-  await expect(panel).toHaveCount(0);
   await expectReadOnly(page);
 });
 
@@ -235,24 +281,24 @@ test.describe("with a dark operating-system appearance", () => {
   });
 });
 
-test("the Findings tab lists each finding with a plain title, its resource and its topic", async ({ page }) => {
+test("the Findings tab orders resources first and says why each finding matters and what to do", async ({ page }) => {
   await page.goto(`${PRODUCTION}?tab=findings`);
   const findings = page.getByRole("table", { name: "Findings" });
   await expect(findings.getByRole("row")).toHaveCount(5);
-  const rows = await Promise.all(await rowTexts(findings));
-  expect(rows).toEqual([
-    ["Agent can be started outside the governed entry point", "Customer support agent", "Agent runtime"],
-    ["Gateway has no approved HyperShell interceptor", "support-entry", "Updates"],
-    ["Gateway accepts calls with no sign-in check", "ticket-tools", "Entry point"],
-    ["Gateway has no approved HyperShell interceptor", "ticket-tools", "Updates"],
-  ]);
+  await expect(findings.getByRole("columnheader")).toHaveText(["Resource", "Finding", "Severity", "What to do"]);
+  await expect(findings.getByText("Why it matters:")).toHaveCount(4);
+  await expect(findings.getByText("Restore the approved HyperShell interceptor on requests to this gateway.")).toHaveCount(2);
+  await expect(findings.getByRole("link", { name: "Customer support agent" }))
+    .toHaveAttribute("href", "/agents/support-agent-x1y2");
+  await expect(findings).not.toContainText("Updates");
   await expectReadOnly(page);
 });
 
 test("the Inventory tab names the backend by its registered identity and lists what it reported", async ({ page }) => {
   await page.goto(`${PRODUCTION}?tab=inventory`);
   await expect(page.getByRole("heading", { level: 1, name: "Production" })).toBeVisible();
-  await expect(page.getByText("Backend ID 7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01")).toBeVisible();
+  await expect(page.getByTestId("backend-metadata").getByText("Backend ID", { exact: true }).locator("+ dd"))
+    .toHaveText("7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01");
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
   await expect(tabs.getByRole("link", { name: "Inventory 9" })).toHaveAttribute("aria-current", "page");
 

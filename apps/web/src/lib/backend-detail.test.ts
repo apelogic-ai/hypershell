@@ -4,6 +4,8 @@ import { test } from "node:test";
 import {
   backendTab,
   cardTone,
+  findingGuidance,
+  findingResource,
   findingResourceText,
   findingTitle,
   findingTopicText,
@@ -172,7 +174,12 @@ test("each known finding code reads as a plain sentence, and a new code shows as
     "inventory.evidence-missing",
   ]) {
     const title = findingTitle(code);
+    const guidance = findingGuidance(code, "governance");
     assert.notEqual(title, code, code);
+    assert.equal(guidance.title, title);
+    assert.match(guidance.why, /^[A-Z].*\.$/u, `${code}: why it matters is a plain sentence`);
+    assert.match(guidance.whatToDo, /^[A-Z].*\.$/u, `${code}: what to do is a plain sentence`);
+    assert.doesNotMatch(guidance.whatToDo, /admission/iu, `${code}: what to do is plain language`);
     assert.match(title, /^[A-Z].*[^.]$/u, `${code}: a sentence-case title without a full stop`);
     assert.doesNotMatch(title, /authorit|admission/iu, `${code}: plain language`);
   }
@@ -182,6 +189,16 @@ test("each known finding code reads as a plain sentence, and a new code shows as
     "Connection setup can reach the public internet",
   );
   assert.equal(findingTitle(undefined), "Unnamed finding");
+  assert.deepEqual(findingGuidance("future.finding.code", "governance"), {
+    title: "future.finding.code",
+    severity: { label: "Needs review", tone: "mute" },
+    why: "This finding is not described by this version of HyperShell.",
+    whatToDo: "Review the resource and update HyperShell for the latest guidance.",
+  });
+  assert.equal(
+    findingGuidance("gateway.interceptor.unapproved", "discovery").whatToDo,
+    "Expected while this backend is discovery only. Switch it to governance to put HyperShell's check in front of it.",
+  );
 });
 
 test("finding topics read in plain words, and a new topic shows as it is", () => {
@@ -200,6 +217,15 @@ test("a finding's resource is named by the agent or gateway it is about", () => 
   assert.equal(findingResourceText(inventory, "inventory"), "Whole backend");
   assert.equal(findingResourceText(inventory, "arn:aws:iam::123456789012:role/example-runtime"), "example-runtime");
   assert.equal(findingResourceText(inventory, "plain-ref"), "plain-ref");
+  assert.deepEqual(findingResource(inventory, runtimeArn, "backend-1"), {
+    label: "Support agent", type: "Agent", href: "/agents/support",
+  });
+  assert.deepEqual(findingResource(inventory, inventory.gateways[0]!.gatewayArn, "backend-1"), {
+    label: inventory.gateways[0]!.name, type: "Gateway", href: "/backends/backend-1?tab=map",
+  });
+  assert.deepEqual(findingResource(inventory, "inventory", "backend-1"), {
+    label: "Whole backend", type: "Backend", href: "/backends/backend-1?tab=inventory",
+  });
 });
 
 test("a tool target is checked only when its gateway runs an approved interceptor, from what discovery reported", () => {

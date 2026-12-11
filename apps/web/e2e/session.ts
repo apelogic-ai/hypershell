@@ -18,7 +18,7 @@ export async function connectionRequest(): Promise<Record<string, unknown>> {
 }
 
 // A sealed session for the fixture's example user, as the sign-in flow would set it.
-export async function signIn(context: BrowserContext, baseURL: string | undefined) {
+export async function signIn(context: BrowserContext, baseURL: string | undefined, role: "admin" | "member" = "admin") {
   if (!secret) throw new Error("WEB_SESSION_SECRET is required");
   const now = Math.floor(Date.now() / 1000);
   const value = seal("session", {
@@ -27,6 +27,7 @@ export async function signIn(context: BrowserContext, baseURL: string | undefine
     providerId: "smoke",
     name: "Alex Example",
     email: "alex@example.test",
+    role,
     userAccessToken: "fixture-user-token",
     userAccessTokenExpiresAt: now + 3000,
     expiresAt: now + 3600,

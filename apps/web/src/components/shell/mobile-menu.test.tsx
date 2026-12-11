@@ -17,7 +17,7 @@ import { MobileMenu } from "./mobile-menu";
 
 const app: AppState = {
   tenant: { id: "example-tenant" },
-  user: { id: "u1", name: "Alex Example", email: "alex@example.test", providerLabel: "Example sign-in" },
+  user: { id: "u1", name: "Alex Example", email: "alex@example.test", providerLabel: "Example sign-in", role: "admin" },
 };
 
 // While the dialog is open, Radix hides the rest of the page from assistive technology.
@@ -42,7 +42,9 @@ describe("MobileMenu", () => {
     expect(groups).toEqual(["Overview", "Govern", "Tenant"]);
     expect(within(dialog).getByText("example-tenant")).toBeInTheDocument();
     expect(within(dialog).getByText("Alex Example")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: /Alex Example/u })).toHaveAttribute("href", "/settings");
+    expect(within(dialog).getByText("Admin")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Sign out" })).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Close menu" })).toBeInTheDocument();
     expect(document.body).toHaveAttribute("data-scroll-locked");
   });

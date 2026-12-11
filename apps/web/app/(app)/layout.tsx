@@ -23,6 +23,7 @@ export default async function SignedInLayout({ children }: { children: ReactNode
       ...(session.name ? { name: session.name } : {}),
       ...(session.email ? { email: session.email } : {}),
       providerLabel: provider?.label ?? session.providerId,
+      role: session.role ?? "member",
     },
   };
   return (

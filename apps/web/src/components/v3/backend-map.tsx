@@ -21,7 +21,7 @@ import {
 import ELK from "elkjs/lib/elk.bundled.js";
 import { Minus, Plus, RotateCcw, X } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cardTone, type BackendInventoryView } from "@/lib/backend-detail.ts";
@@ -46,6 +46,14 @@ const COLUMN_LEFT = 24;
 const COLUMN_TOP = 16;
 const ROW_GAP = 28;
 const FIT_PADDING = "3%";
+const PANEL_WIDTH = 280;
+const PANEL_GAP = 12;
+const PANEL_MARGIN = 12;
+interface PanelPosition {
+  left: number;
+  top: number;
+  side: "left" | "right";
+}
 // Columns are placed in the model's order; the Callers column is present only when a report names direct callers.
 const columnIndex = (model: BackendMapModel, column: MapColumnId) => model.columns.findIndex((candidate) => candidate.id === column);
 const BORDERS = { bad: "border-foreground", warn: "border-tangerine", plain: "border-good" } as const;
@@ -242,17 +250,17 @@ function ColumnLabels({ model }: { model: BackendMapModel }) {
   );
 }
 
-function MapControls({ onReset }: { onReset: () => void }) {
+function MapControls({ onReset, onMove }: { onReset: () => void; onMove: () => void }) {
   const { zoomIn, zoomOut } = useReactFlow();
   const { zoom } = useViewport();
   return (
     <Panel position="bottom-left" className="!m-3">
       <div role="group" aria-label="Map controls" className="flex items-center overflow-hidden rounded-control border border-hunter bg-card shadow-sm">
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="Zoom out" onClick={() => void zoomOut({ duration: 150 })} className="rounded-none">
+        <Button type="button" variant="ghost" size="icon-sm" aria-label="Zoom out" onClick={() => { onMove(); void zoomOut({ duration: 150 }); }} className="rounded-none">
           <Minus aria-hidden />
         </Button>
         <span className="w-12 border-x border-good text-center font-mono text-[11px] tabular-nums text-hunter">{Math.round(zoom * 100)}%</span>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="Zoom in" onClick={() => void zoomIn({ duration: 150 })} className="rounded-none">
+        <Button type="button" variant="ghost" size="icon-sm" aria-label="Zoom in" onClick={() => { onMove(); void zoomIn({ duration: 150 }); }} className="rounded-none">
           <Plus aria-hidden />
         </Button>
         <Button type="button" variant="ghost" size="sm" aria-label="Reset layout" onClick={onReset} className="rounded-none border-l border-good">
@@ -263,19 +271,22 @@ function MapControls({ onReset }: { onReset: () => void }) {
   );
 }
 
-function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover }: {
+function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover, onPanelPosition }: {
   model: BackendMapModel;
   selected: string | undefined;
   hovered: string | undefined;
   filter: "all" | "gaps";
   onSelect: (id: string | undefined) => void;
   onHover: (id: string | undefined) => void;
+  onPanelPosition: (position: PanelPosition | undefined) => void;
 }) {
   const { fitView, getViewport, setViewport } = useReactFlow();
+  const viewport = useViewport();
   const initial = useMemo(() => fallbackNodes(model, onHover), [model, onHover]);
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(initial);
   const [layout, setLayout] = useState<FlowNode[]>(initial);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const flowRef = useRef<HTMLDivElement>(null);
   const rowCount = Math.max(1, ...model.columns.map((column) => column.nodeIds.length));
   const minimumCanvasHeight = Math.max(220, COLUMN_TOP + rowCount * NODE_HEIGHT + (rowCount - 1) * ROW_GAP + 90);
   const [canvasHeight, setCanvasHeight] = useState(minimumCanvasHeight);
@@ -313,6 +324,29 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
     return () => { current = false; };
   }, [fitToTop, model, onHover, setNodes]);
 
+  useEffect(() => {
+    const node = selected === undefined ? undefined : nodes.find((candidate) => candidate.id === selected);
+    const flow = flowRef.current;
+    if (node === undefined || flow === null) {
+      onPanelPosition(undefined);
+      return;
+    }
+    const side = node.data.item.column === model.columns.at(-1)?.id ? "left" : "right";
+    const nodeLeft = viewport.x + node.position.x * viewport.zoom;
+    const nodeTop = flow.offsetTop + viewport.y + node.position.y * viewport.zoom;
+    const nodeWidth = (node.measured?.width ?? node.width ?? NODE_WIDTH) * viewport.zoom;
+    const rawLeft = side === "left"
+      ? nodeLeft - PANEL_WIDTH - PANEL_GAP
+      : nodeLeft + nodeWidth + PANEL_GAP;
+    const left = Math.max(PANEL_MARGIN, Math.min(rawLeft, flow.clientWidth - PANEL_WIDTH - PANEL_MARGIN));
+    const minimumVisibleHeight = Math.min(320, flow.clientHeight - PANEL_MARGIN * 2);
+    const top = Math.max(
+      flow.offsetTop + PANEL_MARGIN,
+      Math.min(nodeTop, flow.offsetTop + flow.clientHeight - minimumVisibleHeight - PANEL_MARGIN),
+    );
+    onPanelPosition({ left, top, side });
+  }, [model.columns, nodes, onPanelPosition, selected, viewport.x, viewport.y, viewport.zoom]);
+
   const activeId = hovered ?? selected;
   const active = activeId === undefined ? undefined : connectedNodeIds(activeId, model.edges);
   const displayNodes = nodes.map((node) => ({
@@ -331,7 +365,17 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
   return (
     <div ref={canvasRef} data-testid="backend-map-canvas" style={{ height: canvasHeight }} className="flex min-w-0 flex-col overflow-hidden rounded-card border border-good bg-[#f7fbf1]">
       <ColumnLabels model={model} />
-      <div className="min-h-0 flex-1">
+      <div
+        ref={flowRef}
+        onPointerDown={(event) => {
+          if (
+            event.target instanceof Element
+            && event.target.closest(".react-flow__pane") !== null
+            && event.target.closest(".react-flow__node") === null
+          ) onSelect(undefined);
+        }}
+        className="min-h-0 flex-1"
+      >
         <ReactFlow<FlowNode>
           aria-label="Backend relationship map"
           forceColorMode="light"
@@ -350,7 +394,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover 
           elementsSelectable
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#c5d5ad" />
-          <MapControls onReset={reset} />
+          <MapControls onReset={reset} onMove={() => onSelect(undefined)} />
         </ReactFlow>
       </div>
     </div>
@@ -423,15 +467,68 @@ function DetailPanel({ backendId, node, onClose }: { backendId: string; node: Ba
   );
 }
 
+function PositionedDetailPanel({ backendId, node, position, onClose }: {
+  backendId: string;
+  node: BackendMapNode;
+  position: PanelPosition | undefined;
+  onClose: () => void;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const preferredTop = position?.top ?? PANEL_MARGIN;
+  const [top, setTop] = useState(preferredTop);
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const container = panel?.offsetParent;
+    if (panel === null || !(container instanceof HTMLElement)) return;
+    const place = () => {
+      const availableHeight = Math.max(0, container.clientHeight - PANEL_MARGIN * 2);
+      const panelHeight = Math.min(panel.scrollHeight, availableHeight);
+      setTop(Math.max(PANEL_MARGIN, Math.min(preferredTop, container.clientHeight - panelHeight - PANEL_MARGIN)));
+    };
+    place();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(place);
+    observer.observe(container);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [node.id, preferredTop]);
+
+  return (
+    <div
+      ref={panelRef}
+      data-testid="backend-map-detail-position"
+      data-side={position?.side}
+      style={{ left: position?.left ?? PANEL_MARGIN, top }}
+      className="mt-3 md:absolute md:z-20 md:mt-0 md:max-h-[calc(100%-24px)] md:w-[280px] md:overflow-y-auto"
+    >
+      <DetailPanel backendId={backendId} node={node} onClose={onClose} />
+    </div>
+  );
+}
+
 export function BackendMap({ view }: { view: BackendInventoryView }) {
   const model = useMemo(() => buildBackendMapModel(view), [view]);
   const [filter, setFilter] = useState<"all" | "gaps">("all");
   const [selected, setSelected] = useState<string>();
   const [hovered, setHovered] = useState<string>();
+  const [panelPosition, setPanelPosition] = useState<PanelPosition>();
   const selectedNode = selected === undefined ? undefined : model.nodeById[selected];
   const activeId = hovered ?? selected;
   const active = activeId === undefined ? undefined : connectedNodeIds(activeId, model.edges);
   const onHover = useCallback((id: string | undefined) => setHovered(id), []);
+  const onPanelPosition = useCallback((position: PanelPosition | undefined) => {
+    setPanelPosition(position);
+  }, []);
+
+  useEffect(() => {
+    if (selected === undefined) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelected(undefined);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [selected]);
 
   if (model.nodes.length === 0) return <p className="notice">Nothing discovered yet. The first scan may still be running.</p>;
   return (
@@ -456,7 +553,7 @@ export function BackendMap({ view }: { view: BackendInventoryView }) {
         data-testid="backend-map-desktop"
         data-panel-open={String(selectedNode !== undefined)}
         data-map-filter={filter}
-        className={`grid min-w-0 gap-3 ${selectedNode === undefined ? "md:grid-cols-1" : "md:grid-cols-[minmax(0,1fr)_280px]"}`}
+        className="relative min-w-0"
       >
         <div data-testid="backend-map-mobile" className="grid grid-cols-1 items-start gap-3 md:hidden">
           {model.columns.map((column) => (
@@ -473,10 +570,25 @@ export function BackendMap({ view }: { view: BackendInventoryView }) {
         </div>
         <div className="hidden min-w-0 md:block">
           <ReactFlowProvider>
-            <BackendMapCanvas model={model} selected={selected} hovered={hovered} filter={filter} onSelect={setSelected} onHover={onHover} />
+            <BackendMapCanvas
+              model={model}
+              selected={selected}
+              hovered={hovered}
+              filter={filter}
+              onSelect={setSelected}
+              onHover={onHover}
+              onPanelPosition={onPanelPosition}
+            />
           </ReactFlowProvider>
         </div>
-        {selectedNode === undefined ? null : <DetailPanel backendId={view.backendId} node={selectedNode} onClose={() => setSelected(undefined)} />}
+        {selectedNode === undefined ? null : (
+          <PositionedDetailPanel
+            backendId={view.backendId}
+            node={selectedNode}
+            position={panelPosition}
+            onClose={() => setSelected(undefined)}
+          />
+        )}
       </div>
     </div>
   );

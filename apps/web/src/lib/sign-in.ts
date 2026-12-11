@@ -166,6 +166,7 @@ async function exchangeAtApi(
   tenantId: string;
   accessToken: string;
   accessTokenExpiresAt: number;
+  role: "admin" | "member";
 }> {
   let response: Response;
   try {
@@ -193,12 +194,14 @@ async function exchangeAtApi(
   const claims = jwtClaims(result?.access_token);
   if (typeof result?.access_token !== "string" ||
       typeof result.expires_in !== "number" || !Number.isFinite(result.expires_in) || result.expires_in <= 0 ||
-      typeof claims?.user_id !== "string" || typeof claims.tenant_id !== "string") {
+      typeof claims?.user_id !== "string" || typeof claims.tenant_id !== "string" ||
+      (claims.role !== "admin" && claims.role !== "member")) {
     throw new SignInFailure("api_refused");
   }
   return {
     userId: claims.user_id,
     tenantId: claims.tenant_id,
+    role: claims.role,
     accessToken: result.access_token,
     accessTokenExpiresAt: dependencies.now() + result.expires_in,
   };
@@ -230,11 +233,12 @@ export async function completeSignIn(
   const claims = jwtClaims(idToken);
   if (claims?.nonce !== transaction.nonce) throw new SignInFailure("nonce_mismatch");
   if (!issuedForThisAttempt(claims, provider, dependencies.now())) throw new SignInFailure("token_invalid");
-  const { userId, tenantId, accessToken, accessTokenExpiresAt } = await exchangeAtApi(config, idToken, dependencies);
+  const { userId, tenantId, role, accessToken, accessTokenExpiresAt } = await exchangeAtApi(config, idToken, dependencies);
   return {
     userId,
     tenantId,
     providerId: provider.id,
+    role,
     ...(typeof claims.email === "string" ? { email: claims.email } : {}),
     ...(typeof claims.name === "string" ? { name: claims.name } : {}),
     userAccessToken: accessToken,

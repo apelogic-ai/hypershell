@@ -5,9 +5,8 @@ import { describe, expect, it } from "vitest";
 import type { BackendInventoryView } from "@/lib/backend-detail.ts";
 
 import { BackendFindings } from "./backend-findings";
-import { BackendBadges, BackendGovernorFacts, BackendInventoryTables, BackendScans, BackendTabs } from "./backend-detail";
+import { BackendGovernorFacts, BackendInventoryTables, BackendMetadata, BackendScans, BackendTabs } from "./backend-detail";
 import { BackendMap } from "./backend-map";
-import { PageHeader } from "./page-header";
 
 const runtimeArn = "arn:example:runtime/support";
 const view: BackendInventoryView = {
@@ -75,7 +74,7 @@ describe("backend detail", () => {
     expect(screen.getByTestId("backend-map-canvas")).toBeInTheDocument();
   });
 
-  it("filters gaps and opens a resizing fact panel from a node selection", async () => {
+  it("filters gaps and closes a selected node's fact panel with Escape or its close button", async () => {
     const user = userEvent.setup();
     render(<BackendMap view={view} />);
     const shell = screen.getByTestId("backend-map-desktop");
@@ -100,7 +99,13 @@ describe("backend detail", () => {
     expect(within(panel).getByRole("link", { name: "Open agent" })).toHaveAttribute("href", "/agents/support-a1");
     expect(within(panel).getByRole("link", { name: "View findings" })).toHaveAttribute("href", "/backends/b1?tab=findings");
 
-    await user.click(within(panel).getByRole("button", { name: "Close" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("complementary", { name: "Support agent details" })).toBeNull();
+    expect(shell).toHaveAttribute("data-panel-open", "false");
+
+    await user.click(within(mobile).getByRole("button", { name: /Support agent/u }));
+    const reopened = screen.getByRole("complementary", { name: "Support agent details" });
+    await user.click(within(reopened).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("complementary", { name: "Support agent details" })).toBeNull();
     expect(shell).toHaveAttribute("data-panel-open", "false");
   });
@@ -113,7 +118,7 @@ describe("backend detail", () => {
     }
   });
 
-  it("lists each finding with a plain title, the resource it is about and its topic", () => {
+  it("orders findings by resource, explains why each matters and says what to do", () => {
     render(<BackendFindings view={{
       ...view,
       inventory: {
@@ -125,17 +130,50 @@ describe("backend detail", () => {
       },
     }} />);
     const table = screen.getByRole("table", { name: "Findings" });
-    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Finding", "Resource", "Topic"]);
+    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent))
+      .toEqual(["Resource", "Finding", "Severity", "What to do"]);
     const rows = within(table).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
     expect(rows).toEqual([
-      ["Agent can be started outside the governed entry point", "Support agent", "Agent runtime"],
-      ["future.finding.code", "Whole backend", "future-topic"],
+      [
+        "Support agentAgent",
+        "Agent can be started outside the governed entry pointWhy it matters: Callers can start this agent without going through the governed entry point.",
+        "High",
+        "Restrict the agent's resource policy to the governed entry gateway.",
+      ],
+      [
+        "Whole backendBackend",
+        "future.finding.codeWhy it matters: This finding is not described by this version of HyperShell.",
+        "Needs review",
+        "Review the resource and update HyperShell for the latest guidance.",
+      ],
     ]);
+    expect(within(table).getByRole("link", { name: "Support agent" })).toHaveAttribute("href", "/agents/support-a1");
+    expect(within(table).queryByText("future-topic")).toBeNull();
   });
 
   it("says plainly when there are no findings", () => {
     render(<BackendFindings view={{ ...view, inventory: { ...view.inventory, findings: [] } }} />);
-    expect(screen.getByText("No findings for this backend.")).toBeInTheDocument();
+    expect(screen.getByText("No findings. Last scanned Dec 7 21:10 UTC.")).toBeInTheDocument();
+  });
+
+  it("uses red for high severity, orange for medium and neutral for low and review", () => {
+    render(<BackendFindings view={{
+      ...view,
+      inventory: {
+        ...view.inventory,
+        findings: [
+          { code: "gateway.authorizer.none", resourceRef: "inventory" },
+          { code: "gateway.interceptor.unapproved", resourceRef: "inventory" },
+          { code: "runtime.network.evidence-missing", resourceRef: "inventory" },
+          { code: "future.finding.code", resourceRef: "inventory" },
+        ],
+      },
+    }} />);
+
+    expect(screen.getByText("High")).toHaveClass("bg-red-50", "text-red-700");
+    expect(screen.getByText("Medium")).toHaveClass("bg-warn", "text-warn-foreground");
+    expect(screen.getByText("Low")).toHaveClass("bg-mute", "text-mute-foreground");
+    expect(screen.getByText("Needs review")).toHaveClass("bg-mute", "text-mute-foreground");
   });
 
   it("shows where each agent's model calls go: the route, the endpoint and the Bedrock models its role may call", () => {
@@ -277,20 +315,12 @@ describe("backend detail", () => {
     expect(screen.getByText("No scans yet. Use Scan now to ask the Governor for one.")).toBeInTheDocument();
   });
 
-  it("shows the backend's kind and install profile as badges beside its name", () => {
-    render(<PageHeader title="Production" badges={<BackendBadges kind="agentcore" profile="discovery" heard />} />);
-    const heading = screen.getByRole("heading", { name: "Production" });
-    const row = heading.parentElement!;
-    expect(within(row).getByText("Amazon Bedrock AgentCore")).toBeInTheDocument();
-    expect(within(row).getByText("Discovery only")).toBeInTheDocument();
-  });
-
-  it("says it's waiting for the Governor before it is heard from, and shows nothing it doesn't know", () => {
-    const { rerender } = render(<BackendBadges kind={undefined} profile={undefined} heard={false} />);
-    expect(screen.getByText("Waiting for Governor")).toBeInTheDocument();
-    rerender(<BackendBadges kind={undefined} profile={undefined} heard />);
-    expect(screen.queryByText("Waiting for Governor")).toBeNull();
-    expect(screen.queryByText(/AgentCore|Discovery/u)).toBeNull();
+  it("lists the backend ID, type and mode, without a profile badge beside the title", () => {
+    render(<BackendMetadata backendId="backend-1" kind="agentcore" profile="discovery" heard />);
+    const metadata = screen.getByTestId("backend-metadata");
+    expect(within(metadata).getAllByRole("term").map((term) => term.textContent)).toEqual(["Backend ID", "Type", "Mode"]);
+    expect(within(metadata).getAllByRole("definition").map((definition) => definition.textContent))
+      .toEqual(["backend-1", "Amazon Bedrock AgentCore", "Discovery only"]);
   });
 
   it("names the Governor version without repeating the profile badge or a constant connection fact", () => {
