@@ -195,24 +195,73 @@ describe("backend detail", () => {
     expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent))
       .toEqual(["Resource", "Finding", "Severity", "What to do"]);
     const rows = within(table).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
-    expect(rows).toEqual([
-      [
-        "Support agentAgent",
-        "Agent can be started outside the governed entry pointWhy it matters: Callers can start this agent without going through the governed entry point.",
-        "High",
-        "Restrict the agent's resource policy to the governed entry gateway.",
-      ],
-      [
-        "Whole backendBackend",
-        "future.finding.codeWhy it matters: This finding is not described by this version of HyperShell.",
-        "Needs review",
-        "Review the resource and update HyperShell for the latest guidance.",
-      ],
+    expect(rows[0]?.slice(0, 3)).toEqual([
+      "Support agentAgent",
+      "Agent can be started outside the governed entry pointWhy it matters: Callers can start this agent without going through the governed entry point.",
+      "High",
+    ]);
+    expect(rows[0]?.[3]).toContain("Govern this");
+    expect(rows[0]?.[3]).toContain("Control-plane steps");
+    expect(rows[0]?.[3]).toContain("Customer steps");
+    expect(rows[0]?.[3]).toContain("Test steps");
+    expect(rows[0]?.[3]).toContain("Scan now");
+    expect(rows[1]).toEqual([
+      "Whole backendBackend",
+      "future.finding.codeWhy it matters: This finding is not described by this version of HyperShell.",
+      "Needs review",
+      "Review the resource and update HyperShell for the latest guidance.",
     ]);
     expect(within(table).getByRole("link", { name: "Support agent" })).toHaveAttribute(
       "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
     );
     expect(within(table).queryByText("future-topic")).toBeNull();
+  });
+
+  it("selects definitive governance steps for gateway, runtime and managed-harness findings", () => {
+    const governed = structuredClone(view);
+    const harnessRuntimeArn = "arn:example:runtime/managed";
+    governed.inventory.runtimes.push({
+      agentRuntimeArn: harnessRuntimeArn,
+      agentRuntimeId: "managed-runtime",
+      agentRuntimeName: "Managed runtime",
+      governanceState: "ungoverned",
+      governanceGaps: [{ kind: "entry-boundary", summary: "The harness can be started directly." }],
+    });
+    governed.inventory.harnesses = [{
+      harnessArn: "arn:example:harness/managed",
+      harnessId: "managed",
+      harnessName: "Managed support",
+      executionRoleArn: "arn:example:role/harness",
+      environment: { type: "AGENTCORE_RUNTIME", runtimeArn: harnessRuntimeArn, runtimeId: "managed-runtime" },
+      endpoints: [],
+      versions: [],
+      tools: [{ type: "AGENTCORE_GATEWAY", name: "tools", resourceArn: "arn:example:gateway/tools" }],
+      hooks: [],
+    }];
+    governed.inventory.gateways.push({
+      gatewayArn: "arn:example:gateway/tools",
+      gatewayId: "tools-1",
+      name: "tools",
+      targets: [],
+      interceptors: [{}],
+    });
+    governed.inventory.findings = [
+      { code: "gateway.interceptor.unapproved", resourceRef: governed.inventory.gateways[0]!.gatewayArn },
+      { code: "runtime.resource-policy.unrestricted", resourceRef: runtimeArn },
+      { code: "runtime.resource-policy.unrestricted", resourceRef: harnessRuntimeArn },
+    ];
+
+    render(<BackendFindings view={governed} profile="governance" />);
+
+    const plans = screen.getAllByText("Govern this");
+    expect(plans).toHaveLength(3);
+    expect(screen.getByText("Managed support")).toBeInTheDocument();
+    expect(screen.getAllByText("Control-plane steps")).toHaveLength(3);
+    expect(screen.getAllByText("Customer steps")).toHaveLength(3);
+    expect(screen.getAllByText("Test steps")).toHaveLength(3);
+    expect(screen.getAllByText(/starts stay ungoverned/u)).toHaveLength(2);
+    expect(screen.getByText(/tools-1/u)).toBeInTheDocument();
+    expect(screen.queryByText(/module "runtime_closure"/u)).toBeNull();
   });
 
   it("says plainly when there are no findings", () => {

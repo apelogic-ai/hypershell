@@ -31,6 +31,7 @@ import {
   activeScan,
   scanOutcome,
   SCAN_WAIT_MINUTES,
+  governancePlan,
   type DiscoveryRequestItem,
 } from "./backend-detail.ts";
 
@@ -227,6 +228,62 @@ test("each known finding code reads as a plain sentence, and a new code shows as
     findingGuidance("gateway.interceptor.unapproved", "discovery").whatToDo,
     "Expected while this backend is discovery only. Switch it to governance to put HyperShell's check in front of it.",
   );
+});
+
+test("the three current governance gaps have data-driven control-plane, customer and proof steps", () => {
+  for (const [element, code, context] of [
+    ["gateway", "gateway.interceptor.unapproved", {
+      resourceName: "entry",
+      resourceId: "gateway-1",
+      resourceArn: "arn:example:gateway/gateway-1",
+      expectedInterceptorArn: "arn:example:lambda/admission:live",
+    }],
+    ["runtime", "runtime.resource-policy.unrestricted", {
+      resourceName: "Support agent",
+      resourceId: "runtime-1",
+      resourceArn: "arn:example:runtime/runtime-1",
+      relatedGateways: [{ name: "entry", id: "gateway-1", arn: "arn:example:gateway/gateway-1" }],
+    }],
+    ["harness", "runtime.resource-policy.unrestricted", {
+      resourceName: "Managed support",
+      resourceId: "harness-1",
+      resourceArn: "arn:example:harness/harness-1",
+      relatedGateways: [{ name: "tools", id: "gateway-2", arn: "arn:example:gateway/gateway-2" }],
+    }],
+  ] as const) {
+    const plan = governancePlan(element, code, context);
+    assert.ok(plan, `${element}:${code}`);
+    assert.match(plan.controlPlane, /HyperShell cannot/u);
+    assert.ok(plan.customer.length >= 2);
+    assert.ok(plan.test.length >= 3);
+    assert.match(plan.test.at(-1)?.instruction ?? "", /Scan now/u);
+    assert.match(plan.customer.map((step) => step.instruction).join(" "), new RegExp(context.resourceId));
+    for (const command of [...plan.customer, ...plan.test].flatMap((step) => step.command ?? [])) {
+      assert.equal(command.language, "shell");
+      assert.doesNotMatch(command.text, /\b(?:module|resource)\s+"/u, "the UI publishes no unvalidated Terraform HCL");
+    }
+  }
+
+  const context = { resourceName: "Support agent", resourceId: "runtime-1", resourceArn: "arn:example:runtime/runtime-1" };
+  assert.deepEqual(
+    governancePlan("runtime", "entry-boundary", context),
+    governancePlan("runtime", "runtime.resource-policy.unrestricted", context),
+  );
+  assert.equal(governancePlan("runtime", "future-gap", context), undefined);
+});
+
+test("managed harness guidance is honest that starts stay ungoverned and governs only tool calls", () => {
+  const plan = governancePlan("harness", "entry-boundary", {
+    resourceName: "Managed support",
+    resourceId: "harness-1",
+    resourceArn: "arn:example:harness/harness-1",
+    relatedGateways: [{ name: "tools", id: "gateway-2", arn: "arn:example:gateway/gateway-2" }],
+  });
+  assert.ok(plan);
+  const words = [plan.controlPlane, ...plan.customer.map((step) => step.instruction), ...plan.test.map((step) => step.instruction)].join(" ");
+  assert.match(words, /starts stay ungoverned/u);
+  assert.match(words, /gateway-2/u);
+  assert.doesNotMatch(words, /runtime-closure/u);
 });
 
 test("finding topics read in plain words, and a new topic shows as it is", () => {

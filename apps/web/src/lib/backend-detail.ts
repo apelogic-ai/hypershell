@@ -440,6 +440,198 @@ export function findingTitle(code: string | undefined): string {
   return findingGuidance(code, undefined).title;
 }
 
+export type GovernanceElement = "gateway" | "runtime" | "harness";
+
+export interface GovernanceCommand {
+  language: "shell";
+  text: string;
+}
+
+export interface GovernanceStep {
+  instruction: string;
+  command?: GovernanceCommand;
+}
+
+export interface GovernancePlan {
+  controlPlane: string;
+  customer: GovernanceStep[];
+  test: GovernanceStep[];
+}
+
+export interface GovernancePlanContext {
+  resourceName: string;
+  resourceId: string;
+  resourceArn: string;
+  expectedInterceptorArn?: string;
+  relatedGateways?: ReadonlyArray<{ name: string; id: string; arn: string }>;
+}
+
+const APPLY: GovernanceCommand = { language: "shell", text: "terraform plan\nterraform apply" };
+const gatewayNames = (gateways: GovernancePlanContext["relatedGateways"]): string =>
+  gateways === undefined || gateways.length === 0
+    ? "No governed gateway was reported for this item."
+    : gateways.map((gateway) => `${gateway.name} (${gateway.id}, ${gateway.arn})`).join(", ");
+
+type GovernancePlanBuilder = (context: GovernancePlanContext) => GovernancePlan;
+
+// Definitive next steps for gaps the current Governor reports. The key is deliberately the element type plus
+// the stable gap code: the same signal can require different customer work for a runtime and its managed harness.
+const GOVERNANCE_PLANS: Readonly<Record<string, GovernancePlanBuilder>> = {
+  "gateway:gateway.interceptor.unapproved": (context) => ({
+    controlPlane: `HyperShell cannot attach its check to customer-owned gateway ${context.resourceName} (${context.resourceId}) yet. Automatic gateway updates are not available.`,
+    customer: [
+      context.expectedInterceptorArn === undefined
+        ? {
+            instruction: `The scan for gateway ${context.resourceId} did not report the expected HyperShell interceptor ARN. Reapply the HyperShell governance install, then choose Scan now before changing this gateway.`,
+          }
+        : {
+            instruction: `In AWS Console → Bedrock AgentCore → Gateways → ${context.resourceName} (${context.resourceId}) → Interceptors, set the REQUEST interceptor to ${context.expectedInterceptorArn}.`,
+          },
+      {
+        instruction: `In the Terraform that owns gateway ${context.resourceId}, make the same REQUEST-interceptor change, allow its execution role to invoke the reported Lambda alias, then review and apply it.`,
+        command: APPLY,
+      },
+      {
+        instruction: `Return to AWS Console → Bedrock AgentCore → Gateways → ${context.resourceName} (${context.resourceId}) → Interceptors and confirm the REQUEST slot shows the reported HyperShell alias.`,
+      },
+    ],
+    test: [
+      { instruction: `Call gateway ${context.resourceId} without a HyperShell-issued run token and confirm the request is refused.` },
+      { instruction: `Admit a run in HyperShell, call gateway ${context.resourceId} with its run token, and confirm the request reaches the target.` },
+      { instruction: "Choose Scan now and confirm this finding disappears." },
+    ],
+  }),
+  "runtime:entry-boundary": (context) => ({
+    controlPlane: `HyperShell cannot edit the customer-owned configuration for runtime ${context.resourceName} (${context.resourceId}) yet. Automatic runtime closure is not available.`,
+    customer: [
+      {
+        instruction: `In the Terraform that owns ${context.resourceArn}, use deploy/agentcore-runtime-closure with runtime_arn set to this discovered ARN and entry_gateway_role_arn set from the HyperShell install's runtime_closure_configuration output.`,
+      },
+      {
+        instruction: `In that runtime's existing request_header_configuration, use the HyperShell install's runtime_closure_configuration.request_header_allowlist output. Governed entry gateways reported for this runtime: ${gatewayNames(context.relatedGateways)}`,
+      },
+      {
+        instruction: `Review and apply the Terraform configuration that owns runtime ${context.resourceId}.`,
+        command: APPLY,
+      },
+      {
+        instruction: `In AWS Console → Bedrock AgentCore → Runtimes → ${context.resourceId}, confirm its resource policy admits only the reported governed entry-gateway role and its header allowlist includes the HyperShell run-token header.`,
+      },
+    ],
+    test: [
+      { instruction: `Invoke runtime ${context.resourceId} directly as a different IAM principal and confirm AWS refuses the request.` },
+      { instruction: `Admit a run in HyperShell, invoke runtime ${context.resourceId} through its reported entry gateway, and confirm the runtime starts.` },
+      { instruction: "Choose Scan now and confirm this finding disappears." },
+    ],
+  }),
+  "harness:entry-boundary": (context) => ({
+    controlPlane: `HyperShell cannot govern starts for managed harness ${context.resourceName} (${context.resourceId}). AgentCore exposes no resource policy or gateway target for a managed-harness start, so starts stay ungoverned.`,
+    customer: [
+      {
+        instruction: `Leave starts for ${context.resourceArn} marked ungoverned because this managed harness has no resource policy or entry-gateway target.`,
+      },
+      context.relatedGateways === undefined || context.relatedGateways.length === 0
+        ? {
+            instruction: `The scan reported no HyperShell tool gateway for harness ${context.resourceId}. Add a governed tool gateway to the harness configuration and choose Scan now before changing its tools.`,
+          }
+        : {
+            instruction: `In the configuration that owns harness ${context.resourceId}, route every tool call through the reported HyperShell gateway and remove direct tool credentials or direct remote endpoints. Reported tool gateways: ${gatewayNames(context.relatedGateways)}`,
+          },
+      {
+        instruction: `Deploy the harness configuration, then confirm every tool reported for ${context.resourceId} points to one of the gateway ARNs listed above. Starts stay ungoverned.`,
+      },
+    ],
+    test: [
+      { instruction: `Start harness ${context.resourceId} and confirm HyperShell continues to label the start as ungoverned.` },
+      { instruction: `Call one of harness ${context.resourceId}'s tools without an admitted run and confirm the HyperShell gateway refuses it.` },
+      { instruction: `Admit a run, call the same tool through the reported gateway, and confirm it succeeds.` },
+      { instruction: "Choose Scan now and confirm the tool path is checked while starts stay ungoverned." },
+    ],
+  }),
+};
+
+// The finding and governance assessment describe the same open entry boundary with different stable codes.
+const GOVERNANCE_GAP_ALIASES: Readonly<Record<string, string>> = {
+  "runtime.resource-policy.unrestricted": "entry-boundary",
+  "runtime-authorizer": "entry-boundary",
+};
+
+export function governancePlan(
+  element: GovernanceElement,
+  code: string | undefined,
+  context: GovernancePlanContext,
+): GovernancePlan | undefined {
+  if (code === undefined) return undefined;
+  return GOVERNANCE_PLANS[`${element}:${GOVERNANCE_GAP_ALIASES[code] ?? code}`]?.(context);
+}
+
+export function governanceElement(
+  inventory: BackendInventoryView["inventory"],
+  resourceRef: string,
+): GovernanceElement | undefined {
+  const harness = inventory.harnesses?.find((item) =>
+    item.harnessArn === resourceRef || item.environment?.runtimeArn === resourceRef);
+  if (harness !== undefined) return "harness";
+  if (inventory.runtimes.some((item) => item.agentRuntimeArn === resourceRef)) return "runtime";
+  if (inventory.gateways.some((item) => item.gatewayArn === resourceRef)) return "gateway";
+  return undefined;
+}
+
+function evidenceString(evidence: unknown, key: string): string | undefined {
+  if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) return undefined;
+  const value = (evidence as Record<string, unknown>)[key];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function relatedGateway(
+  inventory: BackendInventoryView["inventory"],
+  resourceRef: string,
+): GovernancePlanContext | undefined {
+  const harness = inventory.harnesses?.find((item) =>
+    item.harnessArn === resourceRef || item.environment?.runtimeArn === resourceRef);
+  if (harness !== undefined) {
+    const gatewayArns = new Set(harness.tools.flatMap((tool) => tool.resourceArn === undefined ? [] : [tool.resourceArn]));
+    return {
+      resourceName: harness.harnessName,
+      resourceId: harness.harnessId,
+      resourceArn: harness.harnessArn,
+      relatedGateways: inventory.gateways
+        .filter((gateway) => gatewayArns.has(gateway.gatewayArn))
+        .map((gateway) => ({ name: gateway.name, id: gateway.gatewayId, arn: gateway.gatewayArn })),
+    };
+  }
+  const runtime = inventory.runtimes.find((item) => item.agentRuntimeArn === resourceRef);
+  if (runtime !== undefined) {
+    return {
+      resourceName: runtime.agentRuntimeName ?? runtime.agentRuntimeId,
+      resourceId: runtime.agentRuntimeId,
+      resourceArn: runtime.agentRuntimeArn,
+      relatedGateways: inventory.gateways
+        .filter((gateway) => gateway.targets.some((target) => target.detail?.runtimeArn === runtime.agentRuntimeArn))
+        .map((gateway) => ({ name: gateway.name, id: gateway.gatewayId, arn: gateway.gatewayArn })),
+    };
+  }
+  const gateway = inventory.gateways.find((item) => item.gatewayArn === resourceRef);
+  return gateway === undefined ? undefined : {
+    resourceName: gateway.name,
+    resourceId: gateway.gatewayId,
+    resourceArn: gateway.gatewayArn,
+  };
+}
+
+export function findingGovernancePlan(
+  inventory: BackendInventoryView["inventory"],
+  finding: BackendInventoryView["inventory"]["findings"][number],
+): GovernancePlan | undefined {
+  const element = governanceElement(inventory, finding.resourceRef);
+  const context = relatedGateway(inventory, finding.resourceRef);
+  if (element === undefined || context === undefined) return undefined;
+  return governancePlan(element, finding.code, {
+    ...context,
+    expectedInterceptorArn: evidenceString(finding.evidence, "expectedInterceptorArn"),
+  });
+}
+
 const FINDING_TOPICS: Readonly<Record<string, string>> = {
   entry: "Entry point",
   runtime: "Agent runtime",
@@ -456,6 +648,9 @@ export function findingTopicText(topic: string | undefined): string {
 // What a finding is about: the agent or gateway with that ARN, the whole backend, or the ARN's last part.
 export function findingResourceText(inventory: BackendInventoryView["inventory"], resourceRef: string): string {
   if (resourceRef === "inventory") return "Whole backend";
+  const harness = inventory.harnesses?.find((item) =>
+    item.harnessArn === resourceRef || item.environment?.runtimeArn === resourceRef);
+  if (harness) return harness.harnessName;
   const runtime = inventory.runtimes.find((item) => item.agentRuntimeArn === resourceRef);
   if (runtime) return runtime.agentRuntimeName ?? runtime.agentRuntimeId;
   const gateway = inventory.gateways.find((item) => item.gatewayArn === resourceRef);
@@ -465,7 +660,7 @@ export function findingResourceText(inventory: BackendInventoryView["inventory"]
 
 export interface FindingResource {
   label: string;
-  type: "Agent" | "Gateway" | "Backend" | "Resource";
+  type: "Agent" | "Managed harness" | "Gateway" | "Backend" | "Resource";
   href: string;
 }
 
@@ -474,6 +669,15 @@ export function findingResource(
   resourceRef: string,
   backendId: string,
 ): FindingResource {
+  const harness = inventory.harnesses?.find((item) =>
+    item.harnessArn === resourceRef || item.environment?.runtimeArn === resourceRef);
+  if (harness) {
+    return {
+      label: harness.harnessName,
+      type: "Managed harness",
+      href: `/backends/${encodeURIComponent(backendId)}?tab=map`,
+    };
+  }
   const runtime = inventory.runtimes.find((item) => item.agentRuntimeArn === resourceRef);
   if (runtime) {
     return {
