@@ -32,6 +32,8 @@ describe("AccountSettings", () => {
     const user = userEvent.setup();
     render(<AccountSettings app={app} />);
     const button = screen.getByRole("button", { name: "Delete account — Not available yet" });
+    expect(screen.getByRole("region", { name: "Danger zone" })).toHaveClass("border-red-700");
+    expect(button).toHaveAttribute("data-variant", "destructiveOutline");
     expect(button).toBeDisabled();
     expect(button.closest("form")).toBeNull();
     await user.click(button);

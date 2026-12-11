@@ -1,4 +1,5 @@
 import type { AppState } from "@/lib/app-context.tsx";
+import { Button } from "@/components/ui/button";
 import { PageHeader } from "./page-header";
 
 const fields = (app: AppState) => [
@@ -32,23 +33,23 @@ export function AccountSettings({ app }: { app: AppState }) {
         </div>
       </section>
 
-      <section aria-labelledby="danger-zone" className="overflow-hidden rounded-card border border-tangerine bg-card">
-        <div className="border-b border-tangerine bg-link-hover px-5 py-4">
-          <h2 id="danger-zone" className="m-0 text-sm font-bold text-tangerine-active">Danger zone</h2>
+      <section aria-labelledby="danger-zone" className="overflow-hidden rounded-card border border-red-700 bg-card">
+        <div className="border-b border-red-700 bg-red-50 px-5 py-4">
+          <h2 id="danger-zone" className="m-0 text-sm font-bold text-red-700">Danger zone</h2>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
           <div>
             <h3 className="m-0 text-sm font-semibold">Delete account</h3>
             <p className="mt-1 mb-0 text-xs text-muted-foreground">Permanently remove this account from HyperShell.</p>
           </div>
-          <button
+          <Button
             type="button"
+            variant="destructiveOutline"
             disabled
             aria-label="Delete account — Not available yet"
-            className="border-tangerine text-tangerine-active"
           >
             Delete account · Not available yet
-          </button>
+          </Button>
         </div>
       </section>
     </>
