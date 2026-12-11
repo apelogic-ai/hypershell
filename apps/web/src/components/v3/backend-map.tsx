@@ -21,7 +21,7 @@ import {
 import ELK from "elkjs/lib/elk.bundled.js";
 import { Minus, Plus, RotateCcw, X } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cardTone, type BackendInventoryView } from "@/lib/backend-detail.ts";
@@ -49,6 +49,11 @@ const FIT_PADDING = "3%";
 const PANEL_WIDTH = 280;
 const PANEL_GAP = 12;
 const PANEL_MARGIN = 12;
+interface PanelPosition {
+  left: number;
+  top: number;
+  side: "left" | "right";
+}
 // Columns are placed in the model's order; the Callers column is present only when a report names direct callers.
 const columnIndex = (model: BackendMapModel, column: MapColumnId) => model.columns.findIndex((candidate) => candidate.id === column);
 const BORDERS = { bad: "border-foreground", warn: "border-tangerine", plain: "border-good" } as const;
@@ -273,7 +278,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
   filter: "all" | "gaps";
   onSelect: (id: string | undefined) => void;
   onHover: (id: string | undefined) => void;
-  onPanelPosition: (position: { left: number; top: number; side: "left" | "right" } | undefined) => void;
+  onPanelPosition: (position: PanelPosition | undefined) => void;
 }) {
   const { fitView, getViewport, setViewport } = useReactFlow();
   const viewport = useViewport();
@@ -462,17 +467,57 @@ function DetailPanel({ backendId, node, onClose }: { backendId: string; node: Ba
   );
 }
 
+function PositionedDetailPanel({ backendId, node, position, onClose }: {
+  backendId: string;
+  node: BackendMapNode;
+  position: PanelPosition | undefined;
+  onClose: () => void;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const preferredTop = position?.top ?? PANEL_MARGIN;
+  const [top, setTop] = useState(preferredTop);
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const container = panel?.offsetParent;
+    if (panel === null || !(container instanceof HTMLElement)) return;
+    const place = () => {
+      const availableHeight = Math.max(0, container.clientHeight - PANEL_MARGIN * 2);
+      const panelHeight = Math.min(panel.scrollHeight, availableHeight);
+      setTop(Math.max(PANEL_MARGIN, Math.min(preferredTop, container.clientHeight - panelHeight - PANEL_MARGIN)));
+    };
+    place();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(place);
+    observer.observe(container);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [node.id, preferredTop]);
+
+  return (
+    <div
+      ref={panelRef}
+      data-testid="backend-map-detail-position"
+      data-side={position?.side}
+      style={{ left: position?.left ?? PANEL_MARGIN, top }}
+      className="mt-3 md:absolute md:z-20 md:mt-0 md:max-h-[calc(100%-24px)] md:w-[280px] md:overflow-y-auto"
+    >
+      <DetailPanel backendId={backendId} node={node} onClose={onClose} />
+    </div>
+  );
+}
+
 export function BackendMap({ view }: { view: BackendInventoryView }) {
   const model = useMemo(() => buildBackendMapModel(view), [view]);
   const [filter, setFilter] = useState<"all" | "gaps">("all");
   const [selected, setSelected] = useState<string>();
   const [hovered, setHovered] = useState<string>();
-  const [panelPosition, setPanelPosition] = useState<{ left: number; top: number; side: "left" | "right" }>();
+  const [panelPosition, setPanelPosition] = useState<PanelPosition>();
   const selectedNode = selected === undefined ? undefined : model.nodeById[selected];
   const activeId = hovered ?? selected;
   const active = activeId === undefined ? undefined : connectedNodeIds(activeId, model.edges);
   const onHover = useCallback((id: string | undefined) => setHovered(id), []);
-  const onPanelPosition = useCallback((position: { left: number; top: number; side: "left" | "right" } | undefined) => {
+  const onPanelPosition = useCallback((position: PanelPosition | undefined) => {
     setPanelPosition(position);
   }, []);
 
@@ -537,14 +582,12 @@ export function BackendMap({ view }: { view: BackendInventoryView }) {
           </ReactFlowProvider>
         </div>
         {selectedNode === undefined ? null : (
-          <div
-            data-testid="backend-map-detail-position"
-            data-side={panelPosition?.side}
-            style={{ left: panelPosition?.left ?? PANEL_MARGIN, top: panelPosition?.top ?? PANEL_MARGIN }}
-            className="mt-3 md:absolute md:z-20 md:mt-0 md:max-h-[calc(100%-24px)] md:w-[280px] md:overflow-y-auto"
-          >
-            <DetailPanel backendId={view.backendId} node={selectedNode} onClose={() => setSelected(undefined)} />
-          </div>
+          <PositionedDetailPanel
+            backendId={view.backendId}
+            node={selectedNode}
+            position={panelPosition}
+            onClose={() => setSelected(undefined)}
+          />
         )}
       </div>
     </div>

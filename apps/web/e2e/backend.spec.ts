@@ -130,9 +130,13 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   const target = canvas.getByRole("button", { name: "Tool target tickets" });
   await target.click();
   const targetPanel = page.getByRole("complementary", { name: "tickets details" });
-  const [targetBox, targetPanelBox] = [(await target.boundingBox())!, (await targetPanel.boundingBox())!];
+  const targetPanelPosition = page.getByTestId("backend-map-detail-position");
+  const [targetBox, targetPanelBox] = [(await target.boundingBox())!, (await targetPanelPosition.boundingBox())!];
   expect((await canvas.boundingBox())!).toEqual(before);
   expect(targetPanelBox.x + targetPanelBox.width).toBeLessThanOrEqual(targetBox.x);
+  expect(targetPanelBox.y).toBeGreaterThanOrEqual(after.y + 12);
+  expect(targetPanelBox.y + targetPanelBox.height).toBeLessThanOrEqual(after.y + after.height - 12);
+  expect(await targetPanelPosition.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
   await expect(target).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await expect(targetPanel).toHaveCount(0);
