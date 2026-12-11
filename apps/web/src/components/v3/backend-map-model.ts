@@ -146,7 +146,7 @@ function gatewayNode(view: BackendInventoryView, gateway: InventoryGateway, entr
   };
 }
 
-const ANY_IAM_PRINCIPAL = "Any principal this account's IAM allows";
+const ANY_IAM_PRINCIPAL = "Any IAM-allowed principal; access may extend beyond this account";
 const ANY_TOKEN_HOLDER = "Anyone with an accepted token";
 // The last path segment of a principal ARN, or the whole value when it has none.
 const principalName = (arn: string) => arn.slice(arn.lastIndexOf("/") + 1) || arn;
@@ -169,24 +169,40 @@ function inboundGatewayCallers(gateway: InventoryGateway): Array<{
   id: string;
   title: string;
   sub: string;
-  fact: MapFact;
+  facts: MapFact[];
   unknown: boolean;
 }> {
   if (gateway.callers?.evaluation === "listed") {
-    return gateway.callers.subjects.map((subject) => ({
-      id: `gateway-caller:${subject.kind}:${subject.value}`,
-      title: subject.kind === "iamPrincipal" ? principalName(subject.value) : subject.value,
-      sub: subject.kind === "iamPrincipal"
-        ? subject.value
-        : subject.kind === "jwtAudience" ? "JWT audience" : subject.kind === "jwtClient" ? "JWT client" : subject.kind,
-      fact: {
-        label: subject.kind === "iamPrincipal"
-          ? "Principal"
-          : subject.kind === "jwtAudience" ? "JWT audience" : subject.kind === "jwtClient" ? "JWT client" : "Caller selector",
-        value: subject.value,
-      },
-      unknown: false,
-    }));
+    const audiences = gateway.callers.subjects.filter((subject) => subject.kind === "jwtAudience").map((subject) => subject.value);
+    const clients = gateway.callers.subjects.filter((subject) => subject.kind === "jwtClient").map((subject) => subject.value);
+    const callers = gateway.callers.subjects
+      .filter((subject) => subject.kind !== "jwtAudience" && subject.kind !== "jwtClient")
+      .map((subject) => ({
+        id: `gateway-caller:${subject.kind}:${subject.value}`,
+        title: subject.kind === "iamPrincipal" ? principalName(subject.value) : subject.value,
+        sub: subject.kind === "iamPrincipal" ? subject.value : subject.kind,
+        facts: [{
+          label: subject.kind === "iamPrincipal" ? "Principal" : "Caller selector",
+          value: subject.value,
+        }],
+        unknown: false,
+      }));
+    if (audiences.length > 0 || clients.length > 0) {
+      callers.push({
+        id: `gateway-caller:jwt:${gateway.gatewayArn}`,
+        title: "Accepted JWT",
+        sub: [
+          ...(audiences.length === 0 ? [] : [`Audience ${audiences.join(", ")}`]),
+          ...(clients.length === 0 ? [] : [`Client ${clients.join(", ")}`]),
+        ].join(" · "),
+        facts: [
+          ...(audiences.length === 0 ? [] : [{ label: "JWT audience", value: audiences.join(", ") }]),
+          ...(clients.length === 0 ? [] : [{ label: "JWT client", value: clients.join(", ") }]),
+        ],
+        unknown: false,
+      });
+    }
+    return callers;
   }
   if (gateway.callers?.evaluation === "open") {
     if (gateway.authorizerType === "AWS_IAM") {
@@ -194,7 +210,7 @@ function inboundGatewayCallers(gateway: InventoryGateway): Array<{
         id: "gateway-caller:any-iam-principal",
         title: ANY_IAM_PRINCIPAL,
         sub: "",
-        fact: { label: "Named in the report", value: "No" },
+        facts: [{ label: "Named in the report", value: "No" }],
         unknown: false,
       }];
     }
@@ -203,7 +219,7 @@ function inboundGatewayCallers(gateway: InventoryGateway): Array<{
         id: "gateway-caller:unauthenticated",
         title: "Unauthenticated caller",
         sub: "",
-        fact: { label: "Authentication", value: "None" },
+        facts: [{ label: "Authentication", value: "None" }],
         unknown: false,
       }];
     }
@@ -213,7 +229,7 @@ function inboundGatewayCallers(gateway: InventoryGateway): Array<{
     id: `gateway-caller:unknown:${gateway.gatewayArn}`,
     title: "Unknown",
     sub: `Who may enter ${gateway.name}`,
-    fact: { label: "Caller evidence", value: "The report could not name who may enter this gateway" },
+    facts: [{ label: "Caller evidence", value: "The report could not name who may enter this gateway" }],
     unknown: true,
   }];
 }
@@ -480,7 +496,7 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
         sub: caller.sub,
         chips: [{ label: caller.unknown ? "Unknown" : "Through gateway", tone: caller.unknown ? "mute" : "good" } as Chip],
         gap: false,
-        facts: [{ label: "Route", value: "Calls through a reported entry gateway" }, caller.fact],
+        facts: [{ label: "Route", value: "Calls through a reported entry gateway" }, ...caller.facts],
         gaps: [],
       };
       callerNodes.set(caller.id, node);

@@ -216,23 +216,23 @@ test("the map shows who can call each agent directly and which tool gateway it u
   await setFixture("backends=one&inventory=callers&scans=reset");
   await page.goto(PRODUCTION);
   const canvas = page.getByTestId("backend-map-canvas");
-  await expect(canvas).toContainText("Callers6");
+  await expect(canvas).toContainText("Callers5");
   await expect(canvas).toContainText("Entry gateways3");
-  await expect(canvas.locator(".react-flow__node")).toHaveCount(14);
-  // Four as before, two direct callers, four entry-gateway callers, and the one agent-to-tool-gateway path.
-  await expect(canvas.locator(".react-flow__edge")).toHaveCount(12);
-  const anyone = canvas.getByRole("button", { name: "Caller Any principal this account's IAM allows" });
+  await expect(canvas.locator(".react-flow__node")).toHaveCount(13);
+  // Four as before, two direct callers, three entry-gateway caller cards, and the one agent-to-tool-gateway path.
+  await expect(canvas.locator(".react-flow__edge")).toHaveCount(11);
+  const anyone = canvas.getByRole("button", { name: "Caller Any IAM-allowed principal; access may extend beyond this account" });
   const operator = canvas.getByRole("button", { name: "Caller on-call-operator" });
-  const audience = canvas.getByRole("button", { name: "Caller support-portal" });
+  const jwt = canvas.getByRole("button", { name: "Caller Accepted JWT" });
   const gatewayOperator = canvas.getByRole("button", { name: "Caller gateway-operator" });
   const unknown = canvas.getByRole("button", { name: "Caller Unknown" });
   await expect(anyone).toBeVisible();
   await expect(operator).toBeVisible();
-  await expect(audience).toContainText("JWT audience");
+  await expect(jwt).toContainText("Audience support-portal · Client support-console");
   await expect(gatewayOperator).toContainText("arn:aws:iam::000000000000:role/gateway-operator");
   await expect(unknown).toContainText("Who may enter triage-entry");
   // The stand-in's whole sentence is readable on the card: it wraps instead of being cut off.
-  const anyoneTitle = anyone.getByText("Any principal this account's IAM allows", { exact: true });
+  const anyoneTitle = anyone.getByText("Any IAM-allowed principal; access may extend beyond this account", { exact: true });
   await expect(anyoneTitle).toBeVisible();
   expect(await anyoneTitle.evaluate((element) =>
     element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
@@ -266,9 +266,7 @@ test("the map shows who can call each agent directly and which tool gateway it u
   // A direct caller's path runs through the gap above the row, never behind an entry gateway's card.
   await expect(async () => {
     const supportEntry = (await canvas.getByRole("button", { name: "Entry gateway support-entry" }).boundingBox())!;
-    const anyoneBox = (await anyone.boundingBox())!;
     const lane = (await canvas.locator('.react-flow__edge[data-id^="caller:any-iam-principal"] path.react-flow__edge-path').boundingBox())!;
-    expect(Math.abs(supportEntry.y - anyoneBox.y)).toBeLessThan(2);
     expect(lane.y).toBeLessThan(supportEntry.y);
   }).toPass({ timeout: 5000 });
 
@@ -294,7 +292,7 @@ test("the map shows who can call each agent directly and which tool gateway it u
   expect(valueBox.x + valueBox.width - labelBox.x).toBeGreaterThan(panelBox.width * 0.7);
   await supportPanel.getByRole("button", { name: "Close" }).click();
   await anyone.click();
-  const anyonePanel = page.getByRole("complementary", { name: "Any principal this account's IAM allows details" });
+  const anyonePanel = page.getByRole("complementary", { name: "Any IAM-allowed principal; access may extend beyond this account details" });
   await expect(anyonePanel).toContainText("Named in the report");
   await anyonePanel.getByRole("button", { name: "Close" }).click();
 
@@ -489,7 +487,7 @@ for (const [tab, label] of [["map", "Map"], ["inventory", /^Inventory/u], ["find
     await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 15_000 });
     // The line under the button now tells of the scan that just finished.
     await expect(lastScanned).toContainText(/Last scanned (just now|\d+ s ago)/u);
-    if (tab === "map") await expect(page.getByTestId("backend-map-canvas")).toContainText("Callers6");
+    if (tab === "map") await expect(page.getByTestId("backend-map-canvas")).toContainText("Callers5");
     if (tab === "governor") await expect(page.getByRole("table", { name: "Scans" }).getByRole("row")).toHaveCount(6);
     expect(page.url()).toBe(address);
     expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(true);
@@ -595,11 +593,11 @@ test.describe("at phone width", () => {
     await page.goto(PRODUCTION);
     const mobile = page.getByTestId("backend-map-mobile");
     await expect(mobile.getByRole("region").first()).toHaveAccessibleName("Callers");
-    await expect(mobile.getByRole("region", { name: "Callers" }).getByRole("button")).toHaveCount(6);
-    await expect(mobile.getByRole("button", { name: "Caller support-portal" })).toContainText("JWT audience");
+    await expect(mobile.getByRole("region", { name: "Callers" }).getByRole("button")).toHaveCount(5);
+    await expect(mobile.getByRole("button", { name: "Caller Accepted JWT" })).toContainText("Audience support-portal · Client support-console");
     await expect(mobile.getByRole("button", { name: "Caller gateway-operator" })).toContainText("arn:aws:iam::000000000000:role/gateway-operator");
     await expect(mobile.getByRole("button", { name: "Caller Unknown" })).toContainText("Who may enter triage-entry");
-    const sentence = mobile.getByText("Any principal this account's IAM allows", { exact: true });
+    const sentence = mobile.getByText("Any IAM-allowed principal; access may extend beyond this account", { exact: true });
     expect(await sentence.evaluate((element) =>
       element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
     for (const card of await mobile.getByRole("button").all()) {

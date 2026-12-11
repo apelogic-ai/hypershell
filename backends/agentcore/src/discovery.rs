@@ -1730,10 +1730,7 @@ impl AwsDiscoveryScanner {
                 .collect::<Vec<_>>();
             let entry_gateway = !targets.runtime_arns.is_empty();
             let gateway_resource_policy = if entry_gateway {
-                scan_stage(
-                    self.resource_policy_document(details.gateway_arn()).await,
-                    "reading an AgentCore entry-gateway resource policy",
-                )?
+                Some(self.resource_policy_document(details.gateway_arn()).await)
             } else {
                 None
             };
@@ -1809,13 +1806,17 @@ impl AwsDiscoveryScanner {
                 name: details.name().to_owned(),
                 status: details.status().as_str().to_owned(),
                 authorizer_type: details.authorizer_type().as_str().to_owned(),
-                callers: entry_gateway.then(|| {
-                    gateway_callers(
-                        gateway_resource_policy.as_deref(),
+                callers: gateway_resource_policy.map(|policy| match policy {
+                    Ok(policy) => gateway_callers(
+                        policy.as_deref(),
                         details.gateway_arn(),
                         details.authorizer_type().as_str(),
                         details.authorizer_configuration(),
-                    )
+                    ),
+                    Err(_) => AgentInventoryGatewayCallers {
+                        evaluation: CALLERS_UNKNOWN.to_owned(),
+                        subjects: Vec::new(),
+                    },
                 }),
                 targets: targets.inventory,
                 interceptor_slots: Some(interceptor_slots),

@@ -497,11 +497,18 @@ fn inventory(healthy: bool) -> AgentInventory {
     }
 }
 
+#[derive(Clone, Copy)]
+enum GatewayPolicyReplay {
+    None,
+    Found,
+    Refused,
+}
+
 fn base_scan_events(
     targets_response: &str,
     target_response: &str,
     harness_events: Vec<ReplayEvent>,
-    entry_gateway: bool,
+    gateway_policy: GatewayPolicyReplay,
 ) -> Vec<ReplayEvent> {
     let mut events = vec![
         event("POST", "/runtimes", "", fixture("runtimes-1.json")),
@@ -560,13 +567,18 @@ fn base_scan_events(
             target_response,
         ),
     ]);
-    if entry_gateway {
-        events.push(event(
+    match gateway_policy {
+        GatewayPolicyReplay::None => {}
+        GatewayPolicyReplay::Found => events.push(event(
             "GET",
             "/resourcepolicy/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3A123456789012%3Agateway%2Fexample",
             "",
             fixture("gateway-resource-policy.json"),
-        ));
+        )),
+        GatewayPolicyReplay::Refused => events.push(service_error_event(
+            "GET",
+            "https://control.invalid/resourcepolicy/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3A123456789012%3Agateway%2Fexample",
+        )),
     }
     events.extend([
         event("GET", "/gateways/tools", "", fixture("gateway-tools.json")),
@@ -654,7 +666,7 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
         fixture("targets-1.json"),
         fixture("target.json"),
         empty_harness_events(),
-        true,
+        GatewayPolicyReplay::Found,
     );
     events.extend([
         service_error_event_with_body(
@@ -1016,7 +1028,7 @@ async fn sdk_scan_normalizes_and_paginates_additional_resource_evidence() {
         fixture("targets-1.json"),
         fixture("target-credential.json"),
         empty_harness_events(),
-        true,
+        GatewayPolicyReplay::Found,
     );
     events.extend([
         event(
@@ -1261,14 +1273,14 @@ async fn scan_with_target_and_bedrock_catalog_events(
     targets_response: &str,
     target_response: &str,
     harness_events: Vec<ReplayEvent>,
-    entry_gateway: bool,
+    gateway_policy: GatewayPolicyReplay,
     bedrock_events: Vec<ReplayEvent>,
 ) -> AgentInventory {
     let mut events = base_scan_events(
         targets_response,
         target_response,
         harness_events,
-        entry_gateway,
+        gateway_policy,
     );
     events.extend([
         service_error_event_with_body(
@@ -1345,10 +1357,32 @@ async fn scan_with_bedrock_catalog_events(bedrock_events: Vec<ReplayEvent>) -> A
         fixture("targets-1.json"),
         fixture("target.json"),
         empty_harness_events(),
-        true,
+        GatewayPolicyReplay::Found,
         bedrock_events,
     )
     .await
+}
+
+#[tokio::test]
+async fn unreadable_entry_gateway_policy_reports_unknown_and_scan_survives() {
+    let inventory = scan_with_target_and_bedrock_catalog_events(
+        fixture("targets-1.json"),
+        fixture("target.json"),
+        empty_harness_events(),
+        GatewayPolicyReplay::Refused,
+        vec![service_error_event(
+            "GET",
+            "https://bedrock.invalid/foundation-models",
+        )],
+    )
+    .await;
+
+    let callers = inventory.gateways[0]
+        .callers
+        .as_ref()
+        .expect("entry gateway caller evidence");
+    assert_eq!(callers.evaluation, "unknown");
+    assert!(callers.subjects.is_empty());
 }
 
 #[tokio::test]
@@ -1409,7 +1443,7 @@ async fn harness_inventory_paginates_and_reports_only_safe_references() {
         fixture("targets-1.json"),
         fixture("target.json"),
         harness_events,
-        true,
+        GatewayPolicyReplay::Found,
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",
@@ -1505,7 +1539,7 @@ async fn unreadable_harness_surface_is_empty_with_exact_evidence_and_scan_surviv
             "GET",
             "https://control.invalid/harnesses",
         )],
-        true,
+        GatewayPolicyReplay::Found,
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",
@@ -1527,7 +1561,7 @@ async fn unreadable_harness_surface_is_empty_with_exact_evidence_and_scan_surviv
             event("GET", "/harnesses/known", "", fixture("harness-known.json")),
             service_error_event("GET", "https://control.invalid/harnesses/known/endpoints"),
         ],
-        true,
+        GatewayPolicyReplay::Found,
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",
@@ -1564,7 +1598,7 @@ async fn passthrough_target_links_the_exact_runtime_from_the_same_scan() {
         fixture("targets-passthrough.json"),
         fixture("target-passthrough.json"),
         empty_harness_events(),
-        true,
+        GatewayPolicyReplay::Found,
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",
@@ -1640,7 +1674,7 @@ async fn passthrough_target_must_match_runtime_identity_exactly() {
             fixture("targets-passthrough.json"),
             &target_response,
             empty_harness_events(),
-            false,
+            GatewayPolicyReplay::None,
             vec![service_error_event(
                 "GET",
                 "https://bedrock.invalid/foundation-models",
@@ -2814,7 +2848,7 @@ async fn a_lambda_target_with_inline_tools_reports_its_tool_count() {
         fixture("targets-1.json"),
         &target,
         empty_harness_events(),
-        false,
+        GatewayPolicyReplay::None,
         vec![service_error_event(
             "GET",
             "https://bedrock.invalid/foundation-models",
