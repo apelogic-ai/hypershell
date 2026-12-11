@@ -10,11 +10,12 @@ import {
   type BackendInventoryView,
   type Chip,
   type InventoryGateway,
+  type InventoryHarness,
   type InventoryRuntime,
 } from "@/lib/backend-detail.ts";
 
-export type MapColumnId = "callers" | "entry-gateways" | "agents" | "tool-gateways" | "tool-targets";
-export type MapNodeKind = "caller" | "entry-gateway" | "agent" | "tool-gateway" | "tool-target" | "missing-entry";
+export type MapColumnId = "callers" | "entry-gateways" | "agents" | "dependencies" | "tool-gateways" | "tool-targets";
+export type MapNodeKind = "caller" | "entry-gateway" | "agent" | "dependency" | "tool-gateway" | "tool-target" | "missing-entry";
 export type MapEdgeTone = "checked" | "unchecked" | "bypass";
 
 export interface MapFact { label: string; value: string }
@@ -58,6 +59,32 @@ const columns = (): BackendMapColumn[] => [
 const value = (input: string | undefined) => input ?? "Not reported";
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const edgeId = (source: string, target: string) => `${source}=>${target}`;
+const HARNESS_LABELS: Record<string, string> = {
+  BEDROCK: "Amazon Bedrock",
+  OPENAI: "OpenAI",
+  GEMINI: "Gemini",
+  LITELLM: "LiteLLM",
+  AGENTCORE_RUNTIME: "AgentCore runtime",
+  AGENTCORE_GATEWAY: "AgentCore gateway",
+  REMOTE_MCP: "Remote MCP",
+  AGENTCORE_BROWSER: "AgentCore browser",
+  AGENTCORE_CODE_INTERPRETER: "AgentCore code interpreter",
+  INLINE_FUNCTION: "Inline function",
+  AGENTCORE_MEMORY: "AgentCore memory",
+  MANAGED: "Managed memory",
+  DISABLED: "Disabled",
+  BEFORE_INVOCATION: "Before invocation",
+  AFTER_INVOCATION: "After invocation",
+  BEFORE_TOOL_CALL: "Before tool call",
+  AFTER_TOOL_CALL: "After tool call",
+  LAMBDA: "Lambda",
+  SNS: "Amazon SNS",
+  EVENTBRIDGE: "Amazon EventBridge",
+  NONE: "None",
+  UNKNOWN: "Unknown",
+};
+const harnessLabel = (input: string) => HARNESS_LABELS[input]
+  ?? `${input.replaceAll("_", " ").toLowerCase().slice(0, 1).toUpperCase()}${input.replaceAll("_", " ").toLowerCase().slice(1)}`;
 
 function targetEdgeTone(inventory: BackendInventoryView["inventory"], gateway: InventoryGateway): MapEdgeTone | undefined {
   const chip = targetCheckChip(inventory, gateway);
@@ -84,7 +111,7 @@ function gatewayNode(view: BackendInventoryView, gateway: InventoryGateway, entr
     sub: gatewayConfiguration(gateway),
     chips: [
       statusChip(gateway.status),
-      ...(gaps.length === 0 ? [] : [{ label: plural(gaps.length, "gap"), tone: "bad" } as Chip]),
+      ...(gaps.length === 0 ? [] : [{ label: plural(gaps.length, "gap"), tone: "high" } as Chip]),
     ],
     gap: gaps.length > 0,
     facts: [
@@ -161,7 +188,7 @@ function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reac
     sub: runtime.agentRuntimeId,
     chips: [
       coverage,
-      ...(governanceGaps.length === 0 ? [] : [{ label: plural(governanceGaps.length, "gap"), tone: "bad" } as Chip]),
+      ...(governanceGaps.length === 0 ? [] : [{ label: plural(governanceGaps.length, "gap"), tone: "high" } as Chip]),
     ],
     gap: gaps.length > 0,
     facts: [
@@ -177,11 +204,96 @@ function runtimeNode(view: BackendInventoryView, runtime: InventoryRuntime, reac
   };
 }
 
+function harnessEndpointText(endpoint: InventoryHarness["endpoints"][number]): string {
+  const version = endpoint.liveVersion !== undefined && endpoint.targetVersion !== undefined
+    ? endpoint.liveVersion === endpoint.targetVersion
+      ? endpoint.liveVersion
+      : `${endpoint.liveVersion} → ${endpoint.targetVersion}`
+    : endpoint.liveVersion ?? endpoint.targetVersion ?? value(endpoint.status);
+  return `${endpoint.name}: ${version}`;
+}
+
+function harnessNode(
+  view: BackendInventoryView,
+  harness: InventoryHarness,
+  reachedThrough: string[],
+  environmentRuntime: InventoryRuntime | undefined,
+): BackendMapNode {
+  const references = new Set([
+    harness.harnessArn,
+    harness.executionRoleArn,
+    ...(harness.environment?.runtimeArn === undefined ? [] : [harness.environment.runtimeArn]),
+    ...(environmentRuntime?.workloadIdentityArn === undefined ? [] : [environmentRuntime.workloadIdentityArn]),
+    ...(environmentRuntime?.endpoints ?? []).map((endpoint) => endpoint.agentRuntimeEndpointArn),
+    ...harness.endpoints.map((endpoint) => endpoint.harnessEndpointArn),
+    ...harness.tools.flatMap((tool) => tool.resourceArn === undefined ? [] : [tool.resourceArn]),
+    ...(harness.memory?.memoryArn === undefined ? [] : [harness.memory.memoryArn]),
+    ...harness.hooks.flatMap((hook) => hook.targetArn === undefined ? [] : [hook.targetArn]),
+  ]);
+  const governanceGaps = (environmentRuntime?.governanceGaps ?? [])
+    .flatMap((gap) => gap.summary === undefined ? [] : [gap.summary]);
+  const gaps = [...new Set([...governanceGaps, ...findingGaps(view, references)])];
+  return {
+    id: harness.harnessArn,
+    kind: "agent",
+    column: "agents",
+    title: harness.harnessName,
+    sub: `Managed harness · ${harness.harnessId}`,
+    chips: [
+      statusChip(harness.status),
+      ...(gaps.length === 0 ? [] : [{ label: plural(gaps.length, "gap"), tone: "high" } as Chip]),
+    ],
+    gap: gaps.length > 0,
+    facts: [
+      { label: "Agent type", value: "Managed harness" },
+      { label: "Harness ID", value: harness.harnessId },
+      { label: "Status", value: value(harness.status) },
+      { label: "Version", value: value(harness.harnessVersion) },
+      { label: "Execution role", value: harness.executionRoleArn },
+      ...(harness.model === undefined ? [] : [{ label: "Model", value: `${harnessLabel(harness.model.provider)} · ${harness.model.modelId}` }]),
+      ...(harness.environment === undefined ? [] : [{
+        label: "Environment runtime",
+        value: [harness.environment.runtimeName, harness.environment.runtimeId].filter((part) => part !== undefined).join(" · ") || harnessLabel(harness.environment.type),
+      }]),
+      { label: "Reached through", value: reachedThrough.join(", ") || "No entry gateway reported" },
+      { label: "Endpoints", value: harness.endpoints.map(harnessEndpointText).join(", ") || "None reported" },
+      { label: "Versions", value: harness.versions.map((version) => version.harnessVersion).join(", ") || "None reported" },
+      { label: "Tools", value: harness.tools.map((tool) => `${harnessLabel(tool.type)}${tool.name === undefined ? "" : ` ${tool.name}`}`).join(", ") || "None reported" },
+      ...(harness.memory === undefined ? [] : [{ label: "Memory", value: `${harnessLabel(harness.memory.type)}${harness.memory.memoryArn === undefined ? "" : ` · ${harness.memory.memoryArn}`}` }]),
+      { label: "Hooks", value: harness.hooks.map((hook) => `${harnessLabel(hook.event)}${hook.name === undefined ? "" : ` ${hook.name}`} → ${harnessLabel(hook.targetType)}`).join(", ") || "None reported" },
+    ],
+    gaps,
+  };
+}
+
+function dependencyNode(id: string, title: string, sub: string, facts: MapFact[]): BackendMapNode {
+  return {
+    id,
+    kind: "dependency",
+    column: "dependencies",
+    title,
+    sub,
+    chips: [],
+    gap: false,
+    facts,
+    gaps: [],
+  };
+}
+
 export function buildBackendMapModel(view: BackendInventoryView): BackendMapModel {
   const mapColumns = columns();
   const nodes: BackendMapNode[] = [];
   const edges: BackendMapEdge[] = [];
+  const harnesses = view.inventory.harnesses ?? [];
   const runtimes = new Map(view.inventory.runtimes.map((runtime) => [runtime.agentRuntimeArn, runtime]));
+  const harnessesByRuntime = new Map<string, InventoryHarness[]>();
+  for (const harness of harnesses) {
+    const runtimeArn = harness.environment?.runtimeArn;
+    if (runtimeArn === undefined) continue;
+    const list = harnessesByRuntime.get(runtimeArn) ?? [];
+    list.push(harness);
+    harnessesByRuntime.set(runtimeArn, list);
+  }
   const reachedThrough = new Map<string, string[]>();
   const entryGateways = view.inventory.gateways.filter((gateway) => gatewayRole(gateway) === "Entry");
 
@@ -191,11 +303,17 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
     for (const target of gateway.targets) {
       const runtimeArn = target.detail?.runtimeArn;
       if (runtimeArn !== undefined && runtimes.has(runtimeArn)) {
-        const list = reachedThrough.get(runtimeArn) ?? [];
-        list.push(gateway.name);
-        reachedThrough.set(runtimeArn, list);
         const tone = targetEdgeTone(view.inventory, gateway);
-        if (tone !== undefined) edges.push({ id: edgeId(gateway.gatewayArn, runtimeArn), source: gateway.gatewayArn, target: runtimeArn, tone });
+        const managedHarnesses = harnessesByRuntime.get(runtimeArn) ?? [];
+        const agentIds = managedHarnesses.length === 0
+          ? [runtimeArn]
+          : managedHarnesses.map((harness) => harness.harnessArn);
+        for (const agentId of agentIds) {
+          const list = reachedThrough.get(agentId) ?? [];
+          list.push(gateway.name);
+          reachedThrough.set(agentId, list);
+          if (tone !== undefined) edges.push({ id: edgeId(gateway.gatewayArn, agentId), source: gateway.gatewayArn, target: agentId, tone });
+        }
         continue;
       }
 
@@ -226,7 +344,8 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
     }
   }
 
-  if (entryGateways.length === 0 && view.inventory.runtimes.length > 0) {
+  const visibleRuntimes = view.inventory.runtimes.filter((runtime) => !harnessesByRuntime.has(runtime.agentRuntimeArn));
+  if (entryGateways.length === 0 && visibleRuntimes.length + harnesses.length > 0) {
     const id = "missing-entry-gateway";
     nodes.unshift({
       id,
@@ -234,7 +353,7 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       column: "entry-gateways",
       title: "No entry gateway",
       sub: "No reported route to these agents",
-      chips: [{ label: "Gap", tone: "bad" }],
+      chips: [{ label: "Gap", tone: "high" }],
       gap: true,
       facts: [{ label: "Effect", value: "No entry gateway was reported for this backend" }],
       gaps: ["No entry gateway was reported."],
@@ -243,7 +362,7 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
 
   const gateways = new Map(view.inventory.gateways.map((gateway) => [gateway.gatewayArn, gateway]));
   const callerNodes = new Map<string, BackendMapNode>();
-  for (const runtime of view.inventory.runtimes) {
+  for (const runtime of visibleRuntimes) {
     const toolGateways = (runtime.toolGatewayArns ?? []).flatMap((arn) => gateways.get(arn) ?? []);
     nodes.push(runtimeNode(view, runtime, reachedThrough.get(runtime.agentRuntimeArn) ?? [], toolGateways.map((gateway) => gateway.name)));
     for (const caller of directCallers(runtime)) {
@@ -265,6 +384,103 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       const tone = targetEdgeTone(view.inventory, gateway);
       if (tone !== undefined) edges.push({ id: edgeId(runtime.agentRuntimeArn, gateway.gatewayArn), source: runtime.agentRuntimeArn, target: gateway.gatewayArn, tone });
     }
+  }
+
+  const dependencies = new Map<string, BackendMapNode>();
+  const addDependency = (node: BackendMapNode) => {
+    if (!dependencies.has(node.id)) dependencies.set(node.id, node);
+  };
+  const linkDependency = (harnessArn: string, node: BackendMapNode) => {
+    addDependency(node);
+    edges.push({ id: edgeId(harnessArn, node.id), source: harnessArn, target: node.id, tone: "checked" });
+  };
+  for (const harness of harnesses) {
+    const environmentRuntime = harness.environment?.runtimeArn === undefined
+      ? undefined
+      : runtimes.get(harness.environment.runtimeArn);
+    nodes.push(harnessNode(view, harness, reachedThrough.get(harness.harnessArn) ?? [], environmentRuntime));
+    if (harness.model !== undefined) {
+      const id = `harness-model:${harness.model.provider}:${harness.model.modelId}`;
+      linkDependency(harness.harnessArn, dependencyNode(id, harness.model.modelId, "Model", [
+        { label: "Provider", value: harnessLabel(harness.model.provider) },
+        { label: "Model ID", value: harness.model.modelId },
+        ...(harness.model.endpointHost === undefined ? [] : [{ label: "Endpoint host", value: harness.model.endpointHost }]),
+      ]));
+    }
+    linkDependency(harness.harnessArn, dependencyNode(
+      harness.executionRoleArn,
+      principalName(harness.executionRoleArn),
+      "Execution role",
+      [{ label: "ARN", value: harness.executionRoleArn }],
+    ));
+    if (harness.environment !== undefined) {
+      const environmentId = harness.environment.runtimeArn
+        ?? (harness.environment.runtimeId === undefined ? undefined : `harness-runtime:${harness.environment.runtimeId}`);
+      if (environmentId !== undefined) {
+        const runtime = harness.environment.runtimeArn === undefined ? undefined : runtimes.get(harness.environment.runtimeArn);
+        linkDependency(harness.harnessArn, dependencyNode(
+          environmentId,
+          harness.environment.runtimeName ?? harness.environment.runtimeId ?? principalName(environmentId),
+          "Environment runtime",
+          [
+            { label: "Type", value: harnessLabel(harness.environment.type) },
+            ...(harness.environment.runtimeArn === undefined ? [] : [{ label: "ARN", value: harness.environment.runtimeArn }]),
+            ...(harness.environment.runtimeId === undefined ? [] : [{ label: "Runtime ID", value: harness.environment.runtimeId }]),
+            ...(runtime?.status === undefined ? [] : [{ label: "Status", value: runtime.status }]),
+          ],
+        ));
+      }
+    }
+    for (const tool of harness.tools) {
+      if (tool.type === "AGENTCORE_GATEWAY" && tool.resourceArn !== undefined && gateways.has(tool.resourceArn)) {
+        edges.push({ id: edgeId(harness.harnessArn, tool.resourceArn), source: harness.harnessArn, target: tool.resourceArn, tone: "checked" });
+        continue;
+      }
+      const id = tool.resourceArn
+        ?? (tool.endpointHost === undefined
+          ? tool.name === undefined ? undefined : `harness-inline:${harness.harnessArn}:${tool.name}`
+          : `remote-mcp:${tool.endpointHost}`);
+      if (id === undefined) continue;
+      linkDependency(harness.harnessArn, dependencyNode(
+        id,
+        tool.name ?? tool.endpointHost ?? principalName(id),
+        harnessLabel(tool.type),
+        [
+          { label: "Type", value: harnessLabel(tool.type) },
+          ...(tool.resourceArn === undefined ? [] : [{ label: "ARN", value: tool.resourceArn }]),
+          ...(tool.endpointHost === undefined ? [] : [{ label: "Endpoint host", value: tool.endpointHost }]),
+        ],
+      ));
+    }
+    if (harness.memory?.memoryArn !== undefined) {
+      linkDependency(harness.harnessArn, dependencyNode(
+        harness.memory.memoryArn,
+        principalName(harness.memory.memoryArn),
+        "Memory",
+        [{ label: "Type", value: harnessLabel(harness.memory.type) }, { label: "ARN", value: harness.memory.memoryArn }],
+      ));
+    }
+    for (const hook of harness.hooks) {
+      if (hook.targetArn === undefined) continue;
+      linkDependency(harness.harnessArn, dependencyNode(
+        hook.targetArn,
+        hook.name ?? principalName(hook.targetArn),
+        `${harnessLabel(hook.targetType)} hook`,
+        [
+          { label: "Event", value: harnessLabel(hook.event) },
+          { label: "Target type", value: harnessLabel(hook.targetType) },
+          { label: "Target ARN", value: hook.targetArn },
+        ],
+      ));
+    }
+  }
+  if (dependencies.size > 0) {
+    mapColumns.splice(mapColumns.findIndex((column) => column.id === "agents") + 1, 0, {
+      id: "dependencies",
+      label: "Dependencies",
+      nodeIds: [],
+    });
+    nodes.push(...dependencies.values());
   }
   // The Callers column appears only when a report names a direct caller, so older reports render as before.
   if (callerNodes.size > 0) {

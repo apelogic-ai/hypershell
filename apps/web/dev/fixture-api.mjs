@@ -10,7 +10,7 @@
 //                         --experimental-https` creates; the fixture waits for them
 //   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
 //   FIXTURE_STEP_MS       time per enrollment step (registered, online, discovered); default 10000
-// POST /__state?backends=empty|one|two&connections=reset|existing|pending|failed&enrollment=pending|registered|online|discovered&inventory=reported|callers|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
+// POST /__state?backends=empty|one|two&connections=reset|existing|pending|failed&enrollment=pending|registered|online|discovered&inventory=reported|callers|harness|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
 // sets what it returns.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -81,6 +81,36 @@ function productionInventory() {
   const model = (resourceType, resourceId) => ({
     effect: "ALLOW", resourceType, resourceId, resourceArn: `arn:aws:bedrock:us-east-1::${resourceId}`, actions: ["bedrock:InvokeModel"],
   });
+  const harnesses = state.inventory === "harness" ? [{
+    harnessArn: arn("harness", "managed-triage-h3"),
+    harnessId: "managed-triage-h3",
+    harnessName: "Managed ticket triage",
+    harnessVersion: "3",
+    status: "READY",
+    executionRoleArn: role("managed-triage-harness"),
+    model: { provider: "BEDROCK", modelId: "example.model-large" },
+    environment: {
+      type: "AGENTCORE_RUNTIME",
+      runtimeArn: triage.agentRuntimeArn,
+      runtimeId: triage.agentRuntimeId,
+      runtimeName: triage.agentRuntimeName,
+    },
+    endpoints: [{
+      harnessEndpointArn: arn("harness-endpoint", "managed-triage-h3/live"),
+      name: "live",
+      status: "READY",
+      liveVersion: "2",
+      targetVersion: "3",
+    }],
+    versions: [{ harnessVersion: "2", status: "READY" }, { harnessVersion: "3", status: "READY" }],
+    tools: [
+      { type: "AGENTCORE_GATEWAY", name: "ticket tools", resourceArn: arn("gateway", "ticket-tools-m7") },
+      { type: "AGENTCORE_BROWSER", name: "browser", resourceArn: arn("browser", "managed-browser-b2") },
+      { type: "AGENTCORE_CODE_INTERPRETER", name: "code", resourceArn: arn("code-interpreter", "managed-code-c4") },
+    ],
+    memory: { type: "AGENTCORE_MEMORY", memoryArn: arn("memory", "managed-triage-memory-m6") },
+    hooks: [{ event: "AFTER_INVOCATION", name: "audit", targetType: "SNS", targetArn: arn("hook", "audit-topic") }],
+  }] : undefined;
   return {
     backendId: production.id,
     // A requested scan that completed (scan=done) is the latest report, a moment ago.
@@ -97,6 +127,7 @@ function productionInventory() {
     ],
     inventory: {
       runtimes,
+      ...(harnesses === undefined ? {} : { harnesses }),
       gateways: [
         {
           gatewayArn: arn("gateway", "support-entry-k2"), gatewayId: "support-entry-k2", name: "support-entry", status: "READY",

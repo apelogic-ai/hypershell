@@ -90,7 +90,7 @@ export function BackendInventoryTables({ view, backendName }: { view: BackendInv
               <span key="backend">{muted(backendName)}</span>,
               <span key="coverage" className="flex flex-wrap gap-1.5">
                 <ToneChip chip={coverageChip(runtime.governanceState)} />
-                {gaps === 0 ? null : <ToneChip chip={{ label: `${gaps} gap${gaps === 1 ? "" : "s"}`, tone: "bad" }} />}
+                {gaps === 0 ? null : <ToneChip chip={{ label: `${gaps} gap${gaps === 1 ? "" : "s"}`, tone: "high" }} />}
               </span>,
               <span key="findings" className="font-mono text-sm">{openFindingCount(view.inventory, runtime)}</span>,
             ];

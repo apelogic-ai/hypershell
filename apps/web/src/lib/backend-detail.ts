@@ -1,7 +1,7 @@
 // Display logic for one backend's page: its latest inventory report and its scans. The API shapes are open:
 // fields and values added later are ignored or shown as they are, and nothing absent is filled in.
 
-export type Tone = "good" | "warn" | "bad" | "mute" | "info" | "hu";
+export type Tone = "good" | "warn" | "bad" | "high" | "mute" | "info" | "hu";
 export interface Chip { label: string; tone: Tone }
 
 export interface InventoryRuntime {
@@ -25,6 +25,28 @@ export interface InventoryRuntime {
 export interface RoleInferenceAccess {
   executionRoleArn: string;
   resources: Array<{ effect: string; resourceType: string; resourceId: string; resourceArn?: string; actions?: string[] }>;
+}
+
+export interface InventoryHarness {
+  harnessArn: string;
+  harnessId: string;
+  harnessName: string;
+  harnessVersion?: string;
+  status?: string;
+  executionRoleArn: string;
+  model?: { provider: string; modelId: string; endpointHost?: string };
+  environment?: { type: string; runtimeArn?: string; runtimeId?: string; runtimeName?: string };
+  endpoints: Array<{
+    harnessEndpointArn: string;
+    name: string;
+    status?: string;
+    liveVersion?: string;
+    targetVersion?: string;
+  }>;
+  versions: Array<{ harnessVersion: string; status?: string }>;
+  tools: Array<{ type: string; name?: string; resourceArn?: string; endpointHost?: string }>;
+  memory?: { type: string; memoryArn?: string };
+  hooks: Array<{ event: string; name?: string; targetType: string; targetArn?: string }>;
 }
 
 export interface InventoryGatewayTarget {
@@ -58,6 +80,8 @@ export interface BackendInventoryView {
   reports?: InventoryReport[];
   inventory: {
     runtimes: InventoryRuntime[];
+    // Absent means the Governor version did not report harnesses; an empty array means it read none.
+    harnesses?: InventoryHarness[];
     gateways: InventoryGateway[];
     findings: Array<{ topic?: string; code?: string; resourceRef: string; evidence?: unknown }>;
     inferenceAccess?: RoleInferenceAccess[];
@@ -206,7 +230,7 @@ export function openFindingCount(inventory: BackendInventoryView["inventory"], r
 }
 
 export function inventoryCount(inventory: BackendInventoryView["inventory"]): number {
-  return inventory.runtimes.length + inventory.gateways.length +
+  return inventory.runtimes.length + (inventory.harnesses?.length ?? 0) + inventory.gateways.length +
     inventory.gateways.reduce((total, gateway) => total + gateway.targets.length, 0);
 }
 
@@ -469,7 +493,7 @@ export function targetCheckChip(inventory: BackendInventoryView["inventory"], ga
 
 // A map card's border follows its strongest chip, as in the prototype.
 export function cardTone(chips: readonly Chip[]): "bad" | "warn" | "plain" {
-  if (chips.some((chip) => chip.tone === "bad")) return "bad";
+  if (chips.some((chip) => chip.tone === "bad" || chip.tone === "high")) return "bad";
   if (chips.some((chip) => chip.tone === "warn")) return "warn";
   return "plain";
 }
