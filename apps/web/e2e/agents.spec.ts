@@ -33,7 +33,7 @@ test.describe("at phone width", () => {
     await page.goto("/agents/deployment-reviewer");
     const main = page.locator("main");
     await expect(main.getByText("Vouched", { exact: true })).toBeVisible();
-    await expect(main.getByText("deployment-reviewer", { exact: true })).toBeVisible();
+    await expect(main.locator("dd.font-mono").filter({ hasText: "deployment-reviewer" })).toBeVisible();
     await expect(main.getByText("shared-launcher", { exact: false })).toBeVisible();
     await expect(main.getByText("Platform team", { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
