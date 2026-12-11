@@ -740,6 +740,33 @@ test("a heartbeat declares a system's non-secret parameters by name and format, 
   assert.deepEqual(unchanged.spec.capabilities.connectionKinds, [{ ...jiraKind, parameters }]);
 });
 
+test("a heartbeat declares each recipe tool's effect and refuses ambiguous classifications", async () => {
+  const { credential, response } = await registerBackend();
+  const publish = (tools: unknown) => heartbeat(credential, response, {}, JSON.stringify({
+    connectionKinds: [{ ...jiraKind, tools }],
+  }));
+  const tools = [
+    { name: "searchIssues", action: "read" },
+    { name: "createIssue", action: "write" },
+    { name: "deleteIssue", action: "delete" },
+  ];
+  assert.equal((await publish(tools)).status, 200);
+  const backend = (await (await readBackend(credential, response)).json()) as BackendResource;
+  assert.deepEqual(backend.spec.capabilities.connectionKinds, [{ ...jiraKind, tools }]);
+
+  for (const [what, malformed] of [
+    ["not a list", { name: "searchIssues", action: "read" }],
+    ["not an object", ["searchIssues"]],
+    ["missing a name", [{ action: "read" }]],
+    ["missing an action", [{ name: "searchIssues" }]],
+    ["unknown action", [{ name: "searchIssues", action: "execute" }]],
+    ["duplicate name", [{ name: "searchIssues", action: "read" }, { name: "searchIssues", action: "write" }]],
+    ["extra field", [{ name: "searchIssues", action: "read", hint: true }]],
+  ] as const) {
+    assert.equal((await publish(malformed)).status, 400, what);
+  }
+});
+
 test("a heartbeat from a Governor that never published keeps the kinds it registered with", async () => {
   const { credential, response, request } = await registerBackend();
   assert.equal((await heartbeat(credential, response, {}, JSON.stringify({ governorVersion: "0.1.5" }))).status, 200);

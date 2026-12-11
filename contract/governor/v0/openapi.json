@@ -2442,6 +2442,21 @@
                           "description": "The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values."
                         },
                         "parameters": {"type": "array", "description": "The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential.", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$"}, "description": {"type": "string", "maxLength": 256, "description": "What the value is, for the person who enters it."}, "format": {"type": "string", "minLength": 1, "description": "The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values."}}}},
+                        "tools": {
+                          "type": "array",
+                          "uniqueItems": true,
+                          "description": "The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege.",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "description": "Strict because a tool declaration carries only its name and effect classification.",
+                            "required": ["name", "action"],
+                            "properties": {
+                              "name": { "type": "string", "minLength": 1 },
+                              "action": { "type": "string", "enum": ["read", "write", "delete"], "description": "Strict because every recipe tool must be classified as read, write, or delete." }
+                            }
+                          }
+                        },
                         "delegatedAuthorization": {
                           "description": "Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange.",
                           "oneOf": [

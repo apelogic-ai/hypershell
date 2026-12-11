@@ -2658,6 +2658,15 @@ export interface components {
                         /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                         format?: string;
                     }[];
+                    /** @description The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege. */
+                    tools?: {
+                        name: string;
+                        /**
+                         * @description Strict because every recipe tool must be classified as read, write, or delete.
+                         * @enum {string}
+                         */
+                        action: "read" | "write" | "delete";
+                    }[];
                     /** @description Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange. */
                     delegatedAuthorization?: {
                         /** Format: uri */
@@ -3206,7 +3215,7 @@ export interface components {
         finding: {
             /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
             topic: string;
-            /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, connection.provisioner.network.open, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
+            /** @description Known codes are agent.shared-runtime.high-privilege, gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, connection.provisioner.network.open, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
             code: string;
             resourceRef: string;
             evidence: {
@@ -3458,7 +3467,7 @@ export interface components {
                 finding: {
                     /** @description Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics. */
                     topic: string;
-                    /** @description Known codes are gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, connection.provisioner.network.open, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
+                    /** @description Known codes are agent.shared-runtime.high-privilege, gateway.interceptor.unapproved, gateway.authorizer.none, runtime.resource-policy.unrestricted, runtime.network.public, runtime.network.evidence-missing, runtime.network.shared-governed-vpc, connection.provisioner.network.open, gateway.policy-enforcement.log-only, gateway.policy-enforcement.evidence-missing, policy.enforcement.log-only, policy.enforcement.evidence-missing, and inventory.evidence-missing; consumers must handle unknown codes. */
                     code: string;
                     resourceRef: string;
                     evidence: {
@@ -3610,6 +3619,15 @@ export interface components {
                             /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                             format?: string;
                         }[];
+                        /** @description The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege. */
+                        tools?: {
+                            name: string;
+                            /**
+                             * @description Strict because every recipe tool must be classified as read, write, or delete.
+                             * @enum {string}
+                             */
+                            action: "read" | "write" | "delete";
+                        }[];
                         /** @description Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange. */
                         delegatedAuthorization?: {
                             /**
@@ -3711,6 +3729,15 @@ export interface components {
                 description?: string;
                 /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                 format?: string;
+            }[];
+            /** @description The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege. */
+            tools?: {
+                name: string;
+                /**
+                 * @description Strict because every recipe tool must be classified as read, write, or delete.
+                 * @enum {string}
+                 */
+                action: "read" | "write" | "delete";
             }[];
             /** @description Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange. */
             delegatedAuthorization?: {

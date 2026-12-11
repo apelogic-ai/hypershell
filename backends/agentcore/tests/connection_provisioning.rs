@@ -1480,6 +1480,10 @@ fn the_heartbeat_declares_the_recipe_by_names_only() {
             "modes": ["service", "delegated"],
             "secretFields": ["clientId", "clientSecret"],
             "parameters": [{ "name": "cloudId", "description": "The Jira site's cloud ID.", "format": "uuid" }],
+            "tools": [
+                { "name": "searchIssues", "action": "read" },
+                { "name": "getIssue", "action": "read" },
+            ],
             "delegatedAuthorization": {
                 "owner": "backend",
                 "scopes": ["read:jira-work", "read:jira-user"],

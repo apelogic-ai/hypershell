@@ -25,6 +25,7 @@ async function validator(schemaName) {
 
 const openApi = await readJson("openapi.json");
 const findingCodes = [
+  "agent.shared-runtime.high-privilege",
   "gateway.interceptor.unapproved",
   "gateway.authorizer.none",
   "runtime.resource-policy.unrestricted",

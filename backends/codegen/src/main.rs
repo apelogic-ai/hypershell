@@ -63,7 +63,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let formatted = format_rust(quote! { #type_space }.to_string())?;
     let generated = format!(
-        "// Generated from contract/governor/v0. Do not edit by hand.\n{}",
+        "// Generated from contract/governor/v0. Do not edit by hand.\n\
+         // JSON Schema oneOf produces string-or-object enums whose variants intentionally differ in size.\n\
+         #![allow(clippy::large_enum_variant)]\n{}",
         formatted
     );
     fs::write(output, generated)?;
