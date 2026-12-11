@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionBackend, ConnectionList, CreateConnectionInput } from "@/lib/connections.ts";
 import { Connections } from "./connections";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const refresh = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
 vi.mock("@/lib/connection-value.ts", () => ({
   encryptConnectionValue: vi.fn(async () => ({
     format: "encrypted",
@@ -25,6 +26,7 @@ vi.mock("@/lib/connection-value.ts", () => ({
 const backend: ConnectionBackend = {
   id: "backend-1",
   name: "Production",
+  lastHeartbeat: { at: "2026-12-10T11:57:00Z", ago: "3 min ago" },
   encryptionKeys: [
     {
       keyId: "connection-key-v1",
@@ -68,6 +70,9 @@ const connections: ConnectionList = {
 };
 
 describe("Connections", () => {
+  beforeEach(() => refresh.mockClear());
+  afterEach(() => vi.useRealTimers());
+
   it("matches the account-card tables for declared user and service systems", async () => {
     const user = userEvent.setup();
     render(<Connections backends={[backend]} selectedBackendId="backend-1" connections={connections} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
@@ -114,6 +119,54 @@ describe("Connections", () => {
     await waitFor(() => expect(createConnection).toHaveBeenCalledTimes(1));
     expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
     expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
+    expect(screen.getByText("Work items added. Waiting for the backend to set it up.")).toBeVisible();
+  });
+
+  it("refreshes in place while an account is pending, then stops when it settles", async () => {
+    vi.useFakeTimers();
+    const pending = {
+      ...connections,
+      items: [{ ...connections.items[0]!, status: { phase: "Provisioning", conditions: [] } }],
+    };
+    const settled = {
+      ...pending,
+      items: [{ ...pending.items[0]!, status: { phase: "Active", conditions: [] } }],
+    };
+    const { rerender } = render(
+      <Connections backends={[backend]} connections={pending} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />,
+    );
+    expect(screen.getByText("Waiting for the backend (last check-in 3 min ago).")).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    rerender(<Connections backends={[backend]} connections={settled} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not poll when every account is settled", async () => {
+    vi.useFakeTimers();
+    render(<Connections backends={[backend]} connections={connections} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("polls a deleting row while hiding its stale failure and delete action", async () => {
+    vi.useFakeTimers();
+    const deleting = {
+      ...connections,
+      items: [{
+        ...connections.items[0]!,
+        status: { phase: "Revoking", conditions: [{ message: "An earlier setup failed." }] },
+      }],
+    };
+    render(<Connections backends={[backend]} connections={deleting} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />);
+    const row = screen.getByRole("row", { name: /Work items/u });
+    expect(row).toHaveTextContent("Deleting");
+    expect(row).not.toHaveTextContent("An earlier setup failed.");
+    expect(within(row).queryByRole("button", { name: "Delete" })).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it("does not offer an add action for an empty backend", () => {

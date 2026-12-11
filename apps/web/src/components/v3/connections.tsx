@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -26,6 +26,7 @@ interface ConnectionsProps {
   connections: ConnectionList;
   createConnection(input: CreateConnectionInput): Promise<CreateConnectionResult>;
   deleteConnection(id: string): Promise<DeleteConnectionResult>;
+  pollMs?: number;
 }
 
 const fieldLabel = (name: string) => {
@@ -47,6 +48,9 @@ const phaseStatus = (phase?: string) =>
           : phase === "Provisioning" || phase === "Unverified"
             ? { label: "Pending", tone: "neutral" as const }
             : { label: phase || "Pending", tone: "neutral" as const };
+const isPendingPhase = (phase?: string) => phase === undefined || phase === "Provisioning" || phase === "Unverified";
+const isDeletingPhase = (phase?: string) => phase === "Revoking" || phase === "Revoked";
+const isInProgressPhase = (phase?: string) => isPendingPhase(phase) || phase === "Revoking";
 const reason = (connection: ConnectionSummary) => {
   const conditions = connection.status.conditions ?? [];
   for (let index = conditions.length - 1; index >= 0; index -= 1) {
@@ -56,15 +60,24 @@ const reason = (connection: ConnectionSummary) => {
   return undefined;
 };
 
-export function Connections({ backends, selectedBackendId, connections, createConnection, deleteConnection }: ConnectionsProps) {
+export function Connections({ backends, selectedBackendId, connections, createConnection, deleteConnection, pollMs = 3_000 }: ConnectionsProps) {
   const router = useRouter();
   const selected = selectedBackendId === undefined ? backends[0] : backends.find(({ id }) => id === selectedBackendId);
+  const [, startRefresh] = useTransition();
+  const hasInProgressConnection = selected !== undefined && connections.items.some(
+    ({ spec, status }) => spec.backendRef.id === selected.id && isInProgressPhase(status.phase),
+  );
   const [picker, setPicker] = useState(false);
   const [kind, setKind] = useState<ConnectionKindDeclaration>();
   const [values, setValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string>();
   const [confirming, setConfirming] = useState<string>();
+  useEffect(() => {
+    if (!hasInProgressConnection) return;
+    const timer = setInterval(() => startRefresh(() => router.refresh()), pollMs);
+    return () => clearInterval(timer);
+  }, [hasInProgressConnection, pollMs, router, startRefresh]);
   if (!selected)
     return <p className="m-0 text-sm text-muted-foreground">{backends.length === 0 ? "No backends are connected." : "This backend is not connected to your organization."}</p>;
   const backend = selected;
@@ -117,7 +130,8 @@ export function Connections({ backends, selectedBackendId, connections, createCo
       setValues({});
       setKind(undefined);
       setPicker(false);
-      setMessage(`${result.name} added · ${phaseStatus(result.phase).label}`);
+      const status = phaseStatus(result.phase);
+      setMessage(status.label === "Pending" ? `${result.name} added. Waiting for the backend to set it up.` : `${result.name} added · ${status.label}`);
       router.refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "The account could not be added. Try again.");
@@ -175,6 +189,7 @@ export function Connections({ backends, selectedBackendId, connections, createCo
               inUseConnectionIds={connections.inUseConnectionIds ?? []}
               confirming={confirming}
               pending={pending}
+              lastHeartbeat={backend.lastHeartbeat}
               onCancel={() => setConfirming(undefined)}
               onConfirm={setConfirming}
               onRemove={(connection) => void remove(connection)}
@@ -405,6 +420,7 @@ function ServiceAccountsTable({
   inUseConnectionIds,
   confirming,
   pending,
+  lastHeartbeat,
   onCancel,
   onConfirm,
   onRemove,
@@ -413,6 +429,7 @@ function ServiceAccountsTable({
   inUseConnectionIds: string[];
   confirming?: string;
   pending: boolean;
+  lastHeartbeat?: { at: string; ago: string };
   onCancel(): void;
   onConfirm(id: string): void;
   onRemove(connection: ConnectionSummary): void;
@@ -432,7 +449,9 @@ function ServiceAccountsTable({
       <tbody>
         {rows.map((connection) => {
           const inUse = inUseConnectionIds.includes(connection.metadata.id);
-          const failureReason = reason(connection);
+          const deleting = isDeletingPhase(connection.status.phase);
+          const waiting = isPendingPhase(connection.status.phase);
+          const failureReason = deleting ? undefined : reason(connection);
           return (
             <tr key={connection.metadata.id}>
               <td data-label="System / Name">
@@ -443,11 +462,17 @@ function ServiceAccountsTable({
               <td data-label="Status">
                 <span className="grid justify-items-start gap-1">
                   <StatusBadge phase={connection.status.phase} />
-                  {failureReason ? <span className="text-xs text-red-700">{failureReason}</span> : null}
+                  {waiting ? (
+                    <span className="text-xs text-muted-foreground">
+                      {lastHeartbeat
+                        ? `Waiting for the backend (last check-in ${lastHeartbeat.ago}).`
+                        : "Waiting for the backend."}
+                    </span>
+                  ) : failureReason ? <span className="text-xs text-red-700">{failureReason}</span> : null}
                 </span>
               </td>
               <td className={styles.rowActions}>
-                {confirming === connection.metadata.id ? (
+                {deleting ? null : confirming === connection.metadata.id ? (
                   <span className="inline-flex flex-wrap items-center justify-end gap-2">
                     <span className="text-sm">Delete {connection.spec.displayName}?</span>
                     <Button variant="destructiveOutline" disabled={pending} onClick={() => onRemove(connection)}>Delete</Button>

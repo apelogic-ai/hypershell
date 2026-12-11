@@ -1,4 +1,5 @@
 import { CONNECTION_KEY_ALGORITHM, CONNECTION_VALUE_SUITE, isSupportedEncryptionKey, type ConnectionEncryptionKey, type EncryptedConnectionValue } from "./connection-value.ts";
+import { relativeAge } from "./format.ts";
 
 const CONNECTION_NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -31,10 +32,12 @@ interface ConnectionsBackend {
 export interface ConnectionsBackendList {
   items: ConnectionsBackend[];
   identities?: Array<{ backendId: string; backendIdentity: string }>;
+  heartbeats?: Array<{ backendId: string; lastHeartbeatAt: string }>;
 }
 export interface ConnectionBackend {
   id: string;
   name: string;
+  lastHeartbeat?: { at: string; ago: string };
   kinds: ConnectionKindDeclaration[];
   encryptionKeys: ConnectionEncryptionKey[];
 }
@@ -78,22 +81,26 @@ export function systemName(kind: string): string {
   return words ? `${words[0]!.toUpperCase()}${words.slice(1)}` : kind;
 }
 
-export function connectionBackends(list: ConnectionsBackendList): ConnectionBackend[] {
-  return list.items.map((backend) => ({
-    id: backend.metadata.id,
-    name: list.identities?.find(({ backendId }) => backendId === backend.metadata.id)?.backendIdentity ?? backend.spec?.displayName ?? backend.metadata.id,
-    kinds: (backend.spec?.capabilities?.connectionKinds ?? []).map((item) =>
-      typeof item === "string"
-        ? { kind: item, modes: [], secretFields: [], parameters: [] }
-        : {
-            kind: item.kind,
-            modes: item.modes ?? [],
-            secretFields: item.secretFields ?? [],
-            parameters: item.parameters ?? [],
-          },
-    ),
-    encryptionKeys: backend.spec?.encryptionKeys?.filter(isSupportedEncryptionKey) ?? [],
-  }));
+export function connectionBackends(list: ConnectionsBackendList, now = Date.now()): ConnectionBackend[] {
+  return list.items.map((backend) => {
+    const lastHeartbeatAt = list.heartbeats?.find(({ backendId }) => backendId === backend.metadata.id)?.lastHeartbeatAt;
+    return {
+      id: backend.metadata.id,
+      name: list.identities?.find(({ backendId }) => backendId === backend.metadata.id)?.backendIdentity ?? backend.spec?.displayName ?? backend.metadata.id,
+      ...(lastHeartbeatAt === undefined ? {} : { lastHeartbeat: { at: lastHeartbeatAt, ago: relativeAge(lastHeartbeatAt, now) } }),
+      kinds: (backend.spec?.capabilities?.connectionKinds ?? []).map((item) =>
+        typeof item === "string"
+          ? { kind: item, modes: [], secretFields: [], parameters: [] }
+          : {
+              kind: item.kind,
+              modes: item.modes ?? [],
+              secretFields: item.secretFields ?? [],
+              parameters: item.parameters ?? [],
+            },
+      ),
+      encryptionKeys: backend.spec?.encryptionKeys?.filter(isSupportedEncryptionKey) ?? [],
+    };
+  });
 }
 
 export function connectionName(displayName: string): string {
