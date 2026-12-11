@@ -95,8 +95,11 @@ async function setUpDelegatedConnection(page: Page) {
       fullPage: true,
     });
   }
+  await expect(page.getByText("A label for this OAuth app on the Connections page.")).toBeVisible();
+  await expect(page.getByLabel("Client secret")).toHaveAttribute("type", "password");
+  await expect(page.getByLabel("Client secret")).toHaveAttribute("autocomplete", "off");
   await page.getByLabel("Name").fill("Jira OAuth app");
-  await page.getByLabel("The Jira site's cloud ID.").fill("3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
+  await page.getByLabel("Jira cloud ID").fill("3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
   await page.getByLabel("Client ID").fill("browser-client-id");
   await page.getByLabel("Client secret").fill("browser-client-secret");
   await page.getByRole("button", { name: "Save OAuth app" }).click();

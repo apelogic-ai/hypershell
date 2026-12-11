@@ -41,7 +41,8 @@ const fieldLabel = (name: string) => {
   const words = name
     .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
     .replace(/[-_]+/gu, " ")
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/\bid\b/gu, "ID");
   return `${words[0]?.toUpperCase() ?? ""}${words.slice(1)}`;
 };
 const phaseStatus = (phase?: string) =>
@@ -311,11 +312,20 @@ export function Connections({
                   The secret is encrypted in this browser and cannot be read back.
                 </DialogDescription>
               </DialogHeader>
-              <Field label="Name" value={values.displayName ?? ""} onChange={(value) => setValues((current) => ({ ...current, displayName: value }))} />
+              <Field
+                hint={authorizationMode === "delegated" ? "A label for this OAuth app on the Connections page." : undefined}
+                label="Name"
+                value={values.displayName ?? ""}
+                onChange={(value) => setValues((current) => ({ ...current, displayName: value }))}
+              />
               {kind.parameters.map((item) => (
                 <Field
                   key={item.name}
-                  label={item.description || fieldLabel(item.name)}
+                  label={
+                    authorizationMode === "delegated" && item.name === "cloudId"
+                      ? `${systemName(kind.kind)} cloud ID`
+                      : item.description || fieldLabel(item.name)
+                  }
                   value={values[`parameter:${item.name}`] ?? ""}
                   onChange={(value) =>
                     setValues((current) => ({
@@ -593,11 +603,34 @@ function ServiceAccountsTable({
     </table>
   );
 }
-function Field({ label, value, onChange, secret = false }: { label: string; value: string; onChange(value: string): void; secret?: boolean }) {
+function Field({
+  label,
+  value,
+  onChange,
+  hint,
+  secret = false,
+}: {
+  label: string;
+  value: string;
+  onChange(value: string): void;
+  hint?: string;
+  secret?: boolean;
+}) {
+  const inputId = useId();
+  const hintId = `${inputId}-hint`;
   return (
-    <label className="grid gap-1.5 text-sm font-semibold">
-      {label}
-      <Input required autoComplete={secret ? "new-password" : "off"} type={secret ? "password" : "text"} value={value} onChange={(event) => onChange(event.target.value)} />
-    </label>
+    <div className="grid gap-1.5 text-sm">
+      <label className="font-semibold" htmlFor={inputId}>{label}</label>
+      {hint ? <span className="text-xs text-muted-foreground" id={hintId}>{hint}</span> : null}
+      <Input
+        required
+        aria-describedby={hint ? hintId : undefined}
+        autoComplete="off"
+        id={inputId}
+        type={secret ? "password" : "text"}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </div>
   );
 }

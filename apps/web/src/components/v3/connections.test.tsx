@@ -130,8 +130,12 @@ describe("Connections", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: "Set up Source code OAuth app" }));
+    expect(screen.getByText("A label for this OAuth app on the Connections page.")).toBeVisible();
+    expect(screen.getByLabelText("Client ID")).toBeVisible();
+    expect(screen.getByLabelText("Client secret")).toHaveAttribute("type", "password");
+    expect(screen.getByLabelText("Client secret")).toHaveAttribute("autocomplete", "off");
     await user.type(screen.getByLabelText("Name"), "Source code OAuth");
-    await user.type(screen.getByLabelText("Client id"), "browser-id");
+    await user.type(screen.getByLabelText("Client ID"), "browser-id");
     await user.type(screen.getByLabelText("Client secret"), "browser-secret");
     await user.click(screen.getByRole("button", { name: "Save OAuth app" }));
     await waitFor(() => expect(createConnection).toHaveBeenCalledTimes(1));
@@ -231,7 +235,7 @@ describe("Connections", () => {
     await user.click(screen.getByRole("button", { name: "Work tracker" }));
     await user.type(screen.getByLabelText("Name"), "Work items");
     await user.type(screen.getByLabelText("Site ID"), "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
-    await user.type(screen.getByLabelText("Client id"), "browser-id");
+    await user.type(screen.getByLabelText("Client ID"), "browser-id");
     await user.type(screen.getByLabelText("Client secret"), "browser-secret");
     expect(screen.getByLabelText("Client secret")).toHaveAttribute("type", "password");
     await user.click(within(screen.getByRole("dialog", { name: "Add Work tracker account" })).getByRole("button", { name: "Add account" }));
@@ -387,7 +391,7 @@ describe("Connections", () => {
     await user.click(screen.getByRole("button", { name: "Work tracker" }));
     await user.type(screen.getByLabelText("Name"), "Work items");
     await user.type(screen.getByLabelText("Site ID"), "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
-    await user.type(screen.getByLabelText("Client id"), "browser-id");
+    await user.type(screen.getByLabelText("Client ID"), "browser-id");
     await user.type(screen.getByLabelText("Client secret"), "browser-secret");
     await user.click(within(screen.getByRole("dialog", { name: "Add Work tracker account" })).getByRole("button", { name: "Add account" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Check the connection details and try again.");
