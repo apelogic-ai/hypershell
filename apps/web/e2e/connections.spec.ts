@@ -262,7 +262,7 @@ for (const viewport of [
     test("shows the different-account authorization result", async ({ page }) => {
       await openAuthorizationResult(page, "different");
       await expect(page.getByText(
-        "You approved with a different account than the one you signed in with. Return to Connections and connect again with your own account.",
+        "You approved with a different account than the one you signed in with. Sign in to Jira with the same work email you use for HyperShell, then try again.",
       )).toBeVisible();
       await expect(page.getByRole("link", { name: "Return to Connections" })).toBeVisible();
       await expectNoPageOverflow(page);

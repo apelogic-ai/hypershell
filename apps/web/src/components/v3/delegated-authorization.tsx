@@ -18,11 +18,13 @@ type ConfirmAuthorizationResult = { kind: "confirmed" } | { kind: "refused"; mes
 type ConnectionAuthorizationOutcome =
   | { kind: "waiting" }
   | { kind: "connected" }
-  | { kind: "refused"; message: string };
+  | { kind: "refused"; message: string; system?: string };
 
 const sentence = (message: string) => /[.!?]$/u.test(message) ? message : `${message}.`;
-const resultRefusal = (message: string) =>
-  `${sentence(message)} Return to Connections and connect again with your own account.`;
+const resultRefusal = (message: string, system?: string) =>
+  system
+    ? `${sentence(message)} Sign in to ${system} with the same work email you use for HyperShell, then try again.`
+    : `${sentence(message)} Return to Connections and try again.`;
 
 export function AuthorizationWaiting({
   readAuthorization,
@@ -96,7 +98,7 @@ export function AuthorizationResult({
         return;
       }
       if (outcome.kind === "refused") {
-        setMessage(resultRefusal(outcome.message));
+        setMessage(resultRefusal(outcome.message, outcome.system));
         setReturnPath(connectionsPath);
         return;
       }

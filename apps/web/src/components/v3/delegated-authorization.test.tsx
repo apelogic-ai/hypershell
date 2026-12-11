@@ -56,11 +56,12 @@ describe("delegated authorization pages", () => {
       readConnectionOutcome={async () => ({
         kind: "refused",
         message: "You approved with a different account than the one you signed in with",
+        system: "Jira",
       })}
       returnMs={0}
     />);
     expect(await screen.findByText(
-      "You approved with a different account than the one you signed in with. Return to Connections and connect again with your own account.",
+      "You approved with a different account than the one you signed in with. Sign in to Jira with the same work email you use for HyperShell, then try again.",
     )).toBeVisible();
     expect(screen.getByRole("link", { name: "Return to Connections" })).toHaveAttribute(
       "href",
@@ -81,7 +82,7 @@ describe("delegated authorization pages", () => {
       readConnectionOutcome={vi.fn()}
     />);
     expect(await screen.findByText(
-      "This authorization return does not match the active request. Return to Connections and connect again with your own account.",
+      "This authorization return does not match the active request. Return to Connections and try again.",
     )).toBeVisible();
     expect(screen.getByRole("link", { name: "Return to Connections" })).toBeVisible();
     expect(replace).not.toHaveBeenCalled();

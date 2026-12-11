@@ -7,6 +7,7 @@ import { delegatedAuthorizationReadResult } from "@/lib/delegated-authorization.
 import {
   connectionRequestBody,
   isConnectionId,
+  systemName,
   type ConnectionsBackendList,
   type CreateConnectionInput,
 } from "@/lib/connections.ts";
@@ -27,7 +28,7 @@ export type ConfirmAuthorizationResult = { kind: "confirmed" } | { kind: "refuse
 export type ConnectionAuthorizationOutcome =
   | { kind: "waiting" }
   | { kind: "connected" }
-  | { kind: "refused"; message: string };
+  | { kind: "refused"; message: string; system?: string };
 
 function delegatedConnectionsEnabled(): boolean {
   return readWebConfig().delegatedConnectionsEnabled;
@@ -108,6 +109,7 @@ export async function readConnectionAuthorizationOutcome(connectionId: string): 
   if (!isConnectionId(connectionId)) return { kind: "refused", message: "That account could not be checked." };
   try {
     const connection = await userApiRequest<{
+      spec?: { connectionKind?: string };
       status?: { phase?: string; conditions?: Array<{ message?: string; reason?: string }> };
     }>(readWebConfig(), session, `/api/v1/connections/${encodeURIComponent(connectionId)}`);
     if (connection.status?.phase === "Active") return { kind: "connected" };
@@ -117,6 +119,9 @@ export async function readConnectionAuthorizationOutcome(connectionId: string): 
       return {
         kind: "refused",
         message: terminal?.message ?? terminal?.reason ?? "The account could not be connected. Try again.",
+        ...(typeof connection.spec?.connectionKind === "string"
+          ? { system: systemName(connection.spec.connectionKind) }
+          : {}),
       };
     }
     return { kind: "waiting" };
