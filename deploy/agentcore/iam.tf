@@ -480,6 +480,13 @@ locals {
             }
           },
           {
+            # AWS enforces CreateTokenVault when creating a provider, although its service-authorization
+            # reference does not list that dependency.
+            Effect   = "Allow"
+            Action   = ["bedrock-agentcore:CreateTokenVault"]
+            Resource = [local.connection_token_vault_arn]
+          },
+          {
             Effect = "Allow"
             Action = [
               "bedrock-agentcore:GetOauth2CredentialProvider",
