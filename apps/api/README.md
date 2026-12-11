@@ -26,7 +26,8 @@ issuer's OpenID configuration, plus `claims`, `requiredClaims`,
 `emailVerification` (`required` by default, or `not_required`) and
 `linkByEmail`. Each issuer and audience pair must map to one provider.
 `USER_TOKEN_VALID_FOR_SECONDS` sets the user token lifetime and defaults to
-`300`. See `docs/design/end-user-identity.md` for the linking rule.
+`300`, with a maximum of `86400` (24 hours). See
+`docs/design/end-user-identity.md` for the linking rule.
 
 `MODEL_GATEWAYS_JSON` is optional. It names model gateways the control plane
 knows, such as a hosted LiteLLM, as a JSON array of `{ "host", "label" }`: a
