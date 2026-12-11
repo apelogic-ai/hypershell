@@ -494,7 +494,7 @@ function StatusBadge({
   failure?: { detail: string; label: string };
 }) {
   const status = empty ? { label: "Not connected", tone: "neutral" as const } : phaseStatus(phase);
-  const context = failure?.label.toLowerCase() ?? age?.replace(/^(\d+) s ago$/u, "$1s ago");
+  const context = failure?.label.toLowerCase() ?? age?.replace(/^(\d+) s ago$/u, "$1s").replace(/ ago$/u, "");
   const palette =
     status.tone === "success"
       ? "bg-green-50 text-green-800"
@@ -584,10 +584,10 @@ function UserAccountsTable({
             <tr key={connection?.metadata.id ?? `empty:${kind.kind}`}>
               <td data-label="System"><SystemCell system={system} name={connection?.spec.displayName} /></td>
               <td data-label="Signed in as">
-                {connection?.status.phase === "Active" ? (own ? currentUserLabel : undefined) ?? "Connected account" : "Not connected"}
+                {connection?.status.phase === "Active" ? (own ? currentUserLabel : undefined) ?? "Connected account" : "-"}
               </td>
               <td data-label="Status">
-                <span className="grid gap-1">
+                <span className="grid justify-items-start gap-1">
                   <StatusBadge empty={!connection} phase={connection?.status.phase} failure={rowFailureReason} />
                 </span>
               </td>
