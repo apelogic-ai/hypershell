@@ -6969,6 +6969,54 @@ mod tests {
     }
 
     #[test]
+    fn gateway_callers_refuse_to_infer_principals_from_non_bounding_iam_policies() {
+        let policy = |statement| json!({ "Statement": [statement] }).to_string();
+        let allow = policy(json!({
+            "Effect": "Allow",
+            "Action": "bedrock-agentcore:InvokeGateway",
+            "Principal": { "AWS": ENTRY_ROLE },
+            "Resource": ENTRY_GATEWAY
+        }));
+        let other_resource = policy(json!({
+            "Effect": "Deny",
+            "Action": "bedrock-agentcore:InvokeGateway",
+            "Principal": "*",
+            "Resource": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/other",
+            "Condition": { "ArnNotEquals": { "aws:PrincipalArn": ENTRY_ROLE } }
+        }));
+        for policy in [&allow, &other_resource] {
+            let callers = gateway_callers(Some(policy), ENTRY_GATEWAY, "AWS_IAM", None);
+            assert_eq!(callers.evaluation, "open");
+            assert!(callers.subjects.is_empty());
+        }
+
+        let not_action = policy(json!({
+            "Effect": "Deny",
+            "NotAction": "bedrock-agentcore:ListGateways",
+            "Principal": "*",
+            "Resource": ENTRY_GATEWAY
+        }));
+        let not_principal = policy(json!({
+            "Effect": "Deny",
+            "Action": "bedrock-agentcore:InvokeGateway",
+            "NotPrincipal": { "AWS": ENTRY_ROLE },
+            "Resource": ENTRY_GATEWAY
+        }));
+        let unrelated_condition = policy(json!({
+            "Effect": "Deny",
+            "Action": "bedrock-agentcore:InvokeGateway",
+            "Principal": "*",
+            "Resource": ENTRY_GATEWAY,
+            "Condition": { "StringEquals": { "aws:PrincipalOrgID": "o-example" } }
+        }));
+        for policy in [&not_action, &not_principal, &unrelated_condition] {
+            let callers = gateway_callers(Some(policy), ENTRY_GATEWAY, "AWS_IAM", None);
+            assert_eq!(callers.evaluation, "unknown");
+            assert!(callers.subjects.is_empty());
+        }
+    }
+
+    #[test]
     fn tool_gateways_are_matched_by_host_and_report_only_the_gateway() {
         let first = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/first";
         let second = "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/second";

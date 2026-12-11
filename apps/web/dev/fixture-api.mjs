@@ -169,6 +169,15 @@ function productionInventory() {
           } } : {}),
           targets: [{ targetId: "rt2", name: "triage-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: triage.agentRuntimeArn } }],
         },
+        ...(state.inventory === "callers" ? [{
+          gatewayArn: arn("gateway", "audit-entry-r8"), gatewayId: "audit-entry-r8", name: "audit-entry", status: "READY",
+          authorizerType: "AWS_IAM", interceptors: [],
+          callers: {
+            evaluation: "listed",
+            subjects: [{ kind: "iamPrincipal", value: role("gateway-operator") }],
+          },
+          targets: [{ targetId: "rt3", name: "audit-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: support.agentRuntimeArn } }],
+        }] : []),
         {
           gatewayArn: arn("gateway", "ticket-tools-m7"), gatewayId: "ticket-tools-m7", name: "ticket-tools", status: "READY",
           authorizerType: "NONE", interceptors: [],

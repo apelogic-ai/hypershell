@@ -216,18 +216,20 @@ test("the map shows who can call each agent directly and which tool gateway it u
   await setFixture("backends=one&inventory=callers&scans=reset");
   await page.goto(PRODUCTION);
   const canvas = page.getByTestId("backend-map-canvas");
-  await expect(canvas).toContainText("Callers5");
-  await expect(canvas).toContainText("Entry gateways2");
-  await expect(canvas.locator(".react-flow__node")).toHaveCount(12);
-  // Four as before, two direct callers, three entry-gateway callers, and the one agent-to-tool-gateway path.
-  await expect(canvas.locator(".react-flow__edge")).toHaveCount(10);
+  await expect(canvas).toContainText("Callers6");
+  await expect(canvas).toContainText("Entry gateways3");
+  await expect(canvas.locator(".react-flow__node")).toHaveCount(14);
+  // Four as before, two direct callers, four entry-gateway callers, and the one agent-to-tool-gateway path.
+  await expect(canvas.locator(".react-flow__edge")).toHaveCount(12);
   const anyone = canvas.getByRole("button", { name: "Caller Any principal this account's IAM allows" });
   const operator = canvas.getByRole("button", { name: "Caller on-call-operator" });
   const audience = canvas.getByRole("button", { name: "Caller support-portal" });
+  const gatewayOperator = canvas.getByRole("button", { name: "Caller gateway-operator" });
   const unknown = canvas.getByRole("button", { name: "Caller Unknown" });
   await expect(anyone).toBeVisible();
   await expect(operator).toBeVisible();
   await expect(audience).toContainText("JWT audience");
+  await expect(gatewayOperator).toContainText("arn:aws:iam::000000000000:role/gateway-operator");
   await expect(unknown).toContainText("Who may enter triage-entry");
   // The stand-in's whole sentence is readable on the card: it wraps instead of being cut off.
   const anyoneTitle = anyone.getByText("Any principal this account's IAM allows", { exact: true });
@@ -238,6 +240,7 @@ test("the map shows who can call each agent directly and which tool gateway it u
   await expect(canvas.getByRole("button", { name: /Caller triage-entry/u })).toHaveCount(0);
   await canvas.getByRole("button", { name: "Entry gateway support-entry" }).click();
   await expect(page.getByRole("complementary", { name: "support-entry details" })).toContainText("Who can callsupport-portal, support-console");
+  await page.screenshot({ path: "e2e/screenshots/entry-gateway-callers-desktop.png", fullPage: true });
   await page.getByRole("complementary", { name: "support-entry details" }).getByRole("button", { name: "Close" }).click();
   await canvas.getByRole("button", { name: "Entry gateway triage-entry" }).click();
   await expect(page.getByRole("complementary", { name: "triage-entry details" })).toContainText("Who can callUnknown");
@@ -486,7 +489,7 @@ for (const [tab, label] of [["map", "Map"], ["inventory", /^Inventory/u], ["find
     await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 15_000 });
     // The line under the button now tells of the scan that just finished.
     await expect(lastScanned).toContainText(/Last scanned (just now|\d+ s ago)/u);
-    if (tab === "map") await expect(page.getByTestId("backend-map-canvas")).toContainText("Callers5");
+    if (tab === "map") await expect(page.getByTestId("backend-map-canvas")).toContainText("Callers6");
     if (tab === "governor") await expect(page.getByRole("table", { name: "Scans" }).getByRole("row")).toHaveCount(6);
     expect(page.url()).toBe(address);
     expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(true);
@@ -592,8 +595,9 @@ test.describe("at phone width", () => {
     await page.goto(PRODUCTION);
     const mobile = page.getByTestId("backend-map-mobile");
     await expect(mobile.getByRole("region").first()).toHaveAccessibleName("Callers");
-    await expect(mobile.getByRole("region", { name: "Callers" }).getByRole("button")).toHaveCount(5);
+    await expect(mobile.getByRole("region", { name: "Callers" }).getByRole("button")).toHaveCount(6);
     await expect(mobile.getByRole("button", { name: "Caller support-portal" })).toContainText("JWT audience");
+    await expect(mobile.getByRole("button", { name: "Caller gateway-operator" })).toContainText("arn:aws:iam::000000000000:role/gateway-operator");
     await expect(mobile.getByRole("button", { name: "Caller Unknown" })).toContainText("Who may enter triage-entry");
     const sentence = mobile.getByText("Any principal this account's IAM allows", { exact: true });
     expect(await sentence.evaluate((element) =>
@@ -602,6 +606,9 @@ test.describe("at phone width", () => {
       expect((await card.boundingBox())!.height).toBeLessThan(90);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await mobile.getByRole("button", { name: "Entry gateway support-entry" }).click();
+    await expect(page.getByRole("complementary", { name: "support-entry details" })).toContainText("Who can callsupport-portal, support-console");
+    await page.screenshot({ path: "e2e/screenshots/entry-gateway-callers-phone.png", fullPage: true });
   });
 
   test("a managed harness and its dependencies stay readable at phone width", async ({ page }) => {
