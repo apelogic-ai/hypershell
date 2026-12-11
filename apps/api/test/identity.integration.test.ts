@@ -148,7 +148,8 @@ async function identityCount(subject: string): Promise<number> {
 }
 
 test("token exchange issues a short-lived user token bound to the tenant, client and user", async () => {
-  const response = await exchange(0, await idToken("workspace", { email: `${randomUUID()}@example.test` }));
+  const identityToken = await idToken("workspace", { email: `${randomUUID()}@example.test` });
+  const response = await exchange(0, identityToken);
 
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
@@ -167,7 +168,22 @@ test("token exchange issues a short-lived user token bound to the tenant, client
   assert.equal(claims.client_id, "identity-client-one");
   assert.equal(typeof claims.user_id, "string");
   assert.equal(claims.sub, claims.user_id);
+  assert.ok(claims.role === "admin" || claims.role === "member");
   assert.equal(Number(claims.exp) - Number(claims.iat), 120);
+
+  await sql`
+    UPDATE tenant_owners SET user_id = ${sql.uuid(String(claims.user_id))}
+    WHERE tenant_id = 'tenant-one'
+  `;
+  const adminResponse = await exchange(0, identityToken);
+  assert.equal(adminResponse.status, 200);
+  const admin = await adminResponse.json() as { access_token: string };
+  assert.equal(decodeJwt(admin.access_token).role, "admin", "the existing tenant owner is represented as admin");
+
+  const memberResponse = await exchange(0, await idToken("workspace", { email: `${randomUUID()}@example.test` }));
+  assert.equal(memberResponse.status, 200);
+  const member = await memberResponse.json() as { access_token: string };
+  assert.equal(decodeJwt(member.access_token).role, "member");
 });
 
 test("the same identity always resolves to the same user", async () => {

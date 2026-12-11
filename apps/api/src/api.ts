@@ -2114,6 +2114,13 @@ class PortalStore {
       throw error;
     }
     const userId = await resolveUser(this.sql, identity);
+    const owners = await this.sql<Array<{ is_owner: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1 FROM tenant_owners
+        WHERE tenant_id = ${client.tenantId} AND user_id = ${this.sql.uuid(userId)}
+      ) AS is_owner
+    `;
+    const role = owners[0]?.is_owner === true ? "admin" : "member";
     const validForSeconds = this.config.userTokenValidForSeconds ?? 300;
     const token = await mintEs256Token(
       this.tokenRuntime,
@@ -2121,7 +2128,7 @@ class PortalStore {
       issuer,
       this.config.portalTokenAudience ?? "portal",
       validForSeconds,
-      { tenant_id: client.tenantId, client_id: client.clientId, user_id: userId },
+      { tenant_id: client.tenantId, client_id: client.clientId, user_id: userId, role },
       userId,
     );
     return {
