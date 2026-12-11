@@ -631,6 +631,12 @@ pub struct AuthorizationRequest {
 pub struct AuthorizationRequestSpec {
     #[serde(rename = "connectionRef")]
     pub connection_ref: StrictObjectReference,
+    #[doc = "Present only when the backend vault owns the provider consent session and callback."]
+    #[serde(
+        rename = "consentOwner",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub consent_owner: ::std::option::Option<::serde_json::Value>,
     #[doc = "The one tenant user this request acts for."]
     #[serde(rename = "subjectRef")]
     pub subject_ref: std::string::String,
@@ -638,12 +644,77 @@ pub struct AuthorizationRequestSpec {
 #[doc = "`AuthorizationRequestStatus`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AuthorizationRequestStatus {
+    #[doc = "The backend vault's authorization URL. It is present only while this request is waiting for the person."]
+    #[serde(
+        rename = "authorizationUrl",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub authorization_url: ::std::option::Option<::std::string::String>,
     pub conditions: ::std::vec::Vec<Condition>,
     #[serde(rename = "observedGeneration")]
     pub observed_generation: u64,
-    #[doc = "Known values are Pending, AwaitingConfirmation, CodeReceived, Completed and Cancelled; consumers must handle unknown values."]
+    #[doc = "Known values are Pending, AwaitingConfirmation, Confirmed, CodeReceived, Completed and Cancelled; consumers must handle unknown values."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub phase: ::std::option::Option<std::string::String>,
+    #[doc = "The backend vault's opaque consent-session reference. It is not a credential or provider token."]
+    #[serde(
+        rename = "sessionUri",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub session_uri: ::std::option::Option<AuthorizationRequestStatusSessionUri>,
+}
+#[doc = "The backend vault's opaque consent-session reference. It is not a credential or provider token."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct AuthorizationRequestStatusSessionUri(::std::string::String);
+impl ::std::ops::Deref for AuthorizationRequestStatusSessionUri {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<AuthorizationRequestStatusSessionUri> for ::std::string::String {
+    fn from(value: AuthorizationRequestStatusSessionUri) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for AuthorizationRequestStatusSessionUri {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 2048usize {
+            return Err("longer than 2048 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for AuthorizationRequestStatusSessionUri {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AuthorizationRequestStatusSessionUri {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for AuthorizationRequestStatusSessionUri {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 #[doc = "`Backend`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -701,6 +772,7 @@ pub struct BackendSpecCapabilities {
 pub enum BackendSpecCapabilitiesConnectionKindsItem {
     String(std::string::String),
     Object {
+        #[doc = "Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange."]
         #[serde(
             rename = "delegatedAuthorization",
             skip_serializing_if = "::std::option::Option::is_none"
@@ -727,25 +799,33 @@ impl ::std::convert::From<std::string::String> for BackendSpecCapabilitiesConnec
         Self::String(value)
     }
 }
-#[doc = "Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system."]
+#[doc = "Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct BackendSpecCapabilitiesConnectionKindsItemObjectDelegatedAuthorization {
-    #[doc = "The provider's HTTPS authorization endpoint."]
-    #[serde(rename = "authorizationEndpoint")]
-    pub authorization_endpoint: ::std::string::String,
-    #[doc = "The connection parameter that contains the customer-owned OAuth application's client ID."]
-    #[serde(rename = "clientIdParameter")]
-    pub client_id_parameter: ::std::string::String,
-    #[doc = "Fixed provider query parameters. Reserved OAuth and PKCE parameters cannot be declared here."]
-    #[serde(
-        rename = "queryParameters",
-        default,
-        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
-    )]
-    pub query_parameters: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
-    #[doc = "The fixed scopes requested for this definition."]
-    pub scopes: ::std::vec::Vec<std::string::String>,
+#[serde(untagged, deny_unknown_fields)]
+pub enum BackendSpecCapabilitiesConnectionKindsItemObjectDelegatedAuthorization {
+    Variant0 {
+        #[doc = "The provider's HTTPS authorization endpoint."]
+        #[serde(rename = "authorizationEndpoint")]
+        authorization_endpoint: ::std::string::String,
+        #[doc = "The connection parameter that contains the customer-owned OAuth application's client ID."]
+        #[serde(rename = "clientIdParameter")]
+        client_id_parameter: ::std::string::String,
+        #[doc = "Fixed provider query parameters. Reserved OAuth and PKCE parameters cannot be declared here."]
+        #[serde(
+            rename = "queryParameters",
+            default,
+            skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+        )]
+        query_parameters: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+        #[doc = "The fixed scopes requested for this definition."]
+        scopes: ::std::vec::Vec<std::string::String>,
+    },
+    Variant1 {
+        #[doc = "The backend's token vault starts, completes, stores and refreshes this person's authorization."]
+        owner: ::serde_json::Value,
+        #[doc = "The fixed scopes requested through the backend's token vault."]
+        scopes: ::std::vec::Vec<std::string::String>,
+    },
 }
 #[doc = "`BackendSpecCapabilitiesConnectionKindsItemObjectParametersItem`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -1871,6 +1951,7 @@ pub struct RegistrationRequestCapabilities {
 pub enum RegistrationRequestCapabilitiesConnectionKindsItem {
     String(std::string::String),
     Object {
+        #[doc = "Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange."]
         #[serde(
             rename = "delegatedAuthorization",
             skip_serializing_if = "::std::option::Option::is_none"
@@ -1902,21 +1983,27 @@ impl ::std::convert::From<std::string::String>
         Self::String(value)
     }
 }
-#[doc = "Strict because unknown authorization fields could replace the fixed callback, scopes or PKCE S256 parameters. The HyperShell API starts the delegated OAuth 2.0 authorization-code request for this system."]
+#[doc = "Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct RegistrationRequestCapabilitiesConnectionKindsItemObjectDelegatedAuthorization {
-    #[serde(rename = "authorizationEndpoint")]
-    pub authorization_endpoint: ::std::string::String,
-    #[serde(rename = "clientIdParameter")]
-    pub client_id_parameter: ::std::string::String,
-    #[serde(
-        rename = "queryParameters",
-        default,
-        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
-    )]
-    pub query_parameters: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
-    pub scopes: ::std::vec::Vec<std::string::String>,
+#[serde(untagged, deny_unknown_fields)]
+pub enum RegistrationRequestCapabilitiesConnectionKindsItemObjectDelegatedAuthorization {
+    Variant0 {
+        #[serde(rename = "authorizationEndpoint")]
+        authorization_endpoint: ::std::string::String,
+        #[serde(rename = "clientIdParameter")]
+        client_id_parameter: ::std::string::String,
+        #[serde(
+            rename = "queryParameters",
+            default,
+            skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+        )]
+        query_parameters: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+        scopes: ::std::vec::Vec<std::string::String>,
+    },
+    Variant1 {
+        owner: ::serde_json::Value,
+        scopes: ::std::vec::Vec<std::string::String>,
+    },
 }
 #[doc = "`RegistrationRequestCapabilitiesConnectionKindsItemObjectParametersItem`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
