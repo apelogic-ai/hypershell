@@ -43,7 +43,7 @@ async function addConnection(page: Page) {
   await page.getByLabel("Client ID").fill("browser-client-id");
   await page.getByLabel("Client secret").fill("browser-client-secret");
   await page.getByRole("dialog", { name: "Add Jira account" }).getByRole("button", { name: "Add account" }).click();
-  await expect(page.getByText("Work items added · Pending")).toBeVisible();
+  await expect(page.getByText("Work items added. Waiting for the backend to set it up.")).toBeVisible();
   await expect(page).toHaveURL(/\/connections$/u);
 
   const request = await connectionRequest();
@@ -76,6 +76,8 @@ async function deleteConnection(page: Page) {
   await expect(deletable.getByText("Delete Work items?")).toBeVisible();
   await deletable.getByRole("button", { name: "Delete" }).click();
   await expect(page.getByText("Connection deletion started.")).toBeVisible();
+  await expect(deletable.getByText("Deleting")).toBeVisible();
+  await expect(deletable.getByRole("button", { name: "Delete" })).toHaveCount(0);
   await expect(page).toHaveURL(/\/connections$/u);
   await expectNoPageOverflow(page);
   if (process.env.WEB_E2E_SCREENSHOTS === "1") {
@@ -142,6 +144,19 @@ for (const viewport of [
       if (process.env.WEB_E2E_SCREENSHOTS === "1")
         await page.screenshot({
           path: `e2e/screenshots/connections-failed-${viewport.name}.png`,
+          fullPage: true,
+        });
+    });
+    test("explains a Pending connection while its backend catches up", async ({ page }) => {
+      await setFixture("backends=one&connections=pending");
+      await page.goto("/connections");
+      const row = page.getByRole("row", { name: /Work items/u });
+      await expect(row.getByText("Pending")).toBeVisible();
+      await expect(row.getByText(/Waiting for the backend \(last check-in .+ ago\)\./u)).toBeVisible();
+      await expectNoPageOverflow(page);
+      if (process.env.WEB_E2E_SCREENSHOTS === "1")
+        await page.screenshot({
+          path: `e2e/screenshots/connections-pending-${viewport.name}.png`,
           fullPage: true,
         });
     });

@@ -34,7 +34,7 @@ async function ConnectionsSection({ session, selectedBackendId }: { session: Ses
     throw error;
   }
   return <Connections
-    backends={connectionBackends(backends)}
+    backends={connectionBackends(backends, Date.now())}
     selectedBackendId={selectedBackendId}
     connections={connections}
     createConnection={createConnection}
