@@ -44,7 +44,7 @@ test.describe("at desktop width", () => {
     await page.getByRole("button", { name: "Register agent" }).click();
     await expect(page).toHaveURL(/\/agents\/release-reviewer$/u);
     await expect(page.getByText("Release reviewer", { exact: true })).toBeVisible();
-    await expect(page.getByText("getIssue", { exact: false })).toBeVisible();
+    await expect(page.getByRole("definition").filter({ hasText: "getIssue" })).toBeVisible();
 
     await page.getByRole("checkbox", { name: "getIssue" }).uncheck();
     await page.getByRole("checkbox", { name: "editIssue" }).check();

@@ -235,9 +235,11 @@ const registeredAgent = {
   assurance: "vouched",
   launcherArn: arn("runtime", "shared-launcher"),
   owner: "Platform team",
+  tools: ["getIssue", "editIssue"],
   definitionHash: `sha256:${"b".repeat(64)}`,
   findingCount: 1,
 };
+const registeredAgents = new Map([[registeredAgent.agentId, structuredClone(registeredAgent)]]);
 
 const registeredAgentFindings = [{
   topic: "tools",
@@ -326,6 +328,11 @@ function backendList() {
           connectionKinds: backend.id === staging.id ? [] : [{
             kind: "jira",
             modes: ["service", "delegated"],
+            tools: [
+              { name: "searchJql", action: "read" },
+              { name: "getIssue", action: "read" },
+              { name: "editIssue", action: "write" },
+            ],
             secretFields: ["clientId", "clientSecret"],
             parameters: [{ name: "cloudId", description: "The Jira site's cloud ID.", format: "uuid" }],
             delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user", "offline_access"] },
@@ -398,6 +405,10 @@ async function handle(request, response) {
       if (key === "backends") state.backends = value;
       if (key === "enrollment") state.enrollmentOverride = value;
       if (key === "inventory") state.inventory = value;
+      if (key === "agents" && value === "reset") {
+        registeredAgents.clear();
+        registeredAgents.set(registeredAgent.agentId, structuredClone(registeredAgent));
+      }
       if (key === "connections" && value === "reset") {
         state.lastConnectionRequest = undefined;
         state.connections = "empty";
@@ -611,17 +622,40 @@ async function handle(request, response) {
       items: view.inventory.runtimes,
       agentItems: [
         ...view.inventory.runtimes.map((runtime) => discoveredAgent(runtime, view)),
-        registeredAgent,
+        ...registeredAgents.values(),
       ],
     });
   }
+  if (route === "POST /api/v1/agents") {
+    const requestBody = JSON.parse(await body(request) || "{}");
+    const saved = { ...requestBody, assurance: "vouched", findingCount: 0 };
+    registeredAgents.set(saved.agentId, saved);
+    return send(201, saved);
+  }
   const agent = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)$/u);
+  if (agent && request.method === "PATCH") {
+    const agentId = decodeURIComponent(agent[1]);
+    const current = registeredAgents.get(agentId);
+    if (current === undefined) return send(404, { error: "not_found" });
+    const requestBody = JSON.parse(await body(request) || "{}");
+    const saved = { ...current, tools: requestBody.tools };
+    registeredAgents.set(agentId, saved);
+    return send(200, saved);
+  }
+  if (agent && request.method === "DELETE") {
+    const agentId = decodeURIComponent(agent[1]);
+    if (!registeredAgents.delete(agentId)) return send(404, { error: "not_found" });
+    response.writeHead(204, { "cache-control": "no-store" });
+    return response.end();
+  }
   if (agent && request.method === "GET") {
     const agentId = decodeURIComponent(agent[1]);
-    if (agentId === registeredAgent.agentId) {
+    const registration = registeredAgents.get(agentId);
+    if (registration !== undefined) {
       return send(200, {
-        agent: registeredAgent,
-        runtimes: [], gateways: [], policyEngines: [], workloadIdentities: [], findings: registeredAgentFindings,
+        agent: registration,
+        runtimes: [], gateways: [], policyEngines: [], workloadIdentities: [],
+        findings: agentId === registeredAgent.agentId ? registeredAgentFindings : [],
       });
     }
     const view = productionInventory();

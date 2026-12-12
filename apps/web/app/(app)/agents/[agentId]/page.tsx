@@ -9,6 +9,10 @@ import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api
 import { userSession } from "@/lib/user-session.ts";
 import { SectionBoundary } from "@/components/section-boundary.tsx";
 import { SignInAgain } from "@/components/sections.tsx";
+import { AgentManagement } from "@/components/v3/agent-management.tsx";
+
+import { editAgentEnvelope, unregisterAgent } from "../actions.ts";
+import { readAgentLaunchers } from "../launchers.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -51,6 +55,10 @@ async function AgentSummary({ session, agentId, returnPath }: {
   const gaps = (runtime?.governanceGaps ?? []).flatMap((gap) => gap.summary ? [gap.summary] : []);
   const gateways = detail.gateways ?? [];
   const highPrivilegeTools = sharedRuntimeTools(detail);
+  const envelopeTools = detail.agent.tools ?? [];
+  const launcher = session.role === "admin" && detail.agent.launcherArn !== undefined
+    ? (await readAgentLaunchers(session)).find((item) => item.launcherArn === detail.agent.launcherArn)
+    : undefined;
   return (
     <>
       <dl>
@@ -61,6 +69,7 @@ async function AgentSummary({ session, agentId, returnPath }: {
         {runtime === undefined ? null : <><dt>Governance</dt><dd>{row!.governance}</dd></>}
         {detail.agent.launcherArn === undefined ? null : <><dt>Launcher</dt><dd className="break-all font-mono text-sm">{detail.agent.launcherArn}</dd></>}
         {detail.agent.owner === undefined ? null : <><dt>Owner</dt><dd>{detail.agent.owner}</dd></>}
+        {detail.agent.tools === undefined ? null : <><dt>Envelope tools</dt><dd>{envelopeTools.length === 0 ? "None" : envelopeTools.join(", ")}</dd></>}
         {detail.agent.definitionHash === undefined ? null : <><dt>Definition hash</dt><dd className="break-all font-mono text-sm">{detail.agent.definitionHash}</dd></>}
       </dl>
       {gaps.length === 0 ? null : (
@@ -87,6 +96,15 @@ async function AgentSummary({ session, agentId, returnPath }: {
           <h3>What to do</h3>
           <p>Move this agent to its own runtime so its high-privilege tools are isolated.</p>
         </>
+      )}
+      {session.role !== "admin" || detail.agent.launcherArn === undefined ? null : (
+        <AgentManagement
+          agentId={detail.agent.agentId}
+          availableTools={launcher?.tools ?? envelopeTools}
+          selectedTools={envelopeTools}
+          edit={editAgentEnvelope}
+          remove={unregisterAgent}
+        />
       )}
     </>
   );
