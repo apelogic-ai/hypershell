@@ -324,8 +324,9 @@ test("a Governor fetches encrypted material separately and reports an idempotent
       "#/components/schemas/ConnectionStatusUpdate",
       "#/components/schemas/AuthorizationRequestStatusUpdate",
       "#/components/schemas/RunRequestStatusUpdate",
+      "#/components/schemas/RunStatusUpdate",
     ],
-    "the shared status operation includes connection provisioning and vault consent results",
+    "the shared status operation includes each resource-specific result",
   );
   const update = schemas.ConnectionStatusUpdate;
   assert.equal(update.additionalProperties, false);

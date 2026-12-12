@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input.tsx";
 import { DataTable } from "./data-table.tsx";
 import { Fact, Facts } from "./facts.tsx";
 import { PageHeader } from "./page-header.tsx";
+import { RunStop, type StopRunAction } from "./run-stop.tsx";
 
 const NOT_RECORDED = "Not recorded";
 
@@ -138,23 +139,50 @@ function Section({ id, title: heading, children }: {
   return <section aria-labelledby={id} className="grid gap-3"><h2 id={id}>{heading}</h2>{children}</section>;
 }
 
-export function RunDetailView({ detail, events }: { detail: RunDetail; events: RunEvent[] }) {
+export function RunDetailView({ detail, events, requestStop }: {
+  detail: RunDetail;
+  events: RunEvent[];
+  requestStop?: StopRunAction;
+}) {
   const calls = events.flatMap((event) => {
     const call = toolCall(event);
     return call === undefined ? [] : [{ event, call }];
   });
+  const visibleStatus = detail.stop?.state === "revoked"
+    ? "Revoked"
+    : detail.stop === undefined ? detail.status : "Stopping";
+  const connectionHref = `/connections?backend=${encodeURIComponent(detail.backendId)}`;
   return (
     <>
       <PageHeader title="Run" back={{ href: "/runs", label: "← Runs" }} />
       <Facts>
         <Fact label="Run" mono>{detail.runId}</Fact>
-        <Fact label="Agent" mono>{detail.agentId}</Fact>
+        <Fact label="Agent" mono><Link href={`/agents/${encodeURIComponent(detail.agentId)}`}>{detail.agentId}</Link></Fact>
         <Fact label="Role" mono>{display(detail.roleRef)}</Fact>
         <Fact label="Started by">{display(detail.startedBy?.id)}</Fact>
-        <Fact label="Status">{detail.status}</Fact>
+        <Fact label="Status">{visibleStatus}</Fact>
         <Fact label="Result">{detail.result === undefined ? NOT_RECORDED : title(detail.result)}</Fact>
         <Fact label="Started">{dateTime(detail.startedAt)}</Fact>
       </Facts>
+      {detail.stop === undefined ? null : (
+        <Section id="stop" title="Stop">
+          <dl>
+            <dt>Requested by</dt><dd>{detail.stop.requestedBy.id}</dd>
+            <dt>Reason</dt><dd>{detail.stop.reason}</dd>
+            <dt>Requested</dt><dd><time dateTime={detail.stop.requestedAt}>{dateTime(detail.stop.requestedAt)}</time></dd>
+          </dl>
+        </Section>
+      )}
+      {detail.canStop && requestStop !== undefined
+        ? <RunStop runId={detail.runId} stop={requestStop} />
+        : null}
+      <Section id="connections" title="Connections">
+        {detail.connections.length === 0 ? <p className="notice">No connections recorded.</p> : (
+          <ul className="rows">{detail.connections.map((connection) => (
+            <li key={connection.id}><Link href={connectionHref}>{connection.id}</Link></li>
+          ))}</ul>
+        )}
+      </Section>
       <Section id="admission" title="Admission">
         <p className="m-0"><strong>{title(detail.admission.decision)}</strong>{detail.admission.reason ? ` — ${detail.admission.reason}` : ""}</p>
       </Section>
@@ -205,7 +233,7 @@ export function RunDetailView({ detail, events }: { detail: RunDetail; events: R
           : <p className="notice">{detail.artifactAccessRequests.length} recorded.</p>}
       </Section>
       <Section id="backend" title="Backend">
-        <dl><dt>Backend</dt><dd className="break-all font-mono text-sm">{detail.backendId}</dd></dl>
+        <dl><dt>Backend</dt><dd className="break-all font-mono text-sm"><Link href={`/backends/${encodeURIComponent(detail.backendId)}`}>{detail.backendId}</Link></dd></dl>
       </Section>
     </>
   );

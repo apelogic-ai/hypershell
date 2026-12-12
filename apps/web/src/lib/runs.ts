@@ -26,6 +26,14 @@ export interface RunOutput {
 }
 
 export interface RunDetail extends RunSummary {
+  canStop: boolean;
+  connections: Array<{ id: string }>;
+  stop?: {
+    state: string;
+    requestedBy: { id: string };
+    reason: string;
+    requestedAt: string;
+  };
   admission: { decision: string; reason?: string };
   runToken: {
     runId?: string;

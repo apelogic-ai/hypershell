@@ -36,6 +36,34 @@ test("signed-in tenant members can list and read runs and their events", () => {
   assert.ok(events.responses["404"]);
 });
 
+test("privileged tenant users can request a neutral run stop without claiming revocation", () => {
+  const stop = openApi.paths["/api/v1/runs/{run_id}/stop"].post;
+  assert.deepEqual(stop.security, [{ PortalAccessToken: [] }]);
+  assert.equal(
+    stop.requestBody.content["application/json"].schema.$ref,
+    "#/components/schemas/PortalRunStopRequest",
+  );
+  assert.ok(stop.responses["204"]);
+  assert.ok(stop.responses["403"]);
+  assert.ok(stop.responses["404"]);
+
+  const request = openApi.components.schemas.PortalRunStopRequest;
+  assert.deepEqual(request.required, ["reason"]);
+  assert.equal(request.additionalProperties, false);
+  assert.equal(request.properties.reason.minLength, 1);
+  assert.equal(request.properties.reason.pattern, "\\S");
+});
+
+test("an enrolled backend reports neutral run status after it handles a stop", () => {
+  const update = openApi.paths["/api/v1/governor/resources/{kind}/{resource_id}/status"].put;
+  const choices = update.requestBody.content["application/json"].schema.anyOf;
+  assert.ok(choices.some((choice) => choice.$ref === "#/components/schemas/RunStatusUpdate"));
+  const run = openApi.components.schemas.RunStatusUpdate;
+  assert.deepEqual(run.required, ["updateId", "resourceVersion", "status"]);
+  assert.deepEqual(run.properties.status.required, ["observedGeneration", "conditions", "phase"]);
+  assert.equal(run.properties.status.properties.finishedAt.format, "date-time");
+});
+
 test("portal run views are evolvable projections, not task input documents", () => {
   const schemas = openApi.components.schemas;
   for (const name of ["PortalRunSummary", "PortalRunDetail", "PortalRunEventList"]) {
@@ -59,6 +87,19 @@ test("portal run views are evolvable projections, not task input documents", () 
   for (const privateField of ["outputRef", "policySnapshotRef", "tokenExchange", "tokenId", "issuer", "audience", "ref"]) {
     assert.equal(eventText.includes(`\"${privateField}\"`), false, `${privateField} is not a portal event field`);
   }
+});
+
+test("a run detail projects stop permission, linked connections, and confirmed state", () => {
+  const detail = openApi.components.schemas.PortalRunDetail.allOf[1];
+  assert.ok(detail.required.includes("canStop"));
+  assert.ok(detail.required.includes("connections"));
+  assert.equal(detail.properties.canStop.type, "boolean");
+  assert.equal(detail.properties.connections.type, "array");
+  assert.deepEqual(
+    detail.properties.stop.required,
+    ["state", "requestedBy", "reason", "requestedAt"],
+  );
+  assert.match(detail.properties.stop.properties.state.description, /stopping.*revoked/iu);
 });
 
 test("a backend-created test run derives its evidence identity from the stored request", () => {

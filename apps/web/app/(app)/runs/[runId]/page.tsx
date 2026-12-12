@@ -6,6 +6,7 @@ import { readWebConfig } from "@/lib/config.ts";
 import type { RunDetail, RunEvent, TestRunRequest } from "@/lib/runs.ts";
 import { UserApiError, userApiRequest } from "@/lib/user-api.ts";
 import { redirectForExpiredUserToken, userSession } from "@/lib/user-session.ts";
+import { stopRun } from "../actions.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -19,7 +20,7 @@ export default async function RunPage({ params }: { params: Promise<{ runId: str
       userApiRequest<RunDetail>(readWebConfig(), session, `/api/v1/runs/${encodedRunId}`),
       userApiRequest<{ items: RunEvent[] }>(readWebConfig(), session, `/api/v1/runs/${encodedRunId}/events`),
     ]);
-    return <Page><RunDetailView detail={detail} events={events} /></Page>;
+    return <Page><RunDetailView detail={detail} events={events} requestStop={stopRun} /></Page>;
   } catch (error) {
     if (error instanceof UserApiError && error.status === 404) {
       try {

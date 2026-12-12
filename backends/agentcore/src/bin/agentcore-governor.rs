@@ -34,6 +34,7 @@ use hypershell_agentcore::{
     governor::{RunInput, execute_durably},
     grant_sync::{HttpFlowGrantClient, sync_flow_grants},
     held_run::{HttpHeldRunReporter, report_held_runs},
+    run_stop::{AwsRunCanceller, HttpRunStopControl, reconcile_run_stops},
     startup::{
         RegistrationInvocationResult, RegistrationSecret, StartupConfig, StartupMode,
         load_registration_credential, register_handler, renew_registration,
@@ -78,6 +79,7 @@ const DNS_SUFFIX_ENV: &str = "HYPERSHELL_AWS_DNS_SUFFIX";
 const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const GRANT_SNAPSHOT_VALID_FOR_ENV: &str = "HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS";
 const PRIVATE_NETWORK_VPC_ENV: &str = "HYPERSHELL_PRIVATE_NETWORK_VPC_ID";
+const RUN_CANCEL_URL_ENV: &str = "HYPERSHELL_RUN_CANCEL_URL";
 const VALIDATE_PRIVATE_NETWORK_OPERATION: &str = "validatePrivateNetwork";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,7 +102,14 @@ struct RenewalDiscovery {
     approval_sync: Option<RenewalApprovalSync>,
     connections: Option<RenewalConnections>,
     authorization: Option<RenewalAuthorization>,
+    run_stops: Option<RenewalRunStops>,
     test_runs: Option<RenewalTestRuns>,
+}
+
+#[derive(Clone)]
+struct RenewalRunStops {
+    control: HttpRunStopControl,
+    canceller: AwsRunCanceller,
 }
 
 #[derive(Clone)]
@@ -318,6 +327,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
                     return_url,
                 }),
             approval_sync: renewal_approval_sync(&api_url, DynamoClient::new(&sdk_config))?,
+            run_stops: renewal_run_stops(&api_url, &sdk_config)?,
             test_runs,
         };
         return lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
@@ -397,6 +407,15 @@ async fn invoke_renew(
             )
             .await?;
         }
+    }
+    if let Some(run_stops) = &discovery.run_stops {
+        reconcile_run_stops(
+            &registration,
+            &jiff::Timestamp::now().to_string(),
+            &run_stops.control,
+            &run_stops.canceller,
+        )
+        .await?;
     }
     if let Some(test_runs) = &discovery.test_runs {
         reconcile_test_runs(
@@ -530,6 +549,23 @@ fn renewal_held_reports(api_url: &str, dynamo: DynamoClient) -> Option<RenewalHe
         reporter: HttpHeldRunReporter::new(api_url),
         store: DynamoAuthorityStore::new(dynamo, table_name),
     })
+}
+
+fn renewal_run_stops(
+    api_url: &str,
+    config: &aws_config::SdkConfig,
+) -> Result<Option<RenewalRunStops>, io::Error> {
+    let Some(function_url) = env::var(RUN_CANCEL_URL_ENV)
+        .ok()
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(RenewalRunStops {
+        control: HttpRunStopControl::new(api_url),
+        canceller: AwsRunCanceller::new(config, function_url)
+            .map_err(|_| io::Error::other("Run stop configuration is invalid."))?,
+    }))
 }
 
 fn renewal_approval_sync(

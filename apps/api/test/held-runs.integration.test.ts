@@ -240,7 +240,7 @@ async function cleanDatabase(): Promise<void> {
     TRUNCATE run_request_status_updates, run_requests, held_run_decisions, held_runs, tenant_owners, end_user_identities, end_users,
              portal_read_audit, inventory_reports, agent_connections, registered_agents, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts,
-             runs, authority_status_updates, authority_admission_attempts,
+             run_status_updates, runs, authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts, governor_credentials,
              backend_registrations, enrollment_tokens
   `;

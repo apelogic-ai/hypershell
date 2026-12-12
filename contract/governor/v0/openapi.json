@@ -754,6 +754,34 @@
         }
       }
     },
+    "/api/v1/runs/{run_id}/stop": {
+      "post": {
+        "x-hypershell-stability": "internal",
+        "summary": "Request a run stop",
+        "description": "Tenant owners and admins request cancellation. A successful request does not by itself confirm that the backend revoked the run's authority.",
+        "parameters": [
+          { "$ref": "#/components/parameters/RunId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PortalRunStopRequest" }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "The stop request is recorded, or the run was already stopping or ended." },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/governor/registration": {
       "put": {
         "x-hypershell-stability": "internal",
@@ -1052,7 +1080,8 @@
                   { "$ref": "#/components/schemas/StatusUpdate" },
                   { "$ref": "#/components/schemas/ConnectionStatusUpdate" },
                   { "$ref": "#/components/schemas/AuthorizationRequestStatusUpdate" },
-                  { "$ref": "#/components/schemas/RunRequestStatusUpdate" }
+                  { "$ref": "#/components/schemas/RunRequestStatusUpdate" },
+                  { "$ref": "#/components/schemas/RunStatusUpdate" }
                 ]
               }
             }
@@ -3070,13 +3099,72 @@
           "nextCursor": { "type": "string", "minLength": 1 }
         }
       },
+      "PortalRunStopRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because a stop request accepts only the plain reason recorded with the requesting user.",
+        "required": ["reason"],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "A plain-language reason recorded with the stop request."
+          }
+        }
+      },
+      "RunStatusUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because a Run status update carries only backend-observed state, never task input or authority.",
+        "required": ["updateId", "resourceVersion", "status"],
+        "properties": {
+          "updateId": { "type": "string", "minLength": 1 },
+          "resourceVersion": { "type": "string", "minLength": 1 },
+          "status": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Strict because a stop confirmation carries only the observed generation, neutral conditions, phase, and finish time.",
+            "required": ["observedGeneration", "conditions", "phase"],
+            "properties": {
+              "observedGeneration": { "type": "integer", "minimum": 0 },
+              "conditions": {
+                "type": "array",
+                "items": { "$ref": "./common.schema.json#/$defs/condition" }
+              },
+              "phase": { "type": "string", "minLength": 1, "description": "Known values include Cancelled; consumers must handle unknown values." },
+              "finishedAt": { "type": "string", "format": "date-time" }
+            }
+          }
+        }
+      },
       "PortalRunDetail": {
         "allOf": [
           { "$ref": "#/components/schemas/PortalRunSummary" },
           {
             "type": "object",
-            "required": ["admission", "runToken", "approvals", "outputs", "artifactAccessRequests"],
+            "required": ["canStop", "connections", "admission", "runToken", "approvals", "outputs", "artifactAccessRequests"],
             "properties": {
+              "canStop": {
+                "type": "boolean",
+                "description": "Whether the signed-in tenant user may request a stop for this active Run."
+              },
+              "connections": {
+                "type": "array",
+                "description": "The connection references recorded on this Run.",
+                "items": { "$ref": "./common.schema.json#/$defs/objectReference" }
+              },
+              "stop": {
+                "type": "object",
+                "description": "The recorded stop request and whether backend revocation is still stopping or confirmed revoked.",
+                "required": ["state", "requestedBy", "reason", "requestedAt"],
+                "properties": {
+                  "state": { "type": "string", "description": "Known values are stopping and revoked; clients handle unknown values." },
+                  "requestedBy": { "$ref": "./common.schema.json#/$defs/objectReference" },
+                  "reason": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                  "requestedAt": { "type": "string", "format": "date-time" }
+                }
+              },
               "admission": {
                 "type": "object",
                 "required": ["decision"],

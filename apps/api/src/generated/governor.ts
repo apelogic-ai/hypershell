@@ -1187,6 +1187,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request a run stop
+         * @description Tenant owners and admins request cancellation. A successful request does not by itself confirm that the backend revoked the run's authority.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PortalRunStopRequest"];
+                };
+            };
+            responses: {
+                /** @description The stop request is recorded, or the run was already stopping or ended. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/governor/registration": {
         parameters: {
             query?: never;
@@ -1562,7 +1611,7 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": components["schemas"]["StatusUpdate"] | components["schemas"]["ConnectionStatusUpdate"] | components["schemas"]["AuthorizationRequestStatusUpdate"] | components["schemas"]["RunRequestStatusUpdate"];
+                    "application/json": components["schemas"]["StatusUpdate"] | components["schemas"]["ConnectionStatusUpdate"] | components["schemas"]["AuthorizationRequestStatusUpdate"] | components["schemas"]["RunRequestStatusUpdate"] | components["schemas"]["RunStatusUpdate"];
                 };
             };
             responses: {
@@ -3168,7 +3217,39 @@ export interface components {
             items: components["schemas"]["PortalRunSummary"][];
             nextCursor?: string;
         };
+        /** @description Strict because a stop request accepts only the plain reason recorded with the requesting user. */
+        PortalRunStopRequest: {
+            /** @description A plain-language reason recorded with the stop request. */
+            reason: string;
+        };
+        /** @description Strict because a Run status update carries only backend-observed state, never task input or authority. */
+        RunStatusUpdate: {
+            updateId: string;
+            resourceVersion: string;
+            /** @description Strict because a stop confirmation carries only the observed generation, neutral conditions, phase, and finish time. */
+            status: {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @description Known values include Cancelled; consumers must handle unknown values. */
+                phase: string;
+                /** Format: date-time */
+                finishedAt?: string;
+            };
+        };
         PortalRunDetail: components["schemas"]["PortalRunSummary"] & {
+            /** @description Whether the signed-in tenant user may request a stop for this active Run. */
+            canStop: boolean;
+            /** @description The connection references recorded on this Run. */
+            connections: components["schemas"]["objectReference"][];
+            /** @description The recorded stop request and whether backend revocation is still stopping or confirmed revoked. */
+            stop?: {
+                /** @description Known values are stopping and revoked; clients handle unknown values. */
+                state: string;
+                requestedBy: components["schemas"]["objectReference"];
+                reason: string;
+                /** Format: date-time */
+                requestedAt: string;
+            };
             admission: {
                 /** @description Known values are allowed, refused and held; clients handle unknown values. */
                 decision: string;
@@ -4353,6 +4434,13 @@ export interface components {
                 attemptId: string;
                 /** @description Known values are Active and Cancelled; consumers must handle unknown values. */
                 desiredState: string;
+                /** @description The tenant user's request to stop this Run. Its presence does not confirm backend revocation. */
+                stopRequest?: {
+                    requestedBy: components["schemas"]["objectReference"];
+                    reason: string;
+                    /** Format: date-time */
+                    requestedAt: string;
+                };
                 principal: {
                     userRef?: components["schemas"]["objectReference"];
                     roleRef?: components["schemas"]["objectReference"];
@@ -4376,6 +4464,7 @@ export interface components {
             };
             status: {
                 observedGeneration: number;
+                /** @description A Revoked condition is True only after the backend confirms authority revocation or observes a refused call after the stop request. */
                 conditions: components["schemas"]["condition"][];
                 /** @description Known values are Pending, Claimed, Running, Succeeded, Failed, Lost, and Cancelled; consumers must handle unknown values. */
                 phase: string;
