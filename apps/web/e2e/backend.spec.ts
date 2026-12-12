@@ -236,6 +236,10 @@ test("the managed-harness map keeps bypass, type and gateway-slot cues readable 
   });
   expect(Math.min(...scaledText)).toBeGreaterThanOrEqual(10.5);
 
+  if (screenshotDirectory !== undefined) {
+    await page.screenshot({ path: join(screenshotDirectory, "harness-map-desktop.png"), fullPage: true });
+  }
+
   await expect(page.getByLabel("Map legend")).toContainText("Agent2");
   await expect(harness).toContainText("Agent");
   await canvas.getByRole("button", { name: "Zoom in" }).click();
@@ -254,10 +258,10 @@ test("the managed-harness map keeps bypass, type and gateway-slot cues readable 
     await page.waitForTimeout(180);
   }
   await expect(canvas.getByRole("group", { name: "Map controls" })).toContainText("25%");
-  await canvas.getByRole("button", { name: "Reset layout" }).click();
   if (screenshotDirectory !== undefined) {
-    await page.screenshot({ path: join(screenshotDirectory, "harness-map-desktop.png"), fullPage: true });
+    await page.screenshot({ path: join(screenshotDirectory, "harness-map-desktop-zoomed-out.png"), fullPage: true });
   }
+  await canvas.getByRole("button", { name: "Reset layout" }).click();
 });
 
 test.describe("at phone width", () => {
