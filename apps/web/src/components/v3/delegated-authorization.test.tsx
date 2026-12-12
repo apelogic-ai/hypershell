@@ -1,6 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render as renderView, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { NotificationsProvider } from "@/components/notifications.tsx";
 import {
   DELEGATED_AUTHORIZATION_STORAGE_KEY,
   serializeDelegatedAuthorizationState,
@@ -10,6 +12,8 @@ import { AuthorizationResult, AuthorizationWaiting } from "./delegated-authoriza
 
 const replace = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
+const render = (view: ReactNode) => renderView(view, { wrapper: NotificationsProvider });
+const notifications = () => within(screen.getByRole("region", { name: "Notifications" }));
 
 const state = {
   backendId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b",
@@ -42,7 +46,9 @@ describe("delegated authorization pages", () => {
       state.authorizationRequestId,
       "urn:example:returned",
     ));
-    expect(await screen.findByText("Account connected. Returning to Connections…")).toBeVisible();
+    expect(await notifications().findByText("Account connected.")).toBeVisible();
+    expect(screen.queryByText(/Account connected/u, { selector: "p" })).toBeNull();
+    expect(screen.getByText("Returning to Connections…")).toBeVisible();
     await waitFor(() => expect(replace).toHaveBeenCalledWith(`/connections?backend=${state.backendId}`));
     expect(readConnectionOutcome).toHaveBeenCalledWith(state.connectionId);
     expect(sessionStorage.getItem(DELEGATED_AUTHORIZATION_STORAGE_KEY)).toBeNull();

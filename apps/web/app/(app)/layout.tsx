@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import type { ReactNode } from "react";
 
 import { AppShell } from "@/components/shell/app-shell.tsx";
+import { NotificationsProvider } from "@/components/notifications.tsx";
 import { AppProvider, type AppState } from "@/lib/app-context.tsx";
 import { readWebConfig } from "@/lib/config.ts";
 import { readSession, SESSION_COOKIE } from "@/lib/session.ts";
@@ -28,7 +29,9 @@ export default async function SignedInLayout({ children }: { children: ReactNode
   };
   return (
     <AppProvider value={app}>
-      <AppShell app={app}>{children}</AppShell>
+      <NotificationsProvider>
+        <AppShell app={app}>{children}</AppShell>
+      </NotificationsProvider>
     </AppProvider>
   );
 }

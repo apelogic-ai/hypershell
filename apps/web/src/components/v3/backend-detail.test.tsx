@@ -1,12 +1,16 @@
-import { render, screen, within } from "@testing-library/react";
+import { render as renderView, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 
+import { NotificationsProvider } from "@/components/notifications.tsx";
 import type { BackendInventoryView } from "@/lib/backend-detail.ts";
 
 import { BackendFindings } from "./backend-findings";
 import { BackendGovernorFacts, BackendInventoryTables, BackendMetadata, BackendScans, BackendTabs } from "./backend-detail";
 import { BackendMap } from "./backend-map";
+
+const render = (view: ReactNode) => renderView(view, { wrapper: NotificationsProvider });
 
 const runtimeArn = "arn:example:runtime/support";
 const view: BackendInventoryView = {

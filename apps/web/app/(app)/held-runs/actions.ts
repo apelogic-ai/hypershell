@@ -1,16 +1,18 @@
 "use server";
 
-import { redirect } from "next/navigation";
-
 import { readWebConfig } from "@/lib/config.ts";
 import { heldRunSession, redirectForExpiredUserToken } from "@/lib/held-run-session.ts";
-import { heldRunRequest } from "@/lib/held-runs.ts";
+import { heldRunRequest, UserSignInRequired } from "@/lib/held-runs.ts";
 
-export async function decideHeldRun(formData: FormData): Promise<void> {
+export type HeldRunDecisionResult =
+  | { kind: "decided"; decision: "approved" | "denied" }
+  | { kind: "refused"; message: string };
+
+export async function decideHeldRun(formData: FormData): Promise<HeldRunDecisionResult> {
   const runId = formData.get("runId");
   const decision = formData.get("decision");
   if (typeof runId !== "string" || !runId || (decision !== "approved" && decision !== "denied")) {
-    throw new Error("The held-run decision is invalid.");
+    return { kind: "refused", message: "The run decision is invalid." };
   }
   const returnPath = `/held-runs/${encodeURIComponent(runId)}`;
   const session = await heldRunSession(returnPath);
@@ -26,7 +28,13 @@ export async function decideHeldRun(formData: FormData): Promise<void> {
       },
     );
   } catch (error) {
-    redirectForExpiredUserToken(error, returnPath);
+    if (error instanceof UserSignInRequired) redirectForExpiredUserToken(error, returnPath);
+    return {
+      kind: "refused",
+      message: decision === "approved"
+        ? "The run could not be approved. Try again."
+        : "The run could not be denied. Try again.",
+    };
   }
-  redirect(returnPath);
+  return { kind: "decided", decision };
 }

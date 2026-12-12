@@ -4,6 +4,7 @@ import { LoaderCircle } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 
+import { useNotifications, type NotificationInput } from "@/components/notifications.tsx";
 import { Button } from "@/components/ui/button";
 import { SCAN_WAIT_MINUTES, scanOutcome } from "@/lib/backend-detail.ts";
 import { relativeAge } from "@/lib/format.ts";
@@ -34,9 +35,11 @@ export function ScanNow({ backendId, activeRequestId, lastScanned, start, progre
   pollMs?: number;
 }) {
   const router = useRouter();
+  const { dismiss, notify } = useNotifications();
   const [requestId, setRequestId] = useState(activeRequestId);
   const [starting, setStarting] = useState(false);
-  const [message, setMessage] = useState<string>();
+  const startNotification = useRef<string | undefined>(undefined);
+  const resultNotification = useRef<string | undefined>(undefined);
   // The refresh runs as a transition: the page keeps showing what it has until the fresh data is ready, instead
   // of falling back to loading placeholders, so nothing jumps and the scroll position holds.
   const [refreshing, startRefresh] = useTransition();
@@ -55,13 +58,15 @@ export function ScanNow({ backendId, activeRequestId, lastScanned, start, progre
     if (activeRequestId !== undefined && !ended.current.has(activeRequestId)) setRequestId(activeRequestId);
   }, [activeRequestId]);
 
-  const end = useCallback((id: string, text?: string) => {
+  const end = useCallback((id: string, notification?: Omit<NotificationInput, "id">) => {
     ended.current.add(id);
     setRequestId(undefined);
-    setMessage(text);
+    if (notification) {
+      resultNotification.current = notify({ id: `scan:${id}:${notification.tone}`, ...notification });
+    }
     // Re-renders the page's server components with fresh data; the URL, tab and scroll position stay.
     startRefresh(() => router.refresh());
-  }, [router]);
+  }, [notify, router]);
 
   useEffect(() => {
     if (requestId === undefined) return;
@@ -73,7 +78,11 @@ export function ScanNow({ backendId, activeRequestId, lastScanned, start, progre
     const timer = setInterval(async () => {
       if (checking) return;
       if (Date.now() - startedAt > SCAN_WAIT_MINUTES * 60_000) {
-        end(requestId, "The scan has not finished yet. Its result will appear in the Governor tab's Scans.");
+        end(requestId, {
+          tone: "warning",
+          title: "The scan has not finished yet.",
+          detail: "Its result will appear in the Governor tab's Scans.",
+        });
         return;
       }
       checking = true;
@@ -83,13 +92,17 @@ export function ScanNow({ backendId, activeRequestId, lastScanned, start, progre
       if (result.kind === "sign-in") return end(requestId);
       if (result.kind === "unavailable") {
         unread += 1;
-        if (unread >= 3) end(requestId, "The scan's progress could not be read. Its result will appear in the Governor tab's Scans.");
+        if (unread >= 3) end(requestId, {
+          tone: "warning",
+          title: "The scan's progress could not be read.",
+          detail: "Its result will appear in the Governor tab's Scans.",
+        });
         return;
       }
       unread = 0;
       const outcome = scanOutcome(result);
-      if (outcome.kind === "finished") end(requestId);
-      if (outcome.kind === "failed") end(requestId, outcome.message);
+      if (outcome.kind === "finished") end(requestId, { tone: "success", title: "Scan finished." });
+      if (outcome.kind === "failed") end(requestId, { tone: "error", title: outcome.message });
     }, pollMs);
     return () => {
       stopped = true;
@@ -99,14 +112,24 @@ export function ScanNow({ backendId, activeRequestId, lastScanned, start, progre
 
   const scan = async () => {
     setStarting(true);
-    setMessage(undefined);
+    if (startNotification.current) {
+      dismiss(startNotification.current);
+      startNotification.current = undefined;
+    }
+    if (resultNotification.current) {
+      dismiss(resultNotification.current);
+      resultNotification.current = undefined;
+    }
     const result = await start(backendId).catch((): Start => ({
       kind: "refused",
       message: "The scan could not be started. Try again shortly.",
     }));
     setStarting(false);
-    if (result.kind === "started") setRequestId(result.requestId);
-    else if (result.kind === "refused") setMessage(result.message);
+    if (result.kind === "started") {
+      setRequestId(result.requestId);
+    } else if (result.kind === "refused") {
+      startNotification.current = notify({ tone: "error", title: result.message });
+    }
     // The session ended: a refresh lets the page ask for sign-in where it already does.
     else startRefresh(() => router.refresh());
   };
@@ -140,7 +163,6 @@ export function ScanNow({ backendId, activeRequestId, lastScanned, start, progre
           {scanning ? "Scanning…" : "Scan now"}
         </Button>
       </div>
-      {message === undefined ? null : <p role="alert" className="m-0 max-w-xs text-xs text-muted-foreground sm:text-right">{message}</p>}
     </div>
   );
 }
