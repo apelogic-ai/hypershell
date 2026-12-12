@@ -18,7 +18,7 @@ subnet group and has no public endpoint.
 
 For `node-postgres`, the module creates no VPC, subnets, NAT gateway, routes, signing
 keys, or container image. Supply existing private subnets whose declared egress
-path can reach GitHub OIDC/JWKS and AWS Secrets Manager over HTTPS. The database
+path can reach the CI identity issuer's JWKS and AWS Secrets Manager over HTTPS. The database
 is reachable only from the Lambda security group.
 
 Set `managed_egress` to opt in when an existing VPC has only a public subnet.
@@ -133,6 +133,7 @@ bun run api:test:integration
 The caller needs the same four Data API actions and access to the named secret.
 No database URL, VPC attachment, or connection pool is used for this check.
 
-Runs are admitted only with the configured GitHub OIDC audience. A scheduled
+Runs are admitted only with the configured CI identity audience (`runtime.ci_oidc_issuer` and
+`runtime.ci_oidc_audience`; the earlier field names are still read for one release). A scheduled
 workflow uses the same identity path as any other CI workflow; there is no
 separate human start route.

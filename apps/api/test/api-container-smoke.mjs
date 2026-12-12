@@ -34,8 +34,8 @@ const child = spawn(process.execPath, ["apps/api/src/server.ts"], {
     AUTHORITY_FRESHNESS_VALID_FOR_SECONDS: "60",
     AUTHORITY_SIGNING_KEY_ID: "smoke-authority-key",
     AUTHORITY_SIGNING_PRIVATE_KEY_FILE: authorityKeyFile,
-    GITHUB_OIDC_AUDIENCE: "smoke-api",
-    GITHUB_OIDC_ISSUER: "https://token.example.test",
+    CI_OIDC_AUDIENCE: "smoke-api",
+    CI_OIDC_ISSUER: "https://token.example.test",
     GOVERNOR_LEASE_DURATION_SECONDS: "90",
     PORT: String(port),
     PORTAL_SERVICE_CLIENTS_JSON: JSON.stringify([{

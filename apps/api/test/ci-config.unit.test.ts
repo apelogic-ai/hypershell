@@ -13,7 +13,7 @@ test("governor registration supplies and removes an ephemeral run-token key", ()
   assert.match(workflow, /export RUN_TOKEN_SIGNING_KEY_ID=/);
   assert.match(workflow, /export RUN_TOKEN_AUDIENCE=/);
   assert.match(workflow, /export RUN_TOKEN_VALID_FOR_SECONDS=/);
-  assert.match(workflow, /export GITHUB_OIDC_ISSUER=/);
-  assert.match(workflow, /export GITHUB_OIDC_AUDIENCE=/);
+  assert.match(workflow, /export CI_OIDC_ISSUER=/);
+  assert.match(workflow, /export CI_OIDC_AUDIENCE=/);
   assert.match(workflow, /rm -f "\$\{authority_key_file\}" "\$\{run_token_key_file\}"/);
 });
