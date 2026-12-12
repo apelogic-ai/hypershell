@@ -687,6 +687,14 @@ const runSummaries = [{
   result: "done",
   startedAt: ago(12),
 }, {
+  runId: "run-7a3d1f",
+  agentId: "triage-agent-a9b8",
+  backendId: production.id,
+  roleRef: "triage-reviewer",
+  status: "Failed",
+  result: "refused",
+  startedAt: ago(30),
+}, {
   runId: "run-5c2e9a",
   agentId: "support-agent-x1y2",
   backendId: production.id,
@@ -699,7 +707,9 @@ const runDetails = new Map(runSummaries.map((run) => [run.runId, {
   ...run,
   admission: run.result === "held"
     ? { decision: "held", reason: "This run is waiting for approval." }
-    : { decision: "allowed" },
+    : run.result === "refused"
+      ? { decision: "refused", reason: "This run was refused." }
+      : { decision: "allowed" },
   runToken: {},
   approvals: run.result === "held" ? [{ state: "held", runId: run.runId }] : [],
   outputs: run.result === "done" ? [{
@@ -756,7 +766,7 @@ function backendList() {
         displayName: backend.id,
         encryptionKeys: [connectionVector.publicKey],
         capabilities: {
-          driver: { kind: "agentcore" },
+          driver: { kind: backend.id === staging.id ? "openshell" : "agentcore" },
           connectionKinds: backend.id === staging.id ? [] : [{
             kind: "jira",
             modes: ["service", "delegated"],
@@ -773,7 +783,9 @@ function backendList() {
       },
     })),
     identities: items.map((backend) => ({ backendId: backend.id, backendIdentity: backend.name })),
-    inventories: items.map((backend) => ({ backendId: backend.id, reportedAt: ago(5.5), source: "requested" })),
+    inventories: items.flatMap((backend) => backend.id === production.id || enrolled === "discovered"
+      ? [{ backendId: backend.id, reportedAt: ago(5.5), source: "requested" }]
+      : []),
     // What each Governor's last heartbeat reported about itself.
     heartbeats: items.map((backend) => ({ backendId: backend.id, lastHeartbeatAt: ago(0.2), governorVersion: "v0.1.4", profile: backend.profile })),
   };
