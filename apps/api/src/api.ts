@@ -4417,9 +4417,8 @@ class PortalStore {
           report_id, backend_id, tenant_id, request_id, reported_at, runtime_count, gateway_count, finding_count
         ) VALUES (
           ${transaction.uuid(randomUUID())}, ${backend.backend_id}, ${backend.tenant_id}, ${requestId ?? null},
-          ${reportedAt}, ${reportCounts.runtimeCount === null ? null : transaction.numeric(reportCounts.runtimeCount)},
-          ${reportCounts.gatewayCount === null ? null : transaction.numeric(reportCounts.gatewayCount)},
-          ${reportCounts.findingCount === null ? null : transaction.numeric(reportCounts.findingCount)}
+          ${reportedAt}, ${transaction.numeric(reportCounts.runtimeCount)},
+          ${transaction.numeric(reportCounts.gatewayCount)}, ${transaction.numeric(reportCounts.findingCount)}
         )
       `;
       await transaction`
