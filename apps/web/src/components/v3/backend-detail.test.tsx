@@ -75,6 +75,7 @@ const view: BackendInventoryView = {
       findings: [{
         code: "tool_policy_audit_only",
         severity: "high",
+        state: "open",
         summary: "Tool requests are recorded but cannot be refused.",
         capability: "admission",
         nodeIds: ["agent:review", "gateway:tools"],
@@ -199,116 +200,80 @@ describe("backend detail", () => {
     }
   });
 
-  it("orders findings by resource, explains why each matters and says what to do", () => {
-    render(<BackendFindings view={{
-      ...view,
-      inventory: {
-        ...view.inventory,
-        findings: [
-          { topic: "runtime", code: "runtime.resource-policy.unrestricted", resourceRef: runtimeArn },
-          { topic: "future-topic", code: "future.finding.code", resourceRef: "inventory" },
-        ],
-      },
-    }} />);
+  it("shows neutral finding summaries, states, fixes and every referenced resource", () => {
+    const neutral = structuredClone(view);
+    neutral.inventory.graph!.findings.push({
+      code: "future_finding",
+      severity: "urgent",
+      state: "investigating",
+      summary: "A future driver reported this condition.",
+      capability: "futureCapability",
+      nodeIds: ["target:tickets"],
+      fix: "Follow the future driver's exact remediation.",
+      evidence: {},
+    });
+    render(<BackendFindings view={neutral} />);
     const table = screen.getByRole("table", { name: "Findings" });
     expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent))
-      .toEqual(["Resource", "Finding", "Severity", "What to do"]);
+      .toEqual(["Resource", "Finding", "Severity", "State", "What to do"]);
     const rows = within(table).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
-    expect(rows[0]?.slice(0, 3)).toEqual([
-      "Support agentAgent",
-      "Agent can be started outside the governed entry pointWhy it matters: Callers can start this agent without going through the governed entry point.",
+    expect(rows[0]).toEqual([
+      "Review agentAgentTool gatewayTool gateway",
+      "Tool requests are recorded but cannot be refused.",
       "High",
+      "Open",
+      "Make the policy enforce decisions.",
     ]);
-    expect(rows[0]?.[3]).toBe("Restrict the agent's resource policy to the governed entry gateway.");
-    expect(rows[1]).toHaveLength(1);
-    expect(rows[1]?.[0]).toContain("Govern this");
-    expect(rows[1]?.[0]).toContain("What HyperShell does");
-    expect(rows[1]?.[0]).toContain("What you do");
-    expect(rows[1]?.[0]).toContain("How to check");
-    expect(rows[1]?.[0]).toContain("Scan now");
-    expect(rows[2]).toEqual([
-      "Whole backendBackend",
-      "future.finding.codeWhy it matters: This finding is not described by this version of HyperShell.",
-      "Needs review",
-      "Review the resource and update HyperShell for the latest guidance.",
+    expect(rows[1]).toEqual([
+      "TicketsTool target",
+      "A future driver reported this condition.",
+      "Urgent",
+      "Investigating",
+      "Follow the future driver's exact remediation.",
     ]);
-    expect(within(table).getByRole("link", { name: "Support agent" })).toHaveAttribute(
+    expect(within(table).getByRole("link", { name: "Review agent" })).toHaveAttribute(
       "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
     );
-    expect(within(table).queryByText("future-topic")).toBeNull();
-  });
-
-  it("selects definitive governance steps for gateway, runtime and managed-harness findings", () => {
-    const governed = structuredClone(view);
-    const harnessRuntimeArn = "arn:example:runtime/managed";
-    governed.inventory.runtimes.push({
-      agentRuntimeArn: harnessRuntimeArn,
-      agentRuntimeId: "managed-runtime",
-      agentRuntimeName: "Managed runtime",
-      governanceState: "ungoverned",
-      governanceGaps: [{ kind: "entry-boundary", summary: "The harness can be started directly." }],
-    });
-    governed.inventory.harnesses = [{
-      harnessArn: "arn:example:harness/managed",
-      harnessId: "managed",
-      harnessName: "Managed support",
-      executionRoleArn: "arn:example:role/harness",
-      environment: { type: "AGENTCORE_RUNTIME", runtimeArn: harnessRuntimeArn, runtimeId: "managed-runtime" },
-      endpoints: [],
-      versions: [],
-      tools: [{ type: "AGENTCORE_GATEWAY", name: "tools", resourceArn: "arn:example:gateway/tools" }],
-      hooks: [],
-    }];
-    governed.inventory.gateways.push({
-      gatewayArn: "arn:example:gateway/tools",
-      gatewayId: "tools-1",
-      name: "tools",
-      targets: [],
-      interceptors: [{}],
-    });
-    governed.inventory.findings = [
-      { code: "gateway.interceptor.unapproved", resourceRef: governed.inventory.gateways[0]!.gatewayArn },
-      { code: "runtime.resource-policy.unrestricted", resourceRef: runtimeArn },
-      { code: "runtime.resource-policy.unrestricted", resourceRef: harnessRuntimeArn },
-    ];
-
-    render(<BackendFindings view={governed} profile="governance" />);
-
-    const plans = screen.getAllByText("Govern this");
-    expect(plans).toHaveLength(3);
-    expect(plans[0]?.closest("details")).toHaveClass("[overflow-wrap:anywhere]");
-    expect(screen.getByText("Managed support")).toBeInTheDocument();
-    expect(screen.getAllByText("What HyperShell does")).toHaveLength(3);
-    expect(screen.getAllByText("What you do")).toHaveLength(3);
-    expect(screen.getAllByText("How to check")).toHaveLength(3);
-    expect(screen.getAllByText(/starts stay ungoverned/u)).toHaveLength(2);
-    expect(screen.getByText(/tools-1/u)).toBeInTheDocument();
-    expect(screen.queryByText(/module "runtime_closure"/u)).toBeNull();
+    expect(within(table).queryByText("Govern this")).toBeNull();
   });
 
   it("says plainly when there are no findings", () => {
-    render(<BackendFindings view={{ ...view, inventory: { ...view.inventory, findings: [] } }} />);
+    const noFindings = structuredClone(view);
+    noFindings.inventory.graph!.findings = [];
+    render(<BackendFindings view={noFindings} />);
     expect(screen.getByText("No findings. Last scanned Dec 7 21:10 UTC.")).toBeInTheDocument();
   });
 
-  it("uses red for high severity, orange for medium and neutral for low and review", () => {
-    render(<BackendFindings view={{
-      ...view,
-      inventory: {
-        ...view.inventory,
-        findings: [
-          { code: "gateway.authorizer.none", resourceRef: "inventory" },
-          { code: "gateway.interceptor.unapproved", resourceRef: "inventory" },
-          { code: "runtime.network.evidence-missing", resourceRef: "inventory" },
-          { code: "future.finding.code", resourceRef: "inventory" },
-        ],
-      },
-    }} />);
+  it("uses severity and lifecycle palettes without assigning unknown values known semantics", () => {
+    const palette = structuredClone(view);
+    palette.inventory.graph!.findings = [
+      ...["critical", "medium", "low", "futureSeverity"].map((severity, index) => ({
+        ...palette.inventory.graph!.findings[0]!,
+        code: `severity-${index}`,
+        severity,
+        state: ["open", "waiting", "fixed", "futureState"][index]!,
+      })),
+    ];
+    render(<BackendFindings view={palette} />);
 
-    expect(screen.getByText("High")).toHaveClass("bg-red-50", "text-red-700");
+    expect(screen.getByText("Critical")).toHaveClass("bg-red-50", "text-red-700");
     expect(screen.getByText("Medium")).toHaveClass("bg-warn", "text-warn-foreground");
     expect(screen.getByText("Low")).toHaveClass("bg-mute", "text-mute-foreground");
-    expect(screen.getByText("Needs review")).toHaveClass("bg-mute", "text-mute-foreground");
+    expect(screen.getByText("Future severity")).toHaveClass("bg-mute", "text-mute-foreground");
+    expect(screen.getByText("Open")).toHaveClass("bg-warn", "text-warn-foreground");
+    expect(screen.getByText("Waiting")).toHaveClass("bg-info", "text-info-foreground");
+    expect(screen.getByText("Fixed")).toHaveClass("bg-good", "text-good-foreground");
+    expect(screen.getByText("Future state")).toHaveClass("bg-mute", "text-mute-foreground");
+  });
+
+  it("renders a stored v0.1.37 neutral finding without lifecycle state as unknown", () => {
+    const legacy = structuredClone(view);
+    delete (legacy.inventory.graph!.findings[0]! as { state?: string }).state;
+
+    render(<BackendFindings view={legacy} />);
+
+    expect(screen.getByText("Tool requests are recorded but cannot be refused.")).toBeInTheDocument();
+    expect(screen.getByText("Unknown")).toHaveClass("bg-mute", "text-mute-foreground");
   });
 
   it("lists neutral resources, capabilities and native detail without provider-specific columns", () => {

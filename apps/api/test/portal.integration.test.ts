@@ -83,6 +83,7 @@ function withTestGraph(source: AgentInventory): AgentInventory {
     findings: inventory.findings.map((finding, index) => ({
       code: finding.code,
       severity: "medium",
+      state: "open",
       summary: `Test finding ${index + 1}.`,
       capability: "evidenceCollection",
       nodeIds: agents.map((agent) => agent.id),
@@ -1444,6 +1445,7 @@ test("an agent detail keeps only its connected neutral graph component", async (
   graph.findings.push({
     code: "agent_evidence_gap",
     severity: "medium",
+    state: "open",
     summary: "Agent evidence needs review.",
     capability: "evidenceCollection",
     nodeIds: [agentId, "evidence:agent"],
@@ -1495,6 +1497,7 @@ test("an unknown inbound governance state never appears enforced", async () => {
   graph.findings = [{
     code: "path_check_gap",
     severity: "medium",
+    state: "open",
     summary: "The connected path check needs review.",
     capability: "evidenceCollection",
     nodeIds: ["control:known"],

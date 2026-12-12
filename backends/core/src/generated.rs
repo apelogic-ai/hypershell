@@ -566,6 +566,8 @@ pub struct AgentInventoryNeutralFinding {
     pub node_ids: ::std::vec::Vec<std::string::String>,
     #[doc = "Known severities are info, low, medium, high, and critical; consumers must handle unknown values."]
     pub severity: std::string::String,
+    #[doc = "Known states are open, waiting, observing, fixed, and accepted; consumers must handle unknown values."]
+    pub state: std::string::String,
     pub summary: std::string::String,
 }
 #[doc = "`AgentInventoryPolicyEngine`"]

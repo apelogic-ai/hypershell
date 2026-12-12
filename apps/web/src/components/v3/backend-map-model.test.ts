@@ -40,6 +40,7 @@ function view(): BackendInventoryView {
         findings: [{
           code: "tool_policy_audit_only",
           severity: "high",
+          state: "open",
           summary: "Tool requests are recorded but cannot be refused.",
           capability: "admission",
           nodeIds: ["agent:review", "gateway:tools"],

@@ -280,7 +280,7 @@
     },
     "neutralFinding": {
       "type": "object",
-      "required": ["code", "severity", "summary", "capability", "nodeIds", "fix", "evidence"],
+      "required": ["code", "severity", "state", "summary", "capability", "nodeIds", "fix", "evidence"],
       "properties": {
         "code": {
           "type": "string",
@@ -291,6 +291,11 @@
           "type": "string",
           "minLength": 1,
           "description": "Known severities are info, low, medium, high, and critical; consumers must handle unknown values."
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known states are open, waiting, observing, fixed, and accepted; consumers must handle unknown values."
         },
         "summary": { "type": "string", "minLength": 1 },
         "capability": {

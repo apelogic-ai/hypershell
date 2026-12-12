@@ -169,7 +169,7 @@ async function InventorySection({ session, backendId, returnPath, show }: Sectio
     return <p className="notice">{graphNotReportedText(view.inventory)}</p>;
   }
   if (show === "map") return <BackendMap view={view} />;
-  if (show === "findings") return <BackendFindings view={view} profile={backend.row.profile} />;
+  if (show === "findings") return <BackendFindings view={view} />;
   return <BackendInventoryTables view={view} />;
 }
 
