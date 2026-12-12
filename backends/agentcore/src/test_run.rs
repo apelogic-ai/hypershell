@@ -1,0 +1,883 @@
+use crate::startup::RegistrationSecret;
+use hypershell_governor_core::generated::RunRequest;
+use jiff::Timestamp;
+use reqwest::{Client as HttpClient, StatusCode, Url};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{error::Error, fmt, fmt::Write as _, future::Future};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunTarget {
+    pub harness_id: String,
+    pub invocation_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntryRunResult {
+    pub run_id: String,
+    pub result: Value,
+}
+
+pub trait TestRunControl: Send + Sync {
+    type Error: Error + Send + Sync + 'static;
+
+    fn requests(
+        &self,
+        registration: &RegistrationSecret,
+    ) -> impl Future<Output = Result<Vec<RunRequest>, Self::Error>> + Send;
+
+    fn prepare(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+        caller_principal: &str,
+        harness_id: &str,
+    ) -> impl Future<Output = Result<RunRequest, Self::Error>> + Send;
+
+    /// Atomically changes Prepared to Running. A concurrent or replayed claim returns None.
+    fn claim(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+    ) -> impl Future<Output = Result<Option<RunRequest>, Self::Error>> + Send;
+
+    fn complete(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+        _result: &EntryRunResult,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    fn report(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+        result: &EntryRunResult,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+}
+
+pub trait TestRunInvoker: Send + Sync {
+    type Error: Error + Send + Sync + 'static;
+
+    fn target(
+        &self,
+        launcher_id: &str,
+    ) -> impl Future<Output = Result<RunTarget, Self::Error>> + Send;
+
+    fn invoke(
+        &self,
+        target: &RunTarget,
+        agent_id: &str,
+        prompt: &str,
+    ) -> impl Future<Output = Result<EntryRunResult, Self::Error>> + Send;
+}
+
+pub async fn reconcile_test_runs<C, I>(
+    registration: &RegistrationSecret,
+    invoker_principal: &str,
+    control: &C,
+    invoker: &I,
+) -> Result<(), TestRunReconcileError>
+where
+    C: TestRunControl,
+    I: TestRunInvoker,
+{
+    if invoker_principal.is_empty() {
+        return Err(TestRunReconcileError::identity());
+    }
+    let requests = control
+        .requests(registration)
+        .await
+        .map_err(|_| TestRunReconcileError::control())?;
+    for request in requests {
+        if request.spec.backend_ref.id != registration.backend_id {
+            return Err(TestRunReconcileError::authority());
+        }
+        match request.status.phase.as_str() {
+            "Pending" => {
+                require_fresh(&request)?;
+                let target = invoker
+                    .target(&request.spec.launcher_ref.id)
+                    .await
+                    .map_err(|_| TestRunReconcileError::catalog())?;
+                if target.harness_id.is_empty() || target.invocation_path.is_empty() {
+                    return Err(TestRunReconcileError::catalog());
+                }
+                control
+                    .prepare(
+                        registration,
+                        &request,
+                        invoker_principal,
+                        &target.harness_id,
+                    )
+                    .await
+                    .map_err(|_| TestRunReconcileError::control())?;
+            }
+            "Prepared" => {
+                require_fresh(&request)?;
+                if request.spec.flow_grant_ref.is_none()
+                    || request.status.caller_principal.as_deref() != Some(invoker_principal)
+                {
+                    return Err(TestRunReconcileError::authority());
+                }
+                let target = invoker
+                    .target(&request.spec.launcher_ref.id)
+                    .await
+                    .map_err(|_| TestRunReconcileError::catalog())?;
+                if request.status.harness_id.as_deref() != Some(target.harness_id.as_str()) {
+                    return Err(TestRunReconcileError::authority());
+                }
+                let Some(claimed) = control
+                    .claim(registration, &request)
+                    .await
+                    .map_err(|_| TestRunReconcileError::control())?
+                else {
+                    continue;
+                };
+                let result = invoker
+                    .invoke(&target, &claimed.spec.agent_ref.id, &claimed.spec.prompt)
+                    .await
+                    .map_err(|_| TestRunReconcileError::invocation())?;
+                control
+                    .report(registration, &claimed, &result)
+                    .await
+                    .map_err(|_| TestRunReconcileError::control())?;
+                control
+                    .complete(registration, &claimed, &result)
+                    .await
+                    .map_err(|_| TestRunReconcileError::control())?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn require_fresh(request: &RunRequest) -> Result<(), TestRunReconcileError> {
+    let expiry = request
+        .spec
+        .not_after
+        .parse::<Timestamp>()
+        .map_err(|_| TestRunReconcileError::authority())?;
+    if expiry <= Timestamp::now() {
+        return Err(TestRunReconcileError::expired());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TestRunReconcileError {
+    message: &'static str,
+}
+
+impl TestRunReconcileError {
+    const fn authority() -> Self {
+        Self {
+            message: "The test run authority is invalid.",
+        }
+    }
+    const fn catalog() -> Self {
+        Self {
+            message: "The test run launcher is not available.",
+        }
+    }
+    const fn control() -> Self {
+        Self {
+            message: "The test run request could not be updated.",
+        }
+    }
+    const fn expired() -> Self {
+        Self {
+            message: "The test run request has expired.",
+        }
+    }
+    const fn identity() -> Self {
+        Self {
+            message: "The backend invoker is not available.",
+        }
+    }
+    const fn invocation() -> Self {
+        Self {
+            message: "The test run could not be started.",
+        }
+    }
+}
+
+impl fmt::Display for TestRunReconcileError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.message)
+    }
+}
+
+impl Error for TestRunReconcileError {}
+
+#[derive(Clone)]
+pub struct HttpTestRunControl {
+    base_url: String,
+    client: HttpClient,
+}
+
+impl HttpTestRunControl {
+    #[must_use]
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_owned(),
+            client: HttpClient::new(),
+        }
+    }
+
+    fn resource_url(&self, request_id: &str) -> Result<Url, HttpTestRunError> {
+        let mut url = Url::parse(&self.base_url).map_err(|_| HttpTestRunError)?;
+        url.path_segments_mut()
+            .map_err(|()| HttpTestRunError)?
+            .extend([
+                "api",
+                "v1",
+                "governor",
+                "resources",
+                "RunRequest",
+                request_id,
+                "status",
+            ]);
+        Ok(url)
+    }
+
+    fn run_url(&self, request_id: &str, events: bool) -> Result<Url, HttpTestRunError> {
+        let mut url = Url::parse(&self.base_url).map_err(|_| HttpTestRunError)?;
+        let mut path = vec!["api", "v1", "governor", "runs", request_id];
+        if events {
+            path.push("events");
+        }
+        url.path_segments_mut()
+            .map_err(|()| HttpTestRunError)?
+            .extend(path);
+        Ok(url)
+    }
+
+    async fn update(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+        update_id: String,
+        status: Value,
+    ) -> Result<Option<RunRequest>, HttpTestRunError> {
+        let response = self
+            .client
+            .put(self.resource_url(&request.metadata.id)?)
+            .bearer_auth(&registration.backend_credential)
+            .header("X-Request-Id", &update_id)
+            .header("X-Governor-Session", &registration.session_id)
+            .header(
+                "X-Governor-Lease-Generation",
+                &registration.lease_generation,
+            )
+            .json(&serde_json::json!({
+                "updateId": update_id,
+                "resourceVersion": request.metadata.resource_version,
+                "status": status,
+            }))
+            .send()
+            .await
+            .map_err(|_| HttpTestRunError)?;
+        if response.status() == StatusCode::CONFLICT {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(HttpTestRunError);
+        }
+        response
+            .json()
+            .await
+            .map(Some)
+            .map_err(|_| HttpTestRunError)
+    }
+}
+
+impl TestRunControl for HttpTestRunControl {
+    type Error = HttpTestRunError;
+
+    fn requests(
+        &self,
+        registration: &RegistrationSecret,
+    ) -> impl Future<Output = Result<Vec<RunRequest>, Self::Error>> + Send {
+        let base_url = self.base_url.clone();
+        let client = self.client.clone();
+        let registration = registration.clone();
+        async move {
+            let mut requests = Vec::new();
+            let mut cursor: Option<String> = None;
+            loop {
+                let mut url = Url::parse(&base_url).map_err(|_| HttpTestRunError)?;
+                url.path_segments_mut()
+                    .map_err(|()| HttpTestRunError)?
+                    .extend(["api", "v1", "governor", "resources"]);
+                url.query_pairs_mut().append_pair("limit", "100");
+                if let Some(cursor) = &cursor {
+                    url.query_pairs_mut().append_pair("cursor", cursor);
+                }
+                let response = client
+                    .get(url)
+                    .bearer_auth(&registration.backend_credential)
+                    .header(
+                        "X-Request-Id",
+                        format!("{}-test-runs", registration.backend_id),
+                    )
+                    .header("X-Governor-Session", &registration.session_id)
+                    .header(
+                        "X-Governor-Lease-Generation",
+                        &registration.lease_generation,
+                    )
+                    .send()
+                    .await
+                    .map_err(|_| HttpTestRunError)?;
+                if !response.status().is_success() {
+                    return Err(HttpTestRunError);
+                }
+                let page: TestRunResourcePage =
+                    response.json().await.map_err(|_| HttpTestRunError)?;
+                for item in page.items {
+                    if item.get("kind").and_then(Value::as_str) == Some("RunRequest") {
+                        requests.push(serde_json::from_value(item).map_err(|_| HttpTestRunError)?);
+                    }
+                }
+                let Some(next) = page.continue_ else {
+                    break;
+                };
+                cursor = Some(next);
+            }
+            Ok(requests)
+        }
+    }
+
+    fn prepare(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+        caller: &str,
+        harness: &str,
+    ) -> impl Future<Output = Result<RunRequest, Self::Error>> + Send {
+        let status = serde_json::json!({
+            "observedGeneration": request.metadata.generation.get(), "conditions": [], "phase": "Prepared",
+            "callerPrincipal": caller, "harnessId": harness,
+        });
+        let update_id = format!(
+            "{}-{}-prepared",
+            request.metadata.id, request.metadata.resource_version
+        );
+        async move {
+            self.update(registration, request, update_id, status)
+                .await?
+                .ok_or(HttpTestRunError)
+        }
+    }
+
+    fn claim(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+    ) -> impl Future<Output = Result<Option<RunRequest>, Self::Error>> + Send {
+        let status = serde_json::json!({
+            "observedGeneration": request.metadata.generation.get(), "conditions": [], "phase": "Running",
+            "callerPrincipal": request.status.caller_principal, "harnessId": request.status.harness_id,
+        });
+        async move {
+            self.update(
+                registration,
+                request,
+                random_update_id(&request.metadata.id)?,
+                status,
+            )
+            .await
+        }
+    }
+
+    fn complete(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+        _result: &EntryRunResult,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        let status = serde_json::json!({
+            "observedGeneration": request.metadata.generation.get(), "conditions": [], "phase": "Succeeded",
+            "callerPrincipal": request.status.caller_principal, "harnessId": request.status.harness_id,
+            "runRef": { "id": request.metadata.id },
+        });
+        let update_id = format!(
+            "{}-{}-succeeded",
+            request.metadata.id, request.metadata.resource_version
+        );
+        async move {
+            self.update(registration, request, update_id, status)
+                .await?
+                .map(|_| ())
+                .ok_or(HttpTestRunError)
+        }
+    }
+
+    async fn report(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+        result: &EntryRunResult,
+    ) -> Result<(), Self::Error> {
+        let headers = |builder: reqwest::RequestBuilder, request_id: String| {
+            builder
+                .bearer_auth(&registration.backend_credential)
+                .header("X-Request-Id", request_id)
+                .header("X-Governor-Session", &registration.session_id)
+                .header(
+                    "X-Governor-Lease-Generation",
+                    &registration.lease_generation,
+                )
+        };
+        let response = headers(
+            self.client.put(self.run_url(&request.metadata.id, false)?),
+            format!("{}-run", request.metadata.id),
+        )
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(|_| HttpTestRunError)?;
+        if !response.status().is_success() {
+            return Err(HttpTestRunError);
+        }
+        let batch = normalized_event_batch(result, &request.metadata.id, &request.spec.prompt)?;
+        let response = headers(
+            self.client.post(self.run_url(&request.metadata.id, true)?),
+            format!("{}-events", request.metadata.id),
+        )
+        .json(&batch)
+        .send()
+        .await
+        .map_err(|_| HttpTestRunError)?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(HttpTestRunError)
+        }
+    }
+}
+
+fn normalized_event_batch(
+    result: &EntryRunResult,
+    run_id: &str,
+    prompt: &str,
+) -> Result<Value, HttpTestRunError> {
+    if contains_text(&result.result, prompt) {
+        return Err(HttpTestRunError);
+    }
+    let mut batch = result.result.clone();
+    let batch = batch.as_object_mut().ok_or(HttpTestRunError)?;
+    batch.insert("attemptId".to_owned(), Value::String(run_id.to_owned()));
+    let events = batch
+        .get_mut("events")
+        .and_then(Value::as_array_mut)
+        .filter(|events| !events.is_empty())
+        .ok_or(HttpTestRunError)?;
+    for event in events {
+        let event = event.as_object_mut().ok_or(HttpTestRunError)?;
+        if event
+            .get("runRef")
+            .and_then(Value::as_object)
+            .and_then(|reference| reference.get("id"))
+            .and_then(Value::as_str)
+            != Some(result.run_id.as_str())
+        {
+            return Err(HttpTestRunError);
+        }
+        event.insert("runRef".to_owned(), serde_json::json!({ "id": run_id }));
+        event.insert("attemptId".to_owned(), Value::String(run_id.to_owned()));
+    }
+    Ok(Value::Object(batch.clone()))
+}
+
+fn contains_text(value: &Value, text: &str) -> bool {
+    match value {
+        Value::String(value) => value.contains(text),
+        Value::Array(values) => values.iter().any(|value| contains_text(value, text)),
+        Value::Object(values) => values.values().any(|value| contains_text(value, text)),
+        _ => false,
+    }
+}
+
+fn random_update_id(request_id: &str) -> Result<String, HttpTestRunError> {
+    use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0_u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| HttpTestRunError)?;
+    let mut id = format!("{request_id}-running-");
+    for byte in bytes {
+        write!(id, "{byte:02x}").map_err(|_| HttpTestRunError)?;
+    }
+    Ok(id)
+}
+
+#[derive(Deserialize)]
+struct TestRunResourcePage {
+    items: Vec<Value>,
+    #[serde(rename = "continue")]
+    continue_: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct HttpTestRunError;
+
+impl fmt::Display for HttpTestRunError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Test run coordination failed.")
+    }
+}
+
+impl Error for HttpTestRunError {}
+
+#[derive(Clone)]
+pub struct AwsTestRunInvoker {
+    control: aws_sdk_bedrockagentcorecontrol::Client,
+    credentials: aws_credential_types::provider::SharedCredentialsProvider,
+    region: String,
+    dns_suffix: String,
+    gateway_id: String,
+    gateway_arn: String,
+    gateway_url: String,
+    client: HttpClient,
+}
+
+impl AwsTestRunInvoker {
+    pub fn new(
+        config: &aws_config::SdkConfig,
+        gateway_id: impl Into<String>,
+        gateway_arn: impl Into<String>,
+        gateway_url: impl Into<String>,
+        dns_suffix: impl Into<String>,
+    ) -> Result<Self, AwsTestRunError> {
+        Ok(Self {
+            control: aws_sdk_bedrockagentcorecontrol::Client::new(config),
+            credentials: config.credentials_provider().ok_or(AwsTestRunError)?,
+            region: config
+                .region()
+                .map(ToString::to_string)
+                .ok_or(AwsTestRunError)?,
+            dns_suffix: dns_suffix.into(),
+            gateway_id: gateway_id.into(),
+            gateway_arn: gateway_arn.into(),
+            gateway_url: gateway_url.into(),
+            client: HttpClient::new(),
+        })
+    }
+
+    async fn matching_target(&self, launcher_id: &str) -> Result<String, AwsTestRunError> {
+        use aws_sdk_bedrockagentcorecontrol::types::{
+            HttpTargetConfiguration, TargetConfiguration,
+        };
+        let mut names = Vec::new();
+        let mut next_token = None;
+        loop {
+            let page = self
+                .control
+                .list_gateway_targets()
+                .gateway_identifier(&self.gateway_id)
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| AwsTestRunError)?;
+            for item in page.items() {
+                let detail = self
+                    .control
+                    .get_gateway_target()
+                    .gateway_identifier(&self.gateway_id)
+                    .target_id(item.target_id())
+                    .send()
+                    .await
+                    .map_err(|_| AwsTestRunError)?;
+                if matches!(detail.target_configuration(), Some(TargetConfiguration::Http(
+                    HttpTargetConfiguration::AgentcoreRuntime(runtime)
+                )) if runtime.arn() == launcher_id)
+                {
+                    names.push(item.name().to_owned());
+                }
+            }
+            next_token = page.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        if names.len() != 1 {
+            return Err(AwsTestRunError);
+        }
+        Ok(format!("/{}/invocations", names.remove(0)))
+    }
+
+    async fn matching_harness(&self, launcher_id: &str) -> Result<String, AwsTestRunError> {
+        use aws_sdk_bedrockagentcorecontrol::types::HarnessEnvironmentProvider;
+        let mut ids = Vec::new();
+        let mut next_token = None;
+        loop {
+            let page = self
+                .control
+                .list_harnesses()
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| AwsTestRunError)?;
+            for item in page.harnesses() {
+                let detail = self
+                    .control
+                    .get_harness()
+                    .harness_id(item.harness_id())
+                    .send()
+                    .await
+                    .map_err(|_| AwsTestRunError)?;
+                let harness = detail.harness().ok_or(AwsTestRunError)?;
+                if matches!(harness.environment(), Some(HarnessEnvironmentProvider::AgentCoreRuntimeEnvironment(
+                    runtime
+                )) if runtime.agent_runtime_arn() == launcher_id)
+                {
+                    ids.push(harness.harness_id().to_owned());
+                }
+            }
+            next_token = page.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        if ids.len() != 1 {
+            return Err(AwsTestRunError);
+        }
+        Ok(ids.remove(0))
+    }
+}
+
+impl TestRunInvoker for AwsTestRunInvoker {
+    type Error = AwsTestRunError;
+
+    fn target(
+        &self,
+        launcher_id: &str,
+    ) -> impl Future<Output = Result<RunTarget, Self::Error>> + Send {
+        let launcher_id = launcher_id.to_owned();
+        async move {
+            let (invocation_path, harness_id) = tokio::try_join!(
+                self.matching_target(&launcher_id),
+                self.matching_harness(&launcher_id)
+            )?;
+            Ok(RunTarget {
+                harness_id,
+                invocation_path,
+            })
+        }
+    }
+
+    fn invoke(
+        &self,
+        target: &RunTarget,
+        agent_id: &str,
+        prompt: &str,
+    ) -> impl Future<Output = Result<EntryRunResult, Self::Error>> + Send {
+        let target = target.clone();
+        let agent_id = agent_id.to_owned();
+        let prompt = prompt.to_owned();
+        async move {
+            use aws_credential_types::provider::ProvideCredentials;
+            let credentials = self
+                .credentials
+                .provide_credentials()
+                .await
+                .map_err(|_| AwsTestRunError)?;
+            let identity_url = presigned_identity_url(
+                &credentials,
+                &self.region,
+                &self.dns_suffix,
+                &self.gateway_arn,
+            )?;
+            let url = format!(
+                "{}/{}",
+                self.gateway_url.trim_end_matches('/'),
+                target.invocation_path.trim_start_matches('/')
+            );
+            let body = serde_json::to_vec(&serde_json::json!({ "prompt": prompt }))
+                .map_err(|_| AwsTestRunError)?;
+            let mut request = http::Request::builder()
+                .method("POST")
+                .uri(&url)
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .header("x-hypershell-entry", &self.gateway_arn)
+                .header("x-hypershell-aws-identity", identity_url)
+                .header("x-hypershell-agent-id", agent_id)
+                .header("x-hypershell-harness-id", &target.harness_id)
+                .body(body)
+                .map_err(|_| AwsTestRunError)?;
+            sign_request(
+                &mut request,
+                &credentials,
+                &self.region,
+                "bedrock-agentcore",
+            )?;
+            let (parts, body) = request.into_parts();
+            let response = self
+                .client
+                .post(url)
+                .headers(parts.headers)
+                .body(body)
+                .send()
+                .await
+                .map_err(|_| AwsTestRunError)?;
+            if !response.status().is_success() {
+                return Err(AwsTestRunError);
+            }
+            let run_id = response
+                .headers()
+                .get("x-amzn-bedrock-agentcore-runtime-session-id")
+                .and_then(|value| value.to_str().ok())
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or(AwsTestRunError)?;
+            let result = response.json().await.map_err(|_| AwsTestRunError)?;
+            Ok(EntryRunResult { run_id, result })
+        }
+    }
+}
+
+fn signing_params<'a>(
+    identity: &'a aws_smithy_runtime_api::client::identity::Identity,
+    region: &'a str,
+    service: &'a str,
+    settings: aws_sigv4::http_request::SigningSettings,
+) -> Result<aws_sigv4::http_request::SigningParams<'a>, AwsTestRunError> {
+    aws_sigv4::sign::v4::SigningParams::builder()
+        .identity(identity)
+        .region(region)
+        .name(service)
+        .time(std::time::SystemTime::now())
+        .settings(settings)
+        .build()
+        .map(Into::into)
+        .map_err(|_| AwsTestRunError)
+}
+
+fn sign_request(
+    request: &mut http::Request<Vec<u8>>,
+    credentials: &aws_credential_types::Credentials,
+    region: &str,
+    service: &str,
+) -> Result<(), AwsTestRunError> {
+    use aws_sigv4::http_request::{SignableBody, SignableRequest, sign};
+    let identity: aws_smithy_runtime_api::client::identity::Identity = credentials.clone().into();
+    let params = signing_params(&identity, region, service, Default::default())?;
+    let signable = SignableRequest::new(
+        request.method().as_str(),
+        request.uri().to_string(),
+        request
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| value.to_str().ok().map(|value| (name.as_str(), value))),
+        SignableBody::Bytes(request.body()),
+    )
+    .map_err(|_| AwsTestRunError)?;
+    let (instructions, _) = sign(signable, &params)
+        .map_err(|_| AwsTestRunError)?
+        .into_parts();
+    instructions.apply_to_request_http1x(request);
+    Ok(())
+}
+
+fn presigned_identity_url(
+    credentials: &aws_credential_types::Credentials,
+    region: &str,
+    dns_suffix: &str,
+    gateway_arn: &str,
+) -> Result<String, AwsTestRunError> {
+    use aws_sigv4::http_request::{
+        SignableBody, SignableRequest, SignatureLocation, SigningSettings, sign,
+    };
+    let url =
+        format!("https://sts.{region}.{dns_suffix}/?Action=GetCallerIdentity&Version=2011-06-15");
+    let mut settings = SigningSettings::default();
+    settings.signature_location = SignatureLocation::QueryParams;
+    settings.expires_in = Some(std::time::Duration::from_secs(60));
+    let identity: aws_smithy_runtime_api::client::identity::Identity = credentials.clone().into();
+    let params = signing_params(&identity, region, "sts", settings)?;
+    let headers = [("x-hypershell-entry", gateway_arn)];
+    let signable = SignableRequest::new("GET", &url, headers.into_iter(), SignableBody::Bytes(&[]))
+        .map_err(|_| AwsTestRunError)?;
+    let (instructions, _) = sign(signable, &params)
+        .map_err(|_| AwsTestRunError)?
+        .into_parts();
+    let mut request = http::Request::builder()
+        .method("GET")
+        .uri(&url)
+        .header("x-hypershell-entry", gateway_arn)
+        .body(())
+        .map_err(|_| AwsTestRunError)?;
+    instructions.apply_to_request_http1x(&mut request);
+    Ok(request.uri().to_string())
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AwsTestRunError;
+
+impl fmt::Display for AwsTestRunError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("The test run entry gateway is not available.")
+    }
+}
+
+impl Error for AwsTestRunError {}
+
+#[cfg(test)]
+mod tests {
+    use super::{EntryRunResult, normalized_event_batch};
+    use serde_json::json;
+
+    #[test]
+    fn gateway_events_are_bound_to_the_request_run_without_changing_verdicts() {
+        let result = EntryRunResult {
+            run_id: "provider-session".into(),
+            result: json!({
+                "attemptId": "provider-attempt",
+                "events": [{
+                    "eventId": "event-one", "sequence": 1, "attemptId": "provider-attempt",
+                    "runRef": { "id": "provider-session" },
+                    "payload": { "decision": { "effect": "allow" } }
+                }]
+            }),
+        };
+
+        let batch = normalized_event_batch(&result, "request-one", "private prompt").unwrap();
+
+        assert_eq!(batch["attemptId"], "request-one");
+        assert_eq!(batch["events"][0]["runRef"]["id"], "request-one");
+        assert_eq!(batch["events"][0]["attemptId"], "request-one");
+        assert_eq!(batch["events"][0]["payload"]["decision"]["effect"], "allow");
+    }
+
+    #[test]
+    fn an_event_from_another_provider_session_is_refused() {
+        let result = EntryRunResult {
+            run_id: "provider-session".into(),
+            result: json!({
+                "attemptId": "provider-attempt",
+                "events": [{ "runRef": { "id": "another-session" } }]
+            }),
+        };
+
+        assert!(normalized_event_batch(&result, "request-one", "private prompt").is_err());
+    }
+
+    #[test]
+    fn an_event_that_repeats_the_prompt_is_refused() {
+        let result = EntryRunResult {
+            run_id: "provider-session".into(),
+            result: json!({
+                "attemptId": "provider-attempt",
+                "events": [{
+                    "runRef": { "id": "provider-session" },
+                    "payload": { "reason": "The private prompt was repeated." }
+                }]
+            }),
+        };
+
+        assert!(normalized_event_batch(&result, "request-one", "private prompt").is_err());
+    }
+}

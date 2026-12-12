@@ -364,7 +364,7 @@ interface HeldRunRow {
 interface PortalRunRow {
   run_id: string;
   backend_id: string;
-  role_ref: string;
+  role_ref: string | null;
   document: RunResource;
   created_at: Date;
   latest_step_phase: string | null;
@@ -390,7 +390,8 @@ interface PortalRunSummary {
   runId: string;
   agentId: string;
   backendId: string;
-  roleRef: string;
+  roleRef?: string;
+  startedBy?: { kind: string; id: string };
   status: string;
   result?: string;
   startedAt: string;
@@ -431,11 +432,16 @@ function portalRunResult(row: PortalRunRow): string | undefined {
 
 function portalRunSummary(row: PortalRunRow): PortalRunSummary {
   const result = portalRunResult(row);
+  const principal = row.document.spec.principal;
+  const startedBy = principal.userRef === undefined
+    ? principal.roleRef === undefined ? undefined : { kind: "service", id: principal.roleRef.id }
+    : { kind: "person", id: principal.userRef.id };
   return {
     runId: row.run_id,
     agentId: row.document.spec.agentDefinitionRef.id,
     backendId: row.backend_id,
-    roleRef: row.role_ref,
+    ...(row.role_ref === null ? {} : { roleRef: row.role_ref }),
+    ...(startedBy === undefined ? {} : { startedBy }),
     status: row.document.status.phase,
     ...(result === undefined ? {} : { result }),
     startedAt: row.document.status.startedAt ?? row.document.metadata.createdAt ?? row.created_at.toISOString(),
@@ -2430,7 +2436,6 @@ function testRunView(resource: RunRequestResource): components["schemas"]["TestR
     phase: resource.status.phase,
     expiresAt: resource.spec.notAfter,
     ...(typeof runRef?.id === "string" ? { runId: runRef.id } : {}),
-    ...(resource.status.resultText === undefined ? {} : { resultText: resource.status.resultText }),
     ...(resource.status.failureReason === undefined ? {} : { failureReason: resource.status.failureReason }),
   };
 }
@@ -4171,28 +4176,41 @@ class PortalStore {
     if (status === undefined) {
       throw new ApiError(400, "INVALID_REQUEST", "The status field must be an object.");
     }
-    exactProperties(
-      status,
-      ["observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId"],
-      "status",
-    );
+    const phase = status.phase;
+    if (phase !== "Prepared" && phase !== "Running" && phase !== "Succeeded") {
+      throw new ApiError(400, "INVALID_REQUEST", "The test run phase is not supported.");
+    }
+    exactProperties(status, [
+      "observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId",
+      ...(phase === "Succeeded" ? ["runRef"] : []),
+    ], "status");
     if (!Number.isInteger(status.observedGeneration) || (status.observedGeneration as number) < 0) {
       throw new ApiError(400, "INVALID_REQUEST", "The observedGeneration field must be non-negative.");
     }
-    if (status.phase !== "Prepared") {
-      throw new ApiError(400, "INVALID_REQUEST", "The test run preparation phase is not supported.");
-    }
     if (!Array.isArray(status.conditions) || status.conditions.length !== 0) {
-      throw new ApiError(400, "INVALID_REQUEST", "Test run preparation conditions must be empty.");
+      throw new ApiError(400, "INVALID_REQUEST", "Test run status conditions must be empty.");
     }
     const callerPrincipal = requiredString(status.callerPrincipal, "callerPrincipal");
     const harnessId = requiredString(status.harnessId, "harnessId");
+    const runRef = phase === "Succeeded" ? record(status.runRef) : undefined;
+    if (phase === "Succeeded") {
+      if (runRef === undefined) {
+        throw new ApiError(400, "INVALID_REQUEST", "The runRef field must be an object.");
+      }
+      exactProperties(runRef, ["id"], "runRef");
+    }
+    const completedRunId = phase === "Succeeded" ? requiredString(runRef!.id, "runRef.id") : undefined;
     const normalizedStatus: RunRequestResource["status"] = {
       observedGeneration: status.observedGeneration as number,
       conditions: [],
-      phase: "Prepared",
+      phase,
       callerPrincipal,
       harnessId,
+      ...(phase === "Succeeded"
+        ? {
+          runRef: { id: completedRunId! },
+        }
+        : {}),
     };
     const digest = hashSecret(canonicalJson({ requestId, resourceVersion, status: normalizedStatus }));
     return this.sql.begin(async (transaction) => {
@@ -4220,7 +4238,7 @@ class PortalStore {
       if (row === undefined || row.backend_id !== backend.backend_id) {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
       }
-      if (new Date(row.resource.spec.notAfter).getTime() <= Date.now()) {
+      if (phase !== "Succeeded" && new Date(row.resource.spec.notAfter).getTime() <= Date.now()) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request has expired.");
       }
       if (row.resource_version !== resourceVersion) {
@@ -4235,6 +4253,49 @@ class PortalStore {
       }
       if (callerPrincipal !== invokerPrincipal) {
         throw new ApiError(403, "PERMISSION_DENIED", "The caller principal is not the backend's reported invoker.");
+      }
+      if (phase !== "Prepared") {
+        const expectedPhase = phase === "Running" ? "Prepared" : "Running";
+        if (
+          row.resource.spec.flowGrantRef === undefined || row.resource.status.phase !== expectedPhase ||
+          row.resource.status.callerPrincipal !== callerPrincipal || row.resource.status.harnessId !== harnessId
+        ) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request is not ready for that update.");
+        }
+        if (phase === "Succeeded") {
+          if (completedRunId !== requestId) {
+            throw new ApiError(409, "RUN_IDENTITY_CONFLICT", "The completed Run does not match the test run request.");
+          }
+          const completedRuns = await transaction<Array<{ backend_id: string }>>`
+            SELECT backend_id FROM runs WHERE run_id = ${requestId}
+          `;
+          if (completedRuns[0]?.backend_id !== backend.backend_id) {
+            throw new ApiError(409, "RESOURCE_CONFLICT", "The completed Run has not been materialized.");
+          }
+        }
+        const nextVersion = randomUUID();
+        const now = new Date();
+        const resource: RunRequestResource = {
+          ...row.resource,
+          metadata: { ...row.resource.metadata, resourceVersion: nextVersion, updatedAt: now.toISOString() },
+          status: normalizedStatus,
+        };
+        await transaction`
+          UPDATE run_requests
+          SET resource_version = ${nextVersion}, resource = ${transaction.json(resource)}, updated_at = ${now}
+          WHERE request_id = ${requestId}
+        `;
+        await transaction`
+          INSERT INTO run_request_status_updates (
+            update_id, request_id, backend_id, request_digest, response, created_at
+          ) VALUES (
+            ${updateId}, ${requestId}, ${backend.backend_id}, ${digest}, ${transaction.json(resource)}, ${now}
+          )
+        `;
+        return resource;
+      }
+      if (row.resource.status.phase !== "Pending") {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request is already prepared.");
       }
       if (row.resource.spec.flowGrantRef !== undefined) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request is already prepared.");
@@ -5984,7 +6045,7 @@ interface RunRow {
   run_id: string;
   attempt_id: string;
   backend_id: string;
-  role_ref: string;
+  role_ref: string | null;
   document: RunResource;
 }
 
@@ -5998,6 +6059,11 @@ interface RunEventBatchAttemptRow {
   run_id: string;
   request_digest: Buffer;
   accepted_event_ids: string[];
+}
+
+interface RunEventTargetRow extends RunRow {
+  flow_grant_id: string;
+  flow_grant_digest: string;
 }
 
 function validateRunAdmission(value: unknown): RunAdmissionInput {
@@ -6085,6 +6151,102 @@ class RunStore {
     this.sql = sql;
     this.config = config;
     this.tokenRuntime = tokenRuntime;
+  }
+
+  async reportBackendCreated(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    runId: string,
+    value: unknown,
+  ): Promise<{ status: number; response: RunResource }> {
+    const input = record(value);
+    if (input === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The Run report must be a JSON object.");
+    }
+    exactProperties(input, [], "Run report");
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      const existing = await transaction<RunRow[]>`
+        SELECT run_id, attempt_id, backend_id, role_ref, document
+        FROM runs WHERE run_id = ${runId} FOR UPDATE
+      `;
+      if (existing[0] !== undefined) {
+        if (existing[0].backend_id !== backend.backend_id) {
+          throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested Run was not found.");
+        }
+        return { status: 200, response: existing[0].document };
+      }
+      const requests = await transaction<RunRequestRow[]>`
+        SELECT request_id, tenant_id, backend_id, agent_id, resource_version, resource, created_at, updated_at
+        FROM run_requests WHERE request_id = ${runId} FOR UPDATE
+      `;
+      const request = requests[0];
+      if (request === undefined || request.backend_id !== backend.backend_id) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested RunRequest was not found.");
+      }
+      const grantRef = request.resource.spec.flowGrantRef;
+      if (request.resource.status.phase !== "Running" || grantRef === undefined) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The RunRequest is not running with a grant.");
+      }
+      const grant = await authorityRow(transaction, "FlowGrant", grantRef.id);
+      if (
+        grant === undefined || grant.backend_id !== backend.backend_id ||
+        grant.resource_version !== grantRef.resourceVersion || grant.signed_digest !== grantRef.digest
+      ) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The RunRequest grant does not match.");
+      }
+      validateStoredAuthority(grant);
+      const signed = record(grant.document.spec.signed);
+      const principal = record(signed?.principal);
+      const policySequence = signed?.policySequence;
+      if (
+        signed?.grantId !== grantRef.id || record(signed?.backendRef)?.id !== backend.backend_id ||
+        record(principal?.userRef)?.id !== request.resource.spec.principal.userRef.id ||
+        record(principal?.agentRef)?.id !== request.resource.spec.agentRef.id ||
+        record(principal?.launcherRef)?.id !== request.resource.spec.launcherRef.id ||
+        !Number.isInteger(policySequence) || (policySequence as number) < 1
+      ) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The RunRequest grant does not match.");
+      }
+      const startedAt = request.resource.metadata.updatedAt ?? request.resource.metadata.createdAt ?? request.created_at.toISOString();
+      const createdAt = new Date(startedAt);
+      if (!Number.isFinite(createdAt.getTime())) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The RunRequest start time is invalid.");
+      }
+      const document: RunResource = {
+        apiVersion: "v0",
+        kind: "Run",
+        metadata: {
+          id: runId,
+          generation: 1,
+          resourceVersion: randomUUID(),
+          createdAt: startedAt,
+          updatedAt: startedAt,
+        },
+        spec: {
+          attemptId: runId,
+          desiredState: "Active",
+          principal: { userRef: request.resource.spec.principal.userRef },
+          policySnapshotRef: { id: grantRef.id, sequence: policySequence as number },
+          connectionRefs: [],
+          agentDefinitionRef: request.resource.spec.agentRef,
+          backendRef: request.resource.spec.backendRef,
+          inputs: {},
+        },
+        status: { observedGeneration: 1, conditions: [], phase: "Running", startedAt },
+      };
+      await transaction`
+        INSERT INTO runs (
+          run_id, attempt_id, backend_id, role_ref, flow_grant_id,
+          flow_grant_digest, document, created_at
+        ) VALUES (
+          ${runId}, ${runId}, ${backend.backend_id}, ${null}, ${grantRef.id},
+          ${grantRef.digest}, ${transaction.json(document)}, ${createdAt}
+        )
+      `;
+      return { status: 201, response: document };
+    });
   }
 
   async admit(
@@ -6189,7 +6351,7 @@ class RunStore {
           this.config,
           issuer,
           result.row.run_id,
-          result.row.role_ref,
+          result.row.role_ref ?? (() => { throw new ApiError(409, "INVALID_AUTHORITY", "The admitted Run role is missing."); })(),
         ),
       },
     };
@@ -6233,14 +6395,31 @@ class RunStore {
         throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The request identity was used for different event data.");
       }
 
-      const rows = await transaction<RunRow[]>`
-        SELECT run_id, attempt_id, backend_id, role_ref, document
+      const rows = await transaction<RunEventTargetRow[]>`
+        SELECT run_id, attempt_id, backend_id, role_ref, flow_grant_id, flow_grant_digest, document
         FROM runs WHERE run_id = ${pathRunId} FOR UPDATE
       `;
       const run = rows[0];
       if (run === undefined || run.backend_id !== authenticated.backend_id) {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested Run was not found.");
       }
+      const authority = await authorityRow(transaction, "FlowGrant", run.flow_grant_id);
+      if (
+        authority === undefined || authority.backend_id !== authenticated.backend_id ||
+        authority.signed_digest !== run.flow_grant_digest
+      ) {
+        throw new ApiError(409, "INVALID_AUTHORITY", "The Run's FlowGrant does not match.");
+      }
+      validateStoredAuthority(authority);
+      const signed = record(authority.document.spec.signed);
+      const toolsByStep = record(signed?.toolsByStep);
+      if (toolsByStep === undefined) {
+        throw new ApiError(409, "INVALID_AUTHORITY", "The Run's FlowGrant tools are invalid.");
+      }
+      const grantedTools = new Set(Object.values(toolsByStep).flatMap((tools) =>
+        Array.isArray(tools) ? tools.filter((tool): tool is string => typeof tool === "string") : []
+      ));
+      const policySnapshotId = requiredString(run.document.spec.policySnapshotRef.id, "Run policySnapshotRef.id");
       const batch = record(value);
       if (batch === undefined) {
         throw new ApiError(400, "INVALID_REQUEST", "The event batch must be a JSON object.");
@@ -6287,10 +6466,29 @@ class RunStore {
         if (objectReference(event.runRef, "runRef").id !== pathRunId || event.attemptId !== attemptId) {
           throw new ApiError(409, "RUN_IDENTITY_CONFLICT", "The event identity does not match the Run.");
         }
-        requiredString(event.eventType, "eventType");
+        const eventType = requiredString(event.eventType, "eventType");
         const occurredAt = new Date(requiredString(event.occurredAt, "occurredAt"));
         if (!Number.isFinite(occurredAt.getTime()) || record(event.payload) === undefined) {
           throw new ApiError(400, "INVALID_REQUEST", "The event time or payload is invalid.");
+        }
+        let storedEvent = event;
+        if (eventType === "toolCall") {
+          const payload = record(event.payload)!;
+          const decision = record(payload.decision)!;
+          if (objectReference(decision.policySnapshotRef, "policySnapshotRef").id !== policySnapshotId) {
+            throw new ApiError(409, "POLICY_IDENTITY_CONFLICT", "The tool decision policy does not match the Run.");
+          }
+          const toolName = requiredString(payload.toolName, "toolName");
+          if (!grantedTools.has(toolName)) {
+            throw new ApiError(403, "PERMISSION_DENIED", "The tool is not in the Run's FlowGrant.");
+          }
+          storedEvent = {
+            ...event,
+            payload: {
+              ...payload,
+              decision: { ...decision, policySnapshotRef: { id: policySnapshotId } },
+            },
+          };
         }
         const existingEvents = await transaction<{ event_id: string }[]>`
           SELECT event_id FROM run_events
@@ -6304,7 +6502,7 @@ class RunStore {
           INSERT INTO run_events (run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at)
           VALUES (
             ${pathRunId}, ${eventId}, ${transaction.numeric(event.sequence as number)}, ${attemptId},
-            ${hashSecret(canonicalJson(event))}, ${transaction.json(event)}, ${occurredAt}
+            ${hashSecret(canonicalJson(storedEvent))}, ${transaction.json(storedEvent)}, ${occurredAt}
           )
         `;
       }
@@ -7089,6 +7287,21 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         return;
       }
 
+      const backendCreatedRunMatch = url.pathname.match(/^\/api\/v1\/governor\/runs\/([^/]+)$/);
+      if (request.method === "PUT" && backendCreatedRunMatch !== null) {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        const result = await runs.reportBackendCreated(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          decodeURIComponent(backendCreatedRunMatch[1]!),
+          await readJson(request),
+        );
+        sendJson(response, result.status, result.response, { "cache-control": "no-store" });
+        return;
+      }
+
       const encryptedConnectionMatch = url.pathname.match(
         /^\/api\/v1\/governor\/resources\/([^/]+)\/([^/]+)\/encrypted-value$/,
       );
@@ -7277,6 +7490,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/016_registered_agent_envelopes.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/017_neutral_inventory_report_counts.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/018_run_requests.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/019_person_started_runs.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

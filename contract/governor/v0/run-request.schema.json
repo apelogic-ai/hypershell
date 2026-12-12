@@ -86,7 +86,7 @@
         "callerPrincipal": {
           "type": "string",
           "minLength": 1,
-          "description": "The exact enrolled backend identity that will call the entry gateway."
+          "description": "The exact invoker principal the authenticated backend reported and will use to call the entry gateway."
         },
         "harnessId": {
           "type": "string",
@@ -94,10 +94,6 @@
           "description": "The opaque harness ID the backend will bind into the run token."
         },
         "runRef": { "$ref": "common.schema.json#/$defs/objectReference" },
-        "resultText": {
-          "type": "string",
-          "description": "Result text returned to the requesting person. It is not copied to events or errors."
-        },
         "failureReason": {
           "type": "string",
           "minLength": 1,

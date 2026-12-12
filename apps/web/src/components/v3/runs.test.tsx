@@ -27,6 +27,17 @@ describe("RunListView", () => {
     expect(screen.getByRole("link", { name: "Next" })).toHaveAttribute("href", expect.stringContaining("cursor=next-page"));
     expect(screen.getAllByText("Not recorded")).toHaveLength(3);
   });
+
+  it("shows a person-started run without inventing a role", () => {
+    render(<RunListView items={[{
+      ...run,
+      roleRef: undefined,
+      startedBy: { kind: "person", id: "person-one" },
+    }]} filters={{}} />);
+
+    expect(screen.getByText("Role: Not recorded")).toBeVisible();
+    expect(screen.getByText("person-one")).toBeVisible();
+  });
 });
 
 describe("RunDetailView", () => {

@@ -65,7 +65,7 @@ export function RunListView({ items, filters, nextCursor }: {
         rows={items.map((run) => [
           <span key="run" className="grid min-w-0 gap-1">
             <Link href={`/runs/${encodeURIComponent(run.runId)}`} className="truncate font-mono text-sm font-semibold" title={run.runId}>{run.runId}</Link>
-            <span className="truncate text-xs text-muted-foreground" title={run.roleRef}>Role: {run.roleRef}</span>
+            <span className="truncate text-xs text-muted-foreground" title={run.roleRef}>Role: {display(run.roleRef)}</span>
           </span>,
           <span key="agent" className="block truncate" title={run.agentId}>{run.agentId}</span>,
           <span key="backend" className="block truncate" title={run.backendId}>{run.backendId}</span>,
@@ -126,7 +126,7 @@ export function RunDetailView({ detail, events }: { detail: RunDetail; events: R
       <Facts>
         <Fact label="Run" mono>{detail.runId}</Fact>
         <Fact label="Agent" mono>{detail.agentId}</Fact>
-        <Fact label="Role" mono>{detail.roleRef}</Fact>
+        <Fact label="Role" mono>{display(detail.roleRef)}</Fact>
         <Fact label="Started by">{display(detail.startedBy?.id)}</Fact>
         <Fact label="Status">{detail.status}</Fact>
         <Fact label="Result">{detail.result === undefined ? NOT_RECORDED : title(detail.result)}</Fact>
