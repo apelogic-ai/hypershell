@@ -946,14 +946,26 @@ fn neutral_finding(
             "A tool policy records decisions without enforcing them.",
             "Set the policy engine to enforce after confirming the intended rules.",
         ),
-        "runtime.network.public"
-        | "runtime.network.shared-governed-vpc"
-        | "connection.provisioner.network.open" => (
+        "runtime.network.public" => (
             "network_not_restricted",
             NETWORK_EGRESS,
             "medium",
-            "The reported network path is not restricted to the governed boundary.",
-            "Use the backend network controls to restrict the path and report their state.",
+            "The runtime uses public network mode.",
+            "Move the runtime to a private network and report its controls.",
+        ),
+        "runtime.network.shared-governed-vpc" => (
+            "network_not_restricted",
+            NETWORK_EGRESS,
+            "medium",
+            "Another runtime shares the governed private network.",
+            "Move the other runtime or govern it too.",
+        ),
+        "connection.provisioner.network.open" => (
+            "network_not_restricted",
+            NETWORK_EGRESS,
+            "medium",
+            "Connection setup uses an open network path.",
+            "Put connection setup on a restricted network path.",
         ),
         "inventory.evidence-missing"
         | "runtime.network.evidence-missing"

@@ -708,7 +708,6 @@ function discoveredAgentReadItem(
   context?: { backendId: string; reportedAt: Date },
 ): AgentReadItem {
   const governanceState = graphGovernanceState(graph, node.id);
-  const relatedNodeIds = relatedGraphNodeIds(graph, node.id);
   return {
     agentId: node.nativeRef ?? node.id,
     displayName: node.displayName,
@@ -721,10 +720,13 @@ function discoveredAgentReadItem(
     ...(node.status === undefined ? {} : { status: node.status }),
     ...(governanceState === undefined ? {} : { governanceState }),
     instances: graphAgentInstances(graph, node.id),
-    findingCount: graph.findings.filter((finding) =>
-      finding.nodeIds.some((relatedId) => relatedNodeIds.has(relatedId))).length,
+    findingCount: findingsForAgent(graph, node.id).length,
     ...(context === undefined ? {} : { lastSeenAt: context.reportedAt.toISOString() }),
   };
+}
+
+function findingsForAgent(graph: GovernanceGraph, agentId: string): GovernanceGraph["findings"] {
+  return graph.findings.filter((finding) => finding.nodeIds.includes(agentId));
 }
 
 function discoveredAgentItems(
@@ -740,6 +742,7 @@ function discoveredAgentItems(
 }
 
 function relatedGraphNodeIds(graph: GovernanceGraph, agentId: string): Set<string> {
+  const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
   const nodeIds = new Set([agentId]);
   let changed = true;
   while (changed) {
@@ -747,15 +750,8 @@ function relatedGraphNodeIds(graph: GovernanceGraph, agentId: string): Set<strin
     for (const edge of graph.edges) {
       if (!nodeIds.has(edge.sourceNodeId) && !nodeIds.has(edge.targetNodeId)) continue;
       for (const relatedId of [edge.sourceNodeId, edge.targetNodeId, edge.governance.checkNodeId]) {
-        if (relatedId !== undefined && !nodeIds.has(relatedId)) {
-          nodeIds.add(relatedId);
-          changed = true;
-        }
-      }
-    }
-    for (const finding of graph.findings) {
-      if (!finding.nodeIds.some((relatedId) => nodeIds.has(relatedId))) continue;
-      for (const relatedId of finding.nodeIds) {
+        if (relatedId === undefined) continue;
+        if (relatedId !== agentId && nodesById.get(relatedId)?.role === "agent") continue;
         if (!nodeIds.has(relatedId)) {
           nodeIds.add(relatedId);
           changed = true;
@@ -763,11 +759,15 @@ function relatedGraphNodeIds(graph: GovernanceGraph, agentId: string): Set<strin
       }
     }
   }
+  for (const finding of findingsForAgent(graph, agentId)) {
+    for (const relatedId of finding.nodeIds) nodeIds.add(relatedId);
+  }
   return nodeIds;
 }
 
 function relatedAgentInventory(graph: GovernanceGraph, agentId: string): AgentInventory {
   const nodeIds = relatedGraphNodeIds(graph, agentId);
+  const findings = findingsForAgent(graph, agentId);
   return {
     graphStatus: { status: "reported" },
     graph: {
@@ -775,7 +775,7 @@ function relatedAgentInventory(graph: GovernanceGraph, agentId: string): AgentIn
       capabilities: graph.capabilities,
       nodes: graph.nodes.filter((node) => nodeIds.has(node.id)),
       edges: graph.edges.filter((edge) => nodeIds.has(edge.sourceNodeId) && nodeIds.has(edge.targetNodeId)),
-      findings: graph.findings.filter((finding) => finding.nodeIds.some((nodeId) => nodeIds.has(nodeId))),
+      findings,
     },
     runtimes: [],
     gateways: [],
