@@ -153,10 +153,6 @@ locals {
   connection_workload_directory_arn            = "${local.connection_arn_prefix}:bedrock-agentcore:${local.connection_account}:workload-identity-directory/default"
   connection_gateway_workload_identity_pattern = var.discovery_only ? "" : "${local.connection_workload_directory_arn}/workload-identity/${local.names.gateway}-*"
   connection_authorization_workload_arn        = var.discovery_only || var.connection_authorization == null ? "" : "${local.connection_workload_directory_arn}/workload-identity/${local.names.connection_authorization_workload}"
-  # The systems this module sets the install up to provision. The Governor has the recipes; the install lists
-  # the ones its permissions cover.
-  connection_recipes = "jira"
-
   # Renewal's permission to invoke the provisioner names the function by this ARN.
   connection_provisioner_function_arn = var.discovery_only ? "" : "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:${data.aws_caller_identity.current.account_id}:function:${local.names.connection_provisioner_function}"
 
