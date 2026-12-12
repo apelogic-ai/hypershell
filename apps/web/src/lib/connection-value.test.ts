@@ -78,7 +78,8 @@ test("browser encryption refuses unsupported keys and oversized plaintext", asyn
   } as const;
   await assert.rejects(
     encryptConnectionValue({ ...common, value: { clientId: "id", clientSecret: "secret" }, encryptionKeys: [] }, webcrypto as Crypto),
-    /cannot encrypt/i,
+    // Shared code names no system: the message is the same whatever the connection reaches.
+    { message: "This backend cannot encrypt this connection yet." },
   );
   await assert.rejects(
     encryptConnectionValue({

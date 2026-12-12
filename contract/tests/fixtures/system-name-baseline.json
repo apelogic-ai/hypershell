@@ -29,12 +29,9 @@
     "apps/web/src/components/v3/backend-finding-detail.test.tsx": 4,
     "apps/web/src/components/v3/delegated-authorization.test.tsx": 2,
     "apps/web/src/lib/connection-value.test.ts": 1,
-    "apps/web/src/lib/connection-value.ts": 1,
-    "backends/agentcore/src/connection_provisioning.rs": 2,
     "contract/governor/v0/connection.schema.json": 1,
     "contract/governor/v0/openapi.json": 1,
     "contract/tests/connection-contract.test.mjs": 10,
-    "deploy/agentcore/iam.tf": 1,
     "deploy/agentcore/tests/agentcore.tftest.hcl": 2,
     "deploy/live-proof/README.md": 1,
     "docs/design/backend-contract.md": 2

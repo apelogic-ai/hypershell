@@ -20,8 +20,7 @@ use url::Url;
 use crate::{
     aws::PublishedEncryptionKey,
     connection_recipe::{
-        ConnectionStore, Provisioned, Recipe, ResourceNames, SetupError, StoreError,
-        set_up_jira_service,
+        ConnectionStore, Provisioned, Recipe, ResourceNames, SetupError, StoreError, set_up,
     },
     connection_value::{
         ConnectionSlot, DataKey, DataKeyUnwrapper, EncryptedValue, OpenError, Refusal, UnwrapError,
@@ -245,7 +244,7 @@ pub async fn provision(
         return ProvisionOutcome::refused(Refusal::WrongFields);
     }
     let names = ResourceNames::for_connection(name_prefix, &request.connection_id);
-    match set_up_jira_service(
+    match set_up(
         store,
         &names,
         &request.connection.parameters,

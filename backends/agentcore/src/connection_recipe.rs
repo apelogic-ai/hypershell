@@ -71,8 +71,12 @@ pub struct RecipeTool {
     pub action: ToolAction,
 }
 
+/// Builds a recipe's gateway target document from the connection's checked parameters, or `None` when a
+/// parameter it needs is missing.
+pub type TargetSchema = fn(&BTreeMap<String, String>) -> Option<String>;
+
 /// One system and mode this backend can set up.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Recipe {
     pub template: Template,
     pub parameters: &'static [Parameter],
@@ -80,7 +84,17 @@ pub struct Recipe {
     pub scopes: &'static [&'static str],
     pub grant: TargetGrant,
     pub consenter: Option<ConsenterVerification>,
+    pub target_schema: TargetSchema,
 }
+
+// Two recipes are the same when they set up the same system and mode.
+impl PartialEq for Recipe {
+    fn eq(&self, other: &Self) -> bool {
+        self.template == other.template
+    }
+}
+
+impl Eq for Recipe {}
 
 const JIRA_READ_SCOPE: &str = "read:jira-work";
 const JIRA_WRITE_SCOPE: &str = "write:jira-work";
@@ -153,6 +167,7 @@ pub const JIRA_SERVICE: Recipe = Recipe {
     scopes: &[JIRA_READ_SCOPE, JIRA_WRITE_SCOPE],
     grant: TargetGrant::ClientCredentials,
     consenter: None,
+    target_schema: jira_target_schema,
 };
 
 /// Jira delegated access. The backend-owned vault holds each person's token, and the fixed current-user
@@ -179,6 +194,7 @@ pub const JIRA_DELEGATED: Recipe = Recipe {
         operation_id: "getCurrentUser",
         email_field: "emailAddress",
     }),
+    target_schema: jira_target_schema,
 };
 
 /// Every recipe this Governor has.
@@ -449,21 +465,21 @@ impl From<StoreError> for SetupError {
     }
 }
 
-/// Sets a Jira service connection up: the secret, then the credential provider, then the gateway target. Each
-/// step adopts what an earlier attempt left, so a retry after a failure half way finishes the job.
+/// Sets a connection up from its recipe: the secret, then the credential provider, then the gateway target
+/// with the document the recipe builds. Each step adopts what an earlier attempt left, so a retry after a
+/// failure half way finishes the job.
 ///
 /// # Errors
 /// A refusal that will not change, or [`SetupError::TryAgain`].
-pub async fn set_up_jira_service(
+pub async fn set_up(
     store: &impl ConnectionStore,
     names: &ResourceNames,
     parameters: &BTreeMap<String, String>,
     fields: SecretFields,
     recipe: &Recipe,
 ) -> Result<Provisioned, SetupError> {
-    let cloud_id = parameters
-        .get("cloudId")
-        .ok_or(SetupError::Refused(Refusal::WrongFields))?;
+    let target_schema =
+        (recipe.target_schema)(parameters).ok_or(SetupError::Refused(Refusal::WrongFields))?;
     let client_id = fields
         .get("clientId")
         .ok_or(SetupError::Refused(Refusal::WrongFields))?
@@ -493,7 +509,7 @@ pub async fn set_up_jira_service(
                 .create_target(
                     &names.target,
                     &provider.reference,
-                    &jira_read_schema(cloud_id),
+                    &target_schema,
                     recipe.scopes,
                     recipe.grant,
                 )
@@ -505,6 +521,13 @@ pub async fn set_up_jira_service(
         authorization_callback_url: provider.authorization_callback_url,
         target_ref,
     })
+}
+
+/// The Jira recipes' target document, for the site the connection's `cloudId` names.
+fn jira_target_schema(parameters: &BTreeMap<String, String>) -> Option<String> {
+    parameters
+        .get("cloudId")
+        .map(|cloud_id| jira_read_schema(cloud_id))
 }
 
 /// The OpenAPI document of a Jira work-item target: search, read and edit, and nothing else. `cloud_id` is a

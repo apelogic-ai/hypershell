@@ -1585,3 +1585,52 @@ fn the_jira_delegated_recipe_uses_the_fixed_current_user_operation() {
         ))
     );
 }
+
+// A recipe supplies its own target document: the provisioner's shared setup names no system and builds no
+// system's document itself.
+fn other_target_schema(parameters: &std::collections::BTreeMap<String, String>) -> Option<String> {
+    parameters
+        .get("cloudId")
+        .map(|site| format!(r#"{{"openapi":"3.0.1","info":{{"title":"other {site}"}}}}"#))
+}
+
+fn no_target_schema(_parameters: &std::collections::BTreeMap<String, String>) -> Option<String> {
+    None
+}
+
+#[tokio::test]
+async fn the_target_document_comes_from_the_recipe() {
+    let example = jira();
+    let key = TestKey::new();
+    let store = FakeStore::default();
+    let recipe = Recipe {
+        target_schema: other_target_schema,
+        ..JIRA_SERVICE
+    };
+    let outcome = run(&example, &[recipe], &key, &store).await;
+
+    assert!(
+        matches!(outcome, ProvisionOutcome::Provisioned { .. }),
+        "{outcome:?}"
+    );
+    let targets = store.targets.lock().expect("targets");
+    assert_eq!(
+        targets[0].2,
+        format!(r#"{{"openapi":"3.0.1","info":{{"title":"other {CLOUD_ID}"}}}}"#)
+    );
+}
+
+#[tokio::test]
+async fn a_recipe_that_cannot_build_its_target_document_is_refused_before_anything_is_stored() {
+    let example = jira();
+    let key = TestKey::new();
+    let store = FakeStore::default();
+    let recipe = Recipe {
+        target_schema: no_target_schema,
+        ..JIRA_SERVICE
+    };
+    let outcome = run(&example, &[recipe], &key, &store).await;
+
+    assert_eq!(outcome, failed(Refusal::WrongFields));
+    assert!(store.calls().is_empty(), "{:?}", store.calls());
+}
