@@ -179,11 +179,8 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await selectedAgent.click();
   const panningPanel = page.getByRole("complementary", { name: "Customer support agent details" });
   const pane = canvas.locator(".react-flow__pane");
-  const paneBox = (await pane.boundingBox())!;
-  await page.mouse.move(paneBox.x + paneBox.width - 80, paneBox.y + paneBox.height - 100);
-  await page.mouse.down();
-  await page.mouse.move(paneBox.x + paneBox.width - 120, paneBox.y + paneBox.height - 80, { steps: 4 });
-  await page.mouse.up();
+  // A pane gesture closes the card before React Flow starts moving the viewport.
+  await pane.dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
   await expect(panningPanel).toHaveCount(0);
   await mapControls.getByRole("button", { name: "Reset layout" }).click();
 
@@ -206,7 +203,9 @@ test("a managed harness replaces its environment runtime as the agent and shows 
   const canvas = page.getByTestId("backend-map-canvas");
   await expect(canvas).toContainText("Agents2");
   await expect(canvas).toContainText("Dependencies7");
+  await expect(canvas).toContainText("Callers1");
   await expect(canvas.getByRole("button", { name: "Agent Managed ticket triage" })).toBeVisible();
+  await expect(canvas.getByRole("button", { name: "Caller Harness starters" })).toContainText("Managed ticket triage");
   await expect(canvas.getByRole("button", { name: "Agent Ticket triage agent" })).toHaveCount(0);
   for (const dependency of [
     "Dependency example.model-large",
@@ -217,6 +216,20 @@ test("a managed harness replaces its environment runtime as the agent and shows 
     "Dependency managed-triage-memory-m6",
     "Dependency audit",
   ]) await expect(canvas.getByRole("button", { name: dependency })).toBeVisible();
+  await expect(canvas.getByRole("group", { name: /Edge from harness-caller:.*managed-triage-h3 to .*harness\/managed-triage-h3/u })).toHaveCount(1);
+  await expect(canvas.getByRole("group", { name: /Edge from .*gateway\/triage-entry-p4 to .*harness\/managed-triage-h3/u })).toHaveCount(0);
+  const toolPath = canvas.getByRole("group", { name: /Edge from .*harness\/managed-triage-h3 to .*gateway\/ticket-tools-m7/u })
+    .locator("path.react-flow__edge-path");
+  const modelBox = (await canvas.getByRole("button", { name: "Dependency example.model-large" }).boundingBox())!;
+  expect(await toolPath.evaluate((element, box) => {
+    const path = element as SVGPathElement;
+    const matrix = path.getScreenCTM();
+    if (matrix === null) return false;
+    const length = path.getTotalLength();
+    return Array.from({ length: 201 }, (_, index) => path.getPointAtLength(length * index / 200))
+      .map((point) => new DOMPoint(point.x, point.y).matrixTransform(matrix))
+      .every((point) => point.x < box.x || point.x > box.x + box.width || point.y < box.y || point.y > box.y + box.height);
+  }, modelBox)).toBe(true);
 
   await canvas.getByRole("button", { name: "Agent Managed ticket triage" }).click();
   const panel = page.getByRole("complementary", { name: "Managed ticket triage details" });

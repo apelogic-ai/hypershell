@@ -146,7 +146,23 @@ function BypassEdge({ sourceX, sourceY, targetX, targetY, markerEnd, style }: Ed
   return <BaseEdge path={path} {...(markerEnd === undefined ? {} : { markerEnd })} {...(style === undefined ? {} : { style })} />;
 }
 
-const edgeTypes = { bypass: BypassEdge };
+// A harness's tool path skips over its dependency cards instead of reading as if it came from one.
+function ToolPathEdge({ sourceX, sourceY, targetX, targetY, markerEnd, style }: EdgeProps) {
+  const radius = 10;
+  const laneY = COLUMN_TOP / 2;
+  const leave = sourceX + 14;
+  const arrive = targetX - 14;
+  const path = [
+    `M ${sourceX},${sourceY} L ${leave - radius},${sourceY}`,
+    `Q ${leave},${sourceY} ${leave},${sourceY - radius} L ${leave},${laneY + radius}`,
+    `Q ${leave},${laneY} ${leave + radius},${laneY} L ${arrive - radius},${laneY}`,
+    `Q ${arrive},${laneY} ${arrive},${laneY + radius} L ${arrive},${targetY - radius}`,
+    `Q ${arrive},${targetY} ${arrive + radius},${targetY} L ${targetX},${targetY}`,
+  ].join(" ");
+  return <BaseEdge path={path} {...(markerEnd === undefined ? {} : { markerEnd })} {...(style === undefined ? {} : { style })} />;
+}
+
+const edgeTypes = { bypass: BypassEdge, "tool-path": ToolPathEdge };
 
 function fallbackNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"]): FlowNode[] {
   const rows = new Map<MapColumnId, number>();
@@ -215,12 +231,13 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
 function flowEdges(edges: readonly BackendMapEdge[], active: ReadonlySet<string> | undefined, gapsOnly: boolean): Edge[] {
   const colors: Record<MapEdgeTone, string> = { checked: "#495f41", unchecked: "#ed8332", bypass: "#000000" };
   return edges.map((edge) => {
+    const { route, ...relationship } = edge;
     const emphasized = active === undefined || (active.has(edge.source) && active.has(edge.target));
     const dimmed = !emphasized || (gapsOnly && edge.tone === "checked");
     const dashed = edge.tone !== "checked";
     return {
-      ...edge,
-      ...(edge.tone === "bypass" ? { type: "bypass" } : {}),
+      ...relationship,
+      ...(edge.tone === "bypass" ? { type: "bypass" } : route === undefined ? {} : { type: route }),
       className: dashed ? "map-edge-animated" : "",
       markerEnd: { type: MarkerType.ArrowClosed, color: colors[edge.tone], width: 16, height: 16 },
       style: {
