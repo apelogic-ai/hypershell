@@ -42,6 +42,7 @@ export interface BackendMapEdge {
   source: string;
   target: string;
   tone: MapEdgeTone;
+  route?: "tool-path";
 }
 
 export interface BackendMapColumn { id: MapColumnId; label: string; nodeIds: string[] }
@@ -429,14 +430,12 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       if (runtimeArn !== undefined && runtimes.has(runtimeArn)) {
         const tone = targetEdgeTone(view.inventory, gateway);
         const managedHarnesses = harnessesByRuntime.get(runtimeArn) ?? [];
-        const agentIds = managedHarnesses.length === 0
-          ? [runtimeArn]
-          : managedHarnesses.map((harness) => harness.harnessArn);
-        for (const agentId of agentIds) {
-          const list = reachedThrough.get(agentId) ?? [];
+        // An entry route to a harness's environment runtime is not a start route to the harness itself.
+        if (managedHarnesses.length === 0) {
+          const list = reachedThrough.get(runtimeArn) ?? [];
           list.push(gateway.name);
-          reachedThrough.set(agentId, list);
-          if (tone !== undefined) edges.push({ id: edgeId(gateway.gatewayArn, agentId), source: gateway.gatewayArn, target: agentId, tone });
+          reachedThrough.set(runtimeArn, list);
+          if (tone !== undefined) edges.push({ id: edgeId(gateway.gatewayArn, runtimeArn), source: gateway.gatewayArn, target: runtimeArn, tone });
         }
         continue;
       }
@@ -541,6 +540,22 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
     edges.push({ id: edgeId(harnessArn, node.id), source: harnessArn, target: node.id, tone: "checked" });
   };
   for (const harness of harnesses) {
+    const callerId = `harness-caller:${harness.harnessArn}`;
+    callerNodes.set(callerId, {
+      id: callerId,
+      kind: "caller",
+      column: "callers",
+      title: "Harness starters",
+      sub: harness.harnessName,
+      chips: [{ label: "Not checked", tone: "warn" }],
+      gap: true,
+      facts: [
+        { label: "Route", value: "Starts the harness without passing an entry gateway" },
+        { label: "Evidence", value: "Managed harness starts have no reported admission boundary" },
+      ],
+      gaps: ["Harness starts bypass admission."],
+    });
+    edges.push({ id: edgeId(callerId, harness.harnessArn), source: callerId, target: harness.harnessArn, tone: "bypass" });
     const environmentRuntime = harness.environment?.runtimeArn === undefined
       ? undefined
       : runtimes.get(harness.environment.runtimeArn);
@@ -579,7 +594,13 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
     }
     for (const tool of harness.tools) {
       if (tool.type === "AGENTCORE_GATEWAY" && tool.resourceArn !== undefined && gateways.has(tool.resourceArn)) {
-        edges.push({ id: edgeId(harness.harnessArn, tool.resourceArn), source: harness.harnessArn, target: tool.resourceArn, tone: "checked" });
+        edges.push({
+          id: edgeId(harness.harnessArn, tool.resourceArn),
+          source: harness.harnessArn,
+          target: tool.resourceArn,
+          tone: "checked",
+          route: "tool-path",
+        });
         continue;
       }
       const id = tool.resourceArn

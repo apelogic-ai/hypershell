@@ -284,15 +284,23 @@ interface PortalIdentity {
 
 interface RegisteredAgent {
   agentId: string;
+  displayName: string;
   launcherArn: string;
   owner: string;
+  tools: string[];
   definitionHash?: string;
+}
+
+interface AgentEnvelopeUpdate {
+  tools: string[];
 }
 
 interface RegisteredAgentRow {
   agent_id: string;
+  display_name: string | null;
   launcher_arn: string;
   owner_ref: string;
+  tools: string[];
   definition_hash: string | null;
 }
 
@@ -304,11 +312,13 @@ interface AgentReadItem {
   governanceState?: string;
   launcherArn?: string;
   owner?: string;
+  tools?: string[];
   definitionHash?: string;
   findingCount: number;
 }
 
 type AgentRuntime = AgentInventory["runtimes"][number];
+type AgentHarness = NonNullable<AgentInventory["harnesses"]>[number];
 type AgentDetail = AgentInventory & { agent: AgentReadItem };
 
 interface HeldRunRow {
@@ -384,12 +394,24 @@ interface InventoryRow {
 function registeredAgentReadItem(row: RegisteredAgentRow, findings: AgentInventory["findings"] = []): AgentReadItem {
   return {
     agentId: row.agent_id,
-    displayName: row.agent_id,
+    displayName: row.display_name ?? row.agent_id,
     assurance: "vouched",
     launcherArn: row.launcher_arn,
     owner: row.owner_ref,
+    tools: row.tools,
     ...(row.definition_hash === null ? {} : { definitionHash: row.definition_hash }),
     findingCount: findings.length,
+  };
+}
+
+function registeredAgentResponse(row: RegisteredAgentRow): RegisteredAgent {
+  return {
+    agentId: row.agent_id,
+    displayName: row.display_name ?? row.agent_id,
+    launcherArn: row.launcher_arn,
+    owner: row.owner_ref,
+    tools: row.tools,
+    ...(row.definition_hash === null ? {} : { definitionHash: row.definition_hash }),
   };
 }
 
@@ -441,6 +463,62 @@ function relatedAgentInventory(inventory: AgentInventory, runtime: AgentRuntime)
     ),
     findings: inventory.findings.filter((finding) => references.has(finding.resourceRef)),
   };
+}
+
+function harnessRuntime(inventory: AgentInventory, harness: AgentHarness): AgentRuntime | undefined {
+  const environment = harness.environment;
+  if (environment?.runtimeArn !== undefined) {
+    return inventory.runtimes.find((runtime) => runtime.agentRuntimeArn === environment.runtimeArn);
+  }
+  if (environment?.runtimeId !== undefined) {
+    return inventory.runtimes.find((runtime) => runtime.agentRuntimeId === environment.runtimeId);
+  }
+  return undefined;
+}
+
+function relatedHarnessInventory(inventory: AgentInventory, harness: AgentHarness): AgentInventory {
+  const runtime = harnessRuntime(inventory, harness);
+  const related = runtime === undefined
+    ? {
+      runtimes: [],
+      gateways: [],
+      policyEngines: [],
+      workloadIdentities: [],
+      credentialProviders: [],
+      inferenceAccess: [],
+      memories: [],
+      codeInterpreters: [],
+      browsers: [],
+      findings: [],
+    }
+    : relatedAgentInventory(inventory, runtime);
+  return { ...related, harnesses: [harness] };
+}
+
+function discoveredHarnessReadItem(inventory: AgentInventory, harness: AgentHarness): AgentReadItem {
+  const runtime = harnessRuntime(inventory, harness);
+  return {
+    agentId: harness.harnessArn,
+    displayName: harness.harnessName,
+    assurance: "attested",
+    status: harness.status,
+    ...(runtime?.governanceState === undefined ? {} : { governanceState: runtime.governanceState }),
+    findingCount: relatedHarnessInventory(inventory, harness).findings.length,
+  };
+}
+
+function discoveredAgentItems(inventory: AgentInventory): AgentReadItem[] {
+  const harnesses = inventory.harnesses ?? [];
+  const backingRuntimes = new Set(harnesses.flatMap((harness) => {
+    const runtime = harnessRuntime(inventory, harness);
+    return runtime === undefined ? [] : [runtime.agentRuntimeArn];
+  }));
+  return [
+    ...inventory.runtimes
+      .filter((runtime) => !backingRuntimes.has(runtime.agentRuntimeArn))
+      .map((runtime) => discoveredAgentReadItem(inventory, runtime)),
+    ...harnesses.map((harness) => discoveredHarnessReadItem(inventory, harness)),
+  ];
 }
 
 function discoveredAgentReadItem(
@@ -2137,19 +2215,39 @@ function agentRegistrationRequest(value: unknown): RegisteredAgent {
   if (input === undefined) {
     throw new ApiError(400, "INVALID_REQUEST", "The agent registration must be a JSON object.");
   }
-  exactProperties(input, ["agentId", "launcherArn", "owner", "definitionHash"], "agent registration");
+  exactProperties(input, ["agentId", "displayName", "launcherArn", "owner", "tools", "definitionHash"], "agent registration");
   const definitionHash = input.definitionHash === undefined
     ? undefined
     : requiredString(input.definitionHash, "definitionHash");
   if (definitionHash !== undefined && !/^sha256:[0-9a-f]{64}$/u.test(definitionHash)) {
     throw new ApiError(400, "INVALID_REQUEST", "The definitionHash field must be a SHA-256 digest.");
   }
+  const agentId = requiredString(input.agentId, "agentId");
   return {
-    agentId: requiredString(input.agentId, "agentId"),
+    agentId,
+    displayName: input.displayName === undefined ? agentId : requiredString(input.displayName, "displayName"),
     launcherArn: requiredString(input.launcherArn, "launcherArn"),
     owner: requiredString(input.owner, "owner"),
+    tools: input.tools === undefined ? [] : uniqueToolNames(input.tools),
     ...(definitionHash === undefined ? {} : { definitionHash }),
   };
+}
+
+function agentEnvelopeUpdate(value: unknown): AgentEnvelopeUpdate {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The agent envelope update must be a JSON object.");
+  }
+  exactProperties(input, ["tools"], "agent envelope update");
+  return { tools: uniqueToolNames(input.tools) };
+}
+
+function uniqueToolNames(value: unknown): string[] {
+  const tools = stringArray(value, "tools");
+  if (new Set(tools).size !== tools.length) {
+    throw new ApiError(400, "INVALID_REQUEST", "The tools field must not repeat a tool name.");
+  }
+  return tools;
 }
 
 // A connection request names a system, a name, a backend and how it's authorized, and nothing else: a credential
@@ -2574,6 +2672,47 @@ class PortalStore {
         )
     `;
     return rows.map((row) => row.backend_id);
+  }
+
+  private async launcherToolCatalog(
+    transaction: TransactionSql,
+    tenantId: string,
+    launcherArn: string,
+  ): Promise<Set<string>> {
+    const rows = await transaction<Array<{ backend_resource: BackendResource }>>`
+      SELECT backend.backend_resource
+      FROM backend_registrations AS backend
+      JOIN backend_inventories AS inventory USING (backend_id)
+      WHERE backend.tenant_id = ${tenantId}
+        AND inventory.tenant_id = ${tenantId}
+        AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(inventory.inventory -> 'runtimes') AS runtime
+          WHERE runtime ->> 'agentRuntimeArn' = ${launcherArn}
+        )
+    `;
+    if (rows.length === 0) {
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "The selected launcher was not found.");
+    }
+    const catalog = new Set<string>();
+    for (const row of rows) {
+      for (const kind of row.backend_resource.spec.capabilities.connectionKinds ?? []) {
+        if (typeof kind === "string") continue;
+        for (const tool of kind.tools ?? []) catalog.add(tool.name);
+      }
+    }
+    return catalog;
+  }
+
+  private async validateAgentTools(
+    transaction: TransactionSql,
+    tenantId: string,
+    launcherArn: string,
+    tools: readonly string[],
+  ): Promise<void> {
+    const catalog = await this.launcherToolCatalog(transaction, tenantId, launcherArn);
+    if (tools.some((tool) => !catalog.has(tool))) {
+      throw new ApiError(400, "INVALID_REQUEST", "Choose tools from the selected backend's catalog.");
+    }
   }
 
   private async tenantConnection(transaction: TransactionSql, tenantId: string, connectionId: string) {
@@ -3569,34 +3708,46 @@ class PortalStore {
     identity: PortalIdentity & { userId: string },
     value: unknown,
   ): Promise<{ status: 200 | 201; response: RegisteredAgent }> {
-    const registration = agentRegistrationRequest(value);
     return this.sql.begin(async (transaction) => {
       await this.requireTenantOwner(transaction, identity, "Only the tenant owner can register agents.");
+      const registration = agentRegistrationRequest(value);
+      await this.validateAgentTools(
+        transaction,
+        identity.tenantId,
+        registration.launcherArn,
+        registration.tools,
+      );
       const now = new Date();
       const inserted = await transaction<Array<{ agent_id: string }>>`
         INSERT INTO registered_agents (
-          tenant_id, agent_id, launcher_arn, owner_ref, definition_hash, created_at, updated_at
+          tenant_id, agent_id, display_name, launcher_arn, owner_ref, tools,
+          definition_hash, created_at, updated_at
         ) VALUES (
-          ${identity.tenantId}, ${registration.agentId}, ${registration.launcherArn},
-          ${registration.owner}, ${registration.definitionHash ?? null}, ${now}, ${now}
+          ${identity.tenantId}, ${registration.agentId}, ${registration.displayName},
+          ${registration.launcherArn}, ${registration.owner}, ${transaction.json(registration.tools)},
+          ${registration.definitionHash ?? null}, ${now}, ${now}
         )
         ON CONFLICT (tenant_id, agent_id) DO NOTHING
         RETURNING agent_id
       `;
       if (inserted.length === 0) {
         const rows = await transaction<Array<{
+          display_name: string | null;
           launcher_arn: string;
           owner_ref: string;
+          tools: string[];
           definition_hash: string | null;
         }>>`
-          SELECT launcher_arn, owner_ref, definition_hash
+          SELECT display_name, launcher_arn, owner_ref, tools, definition_hash
           FROM registered_agents
           WHERE tenant_id = ${identity.tenantId} AND agent_id = ${registration.agentId}
         `;
         const existing = rows[0];
         if (
-          existing === undefined || existing.launcher_arn !== registration.launcherArn ||
+          existing === undefined || (existing.display_name ?? registration.agentId) !== registration.displayName ||
+          existing.launcher_arn !== registration.launcherArn ||
           existing.owner_ref !== registration.owner ||
+          JSON.stringify(existing.tools) !== JSON.stringify(registration.tools) ||
           existing.definition_hash !== (registration.definitionHash ?? null)
         ) {
           throw new ApiError(409, "RESOURCE_CONFLICT", "The agent is already registered with different identity data.");
@@ -3606,6 +3757,100 @@ class PortalStore {
       }
       await this.audit(transaction, identity, "agents.register", registration.agentId);
       return { status: 201, response: registration };
+    });
+  }
+
+  async updateAgentEnvelope(
+    identity: PortalIdentity & { userId: string },
+    agentId: string,
+    value: unknown,
+  ): Promise<RegisteredAgent> {
+    return this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(transaction, identity, "Only the tenant owner can edit agent envelopes.");
+      const registrations = await transaction<RegisteredAgentRow[]>`
+        SELECT agent_id, display_name, launcher_arn, owner_ref, tools, definition_hash
+        FROM registered_agents
+        WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId}
+      `;
+      const registration = registrations[0];
+      if (registration === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      const update = agentEnvelopeUpdate(value);
+      await this.validateAgentTools(
+        transaction,
+        identity.tenantId,
+        registration.launcher_arn,
+        update.tools,
+      );
+      const [updated] = await transaction<RegisteredAgentRow[]>`
+        UPDATE registered_agents
+        SET tools = ${transaction.json(update.tools)}, updated_at = ${new Date()}
+        WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId}
+        RETURNING agent_id, display_name, launcher_arn, owner_ref, tools, definition_hash
+      `;
+      const storedGrants = await transaction<Array<Pick<AuthorityRow, "resource_id" | "document">>>`
+        SELECT authority.resource_id, authority.document
+        FROM authority_resources AS authority
+        JOIN backend_registrations AS backend ON backend.backend_id = authority.backend_id
+        WHERE authority.kind = 'FlowGrant'
+          AND backend.tenant_id = ${identity.tenantId}
+          AND authority.document #>> '{spec,signed,principal,agentRef,id}' = ${agentId}
+          AND authority.document #>> '{spec,signed,principal,launcherRef,id}' = ${registration.launcher_arn}
+        FOR UPDATE OF authority
+      `;
+      const envelope = new Set(update.tools);
+      for (const grant of storedGrants) {
+        const signed = record(record(grant.document.spec)?.signed);
+        if (signed !== undefined && flowGrantUsesOnlyTools(signed, envelope)) continue;
+        await transaction`
+          DELETE FROM authority_admission_attempts
+          WHERE response ->> 'kind' = 'FlowGrant'
+            AND response #>> '{metadata,id}' = ${grant.resource_id}
+        `;
+        await transaction`
+          DELETE FROM authority_resources
+          WHERE kind = 'FlowGrant' AND resource_id = ${grant.resource_id}
+        `;
+      }
+      await this.audit(transaction, identity, "agents.envelope.update", agentId);
+      return registeredAgentResponse(updated!);
+    });
+  }
+
+  async unregisterAgent(
+    identity: PortalIdentity & { userId: string },
+    agentId: string,
+  ): Promise<void> {
+    await this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(transaction, identity, "Only the tenant owner can unregister agents.");
+      const removed = await transaction<Array<{ agent_id: string; launcher_arn: string }>>`
+        DELETE FROM registered_agents
+        WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId}
+        RETURNING agent_id, launcher_arn
+      `;
+      const registration = removed[0];
+      if (registration === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      await transaction`
+        DELETE FROM authority_admission_attempts AS attempt
+        USING backend_registrations AS backend
+        WHERE backend.tenant_id = ${identity.tenantId}
+          AND attempt.response #>> '{spec,signed,backendRef,id}' = backend.backend_id
+          AND attempt.response #>> '{spec,signed,principal,agentRef,id}' = ${agentId}
+          AND attempt.response #>> '{spec,signed,principal,launcherRef,id}' = ${registration.launcher_arn}
+      `;
+      await transaction`
+        DELETE FROM authority_resources AS authority
+        USING backend_registrations AS backend
+        WHERE authority.kind = 'FlowGrant'
+          AND authority.backend_id = backend.backend_id
+          AND backend.tenant_id = ${identity.tenantId}
+          AND authority.document #>> '{spec,signed,principal,agentRef,id}' = ${agentId}
+          AND authority.document #>> '{spec,signed,principal,launcherRef,id}' = ${registration.launcher_arn}
+      `;
+      await this.audit(transaction, identity, "agents.unregister", agentId);
     });
   }
 
@@ -3621,7 +3866,7 @@ class PortalStore {
         ORDER BY backend_id
       `;
       const registrations = await transaction<RegisteredAgentRow[]>`
-        SELECT agent_id, launcher_arn, owner_ref, definition_hash
+        SELECT agent_id, display_name, launcher_arn, owner_ref, tools, definition_hash
         FROM registered_agents
         WHERE tenant_id = ${identity.tenantId}
         ORDER BY agent_id
@@ -3639,9 +3884,7 @@ class PortalStore {
       return {
         items: inventories.flatMap((inventory) => inventory.runtimes),
         agentItems: [
-          ...inventories.flatMap((inventory) =>
-            inventory.runtimes.map((runtime) => discoveredAgentReadItem(inventory, runtime))
-          ),
+          ...inventories.flatMap(discoveredAgentItems),
           ...registrations.map((registration) =>
             registeredAgentReadItem(registration, registeredFindings.get(registration.agent_id))
           ),
@@ -3660,8 +3903,23 @@ class PortalStore {
       `;
       for (const row of rows) {
         const inventory = withInferenceRoutes(row.inventory, this.config.modelGateways ?? []);
+        const harness = (inventory.harnesses ?? []).find((item) =>
+          item.harnessArn === agentId || item.harnessId === agentId
+        );
+        if (harness !== undefined) {
+          await this.audit(transaction, identity, "agents.read", agentId);
+          return {
+            agent: discoveredHarnessReadItem(inventory, harness),
+            ...relatedHarnessInventory(inventory, harness),
+          };
+        }
+        const backingRuntimes = new Set((inventory.harnesses ?? []).flatMap((item) => {
+          const runtime = harnessRuntime(inventory, item);
+          return runtime === undefined ? [] : [runtime.agentRuntimeArn];
+        }));
         const runtime = inventory.runtimes.find((item) =>
-          item.agentRuntimeArn === agentId || item.agentRuntimeId === agentId
+          !backingRuntimes.has(item.agentRuntimeArn) &&
+          (item.agentRuntimeArn === agentId || item.agentRuntimeId === agentId)
         );
         if (runtime === undefined) continue;
         const related = relatedAgentInventory(inventory, runtime);
@@ -3672,7 +3930,7 @@ class PortalStore {
         };
       }
       const registrations = await transaction<RegisteredAgentRow[]>`
-        SELECT agent_id, launcher_arn, owner_ref, definition_hash
+        SELECT agent_id, display_name, launcher_arn, owner_ref, tools, definition_hash
         FROM registered_agents
         WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId}
       `;
@@ -4465,6 +4723,16 @@ function flowGrantIsActive(row: AuthorityRow, now: Date): boolean {
   return expiresAt.getTime() > now.getTime();
 }
 
+function flowGrantUsesOnlyTools(
+  signed: Record<string, unknown>,
+  envelope: ReadonlySet<string>,
+): boolean {
+  const toolsByStep = record(signed.toolsByStep);
+  return toolsByStep !== undefined && Object.values(toolsByStep).every((tools) =>
+    Array.isArray(tools) && tools.every((tool) => typeof tool === "string" && envelope.has(tool))
+  );
+}
+
 type ToolAction = "read" | "write" | "delete";
 type FindingToolAction = ToolAction | "unmarked";
 
@@ -4871,14 +5139,23 @@ class AuthorityStore {
           const launcherArn = requiredString(launcherRef.id, "principal.launcherRef.id");
           const registrations = backend.tenant_id === null || agentId === undefined
             ? []
-            : await transaction<Array<{ agent_id: string }>>`
-                SELECT agent_id FROM registered_agents
+            : await transaction<Array<{ agent_id: string; tools: string[] }>>`
+                SELECT agent_id, tools FROM registered_agents
                 WHERE tenant_id = ${backend.tenant_id}
                   AND agent_id = ${agentId}
                   AND launcher_arn = ${launcherArn}
+                FOR SHARE
               `;
-          if (registrations.length === 0) {
+          const registration = registrations[0];
+          if (registration === undefined) {
             throw new ApiError(400, "INVALID_REQUEST", "The agent is not registered to this launcher.");
+          }
+          if (!flowGrantUsesOnlyTools(signed, new Set(registration.tools))) {
+            throw new ApiError(
+              400,
+              "INVALID_REQUEST",
+              "The FlowGrant includes tools outside this agent's envelope.",
+            );
           }
         }
       }
@@ -5816,6 +6093,27 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         return;
       }
       const agentMatch = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)$/);
+      if (request.method === "PATCH" && agentMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await portal.updateAgentEnvelope(
+            await portal.authenticateUser(request),
+            decodeURIComponent(agentMatch[1]!),
+            await readJson(request),
+          ),
+        );
+        return;
+      }
+      if (request.method === "DELETE" && agentMatch !== null) {
+        request.resume();
+        await portal.unregisterAgent(
+          await portal.authenticateUser(request),
+          decodeURIComponent(agentMatch[1]!),
+        );
+        response.writeHead(204).end();
+        return;
+      }
       if (request.method === "GET" && agentMatch !== null) {
         sendJson(
           response,
@@ -6288,6 +6586,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/013_delegated_authorization.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/014_backend_owned_authorization.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/015_registered_agents.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/016_registered_agent_envelopes.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

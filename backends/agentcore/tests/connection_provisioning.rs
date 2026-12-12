@@ -919,10 +919,8 @@ fn each_side_and_its_deployment_policy_share_the_exact_action_set() {
         manifest["recipe"],
         json!(AwsConnectionStore::required_iam_actions())
     );
-    // A recipe can remove only the resources it made, and still cannot read a secret back.
-    for action in AwsConnectionStore::required_iam_actions() {
-        assert!(!action.contains("GetSecretValue"), "{action}");
-    }
+    // Provider creation reads the client secret through the caller's permission after it is stored.
+    assert!(AwsConnectionStore::required_iam_actions().contains(&"secretsmanager:GetSecretValue"));
     assert_eq!(
         AwsConnectionStore::required_iam_actions()
             .into_iter()
@@ -984,7 +982,7 @@ async fn a_jira_service_connection_is_set_up_from_its_recipe_and_nothing_else() 
     );
     let targets = store.targets.lock().expect("targets");
     assert_eq!(targets[0].1, format!("provider-ref:{}", names.provider));
-    assert_eq!(targets[0].3, ["read:jira-work"]);
+    assert_eq!(targets[0].3, ["read:jira-work", "write:jira-work"]);
     assert_eq!(targets[0].2, jira_read_schema(CLOUD_ID));
     assert_eq!(targets[0].4, TargetGrant::ClientCredentials);
     // Names come from the install's prefix and the connection's ID: no word of the request is in them.
@@ -1020,7 +1018,12 @@ async fn a_jira_delegated_connection_uses_user_federation_for_the_same_write_onl
     assert_eq!(targets.len(), 1);
     assert_eq!(
         targets[0].3,
-        ["read:jira-work", "read:jira-user", "offline_access"]
+        [
+            "read:jira-work",
+            "write:jira-work",
+            "read:jira-user",
+            "offline_access"
+        ]
     );
     assert_eq!(targets[0].4, TargetGrant::UserFederation);
     assert_eq!(
@@ -1063,7 +1066,7 @@ async fn a_provider_without_a_callback_is_still_adopted_and_can_be_cleaned_up() 
 }
 
 #[test]
-fn the_jira_target_reads_work_items_and_does_nothing_else() {
+fn the_jira_target_reads_and_edits_work_items_and_does_nothing_else() {
     let schema: Value = serde_json::from_str(&jira_read_schema(CLOUD_ID)).expect("schema");
     let mut operations = schema["paths"]
         .as_object()
@@ -1087,9 +1090,11 @@ fn the_jira_target_reads_work_items_and_does_nothing_else() {
         operations,
         [
             "get /rest/api/3/issue/{issueIdOrKey} getIssue",
-            "get /rest/api/3/search/jql searchIssues"
+            "get /rest/api/3/search/jql searchIssues",
+            "put /rest/api/3/issue/{issueIdOrKey} editIssue",
         ]
     );
+    assert_eq!(JIRA_SERVICE.scopes, ["read:jira-work", "write:jira-work"]);
     assert_eq!(
         schema["servers"],
         json!([{ "url": format!("https://api.atlassian.com/ex/jira/{CLOUD_ID}") }])
@@ -1555,10 +1560,11 @@ fn the_heartbeat_declares_the_recipe_by_names_only() {
             "tools": [
                 { "name": "searchIssues", "action": "read" },
                 { "name": "getIssue", "action": "read" },
+                { "name": "editIssue", "action": "write" },
             ],
             "delegatedAuthorization": {
                 "owner": "backend",
-                "scopes": ["read:jira-work", "read:jira-user", "offline_access"],
+                "scopes": ["read:jira-work", "write:jira-work", "read:jira-user", "offline_access"],
             },
         })]
     );

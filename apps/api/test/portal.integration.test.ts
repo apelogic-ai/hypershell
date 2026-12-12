@@ -92,6 +92,32 @@ async function insertBackend(tenantId: string | null, instanceId: string = rando
   return { backendId, credential: `${credentialId}.${secret}`, sessionId };
 }
 
+async function insertAgentBackend(
+  tenantId: string,
+  launcherArn: string,
+  tools: Array<{ name: string; action: "read" | "write" | "delete" }>,
+): Promise<void> {
+  const backend = await insertBackend(tenantId);
+  const resource = backendResource(backend.backendId);
+  resource.spec.capabilities.connectionKinds = [{ kind: "example", tools }];
+  await sql`
+    UPDATE backend_registrations
+    SET backend_resource = ${sql.json(resource)}
+    WHERE backend_id = ${backend.backendId}
+  `;
+  const discovered = structuredClone(canonicalInventory);
+  discovered.runtimes = [{
+    ...discovered.runtimes[0]!,
+    agentRuntimeArn: launcherArn,
+    agentRuntimeId: launcherArn.split("/").at(-1)!,
+    agentRuntimeName: "Shared launcher",
+  }];
+  await sql`
+    INSERT INTO backend_inventories (backend_id, tenant_id, request_id, inventory, reported_at)
+    VALUES (${backend.backendId}, ${tenantId}, null, ${sql.json(discovered)}, now())
+  `;
+}
+
 async function accessToken(clientId: string, secret: string): Promise<Response> {
   return fetch(`${baseUrl}/api/v1/auth/token`, {
     method: "POST",
@@ -234,7 +260,7 @@ beforeEach(async () => {
   `;
 });
 
-test("registers only an agent identity, tenant-scoped and idempotent", async () => {
+test("tenant owners register, edit and unregister a catalog-scoped agent envelope", async () => {
   const firstOwner = randomUUID();
   const secondOwner = randomUUID();
   const firstMember = randomUUID();
@@ -251,17 +277,29 @@ test("registers only an agent identity, tenant-scoped and idempotent", async () 
   `;
   const firstToken = await userTokenFor(0, firstOwner);
   const secondToken = await userTokenFor(1, secondOwner);
+  const memberToken = await userTokenFor(0, firstMember);
+  const firstLauncher = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/launcher-one";
+  const secondLauncher = "arn:aws:bedrock-agentcore:example-region:other-example-account:runtime/launcher-two";
+  const catalog = [
+    { name: "getIssue", action: "read" as const },
+    { name: "editIssue", action: "write" as const },
+  ];
+  await insertAgentBackend("tenant-one", firstLauncher, catalog);
+  await insertAgentBackend("tenant-two", secondLauncher, catalog);
   const registration = {
     agentId: "agent-shared",
-    launcherArn: "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/launcher-one",
+    displayName: "Deployment reviewer",
+    launcherArn: firstLauncher,
     owner: "platform-team",
+    tools: ["getIssue", "editIssue"],
     definitionHash: `sha256:${"a".repeat(64)}`,
   };
-  const create = (token: string, body: unknown) => fetch(`${baseUrl}/api/v1/agents`, {
-    method: "POST",
+  const write = (token: string, method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => fetch(`${baseUrl}${path}`, {
+    method,
     headers: { ...portalHeaders(token, decodeJwt(token).user_id as string), "content-type": "application/json" },
-    body: JSON.stringify(body),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
+  const create = (token: string, body: unknown) => write(token, "POST", "/api/v1/agents", body);
 
   const unauthenticated = await fetch(`${baseUrl}/api/v1/agents`, {
     method: "POST",
@@ -277,9 +315,22 @@ test("registers only an agent identity, tenant-scoped and idempotent", async () 
     body: JSON.stringify(registration),
   });
   assert.equal(serviceClient.status, 403);
-  const member = await create(await userTokenFor(0, firstMember), registration);
+  const member = await create(memberToken, registration);
   assert.equal(member.status, 403);
   assert.equal((await member.json() as { code: string }).code, "PERMISSION_DENIED");
+
+  const unknownLauncher = await create(firstToken, {
+    ...registration,
+    agentId: "unknown-launcher",
+    launcherArn: `${firstLauncher}-missing`,
+  });
+  assert.equal(unknownLauncher.status, 404);
+  const unknownTool = await create(firstToken, {
+    ...registration,
+    agentId: "unknown-tool",
+    tools: ["deleteIssue"],
+  });
+  assert.equal(unknownTool.status, 400);
 
   const first = await create(firstToken, registration);
   assert.equal(first.status, 201);
@@ -288,38 +339,126 @@ test("registers only an agent identity, tenant-scoped and idempotent", async () 
   assert.equal(replay.status, 200);
   assert.deepEqual(await replay.json(), registration);
 
+  const legacyRegistration = {
+    agentId: "legacy-agent",
+    launcherArn: firstLauncher,
+    owner: "platform-team",
+  };
+  const legacy = await create(firstToken, legacyRegistration);
+  assert.equal(legacy.status, 201);
+  assert.deepEqual(await legacy.json(), {
+    ...legacyRegistration,
+    displayName: legacyRegistration.agentId,
+    tools: [],
+  });
+  assert.equal((await write(firstToken, "DELETE", "/api/v1/agents/legacy-agent")).status, 204);
+
   const changed = await create(firstToken, { ...registration, owner: "different-team" });
   assert.equal(changed.status, 409);
   assert.match((await changed.json() as { reason: string }).reason, /already registered/u);
 
-  const otherTenant = { ...registration, launcherArn: registration.launcherArn.replace("launcher-one", "launcher-two") };
+  const otherTenant = { ...registration, launcherArn: secondLauncher };
   assert.equal((await create(secondToken, otherTenant)).status, 201);
 
   const definition = await create(firstToken, { ...registration, agentId: "agent-definition", definition: { tools: [] } });
   assert.equal(definition.status, 400);
+  const privateRegistration = { ...registration, agentId: "private-agent", displayName: "Private agent" };
+  assert.equal((await create(firstToken, privateRegistration)).status, 201);
+
+  const [firstBackend] = await sql<Array<{ backend_id: string }>>`
+    SELECT backend_id FROM backend_registrations WHERE tenant_id = 'tenant-one'
+  `;
+  assert.ok(firstBackend);
+  const grantFor = (grantId: string, tool: string) => ({
+    grantId,
+    backendRef: { id: firstBackend.backend_id },
+    workflowDigest: `sha256:${grantId}`,
+    principal: {
+      agentRef: { id: privateRegistration.agentId },
+      launcherRef: { id: firstLauncher },
+      allowedHarnesses: ["example-harness"],
+      callerPrincipals: ["arn:aws:iam::example-account:role/example-caller"],
+    },
+    toolsByStep: { "step-one": [tool] },
+    launcherToolsByStep: { "step-one": ["getIssue", "editIssue"] },
+    loopBounds: {},
+    spendCap: { amount: "10.00", currency: "USD" },
+    policySequence: 1,
+    notAfter: "2099-01-01T00:00:00Z",
+  });
+  const admitStoredGrant = (body: unknown, idempotencyKey = randomUUID()) => fetch(`${baseUrl}/api/v1/authority/flow-grants`, {
+    method: "POST",
+    headers: {
+      authorization: "Bearer admission-token",
+      "content-type": "application/json",
+      "idempotency-key": idempotencyKey,
+    },
+    body: JSON.stringify(body),
+  });
+  const storedGrant = grantFor("grant-private-agent", "getIssue");
+  const removedGrant = grantFor("grant-removed-after-shrink", "editIssue");
+  const storedGrantKey = randomUUID();
+  const removedGrantKey = randomUUID();
+  assert.equal((await admitStoredGrant(storedGrant, storedGrantKey)).status, 201);
+  assert.equal((await admitStoredGrant(removedGrant, removedGrantKey)).status, 201);
+
+  assert.equal((await write(memberToken, "PATCH", "/api/v1/agents/private-agent", { tools: ["getIssue"] })).status, 403);
+  assert.equal((await write(secondToken, "PATCH", "/api/v1/agents/private-agent", { tools: ["getIssue"] })).status, 404);
+  const invalidEdit = await write(firstToken, "PATCH", "/api/v1/agents/private-agent", { tools: ["deleteIssue"] });
+  assert.equal(invalidEdit.status, 400);
+  const edited = await write(firstToken, "PATCH", "/api/v1/agents/private-agent", { tools: ["getIssue"] });
+  assert.equal(edited.status, 200);
+  assert.deepEqual(await edited.json(), { ...privateRegistration, tools: ["getIssue"] });
+  const grantsAfterShrink = await sql<Array<{ resource_id: string }>>`
+    SELECT resource_id FROM authority_resources WHERE kind = 'FlowGrant' ORDER BY resource_id
+  `;
+  assert.deepEqual(grantsAfterShrink, [{ resource_id: storedGrant.grantId }]);
+  assert.equal((await admitStoredGrant(storedGrant, storedGrantKey)).status, 200);
+  assert.equal((await admitStoredGrant(removedGrant, removedGrantKey)).status, 400);
+
+  assert.equal((await write(memberToken, "DELETE", "/api/v1/agents/private-agent")).status, 403);
+  assert.equal((await write(secondToken, "DELETE", "/api/v1/agents/private-agent")).status, 404);
+  assert.equal((await write(firstToken, "DELETE", "/api/v1/agents/private-agent")).status, 204);
+  const [storedGrantCount] = await sql<Array<{ count: string }>>`
+    SELECT count(*)::text AS count FROM authority_resources
+    WHERE kind = 'FlowGrant' AND resource_id = ${storedGrant.grantId}
+  `;
+  assert.equal(storedGrantCount?.count, "0");
+  assert.equal((await admitStoredGrant(storedGrant, storedGrantKey)).status, 400);
+  assert.equal((await admitStoredGrant({ ...storedGrant, grantId: "grant-after-unregister" })).status, 400);
+  assert.equal((await fetch(`${baseUrl}/api/v1/agents/private-agent`, {
+    headers: portalHeaders(firstToken, firstOwner),
+  })).status, 404);
+
   const rows = await sql<Array<{
     tenant_id: string;
     agent_id: string;
+    display_name: string;
     launcher_arn: string;
     owner_ref: string;
+    tools: string[];
     definition_hash: string | null;
   }>>`
-    SELECT tenant_id, agent_id, launcher_arn, owner_ref, definition_hash
+    SELECT tenant_id, agent_id, display_name, launcher_arn, owner_ref, tools, definition_hash
     FROM registered_agents ORDER BY tenant_id
   `;
   assert.deepEqual(rows, [
     {
       tenant_id: "tenant-one",
       agent_id: registration.agentId,
+      display_name: registration.displayName,
       launcher_arn: registration.launcherArn,
       owner_ref: registration.owner,
+      tools: registration.tools,
       definition_hash: registration.definitionHash,
     },
     {
       tenant_id: "tenant-two",
       agent_id: otherTenant.agentId,
+      display_name: otherTenant.displayName,
       launcher_arn: otherTenant.launcherArn,
       owner_ref: otherTenant.owner,
+      tools: otherTenant.tools,
       definition_hash: otherTenant.definitionHash,
     },
   ]);
@@ -624,7 +763,7 @@ test("lists one backend's discovery requests, and refuses another tenant's backe
   assert.equal(JSON.stringify(await refused.json()).includes(foreignId), false);
 });
 
-test("stores the canonical inventory and returns its agent-linked sections", async () => {
+test("lists a managed harness as the agent and returns its runtime as a dependency", async () => {
   const backend = await insertBackend("tenant-one");
   const response = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
     method: "PUT",
@@ -638,22 +777,37 @@ test("stores the canonical inventory and returns its agent-linked sections", asy
   `;
   assert.deepEqual(rows[0]?.inventory, canonicalInventory);
 
+  const token = await tokenFor(0);
   const runtime = canonicalInventory.runtimes[0]!;
-  const detail = await fetch(`${baseUrl}/api/v1/agents/${runtime.agentRuntimeId}`, {
-    headers: portalHeaders(await tokenFor(0)),
+  const harness = canonicalInventory.harnesses?.[0];
+  assert.ok(harness);
+  const list = await fetch(`${baseUrl}/api/v1/agents`, { headers: portalHeaders(token) });
+  assert.equal(list.status, 200);
+  assert.deepEqual((await list.json() as { agentItems: unknown[] }).agentItems, [{
+    agentId: harness.harnessArn,
+    displayName: harness.harnessName,
+    assurance: "attested",
+    status: harness.status,
+    governanceState: runtime.governanceState,
+    findingCount: canonicalInventory.findings.length,
+  }]);
+
+  const detail = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(harness.harnessArn)}`, {
+    headers: portalHeaders(token),
   });
   assert.equal(detail.status, 200);
   assert.deepEqual(await detail.json(), {
     agent: {
-      agentId: runtime.agentRuntimeArn,
-      displayName: runtime.agentRuntimeName,
+      agentId: harness.harnessArn,
+      displayName: harness.harnessName,
       assurance: "attested",
-      status: runtime.status,
+      status: harness.status,
       governanceState: runtime.governanceState,
       findingCount: canonicalInventory.findings.length,
     },
     // The control plane adds the inference route; the example's endpoint is on no configured gateway.
     runtimes: [{ ...runtime, inference: { ...runtime.inference!, route: "gateway" } }],
+    harnesses: [harness],
     gateways: canonicalInventory.gateways,
     policyEngines: canonicalInventory.policyEngines,
     workloadIdentities: canonicalInventory.workloadIdentities,
@@ -664,6 +818,32 @@ test("stores the canonical inventory and returns its agent-linked sections", asy
     browsers: [],
     findings: canonicalInventory.findings,
   });
+  const dependency = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(runtime.agentRuntimeArn)}`, {
+    headers: portalHeaders(token),
+  });
+  assert.equal(dependency.status, 404);
+});
+
+test("does not invent a runtime dependency for a harness whose environment is unknown", async () => {
+  const backend = await insertBackend("tenant-one");
+  const unknownEnvironment = structuredClone(canonicalInventory);
+  const harness = unknownEnvironment.harnesses?.[0];
+  assert.ok(harness);
+  harness.environment = { type: "UNKNOWN" };
+  const stored = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ inventory: unknownEnvironment }),
+  });
+  assert.equal(stored.status, 204);
+
+  const response = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(harness.harnessArn)}`, {
+    headers: portalHeaders(await tokenFor(0)),
+  });
+  assert.equal(response.status, 200);
+  const detail = await response.json() as { runtimes: unknown[]; harnesses?: unknown[] };
+  assert.deepEqual(detail.runtimes, []);
+  assert.deepEqual(detail.harnesses, [harness]);
 });
 
 test("merges tenant discovered and registered agents with per-agent assurance", async () => {
@@ -679,10 +859,10 @@ test("merges tenant discovered and registered agents with per-agent assurance", 
   const definitionHash = `sha256:${"b".repeat(64)}`;
   await sql`
     INSERT INTO registered_agents (
-      tenant_id, agent_id, launcher_arn, owner_ref, definition_hash, created_at, updated_at
+      tenant_id, agent_id, display_name, launcher_arn, owner_ref, tools, definition_hash, created_at, updated_at
     ) VALUES
-      ('tenant-one', 'registered-agent', ${launcherArn}, 'example-team', ${definitionHash}, now(), now()),
-      ('tenant-two', 'foreign-agent', ${launcherArn}, 'other-team', null, now(), now())
+      ('tenant-one', 'registered-agent', 'Registered agent', ${launcherArn}, 'example-team', '["getIssue"]'::jsonb, ${definitionHash}, now(), now()),
+      ('tenant-two', 'foreign-agent', 'Foreign agent', ${launcherArn}, 'other-team', '[]'::jsonb, null, now(), now())
   `;
 
   const headers = portalHeaders(await tokenFor(0));
@@ -694,18 +874,19 @@ test("merges tenant discovered and registered agents with per-agent assurance", 
       inference: { ...canonicalInventory.runtimes[0]!.inference!, route: "gateway" },
     }],
     agentItems: [{
-      agentId: canonicalInventory.runtimes[0]!.agentRuntimeArn,
-      displayName: canonicalInventory.runtimes[0]!.agentRuntimeName,
+      agentId: canonicalInventory.harnesses![0]!.harnessArn,
+      displayName: canonicalInventory.harnesses![0]!.harnessName,
       assurance: "attested",
-      status: canonicalInventory.runtimes[0]!.status,
+      status: canonicalInventory.harnesses![0]!.status,
       governanceState: canonicalInventory.runtimes[0]!.governanceState,
       findingCount: canonicalInventory.findings.length,
     }, {
       agentId: "registered-agent",
-      displayName: "registered-agent",
+      displayName: "Registered agent",
       assurance: "vouched",
       launcherArn,
       owner: "example-team",
+      tools: ["getIssue"],
       definitionHash,
       findingCount: 0,
     }],
@@ -716,10 +897,11 @@ test("merges tenant discovered and registered agents with per-agent assurance", 
   assert.deepEqual(await registered.json(), {
     agent: {
       agentId: "registered-agent",
-      displayName: "registered-agent",
+      displayName: "Registered agent",
       assurance: "vouched",
       launcherArn,
       owner: "example-team",
+      tools: ["getIssue"],
       definitionHash,
       findingCount: 0,
     },
@@ -759,19 +941,21 @@ test("finds high-privilege tools granted to a vouched agent on a shared runtime"
     `;
   }
   const registrations = [
-    ["tenant-one", "write-agent", launcherArn],
-    ["tenant-one", "delete-agent", launcherArn],
-    ["tenant-one", "unmarked-agent", launcherArn],
-    ["tenant-one", "read-agent", launcherArn],
-    ["tenant-one", "expired-agent", launcherArn],
-    ["tenant-one", "other-agent", otherLauncherArn],
-    ["tenant-two", "foreign-agent", launcherArn],
+    ["tenant-one", "write-agent", launcherArn, "mutateItem"],
+    ["tenant-one", "delete-agent", launcherArn, "removeItem"],
+    ["tenant-one", "unmarked-agent", launcherArn, "legacyAdminTool"],
+    ["tenant-one", "read-agent", launcherArn, "getItem"],
+    ["tenant-one", "expired-agent", launcherArn, "mutateItem"],
+    ["tenant-one", "other-agent", otherLauncherArn, "mutateItem"],
+    ["tenant-two", "foreign-agent", launcherArn, "mutateItem"],
   ] as const;
-  for (const [tenantId, agentId, registeredLauncher] of registrations) {
+  for (const [tenantId, agentId, registeredLauncher, tool] of registrations) {
     await sql`
       INSERT INTO registered_agents (
-        tenant_id, agent_id, launcher_arn, owner_ref, created_at, updated_at
-      ) VALUES (${tenantId}, ${agentId}, ${registeredLauncher}, 'example-team', now(), now())
+        tenant_id, agent_id, launcher_arn, owner_ref, tools, created_at, updated_at
+      ) VALUES (
+        ${tenantId}, ${agentId}, ${registeredLauncher}, 'example-team', ${sql.json([tool])}, now(), now()
+      )
     `;
   }
   const admitGrant = async (
@@ -859,6 +1043,7 @@ test("finds high-privilege tools granted to a vouched agent on a shared runtime"
 
 test("excludes inventory sections linked to a different agent", async () => {
   const inventoryWithOtherLinks = structuredClone(canonicalInventory);
+  delete inventoryWithOtherLinks.harnesses;
   const runtime = inventoryWithOtherLinks.runtimes[0]!;
   const otherRuntime = {
     ...runtime,
@@ -1104,6 +1289,7 @@ test("never reopens or changes a failed discovery request", async () => {
 test("returns each runtime's inference route, naming a configured gateway by its label", async () => {
   const backend = await insertBackend("tenant-one");
   const inventory = structuredClone(canonicalInventory) as AgentInventory;
+  delete inventory.harnesses;
   const runtime = inventory.runtimes[0]!;
   runtime.inference = {
     endpoints: [{ variableName: "LITELLM_URL", host: "litellm.example.test" }],

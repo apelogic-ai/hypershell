@@ -7,6 +7,7 @@
     "secretsmanager:DescribeSecret",
     "secretsmanager:TagResource",
     "secretsmanager:DeleteSecret",
+    "secretsmanager:GetSecretValue",
     "bedrock-agentcore:CreateOauth2CredentialProvider",
     "bedrock-agentcore:CreateTokenVault",
     "bedrock-agentcore:GetOauth2CredentialProvider",

@@ -54,7 +54,8 @@ async function addConnection(page: Page) {
   await page.getByLabel("Client secret").fill("browser-client-secret");
   await page.getByRole("dialog", { name: "Add Jira account" }).getByRole("button", { name: "Add account" }).click();
   await expect(page.getByRole("dialog", { name: "Add Jira account" })).toHaveCount(0);
-  await expect(page.getByText(/Work items added/u)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Notifications" }).getByText("Work items added.")).toBeVisible();
+  await expect(page.locator("p").getByText(/Work items added/u)).toHaveCount(0);
   await expect(page).toHaveURL(/\/connections$/u);
 
   const request = await connectionRequest();
@@ -143,7 +144,7 @@ async function deleteConnection(page: Page) {
   await deletable.getByRole("button", { name: "Delete" }).click();
   await expect(deletable.getByText("Delete Work items?")).toBeVisible();
   await deletable.getByRole("button", { name: "Delete" }).click();
-  await expect(page.getByText("Connection deletion started.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Notifications" }).getByText("Deleting Work items.")).toBeVisible();
   await expect(deletable.getByText("Deleting")).toBeVisible();
   await expect(deletable.getByRole("button", { name: "Delete" })).toHaveCount(0);
   await expect(page).toHaveURL(/\/connections$/u);
@@ -299,7 +300,9 @@ for (const viewport of [
     });
     test("shows a successful delegated authorization result", async ({ page }) => {
       await openAuthorizationResult(page, "success");
-      await expect(page.getByText("Account connected. Returning to Connections…")).toBeVisible();
+      await expect(page.getByRole("region", { name: "Notifications" }).getByText("Account connected.")).toBeVisible();
+      await expect(page.getByText("Returning to Connections…")).toBeVisible();
+      await expect(page.locator("p").getByText(/Account connected/u)).toHaveCount(0);
       await expectNoPageOverflow(page);
       if (process.env.WEB_E2E_SCREENSHOTS === "1") {
         await page.screenshot({
@@ -321,6 +324,82 @@ for (const viewport of [
           fullPage: true,
         });
       }
+    });
+    test("keeps notifications fixed in the bottom-right without moving the page", async ({ page }) => {
+      await setFixture("connections=delegated");
+      await addConnection(page);
+      const region = page.getByRole("region", { name: "Notifications" });
+      await region.hover();
+      const main = page.getByRole("main");
+      const before = await main.boundingBox();
+      expect(before).not.toBeNull();
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText: async () => undefined },
+        });
+      });
+      const copy = page.getByRole("button", { name: "Copy Jira OAuth app callback URL" });
+      await copy.click();
+      const success = region.locator('[data-tone="success"]');
+      await expect(success).toContainText("Callback URL copied.");
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText: async () => { throw new Error("blocked"); } },
+        });
+      });
+      await copy.click();
+      const error = region.locator('[data-tone="error"]').filter({ hasText: "The callback URL could not be copied." });
+      await expect(error).toBeVisible();
+      const users = page.getByRole("region", { name: "User accounts" });
+      await users.getByRole("button", { name: "Disconnect Jira OAuth app" }).click();
+      await users.getByRole("button", { name: "Confirm disconnect Jira OAuth app" }).click();
+      await expect(region.getByText("That connection could not be deleted. Try again.")).toBeVisible();
+      await expect(region.locator("[data-tone]")).toHaveCount(3);
+      await expect(region.getByRole("button", { name: "+1 more" })).toBeVisible();
+      await expect(region.getByRole("button", { name: "Clear all" })).toBeVisible();
+
+      const layout = await region.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const toasts = [...element.querySelectorAll<HTMLElement>("[data-tone]")].map((toast) => ({
+          fontSize: Number.parseFloat(getComputedStyle(toast).fontSize),
+          tint: getComputedStyle(toast).getPropertyValue("--toast-tint").trim(),
+          tone: toast.dataset.tone,
+        }));
+        return {
+          bottom: window.innerHeight - box.bottom,
+          position: getComputedStyle(element).position,
+          right: window.innerWidth - box.right,
+          toasts,
+        };
+      });
+      expect(layout.position).toBe("fixed");
+      expect(layout.right).toBeLessThanOrEqual(24);
+      expect(layout.bottom).toBeLessThanOrEqual(24);
+      expect(layout.toasts.every(({ fontSize }) => fontSize >= 10.67)).toBe(true);
+      expect(layout.toasts.find(({ tone }) => tone === "error")?.tint).toBe("#b91c1c");
+      expect(layout.toasts.filter(({ tone }) => tone !== "error").every(({ tint }) => tint !== "#b91c1c")).toBe(true);
+      const after = await main.boundingBox();
+      expect(after).not.toBeNull();
+      expect({ x: after!.x, y: after!.y, width: after!.width })
+        .toEqual({ x: before!.x, y: before!.y, width: before!.width });
+      await expectNoPageOverflow(page);
+      if (process.env.WEB_E2E_SCREENSHOTS === "1") {
+        await page.screenshot({
+          path: `e2e/screenshots/notifications-${viewport.name}.png`,
+          animations: "disabled",
+          fullPage: true,
+        });
+      }
+
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(6_100);
+      await expect(success).toHaveCount(0);
+      await expect(error).toBeVisible();
+      await error.getByRole("button", { name: "Close notification" }).focus();
+      await page.keyboard.press("Escape");
+      await expect(error).toHaveCount(0);
     });
   });
 }

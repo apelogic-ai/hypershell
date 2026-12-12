@@ -44,7 +44,7 @@ export interface ConnectionBackend {
   encryptionKeys: ConnectionEncryptionKey[];
 }
 export interface ConnectionSummary {
-  metadata: { id: string };
+  metadata: { id: string; generation?: number };
   spec: {
     name?: string;
     displayName: string;

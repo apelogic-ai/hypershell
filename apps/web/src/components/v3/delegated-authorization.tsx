@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
+import { useNotifications } from "@/components/notifications.tsx";
 import {
   DELEGATED_AUTHORIZATION_STORAGE_KEY,
   delegatedAuthorizationState,
@@ -76,6 +77,7 @@ export function AuthorizationResult({
   returnMs?: number;
 }) {
   const { replace } = useRouter();
+  const { notify } = useNotifications();
   const [message, setMessage] = useState("Finishing the connection…");
   const [returnPath, setReturnPath] = useState<string>();
 
@@ -102,7 +104,12 @@ export function AuthorizationResult({
         setReturnPath(connectionsPath);
         return;
       }
-      setMessage("Account connected. Returning to Connections…");
+      notify({
+        id: `connection:${state.connectionId}:connected`,
+        tone: "success",
+        title: "Account connected.",
+      });
+      setMessage("Returning to Connections…");
       timer = setTimeout(
         () => {
           sessionStorage.removeItem(DELEGATED_AUTHORIZATION_STORAGE_KEY);
@@ -127,7 +134,7 @@ export function AuthorizationResult({
       active = false;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [confirmAuthorization, pollMs, readConnectionOutcome, replace, returnMs]);
+  }, [confirmAuthorization, notify, pollMs, readConnectionOutcome, replace, returnMs]);
 
   return (
     <div className="grid gap-3">

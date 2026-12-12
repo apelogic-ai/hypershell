@@ -392,6 +392,18 @@ describe("backend map model", () => {
     expect(harness).toMatchObject({ kind: "agent", title: "Managed triage", sub: "Managed harness · managed" });
     expect(harness.chips).toContainEqual({ label: "1 gap", tone: "high" });
     expect(harness.gaps).toContain("Agent can be started outside the governed entry point");
+    expect(model.nodeById[`harness-caller:${harnessArn}`]).toMatchObject({
+      kind: "caller",
+      title: "Harness starters",
+      sub: "Managed triage",
+      gap: true,
+    });
+    expect(model.edges).toContainEqual({
+      id: `harness-caller:${harnessArn}=>${harnessArn}`,
+      source: `harness-caller:${harnessArn}`,
+      target: harnessArn,
+      tone: "bypass",
+    });
     expect(Object.fromEntries(harness.facts.map(({ label, value }) => [label, value]))).toMatchObject({
       "Agent type": "Managed harness",
       "Execution role": "arn:example:iam::role/harness",
@@ -414,6 +426,8 @@ describe("backend map model", () => {
       "arn:example:memory/managed",
       "arn:example:sns/audit",
     ]);
+    expect(model.edges.find((edge) => edge.source === harnessArn && edge.target === gatewayArn("tools-checked")))
+      .toMatchObject({ route: "tool-path" });
   });
 
   it("does not add harness or dependency presentation to an older report", () => {
