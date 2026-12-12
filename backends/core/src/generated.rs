@@ -1170,6 +1170,12 @@ pub struct BackendSpec {
         skip_serializing_if = "::std::vec::Vec::is_empty"
     )]
     pub encryption_keys: ::std::vec::Vec<BackendSpecEncryptionKeysItem>,
+    #[doc = "The opaque authenticated principal this backend currently uses to start runs. It is separate from the backend instance identity and absent until the backend reports it."]
+    #[serde(
+        rename = "invokerPrincipal",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub invoker_principal: ::std::option::Option<BackendSpecInvokerPrincipal>,
 }
 #[doc = "`BackendSpecCapabilities`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -1515,6 +1521,59 @@ pub struct BackendSpecEncryptionKeysItem {
     #[doc = "The encryption suites the backend accepts with this key. The known suite is RSA-OAEP-256+A256GCM; consumers must ignore suites they do not know. Absent on keys published before suites existed."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub suites: ::std::option::Option<::std::vec::Vec<std::string::String>>,
+}
+#[doc = "The opaque authenticated principal this backend currently uses to start runs. It is separate from the backend instance identity and absent until the backend reports it."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct BackendSpecInvokerPrincipal(::std::string::String);
+impl ::std::ops::Deref for BackendSpecInvokerPrincipal {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<BackendSpecInvokerPrincipal> for ::std::string::String {
+    fn from(value: BackendSpecInvokerPrincipal) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for BackendSpecInvokerPrincipal {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 2048usize {
+            return Err("longer than 2048 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for BackendSpecInvokerPrincipal {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BackendSpecInvokerPrincipal {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for BackendSpecInvokerPrincipal {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 #[doc = "`BudgetLease`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
