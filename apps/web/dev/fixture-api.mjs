@@ -887,6 +887,8 @@ async function handle(request, response) {
           };
           runDetails.set(request.requestId, {
             ...summary,
+            canStop: true,
+            connections: [],
             admission: { decision: "allowed" },
             runToken: {},
             approvals: [],
