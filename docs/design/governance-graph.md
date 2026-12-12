@@ -137,6 +137,7 @@ A finding contains:
 
 - an open, backend-neutral `code`;
 - an open `severity`;
+- an open lifecycle `state`;
 - a plain `summary`;
 - the affected graph `nodeIds`;
 - the capability that produced it;
@@ -154,6 +155,16 @@ Known severities are ordered by operator impact, not by a backend's native label
 | `medium` | A meaningful weakness that should be corrected but is not an immediate broad control failure. |
 | `high` | A likely or demonstrated control failure with substantial reach or impact. |
 | `critical` | An immediate, broadly exploitable loss of a primary security boundary. |
+
+Known finding states describe the driver's current lifecycle observation. They are open values, not a control-plane state machine:
+
+| State | Meaning |
+| --- | --- |
+| `open` | The weak condition is currently observed and needs action. |
+| `waiting` | The condition remains, but the next action depends on an external change or decision. |
+| `observing` | A change was made and the driver is waiting for enough evidence to confirm the result. |
+| `fixed` | The driver has evidence that the weak condition is no longer present. |
+| `accepted` | The condition is intentionally retained as an accepted risk. |
 
 Known finding codes have these meanings. “Related state” is the state normally present on the affected edge or control; a finding may also be based on capability evidence rather than one edge.
 

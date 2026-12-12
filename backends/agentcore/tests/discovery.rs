@@ -1680,6 +1680,7 @@ async fn harness_inventory_paginates_and_reports_only_safe_references() {
     assert!(graph.findings.iter().any(|finding| {
         finding.code == "start_not_governed"
             && finding.capability == "admission"
+            && finding.state == "open"
             && finding.node_ids == ["agent:harness:known"]
     }));
     assert_eq!(

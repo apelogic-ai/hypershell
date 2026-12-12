@@ -100,6 +100,7 @@ const validGovernanceGraph = {
   findings: [{
     code: "start_not_governed",
     severity: "medium",
+    state: "open",
     summary: "A second start path is not governed.",
     capability: "admission",
     nodeIds: ["agent:example"],
@@ -351,6 +352,32 @@ test("AgentInventory carries a backend-neutral governance graph", async () => {
   inventory.graphStatus = { status: "reported" };
   inventory.driverDetail = { providerInventory: { futureField: true } };
   assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+});
+
+test("neutral findings carry an open severity and lifecycle state", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  const finding = schema.$defs.neutralFinding;
+  assert.equal(finding.required.includes("severity"), true);
+  assert.equal(finding.required.includes("state"), true);
+  assert.equal(finding.properties.state.type, "string");
+  assert.equal(finding.properties.state.minLength, 1);
+  for (const state of ["open", "waiting", "observing", "fixed", "accepted"]) {
+    assert.match(finding.properties.state.description, new RegExp(state));
+  }
+
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  inventory.graph = structuredClone(validGovernanceGraph);
+  inventory.graphStatus = { status: "reported" };
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+
+  delete inventory.graph.findings[0].state;
+  assert.equal(validate(inventory), false, "a neutral finding without state must be refused");
+  inventory.graph.findings[0].state = "";
+  assert.equal(validate(inventory), false, "an empty neutral finding state must be refused");
+  inventory.graph.findings[0].state = "future-state";
+  inventory.graph.findings[0].severity = "future-severity";
+  assert.equal(validate(inventory), true, "future non-empty state and severity values remain open");
 });
 
 test("graph status distinguishes reported, withheld, and older reports", async () => {
