@@ -10,7 +10,7 @@
 //                         --experimental-https` creates; the fixture waits for them
 //   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
 //   FIXTURE_STEP_MS       time per enrollment step (registered, online, discovered); default 10000
-// POST /__state?backends=empty|one|two&connections=reset|existing|pending|failed|delegated&authorization=waiting|success|different&enrollment=pending|registered|online|discovered&inventory=reported|callers|harness|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
+// POST /__state?backends=empty|one|two&connections=reset|existing|pending|failed|delegated&authorization=waiting|success|different&enrollment=pending|registered|online|discovered&inventory=reported|callers|governed|harness|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
 // sets what it returns.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -92,6 +92,13 @@ function productionInventory() {
     // The support agent's configuration names no gateway; the triage agent's names the tool gateway.
     triage.toolGatewayArns = [arn("gateway", "ticket-tools-m7")];
   }
+  if (state.inventory === "governed") {
+    triage.callers = {
+      evaluation: "listed",
+      principals: [{ principalArn: role("approved-caller"), route: "direct" }],
+    };
+    triage.toolGatewayArns = [arn("gateway", "ticket-tools-m7")];
+  }
   const model = (resourceType, resourceId) => ({
     effect: "ALLOW", resourceType, resourceId, resourceArn: `arn:aws:bedrock:us-east-1::${resourceId}`, actions: ["bedrock:InvokeModel"],
   });
@@ -140,10 +147,10 @@ function productionInventory() {
       { reportedAt: ago(125), source: "scheduled", runtimeCount: 2, gatewayCount: 2, findingCount: 3 },
     ],
     inventory: {
-      runtimes,
+      runtimes: state.inventory === "governed" ? [triage] : runtimes,
       ...(harnesses === undefined ? {} : { harnesses }),
       gateways: [
-        {
+        ...(state.inventory === "governed" ? [] : [{
           gatewayArn: arn("gateway", "support-entry-k2"), gatewayId: "support-entry-k2", name: "support-entry", status: "READY",
           authorizerType: "CUSTOM_JWT", interceptors: [],
           ...(state.inventory === "callers" ? { callers: {
@@ -154,7 +161,7 @@ function productionInventory() {
             ],
           } } : {}),
           targets: [{ targetId: "rt1", name: "support-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: support.agentRuntimeArn } }],
-        },
+        }]),
         {
           gatewayArn: arn("gateway", "triage-entry-p4"), gatewayId: "triage-entry-p4", name: "triage-entry", status: "READY",
           authorizerType: "CUSTOM_JWT", interceptors: [{ interceptionPoints: ["REQUEST"], lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:check" }],
@@ -181,7 +188,9 @@ function productionInventory() {
         {
           gatewayArn: arn("gateway", "ticket-tools-m7"), gatewayId: "ticket-tools-m7", name: "ticket-tools", status: "READY",
           authorizerType: "NONE", interceptors: [],
-          targets: [
+          targets: state.inventory === "governed" ? [
+            { targetId: "tk1", name: "work-items", status: "READY", targetType: "OPEN_API_SCHEMA", toolCount: 2 },
+          ] : [
             // Counted from inline tool definitions; a target whose definitions aren't inline has no count.
             { targetId: "tk1", name: "tickets", status: "READY", targetType: "OPEN_API_SCHEMA", toolCount: 5 },
             { targetId: "tk2", name: "knowledge-search", status: "READY", targetType: "LAMBDA" },
