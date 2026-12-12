@@ -4,11 +4,8 @@ import type { ReactNode } from "react";
 import { initials } from "@/components/shell/initials";
 import {
   backendKindText,
-  bedrockAccessText,
-  coverageChip,
-  inferenceEndpointText,
-  inferenceRouteText,
-  openFindingCount,
+  graphNotReportedText,
+  inventoryText,
   profileChip,
   scanRows,
   type BackendInventoryView,
@@ -19,7 +16,6 @@ import { relativeAge, shortDate, shortDateTime } from "@/lib/format.ts";
 
 import { DataTable, MainCell } from "./data-table";
 import { Fact, Facts } from "./facts";
-import { GatewayTable } from "./gateway-table";
 import { ToneChip } from "./tone-chip";
 
 export { ToneChip };
@@ -71,53 +67,78 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 const muted = (text: string) => <span className="font-mono text-xs text-muted-foreground">{text}</span>;
 
-// Owner and envelope are not reported yet, so those columns are left out. Tool targets are listed inside their gateway.
-export function BackendInventoryTables({ view, backendName }: { view: BackendInventoryView; backendName: string }) {
-  const { runtimes, gateways } = view.inventory;
+function displayValue(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value === null) return "None";
+  return JSON.stringify(value);
+}
+
+export function BackendInventoryTables({ view }: { view: BackendInventoryView }) {
+  const graph = view.inventory.graphStatus?.status === "reported" ? view.inventory.graph : undefined;
+  if (graph === undefined) {
+    return <p className="notice">{graphNotReportedText(view.inventory)}</p>;
+  }
+  const detailRows = graph.nodes.flatMap((node) => Object.entries(node.nativeDetail ?? {}).map(([field, value]) => ({
+    node,
+    field,
+    value,
+  })));
   return (
     <div className="flex flex-col gap-6">
-      <Section title="Agents">
+      <Section title="Resources">
         <DataTable
-          label="Agents"
-          columns="minmax(0,1.6fr) minmax(0,1.2fr) minmax(0,1.4fr) 100px"
-          head={["Agent", "Backend", "Coverage", "Open findings"]}
-          empty="No agents were found in this backend."
-          rows={runtimes.map((runtime) => {
-            const name = runtime.agentRuntimeName ?? runtime.agentRuntimeId;
-            const gaps = runtime.governanceGaps?.length ?? 0;
+          label="Resources"
+          columns="minmax(0,1.6fr) minmax(0,1fr) minmax(0,1.3fr) minmax(0,.8fr) 90px"
+          head={["Resource", "Role", "Native kind", "Status", "Findings"]}
+          empty="No resources were reported in this inventory."
+          rows={graph.nodes.map((node) => {
+            const findings = graph.findings.filter((finding) => finding.nodeIds.includes(node.id)).length;
             return [
-              <MainCell key="agent" initials={initials(name)} title={name} href={`/agents/${encodeURIComponent(runtime.agentRuntimeArn)}`} sub={runtime.agentRuntimeId} />,
-              <span key="backend">{muted(backendName)}</span>,
-              <span key="coverage" className="flex flex-wrap gap-1.5">
-                <ToneChip chip={coverageChip(runtime.governanceState)} />
-                {gaps === 0 ? null : <ToneChip chip={{ label: `${gaps} gap${gaps === 1 ? "" : "s"}`, tone: "high" }} />}
-              </span>,
-              <span key="findings" className="font-mono text-sm">{openFindingCount(view.inventory, runtime)}</span>,
+              <MainCell
+                key="resource"
+                initials={initials(node.displayName)}
+                title={node.displayName}
+                href={node.role === "agent" ? `/agents/${encodeURIComponent(node.nativeRef ?? node.id)}` : undefined}
+                sub={node.id}
+              />,
+              <span key="role" className="text-sm">{inventoryText(node.role)}</span>,
+              <span key="kind" className="text-sm">{node.nativeKind}</span>,
+              <span key="status">{muted(node.status === undefined && node.control === undefined
+                ? "Not reported"
+                : inventoryText(node.status ?? node.control!.state))}</span>,
+              <span key="findings" className="font-mono text-sm">{findings}</span>,
             ];
           })}
         />
       </Section>
-      <Section title="Inference">
+      <Section title="Capabilities">
         <DataTable
-          label="Inference"
-          columns="minmax(0,1.4fr) minmax(0,1fr) minmax(0,1.6fr) minmax(0,1fr)"
-          head={["Agent", "Route", "Model endpoint", "Bedrock access"]}
-          empty="No agents, so no model calls to show."
-          rows={runtimes.map((runtime) => {
-            const name = runtime.agentRuntimeName ?? runtime.agentRuntimeId;
-            const access = bedrockAccessText(view.inventory, runtime);
-            return [
-              <MainCell key="agent" initials={initials(name)} title={name} href={`/agents/${encodeURIComponent(runtime.agentRuntimeArn)}`} sub={runtime.agentRuntimeId} />,
-              <span key="route" className="text-sm">{inferenceRouteText(runtime)}</span>,
-              <span key="endpoint" className="font-mono text-sm [overflow-wrap:anywhere]">{inferenceEndpointText(runtime)}</span>,
-              <span key="access" className="text-sm text-muted-foreground" title={access.detail}>{access.text}</span>,
-            ];
-          })}
+          label="Capabilities"
+          columns="minmax(0,1fr) minmax(0,.8fr) minmax(0,2fr)"
+          head={["Capability", "Status", "Note"]}
+          empty="No discovery capabilities were reported."
+          rows={graph.capabilities.map((capability) => [
+            <span key="name" className="font-mono text-sm">{inventoryText(capability.name)}</span>,
+            <span key="status" className="text-sm">{inventoryText(capability.status)}</span>,
+            <span key="note" className="text-sm text-muted-foreground">{capability.note ?? ""}</span>,
+          ])}
         />
       </Section>
-      <Section title="Gateways">
-        <GatewayTable gateways={gateways} />
-      </Section>
+      {detailRows.length === 0 ? null : (
+        <Section title="Native detail">
+          <DataTable
+            label="Native detail"
+            columns="minmax(0,1.2fr) minmax(0,1fr) minmax(0,2fr)"
+            head={["Resource", "Field", "Value"]}
+            empty="No native detail was reported."
+            rows={detailRows.map(({ node, field, value }) => [
+              <span key="resource" className="text-sm">{node.displayName}</span>,
+              <span key="field" className="font-mono text-sm">{inventoryText(field)}</span>,
+              <span key="value" className="font-mono text-xs [overflow-wrap:anywhere]">{displayValue(value)}</span>,
+            ])}
+          />
+        </Section>
+      )}
     </div>
   );
 }

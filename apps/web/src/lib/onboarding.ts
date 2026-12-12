@@ -192,12 +192,19 @@ export interface AgentRow {
 export function governanceText(state: string | undefined): string {
   if (state === "governed") return "Governed";
   if (state === "ungoverned") return "Not governed";
+  if (state === "enforced") return "Enforced";
+  if (state === "auditOnly") return "Audit only";
+  if (state === "failsOpen") return "Fails open";
+  if (state === "notChecked") return "Not checked";
+  if (state === "notApplicable") return "Not applicable";
+  if (state === "bypass") return "Bypass";
   return state ?? "Unknown";
 }
 
 export function assuranceText(assurance: string): string {
   if (assurance === "attested") return "Attested";
   if (assurance === "vouched") return "Vouched";
+  if (assurance === "notReported") return "Not reported";
   return assurance;
 }
 

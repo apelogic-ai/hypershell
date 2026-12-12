@@ -16,17 +16,20 @@ test("text-parameter compatibility preserves PostgreSQL typed values", async () 
   const rows = await sql<Array<{
     occurred_at: Date;
     amount: string;
+    optional_amount: string | null;
     id: string;
     document: unknown;
   }>>`
     SELECT ${sql.timestamptz(occurredAt)} AS occurred_at,
            ${sql.numeric(amount)} AS amount,
+           ${sql.numeric(null)} AS optional_amount,
            ${sql.uuid(id)} AS id,
            ${sql.json(document)} AS document
   `;
 
   assert.equal(rows[0]?.occurred_at.toISOString(), "2026-12-01T12:15:00.123Z");
   assert.equal(rows[0]?.amount, amount);
+  assert.equal(rows[0]?.optional_amount, null);
   assert.equal(rows[0]?.id, id);
   assert.deepEqual(rows[0]?.document, document);
 });
