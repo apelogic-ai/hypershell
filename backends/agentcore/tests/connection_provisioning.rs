@@ -919,10 +919,8 @@ fn each_side_and_its_deployment_policy_share_the_exact_action_set() {
         manifest["recipe"],
         json!(AwsConnectionStore::required_iam_actions())
     );
-    // A recipe can remove only the resources it made, and still cannot read a secret back.
-    for action in AwsConnectionStore::required_iam_actions() {
-        assert!(!action.contains("GetSecretValue"), "{action}");
-    }
+    // Provider creation reads the client secret through the caller's permission after it is stored.
+    assert!(AwsConnectionStore::required_iam_actions().contains(&"secretsmanager:GetSecretValue"));
     assert_eq!(
         AwsConnectionStore::required_iam_actions()
             .into_iter()

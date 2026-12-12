@@ -41,12 +41,14 @@ import { GovernancePlanDetails } from "./governance-plan";
 
 const elk = new ELK();
 const NODE_WIDTH = 292;
-const NODE_HEIGHT = 62;
+const NODE_HEIGHT = 82;
 const COLUMN_GAP = 44;
 const COLUMN_LEFT = 24;
 const COLUMN_TOP = 16;
 const ROW_GAP = 28;
 const FIT_PADDING = "3%";
+const MIN_ZOOM = 1;
+const FIT_MAX_ZOOM = 1.15;
 const PANEL_WIDTH = 280;
 const PANEL_GAP = 12;
 const PANEL_MARGIN = 12;
@@ -106,10 +108,10 @@ function NodeCard({ item, selected, dimmed, onFocus, showHandles = true, showChi
       onBlur={() => onFocus(undefined)}
       className={`flex h-full w-full items-center gap-2 rounded-[10px] border bg-card px-2.5 text-left shadow-sm transition-[opacity,box-shadow] ${BORDERS[tone]} ${item.kind === "missing-entry" ? "border-dashed" : ""} ${selected ? "ring-2 ring-tangerine ring-offset-2" : ""} ${dimmed ? "opacity-30" : "opacity-100"}`}
     >
-      <span className={`flex size-6 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-bold ${chip}`}>{LETTERS[item.kind]}</span>
+      <span className={`flex size-6 shrink-0 items-center justify-center rounded-[6px] text-xs font-bold ${chip}`}>{LETTERS[item.kind]}</span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className={`font-mono text-[11px] font-semibold ${item.sub === "" ? "line-clamp-2 whitespace-normal leading-snug [overflow-wrap:anywhere]" : "truncate"}`}>{item.title}</span>
-        {item.sub === "" ? null : <span className={`text-[10px] leading-tight text-muted-foreground ${item.sub.includes("\n") ? "line-clamp-2 whitespace-pre-line" : "truncate"}`}>{item.sub}</span>}
+        <span className={`font-mono text-[13px] font-semibold ${item.sub === "" ? "line-clamp-3 whitespace-normal leading-snug [overflow-wrap:anywhere]" : "truncate"}`}>{item.title}</span>
+        {item.sub === "" ? null : <span className={`text-[11px] leading-tight text-muted-foreground ${item.sub.includes("\n") ? "line-clamp-2 whitespace-pre-line" : "truncate"}`}>{item.sub}</span>}
         {showChips ? <span className="mt-1 flex flex-wrap gap-1">{item.chips.map((badge) => <ToneChip key={badge.label} chip={badge} />)}</span> : null}
       </span>
       {showHandles ? <>
@@ -144,7 +146,23 @@ function BypassEdge({ sourceX, sourceY, targetX, targetY, markerEnd, style }: Ed
   return <BaseEdge path={path} {...(markerEnd === undefined ? {} : { markerEnd })} {...(style === undefined ? {} : { style })} />;
 }
 
-const edgeTypes = { bypass: BypassEdge };
+// A harness's tool path skips over its dependency cards instead of reading as if it came from one.
+function ToolPathEdge({ sourceX, sourceY, targetX, targetY, markerEnd, style }: EdgeProps) {
+  const radius = 10;
+  const laneY = COLUMN_TOP / 2;
+  const leave = sourceX + 14;
+  const arrive = targetX - 14;
+  const path = [
+    `M ${sourceX},${sourceY} L ${leave - radius},${sourceY}`,
+    `Q ${leave},${sourceY} ${leave},${sourceY - radius} L ${leave},${laneY + radius}`,
+    `Q ${leave},${laneY} ${leave + radius},${laneY} L ${arrive - radius},${laneY}`,
+    `Q ${arrive},${laneY} ${arrive},${laneY + radius} L ${arrive},${targetY - radius}`,
+    `Q ${arrive},${targetY} ${arrive + radius},${targetY} L ${targetX},${targetY}`,
+  ].join(" ");
+  return <BaseEdge path={path} {...(markerEnd === undefined ? {} : { markerEnd })} {...(style === undefined ? {} : { style })} />;
+}
+
+const edgeTypes = { bypass: BypassEdge, "tool-path": ToolPathEdge };
 
 function fallbackNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"]): FlowNode[] {
   const rows = new Map<MapColumnId, number>();
@@ -213,12 +231,13 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
 function flowEdges(edges: readonly BackendMapEdge[], active: ReadonlySet<string> | undefined, gapsOnly: boolean): Edge[] {
   const colors: Record<MapEdgeTone, string> = { checked: "#495f41", unchecked: "#ed8332", bypass: "#000000" };
   return edges.map((edge) => {
+    const { route, ...relationship } = edge;
     const emphasized = active === undefined || (active.has(edge.source) && active.has(edge.target));
     const dimmed = !emphasized || (gapsOnly && edge.tone === "checked");
     const dashed = edge.tone !== "checked";
     return {
-      ...edge,
-      ...(edge.tone === "bypass" ? { type: "bypass" } : {}),
+      ...relationship,
+      ...(edge.tone === "bypass" ? { type: "bypass" } : route === undefined ? {} : { type: route }),
       className: dashed ? "map-edge-animated" : "",
       markerEnd: { type: MarkerType.ArrowClosed, color: colors[edge.tone], width: 16, height: 16 },
       style: {
@@ -241,14 +260,27 @@ function MapLegend() {
   );
 }
 
-function ColumnLabels({ model }: { model: BackendMapModel }) {
+function ColumnLabels({ model, nodes, viewport }: {
+  model: BackendMapModel;
+  nodes: FlowNode[];
+  viewport: { x: number; zoom: number };
+}) {
   return (
-    <div style={{ gridTemplateColumns: `repeat(${model.columns.length}, minmax(0, 1fr))` }} className="grid gap-3 border-b border-good bg-map-column/95 px-4 py-2">
-      {model.columns.map((column) => (
-        <span key={column.id} className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-[.05em] text-hunter">
-          {column.label}<span className="font-mono font-normal text-muted-foreground">{column.nodeIds.length}</span>
-        </span>
-      ))}
+    <div data-testid="backend-map-column-labels" className="relative h-[33px] shrink-0 overflow-hidden border-b border-good bg-map-column/95">
+      {model.columns.map((column, index) => {
+        const columnX = nodes.find((node) => node.data.item.column === column.id)?.position.x
+          ?? COLUMN_LEFT + index * (NODE_WIDTH + COLUMN_GAP);
+        return (
+          <span
+            key={column.id}
+            data-column-id={column.id}
+            style={{ left: viewport.x + columnX * viewport.zoom, width: NODE_WIDTH * viewport.zoom }}
+            className="absolute inset-y-0 flex items-center justify-between gap-2 px-2 text-[11px] font-bold uppercase tracking-[.05em] text-hunter"
+          >
+            {column.label}<span className="font-mono font-normal text-muted-foreground">{column.nodeIds.length}</span>
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -306,11 +338,12 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
   }, [minimumCanvasHeight]);
 
   const fitToTop = useCallback(async (next: FlowNode[]) => {
-    await fitView({ padding: FIT_PADDING, maxZoom: 1, duration: 0 });
+    await fitView({ padding: FIT_PADDING, minZoom: MIN_ZOOM, maxZoom: FIT_MAX_ZOOM, duration: 0 });
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const viewport = getViewport();
+    const firstX = Math.min(...next.map((node) => node.position.x));
     const firstY = Math.min(...next.map((node) => node.position.y));
-    await setViewport({ ...viewport, y: 14 - firstY * viewport.zoom }, { duration: 0 });
+    await setViewport({ ...viewport, x: 14 - firstX * viewport.zoom, y: 14 - firstY * viewport.zoom }, { duration: 0 });
   }, [fitView, getViewport, setViewport]);
 
   useEffect(() => {
@@ -367,7 +400,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
 
   return (
     <div ref={canvasRef} data-testid="backend-map-canvas" style={{ height: canvasHeight }} className="flex min-w-0 flex-col overflow-hidden rounded-card border border-good bg-[#f7fbf1]">
-      <ColumnLabels model={model} />
+      <ColumnLabels model={model} nodes={layout} viewport={viewport} />
       <div
         ref={flowRef}
         onPointerDown={(event) => {
@@ -391,7 +424,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
           onNodeMouseEnter={(_, node) => onHover(node.id)}
           onNodeMouseLeave={() => onHover(undefined)}
           onPaneClick={() => onSelect(undefined)}
-          minZoom={0.45}
+          minZoom={MIN_ZOOM}
           maxZoom={1.5}
           nodesConnectable={false}
           elementsSelectable
