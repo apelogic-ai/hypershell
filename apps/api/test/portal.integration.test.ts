@@ -941,19 +941,21 @@ test("finds high-privilege tools granted to a vouched agent on a shared runtime"
     `;
   }
   const registrations = [
-    ["tenant-one", "write-agent", launcherArn],
-    ["tenant-one", "delete-agent", launcherArn],
-    ["tenant-one", "unmarked-agent", launcherArn],
-    ["tenant-one", "read-agent", launcherArn],
-    ["tenant-one", "expired-agent", launcherArn],
-    ["tenant-one", "other-agent", otherLauncherArn],
-    ["tenant-two", "foreign-agent", launcherArn],
+    ["tenant-one", "write-agent", launcherArn, "mutateItem"],
+    ["tenant-one", "delete-agent", launcherArn, "removeItem"],
+    ["tenant-one", "unmarked-agent", launcherArn, "legacyAdminTool"],
+    ["tenant-one", "read-agent", launcherArn, "getItem"],
+    ["tenant-one", "expired-agent", launcherArn, "mutateItem"],
+    ["tenant-one", "other-agent", otherLauncherArn, "mutateItem"],
+    ["tenant-two", "foreign-agent", launcherArn, "mutateItem"],
   ] as const;
-  for (const [tenantId, agentId, registeredLauncher] of registrations) {
+  for (const [tenantId, agentId, registeredLauncher, tool] of registrations) {
     await sql`
       INSERT INTO registered_agents (
-        tenant_id, agent_id, launcher_arn, owner_ref, created_at, updated_at
-      ) VALUES (${tenantId}, ${agentId}, ${registeredLauncher}, 'example-team', now(), now())
+        tenant_id, agent_id, launcher_arn, owner_ref, tools, created_at, updated_at
+      ) VALUES (
+        ${tenantId}, ${agentId}, ${registeredLauncher}, 'example-team', ${sql.json([tool])}, now(), now()
+      )
     `;
   }
   const admitGrant = async (
