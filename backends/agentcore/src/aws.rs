@@ -354,6 +354,9 @@ pub struct HeartbeatReport {
     pub governor_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The authenticated principal that starts entry-gateway runs for this backend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invoker_principal: Option<String>,
     /// The public keys the install can decrypt connection values with. Absent when the install has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encryption_keys: Option<Vec<PublishedEncryptionKey>>,
@@ -401,6 +404,14 @@ impl PublishedEncryptionKey {
 }
 
 impl HeartbeatReport {
+    #[must_use]
+    pub fn with_invoker_principal(mut self, principal: Option<&str>) -> Self {
+        self.invoker_principal = principal
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        self
+    }
+
     /// Adds the connection keys the install was configured with, as a JSON list. Nothing is published unless
     /// every entry is a public key under an opaque name: a list with any other entry is left out whole, and
     /// the heartbeat goes on without it. No value from the list is ever logged.

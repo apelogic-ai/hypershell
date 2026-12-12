@@ -764,6 +764,11 @@ resource "aws_iam_role_policy" "governor_renewal_entry_gateway" {
       },
       {
         Effect   = "Allow"
+        Action   = ["bedrock-agentcore:InvokeGateway"]
+        Resource = [aws_bedrockagentcore_gateway.entry[0].gateway_arn]
+      },
+      {
+        Effect   = "Allow"
         Action   = [local.entry_gateway_update_actions.passRole.action]
         Resource = [aws_iam_role.execution["entry_gateway"].arn]
         Condition = {

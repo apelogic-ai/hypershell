@@ -7,7 +7,7 @@ export interface RunSummary {
   runId: string;
   agentId: string;
   backendId: string;
-  roleRef: string;
+  roleRef?: string;
   startedBy?: RunActor;
   harness?: string;
   status: string;

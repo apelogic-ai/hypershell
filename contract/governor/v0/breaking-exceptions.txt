@@ -55,3 +55,4 @@ POST /api/v1/connections/{connection_id}/authorization-requests the response pro
 GET /api/v1/backends/{backend_id}/inventory the response property `reports/items/findingCount` became optional for the status `200`
 GET /api/v1/backends/{backend_id}/inventory the response property `reports/items/gatewayCount` became optional for the status `200`
 GET /api/v1/backends/{backend_id}/inventory the response property `reports/items/runtimeCount` became optional for the status `200`
+GET /api/v1/runs the response property `items/items/roleRef` became optional for the status `200`

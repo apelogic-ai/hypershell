@@ -2492,7 +2492,7 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 20 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 23 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_RECIPES"] == "jira" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION"] == "${var.name_prefix}-connection-provisioner" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_NETWORK"] == "open" &&
@@ -2507,7 +2507,10 @@ run "schedules_lease_renewal" {
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_DISCOVERY_INTERVAL_MINUTES"] == "60" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_INTERCEPTOR_ARN"] == aws_lambda_alias.interceptor[0].arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ADMISSION_INTERCEPTOR_ARN"] == aws_lambda_alias.admission[0].arn &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_AWS_DNS_SUFFIX"] == data.aws_partition.current.dns_suffix &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ENTRY_GATEWAY_ARN"] == aws_bedrockagentcore_gateway.entry[0].gateway_arn &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ENTRY_GATEWAY_ID"] == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_ENTRY_GATEWAY_URL"] == aws_bedrockagentcore_gateway.entry[0].gateway_url &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
       jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"]) == [aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn] &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_PRIVATE_NETWORK_VPC_ID"] == var.private_network.vpc_id &&
@@ -3377,6 +3380,7 @@ run "grants_each_admission_action_to_only_its_role" {
       ])) == toset([
       "bedrock-agentcore:CreateGateway|*",
       "bedrock-agentcore:GetGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
+      "bedrock-agentcore:InvokeGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
       "bedrock-agentcore:UpdateGateway|${aws_bedrockagentcore_gateway.entry[0].gateway_arn}",
       "iam:PassRole|${aws_iam_role.execution["entry_gateway"].arn}",
     ])

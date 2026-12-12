@@ -693,6 +693,122 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
   );
   assert.equal(changedReplay.status, 409);
   assert.match((await changedReplay.json() as { reason: string }).reason, /already used/u);
+  const updateStatus = (resourceVersion: string, phase: "Running" | "Succeeded", extra: Record<string, unknown> = {}) => fetch(
+    `${baseUrl}/api/v1/governor/resources/RunRequest/${requestId}/status`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json", "x-request-id": randomUUID() },
+      body: JSON.stringify({
+        updateId: randomUUID(),
+        resourceVersion,
+        status: {
+          observedGeneration: 2,
+          conditions: [],
+          phase,
+          callerPrincipal: backendPrincipal,
+          harnessId: "review-harness",
+          ...extra,
+        },
+      }),
+    },
+  );
+  const claimed = await updateStatus(preparedRequest.metadata.resourceVersion, "Running");
+  assert.equal(claimed.status, 200, await claimed.clone().text());
+  const runningRequest = await claimed.json() as Record<string, any>;
+  assert.equal(runningRequest.status.phase, "Running");
+  const duplicateClaim = await updateStatus(preparedRequest.metadata.resourceVersion, "Running");
+  assert.equal(duplicateClaim.status, 409);
+  const wrongCompletionRun = await updateStatus(runningRequest.metadata.resourceVersion, "Succeeded", {
+    runRef: { id: randomUUID() },
+  });
+  assert.equal(wrongCompletionRun.status, 409);
+  assert.match((await wrongCompletionRun.json() as { reason: string }).reason, /does not match the test run request/u);
+  const earlyCompletion = await updateStatus(runningRequest.metadata.resourceVersion, "Succeeded", {
+    runRef: { id: requestId },
+  });
+  assert.equal(earlyCompletion.status, 409);
+  assert.match((await earlyCompletion.json() as { reason: string }).reason, /has not been materialized/u);
+  const materialize = (target: typeof backend, id = requestId) => fetch(
+    `${baseUrl}/api/v1/governor/runs/${id}`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(target), "content-type": "application/json" },
+      body: JSON.stringify({}),
+    },
+  );
+  assert.equal((await materialize(foreignBackend)).status, 404);
+  assert.equal((await materialize(backend, randomUUID())).status, 404);
+  await sql`
+    UPDATE run_requests
+    SET resource = jsonb_set(resource, '{spec,flowGrantRef,digest}', to_jsonb(${`sha256:${"b".repeat(64)}`}::text))
+    WHERE request_id = ${requestId}
+  `;
+  assert.equal((await materialize(backend)).status, 409);
+  await sql`
+    UPDATE run_requests
+    SET resource = jsonb_set(resource, '{spec,flowGrantRef,digest}', to_jsonb(${preparedRequest.spec.flowGrantRef.digest}::text))
+    WHERE request_id = ${requestId}
+  `;
+  const materialized = await materialize(backend);
+  assert.equal(materialized.status, 201, await materialized.clone().text());
+  const run = await materialized.json() as Record<string, any>;
+  assert.equal(run.metadata.id, requestId);
+  assert.deepEqual(run.spec.principal, { userRef: { id: owner } });
+  assert.deepEqual(run.spec.agentDefinitionRef, { id: "review-agent" });
+  assert.deepEqual(run.spec.backendRef, { id: backend.backendId });
+  assert.deepEqual(run.spec.policySnapshotRef, {
+    id: preparedRequest.spec.flowGrantRef.id,
+    sequence: 1,
+  });
+  assert.deepEqual(run.spec.inputs, {});
+  const materializedReplay = await materialize(backend);
+  assert.equal(materializedReplay.status, 200);
+  assert.deepEqual(await materializedReplay.json(), run);
+  const runEvent = {
+    apiVersion: "v0",
+    kind: "RunEvent",
+    eventId: randomUUID(),
+    sequence: 1,
+    eventType: "toolCall",
+    runRef: { id: requestId },
+    attemptId: requestId,
+    occurredAt: new Date().toISOString(),
+    payload: {
+      callId: "call-one",
+      toolName: "issues.read",
+      decision: {
+        effect: "allow",
+        reason: "The tool is in the run envelope.",
+        policySnapshotRef: { id: preparedRequest.spec.flowGrantRef.id },
+      },
+      outcome: { status: "succeeded" },
+    },
+  };
+  const postEvents = (event: Record<string, any>) => fetch(`${baseUrl}/api/v1/governor/runs/${requestId}/events`, {
+    method: "POST",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ attemptId: requestId, events: [event] }),
+  });
+  const wrongPolicyEvent = structuredClone(runEvent);
+  wrongPolicyEvent.payload.decision.policySnapshotRef.id = "another-policy";
+  const wrongPolicy = await postEvents(wrongPolicyEvent);
+  assert.equal(wrongPolicy.status, 409);
+  assert.match((await wrongPolicy.json() as { reason: string }).reason, /policy does not match the Run/u);
+  const outsideGrantEvent = structuredClone(runEvent);
+  outsideGrantEvent.payload.toolName = "issues.delete";
+  const outsideGrant = await postEvents(outsideGrantEvent);
+  assert.equal(outsideGrant.status, 403);
+  assert.match((await outsideGrant.json() as { reason: string }).reason, /tool is not in the Run's FlowGrant/u);
+  const [{ refusedEventCount }] = await sql<Array<{ refusedEventCount: string }>>`
+    SELECT count(*)::text AS "refusedEventCount" FROM run_events WHERE run_id = ${requestId}
+  `;
+  assert.equal(refusedEventCount, "0");
+  const events = await postEvents(runEvent);
+  assert.equal(events.status, 200, await events.clone().text());
+  const completed = await updateStatus(runningRequest.metadata.resourceVersion, "Succeeded", {
+    runRef: { id: requestId },
+  });
+  assert.equal(completed.status, 200, await completed.clone().text());
   const [grant] = await sql<Array<{ document: Record<string, any> }>>`
     SELECT document FROM authority_resources
     WHERE kind = 'FlowGrant' AND resource_id = ${preparedRequest.spec.flowGrantRef.id}
@@ -716,8 +832,26 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
   });
   assert.equal(read.status, 200);
   const readView = await read.json() as Record<string, unknown>;
-  assert.equal(readView.phase, "Prepared");
+  assert.equal(readView.phase, "Succeeded");
+  assert.equal(readView.runId, requestId);
+  assert.equal("resultText" in readView, false);
   assert.equal(JSON.stringify(readView).includes(input.prompt), false);
+  const runRead = await fetch(`${baseUrl}/api/v1/runs/${requestId}`, {
+    headers: portalHeaders(ownerToken, owner),
+  });
+  assert.equal(runRead.status, 200, await runRead.clone().text());
+  const runView = await runRead.json() as Record<string, any>;
+  assert.deepEqual(runView.startedBy, { kind: "person", id: owner });
+  assert.equal("roleRef" in runView, false);
+  const eventRead = await fetch(`${baseUrl}/api/v1/runs/${requestId}/events`, {
+    headers: portalHeaders(ownerToken, owner),
+  });
+  assert.equal(eventRead.status, 200);
+  assert.deepEqual((await eventRead.json() as Record<string, any>).items[0].toolCall, {
+    toolName: "issues.read",
+    decision: { effect: "allow", reason: "The tool is in the run envelope." },
+    outcome: { status: "succeeded" },
+  });
   assert.equal((await fetch(`${baseUrl}/api/v1/test-runs/${requestId}`, {
     headers: portalHeaders(foreignToken, foreignOwner),
   })).status, 404);
@@ -1867,6 +2001,7 @@ test("signed-in tenant members list and read runs without exposing another tenan
     agentId: "agent-one",
     backendId: backend.backendId,
     roleRef: "service-one",
+    startedBy: { kind: "service", id: "service-one" },
     status: "Running",
     result: "done",
     startedAt,

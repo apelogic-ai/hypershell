@@ -2976,6 +2976,91 @@ impl ::std::convert::TryFrom<::std::string::String> for RunEventEventType {
         value.parse()
     }
 }
+#[doc = "Strict because unknown fields could change the person-requested task delivered to one authenticated backend. The prompt is user content and is never copied to status, events, errors, or logs."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RunRequest {
+    #[serde(rename = "apiVersion")]
+    pub api_version: ::serde_json::Value,
+    pub kind: ::serde_json::Value,
+    pub metadata: Metadata,
+    pub spec: RunRequestSpec,
+    pub status: RunRequestStatus,
+}
+#[doc = "Strict because unknown fields could change the requested task or its authority."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RunRequestSpec {
+    #[serde(rename = "agentRef")]
+    pub agent_ref: StrictObjectReference,
+    #[serde(rename = "backendRef")]
+    pub backend_ref: StrictObjectReference,
+    #[serde(
+        rename = "flowGrantRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub flow_grant_ref: ::std::option::Option<RunRequestSpecFlowGrantRef>,
+    #[serde(rename = "launcherRef")]
+    pub launcher_ref: StrictObjectReference,
+    #[serde(rename = "notAfter")]
+    pub not_after: std::string::String,
+    pub principal: RunRequestSpecPrincipal,
+    #[doc = "User content delivered only to the selected backend and runtime. It is never copied to status, events, errors, or logs."]
+    pub prompt: std::string::String,
+    #[serde(rename = "spendCap")]
+    pub spend_cap: Money,
+    #[doc = "The complete requested tool set. It is refused rather than trimmed when any tool is outside the launcher ceiling or agent envelope."]
+    pub tools: ::std::vec::Vec<std::string::String>,
+}
+#[doc = "Strict because only the short-lived grant identity added after authenticated backend preparation may be returned."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RunRequestSpecFlowGrantRef {
+    pub digest: std::string::String,
+    pub id: std::string::String,
+    #[serde(rename = "resourceVersion")]
+    pub resource_version: std::string::String,
+}
+#[doc = "Strict because only the signed-in person's reference may identify who requested the run."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RunRequestSpecPrincipal {
+    #[serde(rename = "userRef")]
+    pub user_ref: StrictObjectReference,
+}
+#[doc = "Strict because status may carry only non-sensitive lifecycle observations and the requesting person's result."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RunRequestStatus {
+    #[doc = "The exact invoker principal the authenticated backend reported and will use to call the entry gateway."]
+    #[serde(
+        rename = "callerPrincipal",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub caller_principal: ::std::option::Option<std::string::String>,
+    pub conditions: ::std::vec::Vec<Condition>,
+    #[doc = "A plain, non-sensitive reason. It never includes the prompt or provider details."]
+    #[serde(
+        rename = "failureReason",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub failure_reason: ::std::option::Option<std::string::String>,
+    #[doc = "The opaque harness ID the backend will bind into the run token."]
+    #[serde(
+        rename = "harnessId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub harness_id: ::std::option::Option<std::string::String>,
+    #[serde(rename = "observedGeneration")]
+    pub observed_generation: u64,
+    #[doc = "Known values are Pending, Prepared, Running, Succeeded, Failed, Refused, and Expired; consumers must handle unknown values."]
+    pub phase: std::string::String,
+    #[serde(
+        rename = "runRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub run_ref: ::std::option::Option<ObjectReference>,
+}
 #[doc = "`StatusUpdate`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
 pub struct StatusUpdate {
