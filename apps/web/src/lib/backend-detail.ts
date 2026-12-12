@@ -353,13 +353,17 @@ export function openFindingCount(inventory: BackendInventoryView["inventory"], r
 }
 
 export function inventoryCount(inventory: BackendInventoryView["inventory"]): number | undefined {
-  return inventory.graphStatus?.status === "reported" ? inventory.graph?.nodes.length ?? 0 : undefined;
+  if (inventory.graphStatus?.status === "reported") return inventory.graph?.nodes.length ?? 0;
+  return inventory.runtimes.length + (inventory.harnesses?.length ?? 0) + inventory.gateways.length;
 }
 
-export function graphNotReportedText(inventory: BackendInventoryView["inventory"]): string {
-  return inventory.graphStatus?.status === "withheld"
-    ? `Graph not reported. ${inventory.graphStatus.reason ?? "The reported graph could not be used."}`
-    : "Graph not reported. This Governor has not reported a neutral graph yet.";
+export function reportedFindingCount(inventory: BackendInventoryView["inventory"]): number | undefined {
+  if (inventory.graphStatus?.status === "reported") return inventory.graph?.findings.length ?? 0;
+  return inventory.findings.length === 0 ? undefined : inventory.findings.length;
+}
+
+export function graphNotReportedText(_inventory: BackendInventoryView["inventory"]): string {
+  return "No data";
 }
 
 export interface ScanRow { when: string; trigger: string; result: Chip; detail: string }
@@ -376,7 +380,7 @@ function requestResult(status: string): Chip {
 
 function found(report: Pick<InventoryReport, "runtimeCount" | "gatewayCount">): string {
   return report.runtimeCount === undefined || report.gatewayCount === undefined
-    ? "Graph not reported"
+    ? "No data"
     : `${plural(report.runtimeCount, "runtime")}, ${plural(report.gatewayCount, "gateway")}`;
 }
 

@@ -172,7 +172,7 @@ describe("backend detail", () => {
     expect(shell).toHaveAttribute("data-panel-open", "true");
     const panel = screen.getByRole("complementary", { name: "Review agent details" });
     expect(within(panel).getByText("Role").nextSibling).toHaveTextContent("Agent");
-    expect(within(panel).getByText("Native kind").nextSibling).toHaveTextContent("Agent template");
+    expect(within(panel).getByText("Type").nextSibling).toHaveTextContent("Agent template");
     expect(within(panel).getByText("Identity evidence").nextSibling).toHaveTextContent("Uses its workload identity.");
     expect(within(panel).getByText("Version").nextSibling).toHaveTextContent("4");
     expect(panel).toHaveTextContent("Tool requests are recorded but cannot be refused.");
@@ -280,7 +280,7 @@ describe("backend detail", () => {
     render(<BackendInventoryTables view={view} />);
     const resources = screen.getByRole("table", { name: "Resources" });
     expect(within(resources).getAllByRole("columnheader").map((cell) => cell.textContent))
-      .toEqual(["Resource", "Role", "Native kind", "Status", "Findings"]);
+      .toEqual(["Resource", "Role", "Type", "Status", "Findings"]);
     expect(within(resources).getAllByRole("row")).toHaveLength(9);
     const agent = within(resources).getByRole("link", { name: "Review agent" }).closest<HTMLElement>('[role="row"]');
     expect(agent).not.toBeNull();
@@ -290,15 +290,15 @@ describe("backend detail", () => {
     );
     expect(within(resources).queryByText("Support agent")).toBeNull();
 
-    const capabilities = screen.getByRole("table", { name: "Capabilities" });
+    const capabilities = screen.getByRole("table", { name: "Coverage" });
     expect(within(capabilities).getAllByRole("columnheader").map((cell) => cell.textContent))
-      .toEqual(["Capability", "Status", "Note"]);
+      .toEqual(["Area", "Status", "Note"]);
     expect(within(capabilities).getAllByRole("row").slice(1).map(cells)).toEqual([
       ["Admission", "Supported", "Start requests can be checked."],
       ["Network", "Not reported", ""],
     ]);
 
-    const detail = screen.getByRole("table", { name: "Native detail" });
+    const detail = screen.getByRole("table", { name: "Details" });
     expect(within(detail).getAllByRole("columnheader").map((cell) => cell.textContent))
       .toEqual(["Resource", "Field", "Value"]);
     expect(within(detail).getAllByRole("row").slice(1).map(cells)).toEqual([
@@ -307,17 +307,18 @@ describe("backend detail", () => {
     ]);
   });
 
-  it("says plainly when the neutral inventory was not reported or was withheld", () => {
+  it("shows only the owner-facing no-data message when map data is absent", () => {
     const notReported = structuredClone(view);
     notReported.inventory.graphStatus = { status: "notReported" };
     const { unmount } = render(<BackendInventoryTables view={notReported} />);
-    expect(screen.getByText("Graph not reported. This Governor has not reported a neutral graph yet.")).toBeInTheDocument();
+    expect(screen.getByText("No data")).toBeInTheDocument();
     unmount();
 
     const withheld = structuredClone(view);
     withheld.inventory.graphStatus = { status: "withheld", reason: "The relationship references a missing resource." };
     render(<BackendInventoryTables view={withheld} />);
-    expect(screen.getByText("Graph not reported. The relationship references a missing resource.")).toBeInTheDocument();
+    expect(screen.getByText("No data")).toBeInTheDocument();
+    expect(screen.queryByText(/relationship|graph|Governor/iu)).toBeNull();
   });
 
   it("summarizes the Governor with only the facts the control plane has", () => {
@@ -327,7 +328,7 @@ describe("backend detail", () => {
       lastHeartbeatAt="2026-12-07T21:10:00Z"
       registeredAt="2026-12-04T09:00:00Z"
     />);
-    expect(screen.getByText("Contract").nextSibling).toHaveTextContent("governor/v0");
+    expect(screen.queryByText("Contract")).toBeNull();
     expect(screen.getByText("Heartbeat").nextSibling).toHaveTextContent("12 s ago");
     expect(screen.getByText("Enrolled").nextSibling).toHaveTextContent("Dec 4");
     for (const absent of ["Governor", "Profile", "Connection"]) {
@@ -359,7 +360,7 @@ describe("backend detail", () => {
       .toEqual(["backend-1", "Amazon Bedrock AgentCore", "Discovery only"]);
   });
 
-  it("names the Governor version without repeating the profile badge or a constant connection fact", () => {
+  it("names the Governor version without protocol jargon or repeated connection facts", () => {
     render(<BackendGovernorFacts
       now={Date.parse("2026-12-07T21:10:12Z")}
       apiVersion="v0"
@@ -368,8 +369,9 @@ describe("backend detail", () => {
       governorVersion="v0.1.4"
     />);
     expect(screen.getByText("Governor").nextSibling).toHaveTextContent("v0.1.4");
-    const labels = screen.getAllByText(/^(Governor|Contract|Heartbeat|Enrolled)$/u).map((label) => label.textContent);
-    expect(labels).toEqual(["Governor", "Contract", "Heartbeat", "Enrolled"]);
+    const labels = screen.getAllByText(/^(Governor|Heartbeat|Enrolled)$/u).map((label) => label.textContent);
+    expect(labels).toEqual(["Governor", "Heartbeat", "Enrolled"]);
+    expect(screen.queryByText("Contract", { exact: true })).toBeNull();
     for (const absent of ["Profile", "Connection"]) expect(screen.queryByText(absent, { exact: true })).toBeNull();
   });
 

@@ -84,7 +84,7 @@ test("fleet posture counts neutral path states without counting descriptive cont
     paths: backend.paths,
   })), [
     { id: "backend-a", type: "agentcore", graphMessage: undefined, paths: { governed: 1, gaps: 3, unknown: 1 } },
-    { id: "backend-b", type: "openshell", graphMessage: "Graph not reported. This Governor has not reported a neutral graph yet.", paths: undefined },
+    { id: "backend-b", type: "openshell", graphMessage: "No data", paths: undefined },
     { id: "backend-c", type: "future-driver", graphMessage: "Posture unavailable. Try again shortly.", paths: undefined },
   ]);
   assert.equal(posture.backends[0]?.lastHeartbeatAt, "2026-12-12T09:59:00Z");
@@ -130,13 +130,13 @@ test("agents with gaps are the top neutral agent nodes directly named by open fi
   }]);
 });
 
-test("a withheld graph keeps its reason and never becomes an optimistic zero", () => {
+test("withheld map data hides internal reasons and never becomes an optimistic zero", () => {
   const withheld = reportedInventory();
   withheld.inventory.graphStatus = { status: "withheld", reason: "The graph did not pass validation." };
   delete withheld.inventory.graph;
 
   const [backend] = buildFleetPosture(backends, [{ backendId: "backend-a", status: "loaded", view: withheld }]).backends;
-  assert.equal(backend?.graphMessage, "Graph not reported. The graph did not pass validation.");
+  assert.equal(backend?.graphMessage, "No data");
   assert.equal(backend?.paths, undefined);
 });
 

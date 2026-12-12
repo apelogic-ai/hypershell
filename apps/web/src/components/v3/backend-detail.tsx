@@ -89,8 +89,8 @@ export function BackendInventoryTables({ view }: { view: BackendInventoryView })
         <DataTable
           label="Resources"
           columns="minmax(0,1.6fr) minmax(0,1fr) minmax(0,1.3fr) minmax(0,.8fr) 90px"
-          head={["Resource", "Role", "Native kind", "Status", "Findings"]}
-          empty="No resources were reported in this inventory."
+          head={["Resource", "Role", "Type", "Status", "Findings"]}
+          empty="No resources found."
           rows={graph.nodes.map((node) => {
             const findings = graph.findings.filter((finding) => finding.nodeIds.includes(node.id)).length;
             return [
@@ -111,12 +111,12 @@ export function BackendInventoryTables({ view }: { view: BackendInventoryView })
           })}
         />
       </Section>
-      <Section title="Capabilities">
+      <Section title="Coverage">
         <DataTable
-          label="Capabilities"
+          label="Coverage"
           columns="minmax(0,1fr) minmax(0,.8fr) minmax(0,2fr)"
-          head={["Capability", "Status", "Note"]}
-          empty="No discovery capabilities were reported."
+          head={["Area", "Status", "Note"]}
+          empty="No coverage data."
           rows={graph.capabilities.map((capability) => [
             <span key="name" className="font-mono text-sm">{inventoryText(capability.name)}</span>,
             <span key="status" className="text-sm">{inventoryText(capability.status)}</span>,
@@ -125,12 +125,12 @@ export function BackendInventoryTables({ view }: { view: BackendInventoryView })
         />
       </Section>
       {detailRows.length === 0 ? null : (
-        <Section title="Native detail">
+        <Section title="Details">
           <DataTable
-            label="Native detail"
+            label="Details"
             columns="minmax(0,1.2fr) minmax(0,1fr) minmax(0,2fr)"
             head={["Resource", "Field", "Value"]}
-            empty="No native detail was reported."
+            empty="No details."
             rows={detailRows.map(({ node, field, value }) => [
               <span key="resource" className="text-sm">{node.displayName}</span>,
               <span key="field" className="font-mono text-sm">{inventoryText(field)}</span>,
@@ -168,7 +168,7 @@ export function BackendMetadata({ backendId, kind, profile, heard }: {
   );
 }
 
-export function BackendGovernorFacts({ now, apiVersion, lastHeartbeatAt, registeredAt, governorVersion }: {
+export function BackendGovernorFacts({ now, lastHeartbeatAt, registeredAt, governorVersion }: {
   now: number;
   apiVersion: string | undefined;
   lastHeartbeatAt: string | undefined;
@@ -178,7 +178,6 @@ export function BackendGovernorFacts({ now, apiVersion, lastHeartbeatAt, registe
   return (
     <Facts>
       {governorVersion === undefined ? null : <Fact label="Governor" mono>{governorVersion}</Fact>}
-      {apiVersion === undefined ? null : <Fact label="Contract" mono>{`governor/${apiVersion}`}</Fact>}
       <Fact label="Heartbeat" mono>{lastHeartbeatAt ? relativeAge(lastHeartbeatAt, now) : "Never"}</Fact>
       <Fact label="Enrolled">{registeredAt ? shortDate(registeredAt) : "Unknown"}</Fact>
     </Facts>

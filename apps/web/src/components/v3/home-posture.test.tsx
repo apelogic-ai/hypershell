@@ -20,7 +20,7 @@ const posture: FleetPosture = {
       id: "backend-b",
       name: "Private cluster",
       type: "openshell",
-      graphMessage: "Graph not reported. This Governor has not reported a neutral graph yet.",
+      graphMessage: "No data",
     },
   ],
   openFindings: [
@@ -50,7 +50,7 @@ describe("Home posture", () => {
     const absent = within(table).getByRole("row", { name: /Private cluster/u });
     expect(absent).toHaveTextContent("Never reported");
     expect(absent).toHaveTextContent("Not yet");
-    expect(absent).toHaveTextContent("Graph not reported");
+    expect(absent).toHaveTextContent("No data");
     expect(absent).not.toHaveTextContent("0 gaps");
   });
 

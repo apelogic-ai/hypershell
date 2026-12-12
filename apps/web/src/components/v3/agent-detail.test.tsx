@@ -123,6 +123,28 @@ function view(tab: "overview" | "instances" | "envelope" | "findings" | "runs", 
 }
 
 describe("AgentDetailView", () => {
+  it("shows only No data in map-backed panels when the backend has no map", () => {
+    const missing = { agent, graphStatus: { status: "notReported" }, findings: [] };
+    const rendered = render(
+      <NotificationsProvider>
+        <AgentDetailView detail={missing} runs={[]} tab="overview" canManage={false} now={Date.parse("2026-12-12T12:10:00.000Z")} actions={actions} />
+      </NotificationsProvider>,
+    );
+    expect(screen.getByText("No data")).toBeVisible();
+    expect(screen.queryByText(/governance graph|neutral graph|graph not reported/iu)).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Agent sections" })).toHaveTextContent("FindingsRuns");
+    expect(screen.queryByText("Findings 0")).toBeNull();
+
+    for (const tab of ["instances", "findings"] as const) {
+      rendered.rerender(
+        <NotificationsProvider>
+          <AgentDetailView detail={missing} runs={[]} tab={tab} canManage={false} now={Date.parse("2026-12-12T12:10:00.000Z")} actions={actions} />
+        </NotificationsProvider>,
+      );
+      expect(screen.getByText("No data")).toBeVisible();
+    }
+  });
+
   it("shows the common header, facts and neutral overview without backend-specific parsing", () => {
     view("overview");
 

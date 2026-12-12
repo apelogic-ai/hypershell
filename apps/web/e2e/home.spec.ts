@@ -20,7 +20,7 @@ test("Home shows fleet posture from neutral backend, finding and run data", asyn
   await expect(production).toContainText(/\d+ gaps/u);
   const staging = backends.getByRole("row").filter({ hasText: "Staging" });
   await expect(staging).toContainText("Openshell");
-  await expect(staging).toContainText("Graph not reported");
+  await expect(staging).toContainText("No data");
   await expect(staging).not.toContainText("0 gaps");
 
   const findings = page.getByRole("table", { name: "Open findings" });
@@ -50,7 +50,7 @@ test("Home keeps the complete fleet posture readable on a phone", async ({ page 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
 
-  await expect(page.getByText("Graph not reported", { exact: false })).toBeVisible();
+  await expect(page.getByText("No data", { exact: true })).toBeVisible();
   await expect(page.getByRole("table", { name: "Open findings" })).toBeVisible();
   await expect(page.getByRole("table", { name: "Recent refusals and held runs" })).toBeVisible();
   const width = await page.evaluate(() => ({ body: document.body.scrollWidth, viewport: window.innerWidth }));

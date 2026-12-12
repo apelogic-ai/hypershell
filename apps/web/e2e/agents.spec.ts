@@ -76,7 +76,7 @@ test.describe("at desktop width", () => {
     }
     await page.getByRole("button", { name: "Register agent" }).click();
     await expect(page).toHaveURL(/\/agents\/release-reviewer$/u);
-    await expect(page.getByText("Release reviewer", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Release reviewer", level: 1 })).toBeVisible();
     await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Envelope" }).click();
     await expect(page.getByRole("table", { name: "Envelope" }).getByRole("row").filter({ hasText: "getIssue" })).toContainText("Yes");
 
