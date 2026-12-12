@@ -3789,6 +3789,30 @@ class PortalStore {
         WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId}
         RETURNING agent_id, display_name, launcher_arn, owner_ref, tools, definition_hash
       `;
+      const storedGrants = await transaction<Array<Pick<AuthorityRow, "resource_id" | "document">>>`
+        SELECT authority.resource_id, authority.document
+        FROM authority_resources AS authority
+        JOIN backend_registrations AS backend ON backend.backend_id = authority.backend_id
+        WHERE authority.kind = 'FlowGrant'
+          AND backend.tenant_id = ${identity.tenantId}
+          AND authority.document #>> '{spec,signed,principal,agentRef,id}' = ${agentId}
+          AND authority.document #>> '{spec,signed,principal,launcherRef,id}' = ${registration.launcher_arn}
+        FOR UPDATE OF authority
+      `;
+      const envelope = new Set(update.tools);
+      for (const grant of storedGrants) {
+        const signed = record(record(grant.document.spec)?.signed);
+        if (signed !== undefined && flowGrantUsesOnlyTools(signed, envelope)) continue;
+        await transaction`
+          DELETE FROM authority_admission_attempts
+          WHERE response ->> 'kind' = 'FlowGrant'
+            AND response #>> '{metadata,id}' = ${grant.resource_id}
+        `;
+        await transaction`
+          DELETE FROM authority_resources
+          WHERE kind = 'FlowGrant' AND resource_id = ${grant.resource_id}
+        `;
+      }
       await this.audit(transaction, identity, "agents.envelope.update", agentId);
       return registeredAgentResponse(updated!);
     });
@@ -3800,14 +3824,32 @@ class PortalStore {
   ): Promise<void> {
     await this.sql.begin(async (transaction) => {
       await this.requireTenantOwner(transaction, identity, "Only the tenant owner can unregister agents.");
-      const removed = await transaction<Array<{ agent_id: string }>>`
+      const removed = await transaction<Array<{ agent_id: string; launcher_arn: string }>>`
         DELETE FROM registered_agents
         WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId}
-        RETURNING agent_id
+        RETURNING agent_id, launcher_arn
       `;
-      if (removed.length === 0) {
+      const registration = removed[0];
+      if (registration === undefined) {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
       }
+      await transaction`
+        DELETE FROM authority_admission_attempts AS attempt
+        USING backend_registrations AS backend
+        WHERE backend.tenant_id = ${identity.tenantId}
+          AND attempt.response #>> '{spec,signed,backendRef,id}' = backend.backend_id
+          AND attempt.response #>> '{spec,signed,principal,agentRef,id}' = ${agentId}
+          AND attempt.response #>> '{spec,signed,principal,launcherRef,id}' = ${registration.launcher_arn}
+      `;
+      await transaction`
+        DELETE FROM authority_resources AS authority
+        USING backend_registrations AS backend
+        WHERE authority.kind = 'FlowGrant'
+          AND authority.backend_id = backend.backend_id
+          AND backend.tenant_id = ${identity.tenantId}
+          AND authority.document #>> '{spec,signed,principal,agentRef,id}' = ${agentId}
+          AND authority.document #>> '{spec,signed,principal,launcherRef,id}' = ${registration.launcher_arn}
+      `;
       await this.audit(transaction, identity, "agents.unregister", agentId);
     });
   }
@@ -4681,6 +4723,16 @@ function flowGrantIsActive(row: AuthorityRow, now: Date): boolean {
   return expiresAt.getTime() > now.getTime();
 }
 
+function flowGrantUsesOnlyTools(
+  signed: Record<string, unknown>,
+  envelope: ReadonlySet<string>,
+): boolean {
+  const toolsByStep = record(signed.toolsByStep);
+  return toolsByStep !== undefined && Object.values(toolsByStep).every((tools) =>
+    Array.isArray(tools) && tools.every((tool) => typeof tool === "string" && envelope.has(tool))
+  );
+}
+
 type ToolAction = "read" | "write" | "delete";
 type FindingToolAction = ToolAction | "unmarked";
 
@@ -5087,14 +5139,23 @@ class AuthorityStore {
           const launcherArn = requiredString(launcherRef.id, "principal.launcherRef.id");
           const registrations = backend.tenant_id === null || agentId === undefined
             ? []
-            : await transaction<Array<{ agent_id: string }>>`
-                SELECT agent_id FROM registered_agents
+            : await transaction<Array<{ agent_id: string; tools: string[] }>>`
+                SELECT agent_id, tools FROM registered_agents
                 WHERE tenant_id = ${backend.tenant_id}
                   AND agent_id = ${agentId}
                   AND launcher_arn = ${launcherArn}
+                FOR SHARE
               `;
-          if (registrations.length === 0) {
+          const registration = registrations[0];
+          if (registration === undefined) {
             throw new ApiError(400, "INVALID_REQUEST", "The agent is not registered to this launcher.");
+          }
+          if (!flowGrantUsesOnlyTools(signed, new Set(registration.tools))) {
+            throw new ApiError(
+              400,
+              "INVALID_REQUEST",
+              "The FlowGrant includes tools outside this agent's envelope.",
+            );
           }
         }
       }

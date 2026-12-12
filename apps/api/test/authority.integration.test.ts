@@ -250,8 +250,10 @@ test("admits and signs each authority resource", async () => {
 test("admits shared-launcher authority only for its tenant registration", async () => {
   const launcherArn = "arn:aws:bedrock-agentcore:us-west-2:111122223333:runtime/launcher-one";
   await sql`
-    INSERT INTO registered_agents (tenant_id, agent_id, launcher_arn, owner_ref, created_at, updated_at)
-    VALUES ('tenant-one', 'agent-one', ${launcherArn}, 'platform-team', now(), now())
+    INSERT INTO registered_agents (tenant_id, agent_id, launcher_arn, owner_ref, tools, created_at, updated_at)
+    VALUES
+      ('tenant-one', 'agent-one', ${launcherArn}, 'platform-team', '["shared-tool", "second-tool"]'::jsonb, now(), now()),
+      ('tenant-one', 'empty-agent', ${launcherArn}, 'platform-team', '[]'::jsonb, now(), now())
   `;
   const launcherGrant = (overrides: Record<string, unknown> = {}) => flowGrant({
     principal: {
@@ -267,6 +269,31 @@ test("admits shared-launcher authority only for its tenant registration", async 
 
   const admitted = await admit("/api/v1/authority/flow-grants", launcherGrant());
   assert.equal(admitted.status, 201);
+
+  const outsideEnvelope = await admit("/api/v1/authority/flow-grants", launcherGrant({
+    grantId: "grant-outside-envelope",
+    toolsByStep: { "step-one": ["shared-tool", "other-tool"] },
+  }));
+  assert.equal(outsideEnvelope.status, 400);
+  assert.equal(
+    (await outsideEnvelope.json() as { reason: string }).reason,
+    "The FlowGrant includes tools outside this agent's envelope.",
+  );
+
+  const emptyEnvelope = await admit("/api/v1/authority/flow-grants", launcherGrant({
+    grantId: "grant-empty-envelope",
+    principal: {
+      agentRef: { id: "empty-agent" },
+      launcherRef: { id: launcherArn },
+      allowedHarnesses: ["harness-one"],
+      callerPrincipals: ["arn:aws:iam::111122223333:role/launcher-caller"],
+    },
+  }));
+  assert.equal(emptyEnvelope.status, 400);
+  assert.equal(
+    (await emptyEnvelope.json() as { reason: string }).reason,
+    "The FlowGrant includes tools outside this agent's envelope.",
+  );
 
   for (const [label, principal] of [
     ["agent", { agentRef: { id: "agent-other" }, launcherRef: { id: launcherArn } }],

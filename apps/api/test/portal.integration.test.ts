@@ -365,6 +365,43 @@ test("tenant owners register, edit and unregister a catalog-scoped agent envelop
   const privateRegistration = { ...registration, agentId: "private-agent", displayName: "Private agent" };
   assert.equal((await create(firstToken, privateRegistration)).status, 201);
 
+  const [firstBackend] = await sql<Array<{ backend_id: string }>>`
+    SELECT backend_id FROM backend_registrations WHERE tenant_id = 'tenant-one'
+  `;
+  assert.ok(firstBackend);
+  const grantFor = (grantId: string, tool: string) => ({
+    grantId,
+    backendRef: { id: firstBackend.backend_id },
+    workflowDigest: `sha256:${grantId}`,
+    principal: {
+      agentRef: { id: privateRegistration.agentId },
+      launcherRef: { id: firstLauncher },
+      allowedHarnesses: ["example-harness"],
+      callerPrincipals: ["arn:aws:iam::example-account:role/example-caller"],
+    },
+    toolsByStep: { "step-one": [tool] },
+    launcherToolsByStep: { "step-one": ["getIssue", "editIssue"] },
+    loopBounds: {},
+    spendCap: { amount: "10.00", currency: "USD" },
+    policySequence: 1,
+    notAfter: "2099-01-01T00:00:00Z",
+  });
+  const admitStoredGrant = (body: unknown, idempotencyKey = randomUUID()) => fetch(`${baseUrl}/api/v1/authority/flow-grants`, {
+    method: "POST",
+    headers: {
+      authorization: "Bearer admission-token",
+      "content-type": "application/json",
+      "idempotency-key": idempotencyKey,
+    },
+    body: JSON.stringify(body),
+  });
+  const storedGrant = grantFor("grant-private-agent", "getIssue");
+  const removedGrant = grantFor("grant-removed-after-shrink", "editIssue");
+  const storedGrantKey = randomUUID();
+  const removedGrantKey = randomUUID();
+  assert.equal((await admitStoredGrant(storedGrant, storedGrantKey)).status, 201);
+  assert.equal((await admitStoredGrant(removedGrant, removedGrantKey)).status, 201);
+
   assert.equal((await write(memberToken, "PATCH", "/api/v1/agents/private-agent", { tools: ["getIssue"] })).status, 403);
   assert.equal((await write(secondToken, "PATCH", "/api/v1/agents/private-agent", { tools: ["getIssue"] })).status, 404);
   const invalidEdit = await write(firstToken, "PATCH", "/api/v1/agents/private-agent", { tools: ["deleteIssue"] });
@@ -372,10 +409,23 @@ test("tenant owners register, edit and unregister a catalog-scoped agent envelop
   const edited = await write(firstToken, "PATCH", "/api/v1/agents/private-agent", { tools: ["getIssue"] });
   assert.equal(edited.status, 200);
   assert.deepEqual(await edited.json(), { ...privateRegistration, tools: ["getIssue"] });
+  const grantsAfterShrink = await sql<Array<{ resource_id: string }>>`
+    SELECT resource_id FROM authority_resources WHERE kind = 'FlowGrant' ORDER BY resource_id
+  `;
+  assert.deepEqual(grantsAfterShrink, [{ resource_id: storedGrant.grantId }]);
+  assert.equal((await admitStoredGrant(storedGrant, storedGrantKey)).status, 200);
+  assert.equal((await admitStoredGrant(removedGrant, removedGrantKey)).status, 400);
 
   assert.equal((await write(memberToken, "DELETE", "/api/v1/agents/private-agent")).status, 403);
   assert.equal((await write(secondToken, "DELETE", "/api/v1/agents/private-agent")).status, 404);
   assert.equal((await write(firstToken, "DELETE", "/api/v1/agents/private-agent")).status, 204);
+  const [storedGrantCount] = await sql<Array<{ count: string }>>`
+    SELECT count(*)::text AS count FROM authority_resources
+    WHERE kind = 'FlowGrant' AND resource_id = ${storedGrant.grantId}
+  `;
+  assert.equal(storedGrantCount?.count, "0");
+  assert.equal((await admitStoredGrant(storedGrant, storedGrantKey)).status, 400);
+  assert.equal((await admitStoredGrant({ ...storedGrant, grantId: "grant-after-unregister" })).status, 400);
   assert.equal((await fetch(`${baseUrl}/api/v1/agents/private-agent`, {
     headers: portalHeaders(firstToken, firstOwner),
   })).status, 404);
