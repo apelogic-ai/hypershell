@@ -644,6 +644,16 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
   assert.equal(runningRequest.status.phase, "Running");
   const duplicateClaim = await updateStatus(preparedRequest.metadata.resourceVersion, "Running");
   assert.equal(duplicateClaim.status, 409);
+  const wrongCompletionRun = await updateStatus(runningRequest.metadata.resourceVersion, "Succeeded", {
+    runRef: { id: randomUUID() },
+  });
+  assert.equal(wrongCompletionRun.status, 409);
+  assert.match((await wrongCompletionRun.json() as { reason: string }).reason, /does not match the test run request/u);
+  const earlyCompletion = await updateStatus(runningRequest.metadata.resourceVersion, "Succeeded", {
+    runRef: { id: requestId },
+  });
+  assert.equal(earlyCompletion.status, 409);
+  assert.match((await earlyCompletion.json() as { reason: string }).reason, /has not been materialized/u);
   const materialize = (target: typeof backend, id = requestId) => fetch(
     `${baseUrl}/api/v1/governor/runs/${id}`,
     {
@@ -700,11 +710,26 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
       outcome: { status: "succeeded" },
     },
   };
-  const events = await fetch(`${baseUrl}/api/v1/governor/runs/${requestId}/events`, {
+  const postEvents = (event: Record<string, any>) => fetch(`${baseUrl}/api/v1/governor/runs/${requestId}/events`, {
     method: "POST",
     headers: { ...governorHeaders(backend), "content-type": "application/json" },
-    body: JSON.stringify({ attemptId: requestId, events: [runEvent] }),
+    body: JSON.stringify({ attemptId: requestId, events: [event] }),
   });
+  const wrongPolicyEvent = structuredClone(runEvent);
+  wrongPolicyEvent.payload.decision.policySnapshotRef.id = "another-policy";
+  const wrongPolicy = await postEvents(wrongPolicyEvent);
+  assert.equal(wrongPolicy.status, 409);
+  assert.match((await wrongPolicy.json() as { reason: string }).reason, /policy does not match the Run/u);
+  const outsideGrantEvent = structuredClone(runEvent);
+  outsideGrantEvent.payload.toolName = "issues.delete";
+  const outsideGrant = await postEvents(outsideGrantEvent);
+  assert.equal(outsideGrant.status, 403);
+  assert.match((await outsideGrant.json() as { reason: string }).reason, /tool is not in the Run's FlowGrant/u);
+  const [{ refusedEventCount }] = await sql<Array<{ refusedEventCount: string }>>`
+    SELECT count(*)::text AS "refusedEventCount" FROM run_events WHERE run_id = ${requestId}
+  `;
+  assert.equal(refusedEventCount, "0");
+  const events = await postEvents(runEvent);
   assert.equal(events.status, 200, await events.clone().text());
   const completed = await updateStatus(runningRequest.metadata.resourceVersion, "Succeeded", {
     runRef: { id: requestId },

@@ -4221,6 +4221,7 @@ class PortalStore {
       }
       exactProperties(runRef, ["id"], "runRef");
     }
+    const completedRunId = phase === "Succeeded" ? requiredString(runRef!.id, "runRef.id") : undefined;
     const normalizedStatus: RunRequestResource["status"] = {
       observedGeneration: status.observedGeneration as number,
       conditions: [],
@@ -4229,7 +4230,7 @@ class PortalStore {
       harnessId,
       ...(phase === "Succeeded"
         ? {
-          runRef: { id: requiredString(runRef!.id, "runRef.id") },
+          runRef: { id: completedRunId! },
         }
         : {}),
     };
@@ -4282,6 +4283,17 @@ class PortalStore {
           row.resource.status.callerPrincipal !== callerPrincipal || row.resource.status.harnessId !== harnessId
         ) {
           throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request is not ready for that update.");
+        }
+        if (phase === "Succeeded") {
+          if (completedRunId !== requestId) {
+            throw new ApiError(409, "RUN_IDENTITY_CONFLICT", "The completed Run does not match the test run request.");
+          }
+          const completedRuns = await transaction<Array<{ backend_id: string }>>`
+            SELECT backend_id FROM runs WHERE run_id = ${requestId}
+          `;
+          if (completedRuns[0]?.backend_id !== backend.backend_id) {
+            throw new ApiError(409, "RESOURCE_CONFLICT", "The completed Run has not been materialized.");
+          }
         }
         const nextVersion = randomUUID();
         const now = new Date();
@@ -6086,6 +6098,11 @@ interface RunEventBatchAttemptRow {
   accepted_event_ids: string[];
 }
 
+interface RunEventTargetRow extends RunRow {
+  flow_grant_id: string;
+  flow_grant_digest: string;
+}
+
 function validateRunAdmission(value: unknown): RunAdmissionInput {
   const input = record(value);
   if (input === undefined) {
@@ -6415,14 +6432,31 @@ class RunStore {
         throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The request identity was used for different event data.");
       }
 
-      const rows = await transaction<RunRow[]>`
-        SELECT run_id, attempt_id, backend_id, role_ref, document
+      const rows = await transaction<RunEventTargetRow[]>`
+        SELECT run_id, attempt_id, backend_id, role_ref, flow_grant_id, flow_grant_digest, document
         FROM runs WHERE run_id = ${pathRunId} FOR UPDATE
       `;
       const run = rows[0];
       if (run === undefined || run.backend_id !== authenticated.backend_id) {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested Run was not found.");
       }
+      const authority = await authorityRow(transaction, "FlowGrant", run.flow_grant_id);
+      if (
+        authority === undefined || authority.backend_id !== authenticated.backend_id ||
+        authority.signed_digest !== run.flow_grant_digest
+      ) {
+        throw new ApiError(409, "INVALID_AUTHORITY", "The Run's FlowGrant does not match.");
+      }
+      validateStoredAuthority(authority);
+      const signed = record(authority.document.spec.signed);
+      const toolsByStep = record(signed?.toolsByStep);
+      if (toolsByStep === undefined) {
+        throw new ApiError(409, "INVALID_AUTHORITY", "The Run's FlowGrant tools are invalid.");
+      }
+      const grantedTools = new Set(Object.values(toolsByStep).flatMap((tools) =>
+        Array.isArray(tools) ? tools.filter((tool): tool is string => typeof tool === "string") : []
+      ));
+      const policySnapshotId = requiredString(run.document.spec.policySnapshotRef.id, "Run policySnapshotRef.id");
       const batch = record(value);
       if (batch === undefined) {
         throw new ApiError(400, "INVALID_REQUEST", "The event batch must be a JSON object.");
@@ -6469,10 +6503,29 @@ class RunStore {
         if (objectReference(event.runRef, "runRef").id !== pathRunId || event.attemptId !== attemptId) {
           throw new ApiError(409, "RUN_IDENTITY_CONFLICT", "The event identity does not match the Run.");
         }
-        requiredString(event.eventType, "eventType");
+        const eventType = requiredString(event.eventType, "eventType");
         const occurredAt = new Date(requiredString(event.occurredAt, "occurredAt"));
         if (!Number.isFinite(occurredAt.getTime()) || record(event.payload) === undefined) {
           throw new ApiError(400, "INVALID_REQUEST", "The event time or payload is invalid.");
+        }
+        let storedEvent = event;
+        if (eventType === "toolCall") {
+          const payload = record(event.payload)!;
+          const decision = record(payload.decision)!;
+          if (objectReference(decision.policySnapshotRef, "policySnapshotRef").id !== policySnapshotId) {
+            throw new ApiError(409, "POLICY_IDENTITY_CONFLICT", "The tool decision policy does not match the Run.");
+          }
+          const toolName = requiredString(payload.toolName, "toolName");
+          if (!grantedTools.has(toolName)) {
+            throw new ApiError(403, "PERMISSION_DENIED", "The tool is not in the Run's FlowGrant.");
+          }
+          storedEvent = {
+            ...event,
+            payload: {
+              ...payload,
+              decision: { ...decision, policySnapshotRef: { id: policySnapshotId } },
+            },
+          };
         }
         const existingEvents = await transaction<{ event_id: string }[]>`
           SELECT event_id FROM run_events
@@ -6486,7 +6539,7 @@ class RunStore {
           INSERT INTO run_events (run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at)
           VALUES (
             ${pathRunId}, ${eventId}, ${transaction.numeric(event.sequence as number)}, ${attemptId},
-            ${hashSecret(canonicalJson(event))}, ${transaction.json(event)}, ${occurredAt}
+            ${hashSecret(canonicalJson(storedEvent))}, ${transaction.json(storedEvent)}, ${occurredAt}
           )
         `;
       }
