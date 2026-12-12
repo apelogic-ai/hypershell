@@ -252,8 +252,10 @@ export const agentConnections = pgTable("agent_connections", {
 export const registeredAgents = pgTable("registered_agents", {
   tenantId: text("tenant_id").notNull(),
   agentId: text("agent_id").notNull(),
+  displayName: text("display_name"),
   launcherArn: text("launcher_arn").notNull(),
   ownerRef: text("owner_ref").notNull(),
+  tools: jsonb("tools").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
   definitionHash: text("definition_hash"),
   createdAt: timestampWithTimezone("created_at").notNull(),
   updatedAt: timestampWithTimezone("updated_at").notNull(),

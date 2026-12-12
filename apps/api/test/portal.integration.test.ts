@@ -977,6 +977,7 @@ test("finds high-privilege tools granted to a vouched agent on a shared runtime"
 
 test("excludes inventory sections linked to a different agent", async () => {
   const inventoryWithOtherLinks = structuredClone(canonicalInventory);
+  delete inventoryWithOtherLinks.harnesses;
   const runtime = inventoryWithOtherLinks.runtimes[0]!;
   const otherRuntime = {
     ...runtime,
@@ -1222,6 +1223,7 @@ test("never reopens or changes a failed discovery request", async () => {
 test("returns each runtime's inference route, naming a configured gateway by its label", async () => {
   const backend = await insertBackend("tenant-one");
   const inventory = structuredClone(canonicalInventory) as AgentInventory;
+  delete inventory.harnesses;
   const runtime = inventory.runtimes[0]!;
   runtime.inference = {
     endpoints: [{ variableName: "LITELLM_URL", host: "litellm.example.test" }],

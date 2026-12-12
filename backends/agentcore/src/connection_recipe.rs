@@ -83,6 +83,7 @@ pub struct Recipe {
 }
 
 const JIRA_READ_SCOPE: &str = "read:jira-work";
+const JIRA_WRITE_SCOPE: &str = "write:jira-work";
 const JIRA_USER_SCOPE: &str = "read:jira-user";
 // Atlassian issues a refresh token only when the authorization request includes this scope:
 // https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/#use-a-refresh-token-to-get-another-access-token-and-refresh-token-pair
@@ -114,7 +115,7 @@ impl ConsenterVerification {
     }
 }
 
-/// Jira with an Atlassian service account's OAuth client: read access to work items through two operations.
+/// Jira with an Atlassian service account's OAuth client: read and edit access to work items.
 pub const JIRA_SERVICE: Recipe = Recipe {
     template: Template {
         connection_kind: "jira",
@@ -141,8 +142,15 @@ pub const JIRA_SERVICE: Recipe = Recipe {
             name: "getIssue",
             action: ToolAction::Read,
         },
+        // Atlassian does not publish tool annotations for this REST recipe. We classify this as write
+        // because the vendor documents it as PUT /rest/api/3/issue/{issueIdOrKey}:
+        // https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-issueidorkey-put
+        RecipeTool {
+            name: "editIssue",
+            action: ToolAction::Write,
+        },
     ],
-    scopes: &[JIRA_READ_SCOPE],
+    scopes: &[JIRA_READ_SCOPE, JIRA_WRITE_SCOPE],
     grant: TargetGrant::ClientCredentials,
     consenter: None,
 };
@@ -157,7 +165,12 @@ pub const JIRA_DELEGATED: Recipe = Recipe {
     },
     parameters: JIRA_SERVICE.parameters,
     tools: JIRA_SERVICE.tools,
-    scopes: &[JIRA_READ_SCOPE, JIRA_USER_SCOPE, OFFLINE_ACCESS_SCOPE],
+    scopes: &[
+        JIRA_READ_SCOPE,
+        JIRA_WRITE_SCOPE,
+        JIRA_USER_SCOPE,
+        OFFLINE_ACCESS_SCOPE,
+    ],
     grant: TargetGrant::UserFederation,
     consenter: Some(ConsenterVerification {
         server_prefix: "https://api.atlassian.com/ex/jira/",
@@ -494,13 +507,13 @@ pub async fn set_up_jira_service(
     })
 }
 
-/// The OpenAPI document of a Jira read target: search work items and read one, and nothing else. `cloud_id` is
-/// a UUID the recipe has checked; it is the only request text in the document.
+/// The OpenAPI document of a Jira work-item target: search, read and edit, and nothing else. `cloud_id` is a
+/// UUID the recipe has checked; it is the only request text in the document.
 #[must_use]
 pub fn jira_read_schema(cloud_id: &str) -> String {
     json!({
         "openapi": "3.0.1",
-        "info": { "title": "Jira work items, read only", "version": "1" },
+        "info": { "title": "Jira work items", "version": "1" },
         "servers": [{ "url": format!("https://api.atlassian.com/ex/jira/{cloud_id}") }],
         "paths": {
             "/rest/api/3/search/jql": {
@@ -529,6 +542,23 @@ pub fn jira_read_schema(cloud_id: &str) -> String {
                     ],
                     "responses": { "200": { "description": "The work item.",
                         "content": { "application/json": { "schema": { "type": "object" } } } } }
+                },
+                "put": {
+                    "operationId": "editIssue",
+                    "summary": "Edit one work item.",
+                    "parameters": [
+                        { "name": "issueIdOrKey", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "requestBody": {
+                        "required": true,
+                        "content": { "application/json": { "schema": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["fields"],
+                            "properties": { "fields": { "type": "object", "additionalProperties": true } }
+                        } } }
+                    },
+                    "responses": { "204": { "description": "The work item was updated." } }
                 }
             }
         }

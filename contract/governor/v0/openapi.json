@@ -309,6 +309,53 @@
           },
           "default": { "$ref": "#/components/responses/Error" }
         }
+      },
+      "patch": {
+        "x-hypershell-stability": "internal",
+        "summary": "Edit an agent envelope",
+        "description": "Lets the signed-in tenant owner replace a registered agent's tools with names from its backend's current catalog.",
+        "parameters": [
+          { "$ref": "#/components/parameters/AgentId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AgentEnvelopeUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated registered agent is returned.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegisteredAgent" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "x-hypershell-stability": "internal",
+        "summary": "Unregister an agent",
+        "description": "Lets the signed-in tenant owner remove one registered agent from this tenant.",
+        "parameters": [
+          { "$ref": "#/components/parameters/AgentId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "204": { "description": "The agent was unregistered." },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
       }
     },
     "/api/v1/agents/{agent_id}/connections": {
@@ -2034,7 +2081,7 @@
           "agentId": {
             "type": "string",
             "minLength": 1,
-            "description": "The runtime ARN for a discovered agent, or the registered agent ID for a platform-registered agent."
+            "description": "The harness or runtime ARN for a discovered agent, or the registered agent ID for a platform-registered agent."
           },
           "displayName": { "type": "string", "minLength": 1 },
           "assurance": {
@@ -2046,6 +2093,11 @@
           "governanceState": { "type": "string", "minLength": 1 },
           "launcherArn": { "type": "string", "minLength": 1 },
           "owner": { "type": "string", "minLength": 1 },
+          "tools": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
           "definitionHash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
           "findingCount": { "type": "integer", "minimum": 0 }
         }
@@ -2081,11 +2133,18 @@
         "type": "object",
         "additionalProperties": false,
         "description": "Strict because unknown fields could submit executable agent content or change the registered identity.",
-        "required": ["agentId", "launcherArn", "owner"],
+        "required": ["agentId", "displayName", "launcherArn", "owner", "tools"],
         "properties": {
           "agentId": { "type": "string", "minLength": 1 },
+          "displayName": { "type": "string", "minLength": 1 },
           "launcherArn": { "type": "string", "minLength": 1 },
           "owner": { "type": "string", "minLength": 1 },
+          "tools": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 },
+            "description": "The agent envelope, using exact names from the selected backend's tool catalog."
+          },
           "definitionHash": {
             "type": "string",
             "pattern": "^sha256:[0-9a-f]{64}$",
@@ -2096,14 +2155,32 @@
       "RegisteredAgent": {
         "type": "object",
         "description": "The platform's registered agent identity. The executable agent definition is never stored or returned.",
-        "required": ["agentId", "launcherArn", "owner"],
+        "required": ["agentId", "displayName", "launcherArn", "owner", "tools"],
         "properties": {
           "agentId": { "type": "string", "minLength": 1 },
+          "displayName": { "type": "string", "minLength": 1 },
           "launcherArn": { "type": "string", "minLength": 1 },
           "owner": { "type": "string", "minLength": 1 },
+          "tools": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
           "definitionHash": {
             "type": "string",
             "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      },
+      "AgentEnvelopeUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tools"],
+        "properties": {
+          "tools": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
           }
         }
       },
