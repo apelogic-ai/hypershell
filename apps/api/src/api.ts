@@ -4076,11 +4076,12 @@ class PortalStore {
           AND (${status}::text IS NULL OR run.document #>> '{status,phase}' = ${status})
           AND (${role}::text IS NULL OR run.role_ref = ${role})
           AND (
-            ${cursorCreatedAt}::timestamptz IS NULL OR run.created_at < ${cursorCreatedAt} OR
-            (run.created_at = ${cursorCreatedAt} AND run.run_id > ${cursorRunId})
+            ${cursorCreatedAt}::timestamptz IS NULL OR
+            run.created_at < ${cursorCreatedAt}::timestamptz OR
+            (run.created_at = ${cursorCreatedAt}::timestamptz AND run.run_id > ${cursorRunId})
           )
         ORDER BY run.created_at DESC, run.run_id
-        LIMIT ${filters.limit + 1}
+        LIMIT ${filters.limit + 1}::integer
       `;
       await this.audit(transaction, identity, "runs.list");
       const page = rows.slice(0, filters.limit);
