@@ -40,7 +40,7 @@ export function DataTable({ columns, head, rows, empty, label, stackOnPhone = fa
                     key={cellIndex}
                     role="cell"
                     data-label={stackOnPhone ? head[cellIndex] : undefined}
-                    className={`min-w-0 ${stackOnPhone ? "before:mb-1 before:block before:text-[10px] before:font-bold before:uppercase before:tracking-[.05em] before:text-muted-foreground before:content-[attr(data-label)] md:before:hidden" : ""}`}
+                    className={`min-w-0 ${stackOnPhone ? "before:mb-1 before:block before:text-[11px] before:font-bold before:uppercase before:tracking-[.05em] before:text-muted-foreground before:content-[attr(data-label)] md:before:hidden" : ""}`}
                   >
                     {cell}
                   </span>
