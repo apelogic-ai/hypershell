@@ -273,6 +273,15 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ("agentCoreResource", "AgentInventoryAgentCoreResource"),
         ("credentialProvider", "AgentInventoryCredentialProvider"),
         ("finding", "AgentInventoryFinding"),
+        ("edgeGovernance", "AgentInventoryEdgeGovernance"),
+        ("governanceBackend", "AgentInventoryGovernanceBackend"),
+        ("governanceCapability", "AgentInventoryGovernanceCapability"),
+        ("governanceControl", "AgentInventoryGovernanceControl"),
+        ("governanceEdge", "AgentInventoryGovernanceEdge"),
+        ("governanceGraph", "AgentInventoryGovernanceGraph"),
+        ("governanceIdentity", "AgentInventoryGovernanceIdentity"),
+        ("governanceNode", "AgentInventoryGovernanceNode"),
+        ("governanceState", "AgentInventoryGovernanceState"),
         ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
         ("gatewayCaller", "AgentInventoryGatewayCaller"),
@@ -317,6 +326,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
             "AgentInventoryRuntimeInferenceEndpoint",
         ),
         ("runtimeNetwork", "AgentInventoryRuntimeNetwork"),
+        ("neutralFinding", "AgentInventoryNeutralFinding"),
         ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
     ] {
         let mut schema = inventory_definitions
@@ -334,6 +344,14 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
                     required.push(Value::String(field.to_owned()));
                 }
             }
+        }
+        // The JSON contract enforces these conditionals at ingest. Typify does not support if/then,
+        // while the generated producer types must still expose the optional control and check references.
+        if matches!(source, "governanceNode" | "edgeGovernance") {
+            schema
+                .as_object_mut()
+                .ok_or_else(|| format!("Agent inventory {source} schema is not an object"))?
+                .remove("allOf");
         }
         // The Rust producer checks the endpoint host itself; the control plane enforces the contract's pattern
         // on ingest. A pattern here would make the generated type depend on a regex crate.
@@ -537,6 +555,15 @@ fn rewrite_inventory_references(value: &mut Value) {
         ("agentCoreResource", "AgentInventoryAgentCoreResource"),
         ("credentialProvider", "AgentInventoryCredentialProvider"),
         ("finding", "AgentInventoryFinding"),
+        ("edgeGovernance", "AgentInventoryEdgeGovernance"),
+        ("governanceBackend", "AgentInventoryGovernanceBackend"),
+        ("governanceCapability", "AgentInventoryGovernanceCapability"),
+        ("governanceControl", "AgentInventoryGovernanceControl"),
+        ("governanceEdge", "AgentInventoryGovernanceEdge"),
+        ("governanceGraph", "AgentInventoryGovernanceGraph"),
+        ("governanceIdentity", "AgentInventoryGovernanceIdentity"),
+        ("governanceNode", "AgentInventoryGovernanceNode"),
+        ("governanceState", "AgentInventoryGovernanceState"),
         ("governanceGap", "AgentInventoryGovernanceGap"),
         ("gateway", "AgentInventoryGateway"),
         ("gatewayCaller", "AgentInventoryGatewayCaller"),
@@ -581,6 +608,7 @@ fn rewrite_inventory_references(value: &mut Value) {
             "AgentInventoryRuntimeInferenceEndpoint",
         ),
         ("runtimeNetwork", "AgentInventoryRuntimeNetwork"),
+        ("neutralFinding", "AgentInventoryNeutralFinding"),
         ("workloadIdentity", "AgentInventoryWorkloadIdentity"),
     ] {
         rewrite_exact_reference(

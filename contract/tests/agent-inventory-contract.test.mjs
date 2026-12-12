@@ -39,6 +39,74 @@ const findingCodes = [
   "inventory.evidence-missing",
 ];
 const findingTopics = ["entry", "runtime", "network", "tools", "upgrades"];
+const governanceStates = [
+  "enforced",
+  "auditOnly",
+  "failsOpen",
+  "notChecked",
+  "bypass",
+  "notApplicable",
+];
+
+const validGovernanceGraph = {
+  backend: { type: "example", name: "Example backend" },
+  capabilities: [
+    { name: "instanceInventory", status: "supported" },
+    { name: "admission", status: "supported" },
+    { name: "networkEgress", status: "notApplicable", note: "There is no network path." },
+  ],
+  nodes: [
+    {
+      id: "agent:example",
+      role: "agent",
+      displayName: "example-agent",
+      nativeKind: "Example agent",
+      status: "ready",
+      identity: { mode: "attested", note: "Uses a distinct runtime identity." },
+      nativeRef: "example/agents/example-agent",
+      nativeDetail: { revision: "sha256:example" },
+    },
+    {
+      id: "instance:example-1",
+      role: "instance",
+      displayName: "example-1",
+      nativeKind: "Example instance",
+      status: "ready",
+    },
+    {
+      id: "control:admission",
+      role: "control",
+      displayName: "Admission check",
+      nativeKind: "Request check",
+      control: { state: "enforced", note: "Fails closed." },
+    },
+  ],
+  edges: [
+    {
+      id: "edge:instance-agent",
+      sourceNodeId: "instance:example-1",
+      targetNodeId: "agent:example",
+      relation: "instanceOf",
+      governance: { state: "notApplicable" },
+    },
+    {
+      id: "edge:admission-agent",
+      sourceNodeId: "control:admission",
+      targetNodeId: "agent:example",
+      relation: "controls",
+      governance: { state: "enforced", checkNodeId: "control:admission" },
+    },
+  ],
+  findings: [{
+    code: "start_not_governed",
+    severity: "medium",
+    summary: "A second start path is not governed.",
+    capability: "admission",
+    nodeIds: ["agent:example"],
+    fix: "Route starts through the admission check.",
+    evidence: { observedPath: "direct" },
+  }],
+};
 
 test("the Governor reports an internal inventory snapshot", () => {
   const operation = openApi.paths["/api/v1/governor/inventory"].put;
@@ -214,6 +282,72 @@ test("AgentInventory accepts the previous runtime shape without governance field
   delete inventory.runtimes[0].governanceGaps;
 
   assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+});
+
+test("AgentInventory carries a backend-neutral governance graph", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  assert.equal(schema.properties.graph.$ref, "#/$defs/governanceGraph");
+  assert.deepEqual(schema.$defs.governanceGraph.required, [
+    "backend",
+    "capabilities",
+    "nodes",
+    "edges",
+    "findings",
+  ]);
+  assert.deepEqual(schema.$defs.governanceNode.required, [
+    "id",
+    "role",
+    "displayName",
+    "nativeKind",
+  ]);
+  assert.deepEqual(schema.$defs.governanceEdge.required, [
+    "id",
+    "sourceNodeId",
+    "targetNodeId",
+    "relation",
+    "governance",
+  ]);
+  assert.equal(schema.properties.driverDetail.type, "object");
+  assert.equal(schema.properties.driverDetail.additionalProperties, true);
+  for (const state of governanceStates) {
+    assert.match(schema.$defs.governanceState.description, new RegExp(state));
+  }
+  for (const role of [
+    "caller",
+    "entry",
+    "agent",
+    "instance",
+    "dependency",
+    "toolGateway",
+    "toolTarget",
+    "identity",
+    "control",
+  ]) {
+    assert.match(schema.$defs.governanceNode.properties.role.description, new RegExp(role));
+  }
+
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  inventory.graph = structuredClone(validGovernanceGraph);
+  inventory.driverDetail = { providerInventory: { futureField: true } };
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+});
+
+test("governed and observed edges identify their enforcing check", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  for (const state of ["enforced", "auditOnly", "failsOpen"]) {
+    const inventory = await readJson("examples/agent-inventory.valid.json");
+    inventory.graph = structuredClone(validGovernanceGraph);
+    inventory.graph.edges[1].governance = { state };
+    assert.equal(validate(inventory), false, `${state} without a check must be refused`);
+  }
+
+  for (const state of ["notChecked", "bypass", "notApplicable", "futureState"]) {
+    const inventory = await readJson("examples/agent-inventory.valid.json");
+    inventory.graph = structuredClone(validGovernanceGraph);
+    inventory.graph.edges[1].governance = { state };
+    assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+  }
 });
 
 test("AgentInventory documents runtime and gateway target detail from existing reads", async () => {

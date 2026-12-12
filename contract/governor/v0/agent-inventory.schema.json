@@ -5,6 +5,15 @@
   "type": "object",
   "required": ["runtimes", "gateways", "policyEngines", "workloadIdentities", "findings"],
   "properties": {
+    "graph": {
+      "$ref": "#/$defs/governanceGraph",
+      "description": "The backend-neutral governance graph. New Governors report this field; consumers treat its open role, relation, capability, and finding values as data rather than allowlists."
+    },
+    "driverDetail": {
+      "type": "object",
+      "description": "Opaque, non-secret detail owned by the driver. Generic platform behavior must not depend on its shape. During the v0 compatibility window, a driver may also repeat fields here that older consumers still read from the inventory root.",
+      "additionalProperties": true
+    },
     "runtimes": {
       "type": "array",
       "items": { "$ref": "#/$defs/runtime" }
@@ -51,6 +60,237 @@
     }
   },
   "$defs": {
+    "governanceState": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Known states are enforced, auditOnly, failsOpen, notChecked, bypass, and notApplicable; consumers must handle unknown values. Enforced means the named check blocks refusal, auditOnly observes but does not block, failsOpen stops enforcing when its check is unavailable, notChecked has no observed check, bypass identifies an alternate path around a check, and notApplicable means this relation has no meaningful governance boundary."
+    },
+    "governanceBackend": {
+      "type": "object",
+      "required": ["type", "name"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A stable open backend type supplied by the driver."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The backend name suitable for display."
+        }
+      }
+    },
+    "governanceCapability": {
+      "type": "object",
+      "required": ["name", "status"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "An open capability name. Known names include instanceInventory, admission, toolRequests, networkEgress, and identityAttribution; consumers must handle unknown values."
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known statuses are supported, notApplicable, and notReported; consumers must handle unknown values. Supported means the graph carries the capability evidence, notApplicable means the backend has no such boundary and is never itself a gap, and notReported means the driver cannot currently provide the evidence."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A plain-language explanation of this capability status."
+        }
+      }
+    },
+    "governanceIdentity": {
+      "type": "object",
+      "required": ["mode", "note"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known modes are attested and vouched; consumers must handle unknown values. Attested identity is independently evidenced by the backend. Vouched identity is declared by another attested agent or control-plane registration."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A plain-language explanation of whose identity this resource uses."
+        }
+      }
+    },
+    "governanceControl": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "$ref": "#/$defs/governanceState" },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A plain-language description of what the control checks and how it behaves."
+        }
+      }
+    },
+    "governanceNode": {
+      "type": "object",
+      "required": ["id", "role", "displayName", "nativeKind"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A stable driver-assigned identifier within this backend. It must not be a display label."
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known roles are caller, entry, agent, instance, dependency, toolGateway, toolTarget, identity, and control; consumers must handle unknown values. Agent is the durable definition or launcher. Instance is one execution or sandbox and is never collapsed into its agent."
+        },
+        "displayName": { "type": "string", "minLength": 1 },
+        "nativeKind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The driver-supplied resource kind label suitable for display."
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "description": "An open native lifecycle status; consumers must handle unknown values."
+        },
+        "identity": { "$ref": "#/$defs/governanceIdentity" },
+        "control": { "$ref": "#/$defs/governanceControl" },
+        "nativeRef": {
+          "type": "string",
+          "minLength": 1,
+          "description": "An optional native resource reference. Generic behavior must not parse it."
+        },
+        "nativeDetail": {
+          "type": "object",
+          "description": "Opaque, non-secret native fields shown only as backend detail. Generic behavior must not parse this object.",
+          "additionalProperties": true
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "role": { "const": "control" } },
+            "required": ["role"]
+          },
+          "then": { "required": ["control"] }
+        }
+      ]
+    },
+    "edgeGovernance": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "$ref": "#/$defs/governanceState" },
+        "checkNodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A plain-language explanation of the observed path state."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": ["enforced", "auditOnly", "failsOpen"],
+                "description": "Strict because only governance states backed by a check select the structural check-node requirement; the reported state field itself remains open."
+              }
+            },
+            "required": ["state"]
+          },
+          "then": { "required": ["checkNodeId"] }
+        }
+      ]
+    },
+    "governanceEdge": {
+      "type": "object",
+      "required": ["id", "sourceNodeId", "targetNodeId", "relation", "governance"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "sourceNodeId": { "type": "string", "minLength": 1 },
+        "targetNodeId": { "type": "string", "minLength": 1 },
+        "relation": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known relations include starts, reachesToolsVia, dependsOn, runsAsIdentity, instanceOf, controls, and targets; consumers must handle unknown values."
+        },
+        "governance": { "$ref": "#/$defs/edgeGovernance" },
+        "detail": {
+          "type": "object",
+          "description": "Open, non-secret relation detail.",
+          "additionalProperties": true
+        }
+      }
+    },
+    "neutralFinding": {
+      "type": "object",
+      "required": ["code", "severity", "summary", "capability", "nodeIds", "fix", "evidence"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, and cluster_internal_reachable; consumers must handle unknown values."
+        },
+        "severity": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known severities are info, low, medium, high, and critical; consumers must handle unknown values."
+        },
+        "summary": { "type": "string", "minLength": 1 },
+        "capability": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The open capability name whose supported or not-reported evidence produced this finding. A capability reported as notApplicable must not produce a finding."
+        },
+        "nodeIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Stable IDs of affected graph nodes."
+        },
+        "fix": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A driver-supplied plain-language action that fits this backend."
+        },
+        "evidence": {
+          "type": "object",
+          "description": "Open, non-secret evidence. Native fields remain driver-owned data.",
+          "additionalProperties": true
+        }
+      }
+    },
+    "governanceGraph": {
+      "type": "object",
+      "required": ["backend", "capabilities", "nodes", "edges", "findings"],
+      "properties": {
+        "backend": { "$ref": "#/$defs/governanceBackend" },
+        "capabilities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/governanceCapability" }
+        },
+        "nodes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/governanceNode" }
+        },
+        "edges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/governanceEdge" }
+        },
+        "findings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/neutralFinding" }
+        }
+      }
+    },
     "harnessModel": {
       "type": "object",
       "required": ["provider", "modelId"],

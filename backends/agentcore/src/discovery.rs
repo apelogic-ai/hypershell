@@ -1,3 +1,4 @@
+use crate::governance_graph::attach_governance_graph;
 use crate::run_token_settings::{
     RUN_TOKEN_AUDIENCE_ENV, RUN_TOKEN_AUDIENCES_ENV, RunTokenAudienceCardinality,
     RunTokenSettingsError, parse_run_token_settings,
@@ -1974,6 +1975,8 @@ impl AwsDiscoveryScanner {
             browsers: Some(browsers),
             code_interpreters: Some(code_interpreters),
             credential_providers: Some(credential_providers),
+            driver_detail: Map::new(),
+            graph: None,
             harnesses: Some(harnesses),
             runtimes,
             gateways,
@@ -2009,6 +2012,8 @@ impl AwsDiscoveryScanner {
         }
         inventory.findings.extend(supplemental_findings);
         sort_findings(&mut inventory.findings);
+        attach_governance_graph(&mut inventory)
+            .map_err(|_| DiscoveryScanError::during("building the governance graph"))?;
         Ok(inventory)
     }
 
