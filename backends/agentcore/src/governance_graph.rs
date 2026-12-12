@@ -1119,8 +1119,8 @@ mod tests {
                     "network_not_restricted",
                     NETWORK_EGRESS,
                     "medium",
-                    "The reported network path is not restricted to the governed boundary.",
-                    "Use the backend network controls to restrict the path and report their state.",
+                    "The runtime uses public network mode.",
+                    "Move the runtime to a private network and report its controls.",
                 ),
             ),
             (
@@ -1129,8 +1129,8 @@ mod tests {
                     "network_not_restricted",
                     NETWORK_EGRESS,
                     "medium",
-                    "The reported network path is not restricted to the governed boundary.",
-                    "Use the backend network controls to restrict the path and report their state.",
+                    "Another runtime shares the governed private network.",
+                    "Move the other runtime or govern it too.",
                 ),
             ),
             (
@@ -1139,8 +1139,8 @@ mod tests {
                     "network_not_restricted",
                     NETWORK_EGRESS,
                     "medium",
-                    "The reported network path is not restricted to the governed boundary.",
-                    "Use the backend network controls to restrict the path and report their state.",
+                    "Connection setup uses an open network path.",
+                    "Put connection setup on a restricted network path.",
                 ),
             ),
             (

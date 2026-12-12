@@ -897,6 +897,10 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
     assert_eq!(inventory.runtimes[0].endpoints.len(), 1);
     assert!(inventory.runtimes[0].resource_policy.present);
     assert!(inventory.runtimes[0].resource_policy.caller_restricted);
+    assert!(!inventory.findings.iter().any(|finding| {
+        finding.code == "runtime.resource-policy.unrestricted"
+            && finding.resource_ref == inventory.runtimes[0].agent_runtime_arn
+    }));
     assert_eq!(inventory.gateways.len(), 2);
     assert_eq!(inventory.gateways[0].targets.len(), 1);
     assert_eq!(inventory.gateways[0].interceptors.len(), 1);
@@ -960,6 +964,13 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
             && edge.relation == "starts"
             && edge.governance.state.as_str() == "enforced"
             && edge.governance.check_node_id.as_deref() == Some("control:runtime:example:start")
+    }));
+    assert!(!graph.findings.iter().any(|finding| {
+        finding.code == "start_not_governed"
+            && finding
+                .node_ids
+                .iter()
+                .any(|node_id| node_id == "agent:runtime:example")
     }));
     assert_eq!(
         graph

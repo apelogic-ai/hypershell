@@ -1511,8 +1511,43 @@ test("an agent detail keeps only its connected neutral graph component", async (
     evidence: {},
   });
   graph.nodes.push({ id: "caller:other", role: "caller", displayName: "Other callers", nativeKind: "Caller set" });
-  graph.nodes.push({ id: "agent:other", role: "agent", displayName: "Other agent", nativeKind: "Agent" });
+  graph.nodes.push({
+    id: "agent:other",
+    role: "agent",
+    displayName: "Other agent",
+    nativeKind: "Agent",
+    nativeRef: "arn:example:agent/other",
+  });
   graph.edges.push({ id: "edge:other", sourceNodeId: "caller:other", targetNodeId: "agent:other", relation: "starts", governance: { state: "notChecked" } });
+  graph.nodes.push({
+    id: "identity:shared",
+    role: "identity",
+    displayName: "Shared identity",
+    nativeKind: "Identity",
+  });
+  graph.edges.push({
+    id: "edge:agent-shared-identity",
+    sourceNodeId: agentId,
+    targetNodeId: "identity:shared",
+    relation: "runsAsIdentity",
+    governance: { state: "notApplicable" },
+  }, {
+    id: "edge:other-shared-identity",
+    sourceNodeId: "agent:other",
+    targetNodeId: "identity:shared",
+    relation: "runsAsIdentity",
+    governance: { state: "notApplicable" },
+  });
+  graph.findings.push({
+    code: "other_agent_gap",
+    severity: "high",
+    state: "open",
+    summary: "The other agent needs review.",
+    capability: "evidenceCollection",
+    nodeIds: ["agent:other"],
+    fix: "Review the other agent.",
+    evidence: {},
+  });
 
   const backend = await insertBackend("tenant-one");
   const report = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
@@ -1531,6 +1566,7 @@ test("an agent detail keeps only its connected neutral graph component", async (
   assert.equal(body.graph?.nodes.some((node) => node.id === "control:agent-check"), true);
   assert.equal(body.graph?.nodes.some((node) => node.id === "evidence:agent"), true);
   assert.equal(body.graph?.nodes.some((node) => node.id === "agent:other"), false);
+  assert.equal(body.graph?.findings.some((finding) => finding.code === "other_agent_gap"), false);
   assert.equal(body.graph?.edges.every((edge) =>
     edge.governance.checkNodeId === undefined || body.graph!.nodes.some((node) => node.id === edge.governance.checkNodeId)), true);
   assert.equal(body.graph?.findings.every((finding) =>
@@ -1583,7 +1619,7 @@ test("an unknown inbound governance state never appears enforced", async () => {
   const body = await listed.json() as { agentItems: AgentReadItem[] };
   const listedAgent = body.agentItems.find((item) => item.agentId === agent.nativeRef);
   assert.equal(listedAgent?.governanceState, "futureState");
-  assert.equal(listedAgent?.findingCount, 1, "a finding on the connected control stays attached to the agent");
+  assert.equal(listedAgent?.findingCount, 0, "a finding must name the agent itself");
 });
 
 test("runs a tenant-scoped discovery request through Governor inventory and status operations", async () => {
