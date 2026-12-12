@@ -1561,7 +1561,7 @@ fn the_heartbeat_declares_the_recipe_by_names_only() {
             ],
             "delegatedAuthorization": {
                 "owner": "backend",
-                "scopes": ["read:jira-work", "read:jira-user", "offline_access"],
+                "scopes": ["read:jira-work", "write:jira-work", "read:jira-user", "offline_access"],
             },
         })]
     );
