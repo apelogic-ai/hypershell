@@ -1,0 +1,30 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
+
+import { AgentManagement } from "./agent-management.tsx";
+
+describe("agent management", () => {
+  it("replaces the selected envelope and confirms unregistering", async () => {
+    const edit = vi.fn(async () => ({ kind: "saved" as const, agentId: "review-agent" }));
+    const remove = vi.fn(async () => ({ kind: "removed" as const }));
+    render(<AgentManagement
+      agentId="review-agent"
+      availableTools={["readItem", "editItem"]}
+      selectedTools={["readItem"]}
+      edit={edit}
+      remove={remove}
+    />);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "readItem" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "editItem" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save envelope" }));
+    await waitFor(() => expect(edit).toHaveBeenCalledWith("review-agent", ["editItem"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Unregister" }));
+    expect(screen.getByText("Unregister this agent?")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Unregister agent" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("review-agent"));
+  });
+});
