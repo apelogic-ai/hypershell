@@ -52,3 +52,6 @@ POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the `authorizationRequestId` request property `format` changed from `none` to `uuid`
 GET /api/v1/backends added `subschema #1, subschema #2` to the `items/items/spec/capabilities/connectionKinds/items/oneOf[subschema #2]/delegatedAuthorization` response property `oneOf` list for the response status `200`
 POST /api/v1/connections/{connection_id}/authorization-requests the response property `authorizationUrl` became optional for the status `201`
+GET /api/v1/backends/{backend_id}/inventory the response property `reports/items/findingCount` became optional for the status `200`
+GET /api/v1/backends/{backend_id}/inventory the response property `reports/items/gatewayCount` became optional for the status `200`
+GET /api/v1/backends/{backend_id}/inventory the response property `reports/items/runtimeCount` became optional for the status `200`
