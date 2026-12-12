@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import type { RunDetail, RunEvent, RunFilters, RunSummary } from "@/lib/runs.ts";
+import type { RunDetail, RunEvent, RunFilters, RunSummary, TestRunRequest } from "@/lib/runs.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { DataTable } from "./data-table.tsx";
@@ -79,6 +79,29 @@ export function RunListView({ items, filters, nextCursor }: {
       {nextCursor === undefined ? null : (
         <p className="m-0 flex justify-end"><Button asChild variant="outline"><Link href={nextPageHref(filters, nextCursor)}>Next</Link></Button></p>
       )}
+    </>
+  );
+}
+
+export function PendingTestRunView({ request }: { request: TestRunRequest }) {
+  const failed = request.phase === "Failed";
+  return (
+    <>
+      <PageHeader title="Run" back={{ href: "/runs", label: "← Runs" }} />
+      <section className="grid gap-3">
+        <h2>{failed ? "The test run could not start." : "Waiting for the backend…"}</h2>
+        <p className="m-0 text-sm text-muted-foreground">
+          {failed
+            ? request.failureReason ?? "The backend could not prepare this run."
+            : "Refresh this page to see the run when it starts."}
+        </p>
+      </section>
+      <Facts>
+        <Fact label="Request" mono>{request.requestId}</Fact>
+        <Fact label="Agent" mono>{request.agentId}</Fact>
+        <Fact label="Status">{title(request.phase)}</Fact>
+        <Fact label="Expires">{dateTime(request.expiresAt)}</Fact>
+      </Facts>
     </>
   );
 }

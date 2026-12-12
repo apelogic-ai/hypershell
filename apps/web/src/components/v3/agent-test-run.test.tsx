@@ -38,7 +38,7 @@ describe("agent test run", () => {
     const notifications = screen.getByRole("region", { name: "Notifications" });
     expect(notifications).toHaveTextContent("Waiting for the backend…");
     expect(notifications).toHaveTextContent("Status: Pending.");
-    expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View run" })).toHaveAttribute("href", "/runs/run-request-1");
   });
 
   it("shows a refusal without linking to a run", async () => {

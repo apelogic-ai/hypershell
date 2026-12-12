@@ -80,12 +80,20 @@ test.describe("at desktop width", () => {
 
     await expect(page.getByText("Waiting for the backend…")).toBeVisible();
     await expect(page.getByText("Status: Pending.")).toBeVisible();
-    await expect(page.getByRole("link", { name: "View run" })).not.toBeVisible();
+    const link = page.getByRole("link", { name: "View run" });
+    await expect(link).toHaveAttribute("href", "/runs/test-run-1");
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "agent-test-run-desktop.png"), fullPage: true });
     }
-    await page.goto("/runs/test-run-1");
-    await expect(page.getByText("This page could not be found.")).toBeVisible();
+    await link.click();
+    await expect(page).toHaveURL(/\/runs\/test-run-1$/u);
+    await expect(page.getByText("Waiting for the backend…")).toBeVisible();
+    await expect(page.getByText("Pending", { exact: true })).toBeVisible();
+    await expect(page.getByText("This page could not be found.")).not.toBeVisible();
+    await setFixture("testRun=materialized");
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Run", exact: true })).toBeVisible();
+    await expect(page.getByText("Running", { exact: true })).toBeVisible();
   });
 
   test("hides test runs from members", async ({ context, page, baseURL }) => {
@@ -142,7 +150,7 @@ test.describe("at phone width", () => {
 
     await expect(page.getByText("Waiting for the backend…")).toBeVisible();
     await expect(page.getByText("Status: Pending.")).toBeVisible();
-    await expect(page.getByRole("link", { name: "View run" })).not.toBeVisible();
+    await expect(page.getByRole("link", { name: "View run" })).toHaveAttribute("href", "/runs/test-run-1");
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
     const fontSizes = await form.locator("h2, p, legend, label, input, textarea, button").evaluateAll((elements) =>
       elements.map((element) => Number.parseFloat(getComputedStyle(element).fontSize)));

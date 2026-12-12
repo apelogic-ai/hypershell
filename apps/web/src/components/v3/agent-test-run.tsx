@@ -40,6 +40,7 @@ export function AgentTestRun({ agentId, envelopeTools, start }: AgentTestRunProp
         tone: "info",
         title: "Waiting for the backend…",
         detail: `Status: ${result.status}.`,
+        action: { label: "View run", href: `/runs/${encodeURIComponent(result.requestId)}` },
         duration: null,
       });
       return;
