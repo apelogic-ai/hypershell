@@ -6,7 +6,7 @@ test.beforeEach(async ({ context, baseURL }) => {
   await signIn(context, baseURL);
 });
 
-test("account details, unavailable deletion and sign out live on Settings", async ({ page }) => {
+test("account details, unavailable deletion and sign out live on Settings", async ({ baseURL, page }) => {
   await page.goto("/settings");
   await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
   for (const value of [
@@ -21,7 +21,7 @@ test("account details, unavailable deletion and sign out live on Settings", asyn
   await expect(page.getByRole("button", { name: "Delete account — Not available yet" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   const response = await page.request.post("/sign-out", {
-    headers: { origin: "https://localhost:3000" },
+    headers: { origin: `https://${new URL(baseURL!).host}` },
     maxRedirects: 0,
   });
   expect(response.status()).toBe(303);

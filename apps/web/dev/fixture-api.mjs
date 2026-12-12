@@ -374,6 +374,26 @@ function governanceGraph(inventory) {
       evidence: {},
     });
   }
+  findings.push({
+    code: "governance_drift",
+    severity: "high",
+    state: "open",
+    summary: "A reported setting no longer matches the setting the Governor wrote.",
+    capability: "evidenceCollection",
+    nodeIds: ["control:inventory"],
+    fix: "Review the reported setting and restore or update the intended value.",
+    evidence: {},
+  });
+  // Simulate an already stored finding from before lifecycle state became required.
+  findings.push({
+    code: "legacy_finding_state",
+    severity: "low",
+    summary: "Lifecycle state was not reported by an older Governor.",
+    capability: "evidenceCollection",
+    nodeIds: ["control:inventory"],
+    fix: "Scan again with a current Governor.",
+    evidence: {},
+  });
   return { backend: { type: "agentcore", name: "AgentCore" }, capabilities, nodes, edges, findings };
 }
 

@@ -33,7 +33,7 @@ test("Home shows fleet posture from neutral backend, finding and run data", asyn
 
   const agents = page.getByRole("table", { name: "Agents with gaps" });
   await expect(agents.getByRole("link", { name: "Customer support agent" })).toBeVisible();
-  await expect(agents).toContainText("open findings");
+  await expect(agents).toContainText("1 open finding");
 
   const runs = page.getByRole("table", { name: "Recent refusals and held runs" });
   await expect(runs.getByRole("link", { name: "run-5c2e9a" })).toHaveAttribute("href", "/held-runs/run-5c2e9a");
