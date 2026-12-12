@@ -982,7 +982,7 @@ async fn a_jira_service_connection_is_set_up_from_its_recipe_and_nothing_else() 
     );
     let targets = store.targets.lock().expect("targets");
     assert_eq!(targets[0].1, format!("provider-ref:{}", names.provider));
-    assert_eq!(targets[0].3, ["read:jira-work"]);
+    assert_eq!(targets[0].3, ["read:jira-work", "write:jira-work"]);
     assert_eq!(targets[0].2, jira_read_schema(CLOUD_ID));
     assert_eq!(targets[0].4, TargetGrant::ClientCredentials);
     // Names come from the install's prefix and the connection's ID: no word of the request is in them.
@@ -1018,7 +1018,12 @@ async fn a_jira_delegated_connection_uses_user_federation_for_the_same_write_onl
     assert_eq!(targets.len(), 1);
     assert_eq!(
         targets[0].3,
-        ["read:jira-work", "read:jira-user", "offline_access"]
+        [
+            "read:jira-work",
+            "write:jira-work",
+            "read:jira-user",
+            "offline_access"
+        ]
     );
     assert_eq!(targets[0].4, TargetGrant::UserFederation);
     assert_eq!(

@@ -2558,6 +2558,7 @@ export interface components {
             tools: string[];
             definitionHash?: string;
         };
+        /** @description Strict because an envelope update may replace only the registered agent's selected tool names. */
         AgentEnvelopeUpdate: {
             tools: string[];
         };

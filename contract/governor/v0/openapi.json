@@ -2175,6 +2175,7 @@
       "AgentEnvelopeUpdate": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Strict because an envelope update may replace only the registered agent's selected tool names.",
         "required": ["tools"],
         "properties": {
           "tools": {
