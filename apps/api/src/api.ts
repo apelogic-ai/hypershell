@@ -72,6 +72,7 @@ export type RegistrationResponse = Omit<
 export type BackendResource = components["schemas"]["Backend"];
 export type ConnectionResource = components["schemas"]["Connection"];
 type AuthorizationRequestResource = Omit<components["schemas"]["AuthorizationRequest"], "$defs">;
+type RunRequestResource = Omit<components["schemas"]["RunRequest"], "$defs">;
 type EncryptedAuthorizationMaterial = Exclude<components["schemas"]["EncryptedAuthorizationMaterial"], null>;
 type HeartbeatResponse = components["schemas"]["HeartbeatResponse"];
 type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
@@ -295,6 +296,12 @@ interface AgentEnvelopeUpdate {
   tools: string[];
 }
 
+interface TestRunCreateInput {
+  tools: string[];
+  prompt: string;
+  spendCap: { amount: string; currency: string };
+}
+
 interface RegisteredAgentRow {
   agent_id: string;
   display_name: string | null;
@@ -302,6 +309,23 @@ interface RegisteredAgentRow {
   owner_ref: string;
   tools: string[];
   definition_hash: string | null;
+}
+
+interface RunRequestRow {
+  request_id: string;
+  tenant_id: string;
+  backend_id: string;
+  agent_id: string;
+  resource_version: string;
+  resource: RunRequestResource;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface RunRequestStatusAttemptRow {
+  backend_id: string;
+  request_digest: Buffer;
+  response: RunRequestResource;
 }
 
 interface AgentReadItem {
@@ -1683,6 +1707,7 @@ function encryptionKeyList(value: unknown, field: string, strict: boolean): Encr
 export interface HeartbeatReport {
   governorVersion?: string;
   profile?: string;
+  invokerPrincipal?: string;
   encryptionKeys?: EncryptionKeys;
   connectionKinds?: ConnectionKinds;
   connectionProvisionerNetwork?: string;
@@ -1699,9 +1724,18 @@ export function heartbeatReport(body: unknown): HeartbeatReport {
     }
     return { [name]: value };
   };
+  const invokerPrincipal = input.invokerPrincipal;
+  if (
+    invokerPrincipal !== undefined &&
+    (typeof invokerPrincipal !== "string" || invokerPrincipal.length === 0 || invokerPrincipal.length > 2048 ||
+      /[\u0000-\u001f\u007f]/u.test(invokerPrincipal))
+  ) {
+    throw new ApiError(400, "INVALID_REQUEST", "The invokerPrincipal field must be plain text.");
+  }
   return {
     ...field("governorVersion"),
     ...field("profile"),
+    ...(invokerPrincipal === undefined ? {} : { invokerPrincipal }),
     ...(input.encryptionKeys === undefined ? {} : { encryptionKeys: encryptionKeyList(input.encryptionKeys, "encryptionKeys", true) }),
     ...(input.connectionKinds === undefined ? {} : { connectionKinds: connectionKindList(input.connectionKinds) }),
     ...field("connectionProvisionerNetwork"),
@@ -1712,9 +1746,9 @@ export function heartbeatReport(body: unknown): HeartbeatReport {
 // and of connection kinds and provisioner network once a Governor has sent one: what it omits is removed.
 function specWithPublication(
   spec: BackendResource["spec"],
-  report: Pick<HeartbeatReport, "encryptionKeys" | "connectionKinds" | "connectionProvisionerNetwork">,
+  report: Pick<HeartbeatReport, "invokerPrincipal" | "encryptionKeys" | "connectionKinds" | "connectionProvisionerNetwork">,
 ): BackendResource["spec"] {
-  const { encryptionKeys: _keys, ...rest } = spec;
+  const { invokerPrincipal: _invoker, encryptionKeys: _keys, ...rest } = spec;
   const {
     connectionKinds: _kinds,
     connectionProvisionerNetwork: _network,
@@ -1722,6 +1756,7 @@ function specWithPublication(
   } = spec.capabilities;
   return {
     ...rest,
+    ...(report.invokerPrincipal === undefined ? {} : { invokerPrincipal: report.invokerPrincipal }),
     capabilities: {
       ...capabilities,
       ...(report.connectionKinds === undefined ? {} : { connectionKinds: report.connectionKinds }),
@@ -2054,14 +2089,16 @@ async function registerWithCredential(
     config.supportedResourceApiVersions ?? ["v0"],
     request.supportedResourceApiVersions,
   );
-  // A registration does not speak about connection keys: what a heartbeat published stays until the next one.
+  // A registration does not speak about heartbeat publications: what the last heartbeat published stays until the next one.
   const published = current.connection_publication_at === null ? undefined : {
+    invokerPrincipal: current.backend_resource.spec.invokerPrincipal,
     encryptionKeys: current.backend_resource.spec.encryptionKeys,
     connectionKinds: current.backend_resource.spec.capabilities.connectionKinds,
     connectionProvisionerNetwork: current.backend_resource.spec.capabilities.connectionProvisionerNetwork,
   };
   const registeredSpec = backendSpec(request, current.backend_id);
   const spec = published === undefined ? registeredSpec : specWithPublication(registeredSpec, {
+    ...(published.invokerPrincipal === undefined ? {} : { invokerPrincipal: published.invokerPrincipal }),
     ...(published.encryptionKeys === undefined ? {} : { encryptionKeys: published.encryptionKeys }),
     ...(published.connectionKinds === undefined ? {} : { connectionKinds: published.connectionKinds }),
     ...(published.connectionProvisionerNetwork === undefined
@@ -2206,11 +2243,11 @@ class RegistrationStore {
             governor_profile = ${report.profile ?? null}
         WHERE backend_id = ${backend.backend_id}
       `;
-      // The same holds for connection keys, kinds, and provisioner network in the Backend document. A
-      // registration's own kinds stay until a heartbeat publishes something; an unchanged document keeps its version.
-      const publishes = report.encryptionKeys !== undefined || report.connectionKinds !== undefined ||
-        report.connectionProvisionerNetwork !== undefined;
-      if (publishes || backend.connection_publication_at !== null) {
+      // The same holds for the invoker, connection keys, kinds, and provisioner network in the Backend document.
+      // A registration's own kinds stay until a heartbeat publishes something; an unchanged document keeps its version.
+      const publishes = report.invokerPrincipal !== undefined || report.encryptionKeys !== undefined ||
+        report.connectionKinds !== undefined || report.connectionProvisionerNetwork !== undefined;
+      if (publishes || backend.connection_publication_at !== null || backend.backend_resource.spec.invokerPrincipal !== undefined) {
         const current = backend.backend_resource;
         const spec = specWithPublication(current.spec, report);
         if (canonicalJson(spec) !== canonicalJson(current.spec)) {
@@ -2368,6 +2405,36 @@ function agentEnvelopeUpdate(value: unknown): AgentEnvelopeUpdate {
   return { tools: uniqueToolNames(input.tools) };
 }
 
+function testRunCreateRequest(value: unknown): TestRunCreateInput {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The test run request must be a JSON object.");
+  }
+  exactProperties(input, ["tools", "prompt", "spendCap"], "test run request");
+  const tools = uniqueToolNames(input.tools);
+  if (tools.length === 0) {
+    throw new ApiError(400, "INVALID_REQUEST", "Choose at least one tool shared by the launcher and agent.");
+  }
+  const prompt = requiredString(input.prompt, "prompt");
+  if (prompt.trim().length === 0) {
+    throw new ApiError(400, "INVALID_REQUEST", "Enter a prompt.");
+  }
+  return { tools, prompt, spendCap: money(input.spendCap, "spendCap") };
+}
+
+function testRunView(resource: RunRequestResource): components["schemas"]["TestRunView"] {
+  const runRef = record(resource.status.runRef);
+  return {
+    requestId: resource.metadata.id,
+    agentId: resource.spec.agentRef.id,
+    phase: resource.status.phase,
+    expiresAt: resource.spec.notAfter,
+    ...(typeof runRef?.id === "string" ? { runId: runRef.id } : {}),
+    ...(resource.status.resultText === undefined ? {} : { resultText: resource.status.resultText }),
+    ...(resource.status.failureReason === undefined ? {} : { failureReason: resource.status.failureReason }),
+  };
+}
+
 function uniqueToolNames(value: unknown): string[] {
   const tools = stringArray(value, "tools");
   if (new Set(tools).size !== tools.length) {
@@ -2458,16 +2525,19 @@ class PortalStore {
   private readonly sql: Sql;
   private readonly config: ApiConfig;
   private readonly tokenRuntime: RunTokenRuntime;
+  private readonly authorityRuntime: AuthorityRuntime;
   private readonly providerKeys: ProviderKeys;
 
   constructor(
     sql: Sql,
     config: ApiConfig,
     tokenRuntime: RunTokenRuntime,
+    authorityRuntime: AuthorityRuntime,
   ) {
     this.sql = sql;
     this.config = config;
     this.tokenRuntime = tokenRuntime;
+    this.authorityRuntime = authorityRuntime;
     this.providerKeys = config.identityProviderKeys ?? remoteProviderKeys();
   }
 
@@ -3980,6 +4050,260 @@ class PortalStore {
     });
   }
 
+  async createTestRun(
+    identity: PortalIdentity & { userId: string },
+    agentId: string,
+    value: unknown,
+  ): Promise<components["schemas"]["TestRunView"]> {
+    const input = testRunCreateRequest(value);
+    return this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(transaction, identity, "Only the tenant owner can run agent tests.");
+      const registrations = await transaction<RegisteredAgentRow[]>`
+        SELECT agent_id, display_name, launcher_arn, owner_ref, tools, definition_hash
+        FROM registered_agents
+        WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId}
+      `;
+      const registration = registrations[0];
+      if (registration === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      const envelope = new Set(registration.tools);
+      if (input.tools.some((tool) => !envelope.has(tool))) {
+        throw new ApiError(400, "INVALID_REQUEST", "Choose tools from this agent's envelope.");
+      }
+      await this.validateAgentTools(
+        transaction,
+        identity.tenantId,
+        registration.launcher_arn,
+        input.tools,
+      );
+      const backends = await transaction<Array<{ backend_id: string }>>`
+        SELECT DISTINCT backend.backend_id
+        FROM backend_registrations AS backend
+        JOIN backend_inventories AS inventory USING (backend_id)
+        WHERE backend.tenant_id = ${identity.tenantId}
+          AND inventory.tenant_id = ${identity.tenantId}
+          AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements(inventory.inventory -> 'runtimes') AS runtime
+            WHERE runtime ->> 'agentRuntimeArn' = ${registration.launcher_arn}
+          )
+        ORDER BY backend.backend_id
+      `;
+      if (backends.length === 0) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The selected launcher was not found.");
+      }
+      if (backends.length !== 1) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The selected launcher belongs to more than one backend.");
+      }
+      const requestId = randomUUID();
+      const resourceVersion = randomUUID();
+      const now = new Date();
+      const notAfter = new Date(now.getTime() + this.config.authorityFreshnessValidForSeconds * 1_000);
+      const resource: RunRequestResource = {
+        apiVersion: "v0",
+        kind: "RunRequest",
+        metadata: {
+          id: requestId,
+          generation: 1,
+          resourceVersion,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+        spec: {
+          backendRef: { id: backends[0]!.backend_id },
+          agentRef: { id: registration.agent_id },
+          launcherRef: { id: registration.launcher_arn },
+          principal: { userRef: { id: identity.userId } },
+          tools: input.tools,
+          prompt: input.prompt,
+          spendCap: input.spendCap,
+          notAfter: notAfter.toISOString(),
+        },
+        status: { observedGeneration: 0, conditions: [], phase: "Pending" },
+      };
+      await transaction`
+        INSERT INTO run_requests (
+          request_id, tenant_id, backend_id, agent_id, resource_version, resource, created_at, updated_at
+        ) VALUES (
+          ${requestId}, ${identity.tenantId}, ${backends[0]!.backend_id}, ${registration.agent_id},
+          ${resourceVersion}, ${transaction.json(resource)}, ${now}, ${now}
+        )
+      `;
+      await this.audit(transaction, identity, "agents.test-runs.create", requestId);
+      return testRunView(resource);
+    });
+  }
+
+  async readTestRun(
+    identity: PortalIdentity & { userId: string },
+    requestId: string,
+  ): Promise<components["schemas"]["TestRunView"]> {
+    return this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(transaction, identity, "Only the tenant owner can read agent tests.");
+      const rows = await transaction<RunRequestRow[]>`
+        SELECT request_id, tenant_id, backend_id, agent_id, resource_version, resource, created_at, updated_at
+        FROM run_requests
+        WHERE request_id = ${requestId} AND tenant_id = ${identity.tenantId}
+      `;
+      if (rows[0] === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      await this.audit(transaction, identity, "agents.test-runs.read", requestId);
+      return testRunView(rows[0].resource);
+    });
+  }
+
+  async updateRunRequestStatus(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    requestId: string,
+    value: unknown,
+  ): Promise<RunRequestResource> {
+    const input = record(value);
+    if (input === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The status update must be a JSON object.");
+    }
+    exactProperties(input, ["updateId", "resourceVersion", "status"], "status update");
+    const updateId = requiredString(input.updateId, "updateId");
+    const resourceVersion = requiredString(input.resourceVersion, "resourceVersion");
+    const status = record(input.status);
+    if (status === undefined) {
+      throw new ApiError(400, "INVALID_REQUEST", "The status field must be an object.");
+    }
+    exactProperties(
+      status,
+      ["observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId"],
+      "status",
+    );
+    if (!Number.isInteger(status.observedGeneration) || (status.observedGeneration as number) < 0) {
+      throw new ApiError(400, "INVALID_REQUEST", "The observedGeneration field must be non-negative.");
+    }
+    if (status.phase !== "Prepared") {
+      throw new ApiError(400, "INVALID_REQUEST", "The test run preparation phase is not supported.");
+    }
+    if (!Array.isArray(status.conditions) || status.conditions.length !== 0) {
+      throw new ApiError(400, "INVALID_REQUEST", "Test run preparation conditions must be empty.");
+    }
+    const callerPrincipal = requiredString(status.callerPrincipal, "callerPrincipal");
+    const harnessId = requiredString(status.harnessId, "harnessId");
+    const normalizedStatus: RunRequestResource["status"] = {
+      observedGeneration: status.observedGeneration as number,
+      conditions: [],
+      phase: "Prepared",
+      callerPrincipal,
+      harnessId,
+    };
+    const digest = hashSecret(canonicalJson({ requestId, resourceVersion, status: normalizedStatus }));
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${updateId}, 0))`;
+      const attempts = await transaction<RunRequestStatusAttemptRow[]>`
+        SELECT backend_id, request_digest, response
+        FROM run_request_status_updates
+        WHERE update_id = ${updateId}
+      `;
+      if (attempts[0] !== undefined) {
+        if (
+          attempts[0].backend_id === backend.backend_id &&
+          equalDigest(attempts[0].request_digest, digest)
+        ) return attempts[0].response;
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The update identity was already used.");
+      }
+      const rows = await transaction<RunRequestRow[]>`
+        SELECT request_id, tenant_id, backend_id, agent_id, resource_version, resource, created_at, updated_at
+        FROM run_requests
+        WHERE request_id = ${requestId}
+        FOR UPDATE
+      `;
+      const row = rows[0];
+      if (row === undefined || row.backend_id !== backend.backend_id) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (new Date(row.resource.spec.notAfter).getTime() <= Date.now()) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request has expired.");
+      }
+      if (row.resource_version !== resourceVersion) {
+        throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The resource version is stale.");
+      }
+      if (status.observedGeneration !== row.resource.metadata.generation) {
+        throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The observed generation is stale.");
+      }
+      const invokerPrincipal = backend.backend_resource.spec.invokerPrincipal;
+      if (invokerPrincipal === undefined) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The backend has not reported its invoker yet.");
+      }
+      if (callerPrincipal !== invokerPrincipal) {
+        throw new ApiError(403, "PERMISSION_DENIED", "The caller principal is not the backend's reported invoker.");
+      }
+      if (row.resource.spec.flowGrantRef !== undefined) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request is already prepared.");
+      }
+      const grantId = requestId;
+      const signed = {
+        grantId,
+        backendRef: { id: backend.backend_id },
+        workflowDigest: authorityDigest({ requestId }),
+        principal: {
+          userRef: row.resource.spec.principal.userRef,
+          agentRef: row.resource.spec.agentRef,
+          launcherRef: row.resource.spec.launcherRef,
+          allowedHarnesses: [harnessId],
+          callerPrincipals: [callerPrincipal],
+        },
+        toolsByStep: { [requestId]: row.resource.spec.tools },
+        launcherToolsByStep: { [requestId]: row.resource.spec.tools },
+        loopBounds: {},
+        spendCap: row.resource.spec.spendCap,
+        policySequence: row.resource.metadata.generation,
+        notAfter: row.resource.spec.notAfter,
+      };
+      const grant = await insertAuthorityResource(
+        transaction,
+        "FlowGrant",
+        grantId,
+        backend.backend_id,
+        signed,
+        new Date(),
+        this.config,
+        this.authorityRuntime,
+      ) as FlowGrantResource;
+      const nextVersion = randomUUID();
+      const now = new Date();
+      const resource: RunRequestResource = {
+        ...row.resource,
+        metadata: {
+          ...row.resource.metadata,
+          generation: row.resource.metadata.generation + 1,
+          resourceVersion: nextVersion,
+          updatedAt: now.toISOString(),
+        },
+        spec: {
+          ...row.resource.spec,
+          flowGrantRef: {
+            id: grant.metadata.id,
+            resourceVersion: grant.metadata.resourceVersion,
+            digest: authorityDigest(signed),
+          },
+        },
+        status: normalizedStatus,
+      };
+      await transaction`
+        UPDATE run_requests
+        SET resource_version = ${nextVersion}, resource = ${transaction.json(resource)}, updated_at = ${now}
+        WHERE request_id = ${requestId}
+      `;
+      await transaction`
+        INSERT INTO run_request_status_updates (
+          update_id, request_id, backend_id, request_digest, response, created_at
+        ) VALUES (
+          ${updateId}, ${requestId}, ${backend.backend_id}, ${digest}, ${transaction.json(resource)}, ${now}
+        )
+      `;
+      return resource;
+    });
+  }
+
   async listAgents(identity: PortalIdentity): Promise<{
     items: AgentRuntime[];
     agentItems: AgentReadItem[];
@@ -4482,12 +4806,19 @@ class PortalStore {
           )
           AND expires_at > ${now}
       `;
+      const runRequests = await transaction<Array<{ resource: RunRequestResource }>>`
+        SELECT resource FROM run_requests
+        WHERE backend_id = ${backend.backend_id}
+      `;
       for (const approval of approvals) validateStoredAuthority(approval);
-      const resources: Array<DiscoveryRequest | AuthorityResource | ConnectionResource | AuthorizationRequestResource> = [
+      const resources: Array<
+        DiscoveryRequest | AuthorityResource | ConnectionResource | AuthorizationRequestResource | RunRequestResource
+      > = [
         ...discovery.map((row) => row.resource),
         ...approvals.map((row) => row.document),
         ...connections.map((row) => row.document),
         ...authorizationRequests.map((row) => row.resource),
+        ...runRequests.map((row) => row.resource),
       ];
       resources.sort((left, right) =>
         compareResourceCursor(resourceCursor(left), resourceCursor(right))
@@ -6145,7 +6476,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   const store = new RegistrationStore(sql, config);
   const authorities = new AuthorityStore(sql, config, authorityRuntime);
   const runs = new RunStore(sql, config, runTokenRuntime);
-  const portal = new PortalStore(sql, config, runTokenRuntime);
+  const portal = new PortalStore(sql, config, runTokenRuntime, authorityRuntime);
   const heldRuns = new HeldRunStore(sql, config, authorityRuntime);
   const server = createServer(async (request, response) => {
     logGovernorRequest(request, response);
@@ -6358,6 +6689,33 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
       }
       if (request.method === "GET" && url.pathname === "/api/v1/agents") {
         sendJson(response, 200, await portal.listAgents(await portal.authenticate(request)));
+        return;
+      }
+      const agentTestRunsMatch = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)\/test-runs$/);
+      if (request.method === "POST" && agentTestRunsMatch !== null) {
+        sendJson(
+          response,
+          202,
+          await portal.createTestRun(
+            await portal.authenticateUser(request),
+            decodeURIComponent(agentTestRunsMatch[1]!),
+            await readJson(request),
+          ),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
+      const testRunMatch = url.pathname.match(/^\/api\/v1\/test-runs\/([^/]+)$/);
+      if (request.method === "GET" && testRunMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await portal.readTestRun(
+            await portal.authenticateUser(request),
+            decodeURIComponent(testRunMatch[1]!),
+          ),
+          { "cache-control": "no-store" },
+        );
         return;
       }
       const agentMatch = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)$/);
@@ -6790,6 +7148,17 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           sendJson(response, 200, result, { "cache-control": "no-store" });
           return;
         }
+        if (kindName === "RunRequest") {
+          const result = await portal.updateRunRequestStatus(
+            identity.token,
+            identity.sessionId,
+            identity.leaseGeneration,
+            decodeURIComponent(statusMatch[2]!),
+            await readJson(request),
+          );
+          sendJson(response, 200, result, { "cache-control": "no-store" });
+          return;
+        }
         const kind = authorityKind(kindName);
         if (kind === undefined) {
           throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
@@ -6907,6 +7276,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/015_registered_agents.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/016_registered_agent_envelopes.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/017_neutral_inventory_report_counts.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/018_run_requests.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

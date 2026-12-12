@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "run-request.schema.json",
+  "title": "RunRequest",
+  "type": "object",
+  "additionalProperties": false,
+  "description": "Strict because unknown fields could change the person-requested task delivered to one authenticated backend. The prompt is user content and is never copied to status, events, errors, or logs.",
+  "required": ["apiVersion", "kind", "metadata", "spec", "status"],
+  "properties": {
+    "apiVersion": { "const": "v0" },
+    "kind": { "const": "RunRequest" },
+    "metadata": { "$ref": "common.schema.json#/$defs/metadata" },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Strict because unknown fields could change the requested task or its authority.",
+      "required": [
+        "backendRef",
+        "agentRef",
+        "launcherRef",
+        "principal",
+        "tools",
+        "prompt",
+        "spendCap",
+        "notAfter"
+      ],
+      "properties": {
+        "backendRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
+        "agentRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
+        "launcherRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
+        "principal": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Strict because only the signed-in person's reference may identify who requested the run.",
+          "required": ["userRef"],
+          "properties": {
+            "userRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" }
+          }
+        },
+        "tools": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "The complete requested tool set. It is refused rather than trimmed when any tool is outside the launcher ceiling or agent envelope."
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "description": "User content delivered only to the selected backend and runtime. It is never copied to status, events, errors, or logs."
+        },
+        "spendCap": { "$ref": "common.schema.json#/$defs/money" },
+        "notAfter": { "type": "string", "format": "date-time" },
+        "flowGrantRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Strict because only the short-lived grant identity added after authenticated backend preparation may be returned.",
+          "required": ["id", "resourceVersion", "digest"],
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "resourceVersion": { "type": "string", "minLength": 1 },
+            "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+          }
+        }
+      }
+    },
+    "status": { "$ref": "#/$defs/status" }
+  },
+  "$defs": {
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Strict because status may carry only non-sensitive lifecycle observations and the requesting person's result.",
+      "required": ["observedGeneration", "conditions", "phase"],
+      "properties": {
+        "observedGeneration": { "type": "integer", "minimum": 0 },
+        "conditions": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/condition" }
+        },
+        "phase": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known values are Pending, Prepared, Running, Succeeded, Failed, Refused, and Expired; consumers must handle unknown values."
+        },
+        "callerPrincipal": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The exact enrolled backend identity that will call the entry gateway."
+        },
+        "harnessId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The opaque harness ID the backend will bind into the run token."
+        },
+        "runRef": { "$ref": "common.schema.json#/$defs/objectReference" },
+        "resultText": {
+          "type": "string",
+          "description": "Result text returned to the requesting person. It is not copied to events or errors."
+        },
+        "failureReason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A plain, non-sensitive reason. It never includes the prompt or provider details."
+        }
+      }
+    }
+  }
+}

@@ -221,7 +221,7 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE held_run_decisions, held_runs, portal_read_audit, inventory_reports, agent_connections, registered_agents, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
+    TRUNCATE run_request_status_updates, run_requests, held_run_decisions, held_runs, portal_read_audit, inventory_reports, agent_connections, registered_agents, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts, runs,
              authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts, governor_credentials,
@@ -647,18 +647,20 @@ const publishedKey = (keyId: string, jwk: Record<string, unknown> = connectionKe
 });
 const jiraKind = { kind: "jira", modes: ["service"], secretFields: ["clientId", "clientSecret"] };
 
-test("a heartbeat publishes the backend's connection keys and kinds, and a later one that omits them removes them", async () => {
+test("a heartbeat publishes the backend's invoker, connection keys and kinds, and omission removes them", async () => {
   const { credential, response } = await registerBackend();
   const backend = async () => (await (await readBackend(credential, response)).json()) as BackendResource;
   const registered = await backend();
   const keyId = "0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f";
 
   const published = await heartbeat(credential, response, {}, JSON.stringify({
+    invokerPrincipal: "invoker-one",
     encryptionKeys: [publishedKey(keyId)],
     connectionKinds: [jiraKind],
   }));
   assert.equal(published.status, 200);
   const first = await backend();
+  assert.equal(first.spec.invokerPrincipal, "invoker-one");
   assert.deepEqual(first.spec.encryptionKeys, [publishedKey(keyId)]);
   assert.deepEqual(first.spec.capabilities.connectionKinds, [jiraKind]);
   assert.equal(first.metadata.generation, registered.metadata.generation + 1);
@@ -669,21 +671,24 @@ test("a heartbeat publishes the backend's connection keys and kinds, and a later
 
   // The same report again changes nothing, so readers are not told the backend changed.
   assert.equal((await heartbeat(credential, response, {}, JSON.stringify({
+    invokerPrincipal: "invoker-one",
     encryptionKeys: [publishedKey(keyId)],
     connectionKinds: [jiraKind],
   }))).status, 200);
   assert.deepEqual((await backend()).metadata, first.metadata);
 
-  // A registration says nothing about connection keys: what the heartbeat published stays.
+  // A registration says nothing about heartbeat publications: what the heartbeat published stays.
   const again = await register(credential, registrationRequest({ leaseGeneration: "2" }));
   assert.equal(again.status, 200);
   const reRegistered = (await again.json()) as RegistrationResponse;
+  assert.equal(reRegistered.backend?.spec.invokerPrincipal, "invoker-one");
   assert.deepEqual(reRegistered.backend?.spec.encryptionKeys, [publishedKey(keyId)]);
   assert.deepEqual(reRegistered.backend?.spec.capabilities.connectionKinds, [jiraKind]);
 
   // The report is what this heartbeat said: one that omits them leaves the backend with neither.
   assert.equal((await heartbeat(credential, reRegistered)).status, 200);
   const cleared = (await (await readBackend(credential, reRegistered)).json()) as BackendResource;
+  assert.equal(cleared.spec.invokerPrincipal, undefined);
   assert.equal(cleared.spec.encryptionKeys, undefined);
   assert.equal(cleared.spec.capabilities.connectionKinds, undefined);
 });
