@@ -387,6 +387,49 @@ test("neutral findings carry an open severity and lifecycle state", async () => 
   assert.equal(validate(inventory), true, "future non-empty state and severity values remain open");
 });
 
+test("neutral findings may carry an optional fix playbook with open kinds", async () => {
+  const schema = await readJson("agent-inventory.schema.json");
+  const finding = schema.$defs.neutralFinding;
+  assert.equal(finding.required.includes("fix"), true, "the one-line fix stays required for older readers");
+  assert.equal(finding.required.includes("fixDetail"), false);
+  assert.equal(finding.properties.fixDetail.$ref, "#/$defs/fixDetail");
+  for (const kind of ["cli", "terraform", "policy", "console", "note"]) {
+    assert.match(schema.$defs.fixEntryKind.description, new RegExp(kind));
+  }
+
+  const validate = await validator("agent-inventory.schema.json");
+  const inventory = await readJson("examples/agent-inventory.valid.json");
+  inventory.graph = structuredClone(validGovernanceGraph);
+  inventory.graphStatus = { status: "reported" };
+  inventory.graph.findings[0].fixDetail = {
+    actor: { kind: "customer", text: "Needs a change in the account that owns the agent." },
+    before: "Changes who can start the agent.",
+    playbook: [
+      { kind: "cli", title: "Limit starts", text: "example-cli --limit" },
+      { kind: "terraform", title: "Limit starts", text: "resource \"example\" \"limit\" {}" },
+    ],
+    verify: { kind: "cli", text: "example-cli --show" },
+    undo: { kind: "note", text: "Remove the limit." },
+  };
+  assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+
+  inventory.graph.findings[0].fixDetail.playbook[0].kind = "future-kind";
+  inventory.graph.findings[0].fixDetail.actor.kind = "future-actor";
+  assert.equal(validate(inventory), true, "future step and actor kinds remain open");
+
+  for (const [field, value, reason] of [
+    ["actor", undefined, "a playbook without an actor must be refused"],
+    ["playbook", [], "an empty playbook must be refused"],
+    ["playbook", [{ kind: "cli", text: "example-cli" }], "a step without a title must be refused"],
+    ["verify", { kind: "cli", text: "" }, "an empty check must be refused"],
+  ]) {
+    const changed = structuredClone(inventory);
+    if (value === undefined) delete changed.graph.findings[0].fixDetail[field];
+    else changed.graph.findings[0].fixDetail[field] = value;
+    assert.equal(validate(changed), false, reason);
+  }
+});
+
 test("graph status distinguishes reported, withheld, and older reports", async () => {
   const validate = await validator("agent-inventory.schema.json");
   const older = await readJson("examples/agent-inventory.valid.json");

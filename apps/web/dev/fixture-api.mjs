@@ -372,6 +372,7 @@ function governanceGraph(inventory) {
     "gateway.authorizer.none": "The gateway does not check caller identity.",
   };
   const findings = inventory.findings.map((finding, index) => {
+    const fixDetail = fixtureFixDetail(finding, inventory);
     const gatewayNodeId = nativeNodeIds.get(finding.resourceRef);
     const nodeId = finding.code === "gateway.interceptor.unapproved"
       ? requestControlIds.get(finding.resourceRef) ?? gatewayNodeId
@@ -384,6 +385,7 @@ function governanceGraph(inventory) {
       capability: finding.topic === "runtime" ? "admission" : "toolRequests",
       nodeIds: nodeId === undefined ? ["control:inventory"] : [nodeId],
       fix: "Review the reported boundary and make its check enforce decisions.",
+      ...(fixDetail === undefined ? {} : { fixDetail }),
       evidence: finding.evidence ?? {},
     };
   });
@@ -396,6 +398,7 @@ function governanceGraph(inventory) {
       capability: "admission",
       nodeIds: [`agent:harness:${harness.harnessId}`, `caller:harness:${harness.harnessId}`],
       fix: "Keep tool checks enforced and add a governed start boundary when the backend supports one.",
+      fixDetail: fixtureHarnessFixDetail(harness),
       evidence: {},
     });
   }
@@ -420,6 +423,90 @@ function governanceGraph(inventory) {
     evidence: {},
   });
   return { backend: { type: "agentcore", name: "AgentCore" }, capabilities, nodes, edges, findings };
+}
+
+// Playbooks shaped like the AgentCore driver's, for the fixture's two agent-level finding kinds.
+const FIXTURE_ACCOUNT = "AWS account 000000000000";
+function fixtureFixDetail(finding, inventory) {
+  if (finding.code !== "runtime.resource-policy.unrestricted") return undefined;
+  const runtime = inventory.runtimes.find((item) => item.agentRuntimeArn === finding.resourceRef);
+  if (runtime === undefined) return undefined;
+  const runtimeArn = runtime.agentRuntimeArn;
+  const close = "Allow only the entry gateway to start it";
+  return {
+    actor: { kind: "customer", text: `Needs a change in ${FIXTURE_ACCOUNT} and in the HyperShell install's Terraform. HyperShell can't make it: its Governor can't change runtime policies or the install.` },
+    before: `Lets only HyperShell's entry gateway start ${runtime.agentRuntimeName}. Anything that starts it directly today is refused afterwards and must start it through HyperShell.`,
+    playbook: [
+      {
+        kind: "terraform",
+        title: "Add the runtime to the HyperShell entry gateway",
+        text: `# In the HyperShell install configuration; keep the runtimes already listed, then apply.\ngoverned_runtimes = [\n  { arn = "${runtimeArn}" },\n]`,
+      },
+      {
+        kind: "terraform",
+        title: close,
+        text: `module "support_closure" {\n  source = "<published module source>//deploy/agentcore-runtime-closure?ref=<HyperShell release tag>"\n\n  runtime_arn            = "${runtimeArn}"\n  entry_gateway_role_arn = "<entry_gateway_role_arn from: terraform output -json runtime_closure_configuration>"\n}`,
+      },
+      {
+        kind: "policy",
+        title: close,
+        text: JSON.stringify({
+          Version: "2012-10-17",
+          Statement: [{
+            Effect: "Deny",
+            Action: "bedrock-agentcore:InvokeAgentRuntime*",
+            Principal: "*",
+            Resource: runtimeArn,
+            Condition: { ArnNotEquals: { "aws:PrincipalArn": "<entry gateway role ARN>" } },
+          }],
+        }, null, 2),
+      },
+      {
+        kind: "cli",
+        title: close,
+        text: `aws bedrock-agentcore-control put-resource-policy --region us-east-1 \\\n  --resource-arn ${runtimeArn} \\\n  --policy file://${runtime.agentRuntimeName}-policy.json`,
+      },
+    ],
+    verify: { kind: "cli", text: `aws bedrock-agentcore-control get-resource-policy --region us-east-1 \\\n  --resource-arn ${runtimeArn}` },
+    undo: { kind: "cli", text: `aws bedrock-agentcore-control delete-resource-policy --region us-east-1 \\\n  --resource-arn ${runtimeArn}` },
+  };
+}
+
+function fixtureHarnessFixDetail(harness) {
+  const deny = "Deny starts except for the principals you choose";
+  return {
+    actor: { kind: "customer", text: `Needs an IAM change in ${FIXTURE_ACCOUNT}. HyperShell can't make it: its Governor has no IAM permissions.` },
+    before: `AWS gives a managed harness no start check of its own, so IAM in ${FIXTURE_ACCOUNT} decides who can start ${harness.harnessName}. Recommended instead: run it as a governed runtime (step 3).`,
+    playbook: [
+      {
+        kind: "cli",
+        title: "See who can start it today",
+        text: `for principal in $(aws iam list-roles --query 'Roles[].Arn' --output text); do\n  aws iam simulate-principal-policy --policy-source-arn "$principal" \\\n    --action-names bedrock-agentcore:InvokeHarness \\\n    --resource-arns ${harness.harnessArn}\ndone`,
+      },
+      {
+        kind: "policy",
+        title: deny,
+        text: JSON.stringify({
+          Version: "2012-10-17",
+          Statement: [{
+            Sid: "OnlyApprovedHarnessStarters",
+            Effect: "Deny",
+            Action: ["bedrock-agentcore:InvokeHarness", "bedrock-agentcore:InvokeAgentRuntime"],
+            Resource: [harness.harnessArn, `${harness.harnessArn}/harness-endpoint/*`],
+            Condition: { ArnNotEquals: { "aws:PrincipalArn": ["<approved role or user ARN>"] } },
+          }],
+        }, null, 2),
+      },
+      { kind: "console", title: deny, text: "AWS Organizations → Policies → Service control policies → Create policy → paste the policy → attach it to the account." },
+      {
+        kind: "terraform",
+        title: "Recommended: run it as a governed runtime behind HyperShell admission",
+        text: `module "managed_ticket_triage_runtime" {\n  source = "<published module source>//deploy/kits/agentcore-agent?ref=<HyperShell release tag>"\n\n  name_prefix         = "Managed_ticket_triage"\n  container_image_uri = "<agent image URI in Amazon ECR>"\n  gateway             = null\n}`,
+      },
+    ],
+    verify: { kind: "note", text: `Ask a principal you didn't approve to start ${harness.harnessName}: AWS refuses it with AccessDeniedException.` },
+    undo: { kind: "cli", text: "aws organizations detach-policy --policy-id <policy ID> --target-id 000000000000" },
+  };
 }
 
 function productionInventory() {

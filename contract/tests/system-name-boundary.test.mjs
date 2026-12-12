@@ -40,6 +40,8 @@ const systemOwnedPaths = {
   github: [
     ".github",
     "backends/agentcore/exit-admit.sh",
+    // The source of HyperShell's own published Terraform modules, which fix playbooks point at: hosting, not a connected system.
+    "backends/agentcore/src/published_modules.rs",
     "backends/agentcore/tests/exit_admit.rs",
     "backends/agentcore/tests/exit_workflow.rs",
     "deploy/agentcore/scripts/fetch-governor-package.sh",

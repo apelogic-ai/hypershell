@@ -261,7 +261,8 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             IamClient::new(&sdk_config),
             BedrockClient::new(&sdk_config),
         )
-        .with_connection_provisioner_network(connection_provisioner_network.as_deref());
+        .with_connection_provisioner_network(connection_provisioner_network.as_deref())
+        .with_release(env::var(GOVERNOR_VERSION_ENV).ok().as_deref());
         if let Some(private_network) = renewal_private_network()? {
             scanner = scanner.with_private_network(private_network, Ec2Client::new(&sdk_config));
         }

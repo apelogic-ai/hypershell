@@ -3598,6 +3598,33 @@ export interface components {
             /** @description A plain-language explanation of the observed path state. */
             note?: string;
         } & (unknown & unknown);
+        fixActor: {
+            /** @description Who makes the change. Known kinds are customer and platform; consumers must handle unknown values. */
+            kind: string;
+            /** @description Names the account or system that changes and why the platform does not make the change itself. */
+            text: string;
+        };
+        /** @description Known kinds are cli, terraform, policy, console, and note; consumers must handle unknown values. A value the customer must choose appears as a marked fill-in in angle brackets. */
+        fixEntryKind: string;
+        fixStep: {
+            kind: components["schemas"]["fixEntryKind"];
+            title: string;
+            text: string;
+        };
+        fixEntry: {
+            kind: components["schemas"]["fixEntryKind"];
+            text: string;
+        };
+        /** @description Optional driver-supplied steps for fixing a finding, filled with the backend's real resource identifiers. Only steps that remain are listed. Consumers without it show fix. */
+        fixDetail: {
+            actor: components["schemas"]["fixActor"];
+            /** @description What the fix changes, what could break, and the access it needs. */
+            before?: string;
+            /** @description Ordered entries. Consecutive entries with the same title are alternative forms of one step. */
+            playbook: components["schemas"]["fixStep"][];
+            verify?: components["schemas"]["fixEntry"];
+            undo?: components["schemas"]["fixEntry"];
+        };
         governanceBackend: {
             /** @description A stable open backend type supplied by the driver. */
             type: string;
@@ -3657,6 +3684,7 @@ export interface components {
             nodeIds: string[];
             /** @description A driver-supplied plain-language action that fits this backend. */
             fix: string;
+            fixDetail?: components["schemas"]["fixDetail"];
             /** @description Open, non-secret evidence. Native fields remain driver-owned data. */
             evidence: {
                 [key: string]: unknown;
@@ -3967,11 +3995,39 @@ export interface components {
                     nodeIds: string[];
                     /** @description A driver-supplied plain-language action that fits this backend. */
                     fix: string;
+                    fixDetail?: components["schemas"]["fixDetail"];
                     /** @description Open, non-secret evidence. Native fields remain driver-owned data. */
                     evidence: {
                         [key: string]: unknown;
                     };
                 };
+                /** @description Optional driver-supplied steps for fixing a finding, filled with the backend's real resource identifiers. Only steps that remain are listed. Consumers without it show fix. */
+                fixDetail: {
+                    actor: components["schemas"]["fixActor"];
+                    /** @description What the fix changes, what could break, and the access it needs. */
+                    before?: string;
+                    /** @description Ordered entries. Consecutive entries with the same title are alternative forms of one step. */
+                    playbook: components["schemas"]["fixStep"][];
+                    verify?: components["schemas"]["fixEntry"];
+                    undo?: components["schemas"]["fixEntry"];
+                };
+                fixActor: {
+                    /** @description Who makes the change. Known kinds are customer and platform; consumers must handle unknown values. */
+                    kind: string;
+                    /** @description Names the account or system that changes and why the platform does not make the change itself. */
+                    text: string;
+                };
+                fixStep: {
+                    kind: components["schemas"]["fixEntryKind"];
+                    title: string;
+                    text: string;
+                };
+                fixEntry: {
+                    kind: components["schemas"]["fixEntryKind"];
+                    text: string;
+                };
+                /** @description Known kinds are cli, terraform, policy, console, and note; consumers must handle unknown values. A value the customer must choose appears as a marked fill-in in angle brackets. */
+                fixEntryKind: string;
                 governanceGraph: {
                     backend: components["schemas"]["governanceBackend"];
                     capabilities: components["schemas"]["governanceCapability"][];

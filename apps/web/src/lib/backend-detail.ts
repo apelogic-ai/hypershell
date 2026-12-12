@@ -131,6 +131,20 @@ export interface GovernanceEdge {
   detail?: Record<string, unknown>;
 }
 
+// A step form or check: kind is open (cli, terraform, policy, console, note, or one added later).
+export interface FixEntry {
+  kind: string;
+  text: string;
+}
+
+export interface FixDetail {
+  actor: { kind: string; text: string };
+  before?: string;
+  playbook: Array<FixEntry & { title: string }>;
+  verify?: FixEntry;
+  undo?: FixEntry;
+}
+
 export interface NeutralFinding {
   code: string;
   severity: string;
@@ -139,6 +153,7 @@ export interface NeutralFinding {
   capability: string;
   nodeIds: string[];
   fix: string;
+  fixDetail?: FixDetail;
   evidence: Record<string, unknown>;
 }
 

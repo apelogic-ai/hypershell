@@ -17,7 +17,7 @@ use hypershell_agentcore::{
     discovery::{
         DiscoveryControl, DiscoveryFailure, DiscoveryScanner, HttpDiscoveryControl, run_discovery,
     },
-    governance_graph::attach_governance_graph,
+    governance_graph::{attach_governance_graph, attach_governance_graph_with_release},
     startup::RegistrationSecret,
 };
 use hypershell_governor_core::generated::{
@@ -579,6 +579,139 @@ fn governance_graph_projects_a_managed_harness_runtime_as_its_environment() {
             && edge.target_node_id == environment.id
             && edge.relation == "dependsOn"
     }));
+}
+
+#[test]
+fn governance_graph_findings_carry_a_fix_playbook_with_the_resources_real_ids() {
+    let mut report = inventory(false);
+    evaluate_findings(&mut report, &expected_interceptors());
+
+    attach_governance_graph_with_release(&mut report, Some("v9.8.7"));
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    let runtime_arn = "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example";
+    let start = graph
+        .findings
+        .iter()
+        .find(|finding| finding.code == "start_not_governed")
+        .expect("runtime start finding");
+    assert_eq!(
+        start.fix, "Restrict direct runtime starts to the governed entry identity.",
+        "the one-line fix stays for older readers"
+    );
+    let detail = start.fix_detail.as_ref().expect("runtime start playbook");
+    assert_eq!(detail.actor.kind, "customer");
+    assert!(detail.actor.text.contains("AWS account 123456789012"));
+    let texts = detail
+        .playbook
+        .iter()
+        .map(|step| step.text.as_str())
+        .collect::<Vec<_>>();
+    assert!(texts.iter().any(|text| text.contains(runtime_arn)));
+    assert!(texts.iter().any(|text| text.contains("?ref=v9.8.7")));
+    assert!(
+        detail
+            .verify
+            .as_ref()
+            .expect("check")
+            .text
+            .contains(runtime_arn)
+    );
+
+    let entry = graph
+        .findings
+        .iter()
+        .find(|finding| finding.code == "entry_unauthenticated")
+        .and_then(|finding| finding.fix_detail.as_ref())
+        .expect("gateway sign-in playbook");
+    assert!(
+        entry
+            .verify
+            .as_ref()
+            .expect("check")
+            .text
+            .contains("--gateway-identifier example")
+    );
+    let check = graph
+        .findings
+        .iter()
+        .find(|finding| finding.code == "admission_not_verified")
+        .and_then(|finding| finding.fix_detail.as_ref())
+        .expect("request check playbook");
+    assert!(
+        check
+            .playbook
+            .iter()
+            .any(|step| step.text.contains(EXPECTED_TOOL_INTERCEPTOR))
+    );
+}
+
+#[test]
+fn governance_graph_gives_a_managed_harness_its_start_playbook() {
+    let mut report = inventory(true);
+    report.harnesses = Some(vec![
+        serde_json::from_value(serde_json::json!({
+            "harnessArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:harness/example",
+            "harnessId": "example",
+            "harnessName": "Example harness",
+            "status": "READY",
+            "executionRoleArn": "arn:aws:iam::123456789012:role/example-harness",
+            "endpoints": [],
+            "hooks": [],
+            "tools": [],
+            "versions": []
+        }))
+        .expect("managed harness"),
+    ]);
+
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    let detail = graph
+        .findings
+        .iter()
+        .find(|finding| finding.node_ids == ["agent:harness:example"])
+        .and_then(|finding| finding.fix_detail.as_ref())
+        .expect("harness start playbook");
+    assert!(detail.actor.text.contains("AWS account 123456789012"));
+    assert!(detail.playbook.iter().any(|step| {
+        step.kind.0 == "policy"
+            && step
+                .text
+                .contains("arn:aws:bedrock-agentcore:us-west-2:123456789012:harness/example")
+    }));
+    assert!(
+        detail
+            .playbook
+            .iter()
+            .any(|step| step.text.contains("?ref=<HyperShell release tag>")),
+        "without a known release the module reference is a marked fill-in"
+    );
+}
+
+#[test]
+fn evidence_gaps_keep_only_the_one_line_fix() {
+    let mut report = inventory(true);
+    report.findings.push(
+        serde_json::from_value(serde_json::json!({
+            "topic": "inventory",
+            "code": "inventory.evidence-missing",
+            "resourceRef": "inventory",
+            "evidence": {}
+        }))
+        .expect("finding"),
+    );
+
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    let finding = graph
+        .findings
+        .iter()
+        .find(|finding| finding.code == "evidence_loss_risk")
+        .expect("evidence finding");
+    assert!(finding.fix_detail.is_none());
+    assert!(!finding.fix.is_empty());
 }
 
 #[test]
