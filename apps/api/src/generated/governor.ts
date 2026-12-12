@@ -2127,14 +2127,18 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["run.schema"];
+                    };
                 };
                 /** @description The backend-created Run is materialized. */
                 201: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["run.schema"];
+                    };
                 };
                 default: components["responses"]["Error"];
             };
@@ -2789,7 +2793,6 @@ export interface components {
             /** Format: date-time */
             expiresAt: string;
             runId?: string;
-            resultText?: string;
             failureReason?: string;
         };
         EnrollmentCreated: {
@@ -3146,7 +3149,7 @@ export interface components {
             agentId: string;
             backendId: string;
             /** @description The role reference recorded on the run. */
-            roleRef: string;
+            roleRef?: string;
             startedBy?: {
                 /** @description Known values are person and service; clients handle unknown values. */
                 kind: string;
@@ -3276,11 +3279,10 @@ export interface components {
                 sessionUri: string;
             };
         };
-        /** @description Strict because only the authenticated backend's non-sensitive preparation observation may be accepted. Prompt and result content are forbidden here. */
+        /** @description Strict because only the authenticated backend's non-sensitive lifecycle observation may be accepted. Prompt content is forbidden here. */
         RunRequestStatusUpdate: {
             updateId: string;
             resourceVersion: string;
-            /** @description Strict because preparation may report only the backend's exact caller principal and harness identity. */
             status: {
                 observedGeneration: number;
                 conditions: components["schemas"]["condition"][];
@@ -3288,6 +3290,21 @@ export interface components {
                 phase: "Prepared";
                 callerPrincipal: string;
                 harnessId: string;
+            } | {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @constant */
+                phase: "Running";
+                callerPrincipal: string;
+                harnessId: string;
+            } | {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @constant */
+                phase: "Succeeded";
+                callerPrincipal: string;
+                harnessId: string;
+                runRef: components["schemas"]["strictObjectReference"];
             };
         };
         EncryptedAuthorizationMaterial: components["schemas"]["ConnectionCreateRequest"]["encryptedValue"];
@@ -3300,25 +3317,8 @@ export interface components {
             authorizationCode: components["schemas"]["EncryptedAuthorizationMaterial"];
             pkceVerifier: components["schemas"]["EncryptedAuthorizationMaterial"];
         };
-        BackendCreatedRunRequest: {
-            attemptId?: string;
-            source?: {
-                triggerRef?: string;
-                sourceOccurrence?: string;
-            };
-            workflowDigest?: string;
-            flowGrantRef?: {
-                id?: string;
-                digest?: string;
-            };
-            policySequence?: number;
-            principal?: {
-                roleRef?: string;
-            };
-            inputsDigest?: string;
-            /** Format: date-time */
-            startedAt?: string;
-        };
+        /** @description Strict because every Run identity and authority field is derived from the authenticated backend's same-ID RunRequest and signed FlowGrant. */
+        BackendCreatedRunRequest: Record<string, never>;
         DecisionRequest: {
             decisionRequestId?: string;
             kind?: string;
@@ -4938,13 +4938,11 @@ export interface components {
             conditions: components["schemas"]["condition"][];
             /** @description Known values are Pending, Prepared, Running, Succeeded, Failed, Refused, and Expired; consumers must handle unknown values. */
             phase: string;
-            /** @description The exact enrolled backend identity that will call the entry gateway. */
+            /** @description The exact invoker principal the authenticated backend reported and will use to call the entry gateway. */
             callerPrincipal?: string;
             /** @description The opaque harness ID the backend will bind into the run token. */
             harnessId?: string;
             runRef?: components["schemas"]["objectReference"];
-            /** @description Result text returned to the requesting person. It is not copied to events or errors. */
-            resultText?: string;
             /** @description A plain, non-sensitive reason. It never includes the prompt or provider details. */
             failureReason?: string;
         };
@@ -4989,13 +4987,11 @@ export interface components {
                     conditions: components["schemas"]["condition"][];
                     /** @description Known values are Pending, Prepared, Running, Succeeded, Failed, Refused, and Expired; consumers must handle unknown values. */
                     phase: string;
-                    /** @description The exact enrolled backend identity that will call the entry gateway. */
+                    /** @description The exact invoker principal the authenticated backend reported and will use to call the entry gateway. */
                     callerPrincipal?: string;
                     /** @description The opaque harness ID the backend will bind into the run token. */
                     harnessId?: string;
                     runRef?: components["schemas"]["objectReference"];
-                    /** @description Result text returned to the requesting person. It is not copied to events or errors. */
-                    resultText?: string;
                     /** @description A plain, non-sensitive reason. It never includes the prompt or provider details. */
                     failureReason?: string;
                 };

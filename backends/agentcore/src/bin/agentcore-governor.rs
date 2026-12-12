@@ -38,10 +38,11 @@ use hypershell_agentcore::{
         RegistrationInvocationResult, RegistrationSecret, StartupConfig, StartupMode,
         load_registration_credential, register_handler, renew_registration,
     },
+    test_run::{AwsTestRunInvoker, HttpTestRunControl, reconcile_test_runs},
 };
 use hypershell_governor_core::{
     HttpControlPlane,
-    authority::{AuthorityKeySet, AuthorityVerifier, SystemClock},
+    authority::{AuthorityKeySet, AuthorityVerifier, SystemClock, normalize_iam_principal},
 };
 use lambda_runtime::{LambdaEvent, service_fn};
 use serde_json::Value;
@@ -71,6 +72,9 @@ const DISCOVERY_INTERVAL_ENV: &str = "HYPERSHELL_DISCOVERY_INTERVAL_MINUTES";
 const INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_INTERCEPTOR_ARN";
 const ADMISSION_INTERCEPTOR_ARN_ENV: &str = "HYPERSHELL_ADMISSION_INTERCEPTOR_ARN";
 const ENTRY_GATEWAY_ID_ENV: &str = "HYPERSHELL_ENTRY_GATEWAY_ID";
+const ENTRY_GATEWAY_ARN_ENV: &str = "HYPERSHELL_ENTRY_GATEWAY_ARN";
+const ENTRY_GATEWAY_URL_ENV: &str = "HYPERSHELL_ENTRY_GATEWAY_URL";
+const DNS_SUFFIX_ENV: &str = "HYPERSHELL_AWS_DNS_SUFFIX";
 const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const GRANT_SNAPSHOT_VALID_FOR_ENV: &str = "HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS";
 const PRIVATE_NETWORK_VPC_ENV: &str = "HYPERSHELL_PRIVATE_NETWORK_VPC_ID";
@@ -96,6 +100,14 @@ struct RenewalDiscovery {
     approval_sync: Option<RenewalApprovalSync>,
     connections: Option<RenewalConnections>,
     authorization: Option<RenewalAuthorization>,
+    test_runs: Option<RenewalTestRuns>,
+}
+
+#[derive(Clone)]
+struct RenewalTestRuns {
+    control: HttpTestRunControl,
+    invoker: AwsTestRunInvoker,
+    principal: String,
 }
 
 #[derive(Clone)]
@@ -219,6 +231,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             expected_tool_interceptor_arn.as_deref(),
             expected_admission_interceptor_arn.as_deref(),
         );
+        let test_runs = renewal_test_runs(&api_url, &sdk_config).await?;
         let grant_sync = renewal_grant_sync(&api_url, DynamoClient::new(&sdk_config))?;
         let entry_gateway = renewal_entry_gateway(
             ControlClient::new(&sdk_config),
@@ -249,6 +262,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
                     env::var(GOVERNOR_VERSION_ENV).ok(),
                     env::var(GOVERNOR_PROFILE_ENV).ok(),
                 )
+                .with_invoker_principal(test_runs.as_ref().map(|runs| runs.principal.as_str()))
                 .with_connection_keys(env::var(CONNECTION_ENCRYPTION_KEYS_ENV).ok().as_deref())
                 // Declared only with a provisioner to hand values to.
                 .with_connection_kinds(
@@ -304,6 +318,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
                     return_url,
                 }),
             approval_sync: renewal_approval_sync(&api_url, DynamoClient::new(&sdk_config))?,
+            test_runs,
         };
         return lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
             invoke_renew(
@@ -382,6 +397,15 @@ async fn invoke_renew(
             )
             .await?;
         }
+    }
+    if let Some(test_runs) = &discovery.test_runs {
+        reconcile_test_runs(
+            &registration,
+            &test_runs.principal,
+            &test_runs.control,
+            &test_runs.invoker,
+        )
+        .await?;
     }
     if let Some(entry_gateway) = &discovery.entry_gateway {
         entry_gateway
@@ -620,6 +644,51 @@ fn renewal_grant_sync(
             }))
         }
         _ => Err(io::Error::other("Grant sync configuration is invalid.")),
+    }
+}
+
+async fn renewal_test_runs(
+    api_url: &str,
+    config: &aws_config::SdkConfig,
+) -> Result<Option<RenewalTestRuns>, io::Error> {
+    let gateway_id = env::var(ENTRY_GATEWAY_ID_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let gateway_arn = env::var(ENTRY_GATEWAY_ARN_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let gateway_url = env::var(ENTRY_GATEWAY_URL_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let dns_suffix = env::var(DNS_SUFFIX_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    match (gateway_id, gateway_arn, gateway_url, dns_suffix) {
+        (None, None, None, None) => Ok(None),
+        (Some(gateway_id), Some(gateway_arn), Some(gateway_url), Some(dns_suffix)) => {
+            let caller = aws_sdk_sts::Client::new(config)
+                .get_caller_identity()
+                .send()
+                .await
+                .map_err(|_| io::Error::other("The backend invoker identity is not available."))?
+                .arn()
+                .map(str::to_owned)
+                .and_then(|arn| normalize_iam_principal(&arn))
+                .ok_or_else(|| io::Error::other("The backend invoker identity is not valid."))?;
+            Ok(Some(RenewalTestRuns {
+                control: HttpTestRunControl::new(api_url),
+                invoker: AwsTestRunInvoker::new(
+                    config,
+                    gateway_id,
+                    gateway_arn,
+                    gateway_url,
+                    dns_suffix,
+                )
+                .map_err(|_| io::Error::other("Test run configuration is invalid."))?,
+                principal: caller,
+            }))
+        }
+        _ => Err(io::Error::other("Test run configuration is invalid.")),
     }
 }
 

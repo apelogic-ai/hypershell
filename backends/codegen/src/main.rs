@@ -174,6 +174,7 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     let mut inventory_report: Value =
         read_json(&contract_directory.join("inventory-report.schema.json"))?;
     let mut run_event: Value = read_json(&contract_directory.join("run-event.schema.json"))?;
+    let mut run_request: Value = read_json(&contract_directory.join("run-request.schema.json"))?;
     let common: Value = read_json(&contract_directory.join("common.schema.json"))?;
 
     let components = openapi
@@ -261,7 +262,16 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
     run_event_object.remove("allOf");
     definitions.insert("Backend".to_owned(), backend);
     definitions.insert("Connection".to_owned(), connection);
+    let run_request_status = run_request
+        .as_object_mut()
+        .ok_or("run request schema root is not an object")?
+        .remove("$defs")
+        .and_then(|value| value.get("status").cloned())
+        .ok_or("run request status schema is missing")?;
+    run_request["properties"]["status"] = json!({ "$ref": "#/definitions/RunRequestStatus" });
     definitions.insert("AuthorizationRequest".to_owned(), authorization_request);
+    definitions.insert("RunRequestStatus".to_owned(), run_request_status);
+    definitions.insert("RunRequest".to_owned(), run_request);
     definitions.insert("RunEvent".to_owned(), run_event);
     let inventory_definitions = agent_inventory
         .as_object_mut()

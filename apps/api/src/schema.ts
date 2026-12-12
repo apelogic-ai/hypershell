@@ -96,7 +96,7 @@ export const runs = pgTable("runs", {
   runId: text("run_id").primaryKey(),
   attemptId: text("attempt_id").notNull(),
   backendId: text("backend_id").notNull().references(() => backendRegistrations.backendId),
-  roleRef: text("role_ref").notNull(),
+  roleRef: text("role_ref"),
   flowGrantId: text("flow_grant_id").notNull(),
   flowGrantDigest: text("flow_grant_digest").notNull(),
   document: jsonb("document").notNull(),

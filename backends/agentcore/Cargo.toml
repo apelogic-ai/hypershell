@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 aws-config.workspace = true
+aws-credential-types.workspace = true
 aws-durable-execution-sdk = { git = "https://github.com/aws/aws-durable-execution-sdk-rust", tag = "v1.0.0" }
 aws-sdk-bedrockagentcore.workspace = true
 aws-sdk-bedrockagentcorecontrol.workspace = true
@@ -17,6 +18,8 @@ aws-sdk-kms.workspace = true
 aws-sdk-iam.workspace = true
 aws-sdk-lambda.workspace = true
 aws-sdk-secretsmanager.workspace = true
+aws-sdk-sts.workspace = true
+aws-sigv4.workspace = true
 aws-smithy-types.workspace = true
 aws-smithy-runtime-api.workspace = true
 aws-lc-rs.workspace = true

@@ -19,6 +19,7 @@ pub mod probe;
 pub mod run_status;
 pub mod run_token_settings;
 pub mod startup;
+pub mod test_run;
 pub mod tool_target;
 
 use hypershell_governor_core::{

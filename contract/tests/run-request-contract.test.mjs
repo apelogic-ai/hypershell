@@ -87,17 +87,23 @@ test("RunRequest binds the signed-in person, exact tools, prompt, budget and exp
   assert.equal(validate({ ...request, spec: { ...request.spec, unexpected: true } }), false);
 });
 
-test("the backend preparation status cannot carry prompt or result content", () => {
+test("the backend status separates preparation, atomic claim, and completion", () => {
   const update = openApi.components.schemas.RunRequestStatusUpdate;
   assert.equal(update.additionalProperties, false);
   assert.deepEqual(update.required.sort(), ["resourceVersion", "status", "updateId"]);
-  assert.equal(update.properties.status.additionalProperties, false);
-  assert.equal(update.properties.status.properties.prompt, undefined);
-  assert.equal(update.properties.status.properties.resultText, undefined);
-  assert.deepEqual(
-    update.properties.status.required.sort(),
-    ["callerPrincipal", "conditions", "harnessId", "observedGeneration", "phase"],
-  );
+  assert.equal(update.properties.status.oneOf.length, 3);
+  const [prepared, running, succeeded] = update.properties.status.oneOf;
+  for (const status of [prepared, running, succeeded]) {
+    assert.equal(status.additionalProperties, false);
+    assert.equal(status.properties.prompt, undefined);
+  }
+  assert.equal(prepared.properties.phase.const, "Prepared");
+  assert.equal(prepared.properties.resultText, undefined);
+  assert.equal(running.properties.phase.const, "Running");
+  assert.equal(running.properties.resultText, undefined);
+  assert.equal(succeeded.properties.phase.const, "Succeeded");
+  assert.ok(succeeded.properties.runRef);
+  assert.equal(succeeded.properties.resultText, undefined);
 });
 
 test("a FlowGrant can name the signed-in person separately from its transport caller", () => {

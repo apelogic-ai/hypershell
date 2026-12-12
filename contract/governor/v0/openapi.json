@@ -1413,10 +1413,12 @@
         },
         "responses": {
           "200": {
-            "description": "An identical report is replayed with the existing Run."
+            "description": "An identical report is replayed with the existing Run.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Run" } } }
           },
           "201": {
-            "description": "The backend-created Run is materialized."
+            "description": "The backend-created Run is materialized.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Run" } } }
           },
           "default": { "$ref": "#/components/responses/Error" }
         }
@@ -2348,7 +2350,6 @@
           "phase": { "type": "string", "minLength": 1 },
           "expiresAt": { "type": "string", "format": "date-time" },
           "runId": { "type": "string", "minLength": 1 },
-          "resultText": { "type": "string" },
           "failureReason": { "type": "string", "minLength": 1 }
         }
       },
@@ -3038,7 +3039,7 @@
       "PortalRunSummary": {
         "type": "object",
         "description": "A neutral tenant-facing run summary. Task inputs are never included.",
-        "required": ["runId", "agentId", "backendId", "roleRef", "status", "startedAt"],
+        "required": ["runId", "agentId", "backendId", "status", "startedAt"],
         "properties": {
           "runId": { "type": "string", "minLength": 1 },
           "agentId": { "type": "string", "minLength": 1 },
@@ -3304,26 +3305,54 @@
       "RunRequestStatusUpdate": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Strict because only the authenticated backend's non-sensitive preparation observation may be accepted. Prompt and result content are forbidden here.",
+        "description": "Strict because only the authenticated backend's non-sensitive lifecycle observation may be accepted. Prompt content is forbidden here.",
         "required": ["updateId", "resourceVersion", "status"],
         "properties": {
           "updateId": { "type": "string", "minLength": 1 },
           "resourceVersion": { "type": "string", "minLength": 1 },
           "status": {
-            "type": "object",
-            "additionalProperties": false,
-            "description": "Strict because preparation may report only the backend's exact caller principal and harness identity.",
-            "required": ["observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId"],
-            "properties": {
-              "observedGeneration": { "type": "integer", "minimum": 0 },
-              "conditions": {
-                "type": "array",
-                "items": { "$ref": "./common.schema.json#/$defs/condition" }
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+          "description": "Strict because a prepared test run may report only the caller and harness chosen by the backend.",
+                "required": ["observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId"],
+                "properties": {
+                  "observedGeneration": { "type": "integer", "minimum": 0 },
+                  "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
+                  "phase": { "const": "Prepared" },
+                  "callerPrincipal": { "type": "string", "minLength": 1 },
+                  "harnessId": { "type": "string", "minLength": 1 }
+                }
               },
-              "phase": { "const": "Prepared" },
-              "callerPrincipal": { "type": "string", "minLength": 1 },
-              "harnessId": { "type": "string", "minLength": 1 }
-            }
+              {
+                "type": "object",
+                "additionalProperties": false,
+          "description": "Strict because a running test run may preserve only its admitted caller and harness.",
+                "required": ["observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId"],
+                "properties": {
+                  "observedGeneration": { "type": "integer", "minimum": 0 },
+                  "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
+                  "phase": { "const": "Running" },
+                  "callerPrincipal": { "type": "string", "minLength": 1 },
+                  "harnessId": { "type": "string", "minLength": 1 }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+          "description": "Strict because a completed test run may add only its link to the existing Run evidence.",
+                "required": ["observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId", "runRef"],
+                "properties": {
+                  "observedGeneration": { "type": "integer", "minimum": 0 },
+                  "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
+                  "phase": { "const": "Succeeded" },
+                  "callerPrincipal": { "type": "string", "minLength": 1 },
+                  "harnessId": { "type": "string", "minLength": 1 },
+                  "runRef": { "$ref": "./common.schema.json#/$defs/strictObjectReference" }
+                }
+              }
+            ]
           }
         }
       },
@@ -3345,33 +3374,10 @@
       },
       "BackendCreatedRunRequest": {
         "type": "object",
-        "properties": {
-          "attemptId": { "type": "string" },
-          "source": {
-            "type": "object",
-            "properties": {
-              "triggerRef": { "type": "string" },
-              "sourceOccurrence": { "type": "string" }
-            }
-          },
-          "workflowDigest": { "type": "string" },
-          "flowGrantRef": {
-            "type": "object",
-            "properties": {
-              "id": { "type": "string" },
-              "digest": { "type": "string" }
-            }
-          },
-          "policySequence": { "type": "integer", "minimum": 1 },
-          "principal": {
-            "type": "object",
-            "properties": {
-              "roleRef": { "type": "string" }
-            }
-          },
-          "inputsDigest": { "type": "string" },
-          "startedAt": { "type": "string", "format": "date-time" }
-        }
+        "additionalProperties": false,
+        "description": "Strict because every Run identity and authority field is derived from the authenticated backend's same-ID RunRequest and signed FlowGrant.",
+        "required": [],
+        "properties": {}
       },
       "DecisionRequest": {
         "type": "object",
