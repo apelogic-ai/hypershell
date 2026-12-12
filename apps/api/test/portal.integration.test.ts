@@ -339,6 +339,20 @@ test("tenant owners register, edit and unregister a catalog-scoped agent envelop
   assert.equal(replay.status, 200);
   assert.deepEqual(await replay.json(), registration);
 
+  const legacyRegistration = {
+    agentId: "legacy-agent",
+    launcherArn: firstLauncher,
+    owner: "platform-team",
+  };
+  const legacy = await create(firstToken, legacyRegistration);
+  assert.equal(legacy.status, 201);
+  assert.deepEqual(await legacy.json(), {
+    ...legacyRegistration,
+    displayName: legacyRegistration.agentId,
+    tools: [],
+  });
+  assert.equal((await write(firstToken, "DELETE", "/api/v1/agents/legacy-agent")).status, 204);
+
   const changed = await create(firstToken, { ...registration, owner: "different-team" });
   assert.equal(changed.status, 409);
   assert.match((await changed.json() as { reason: string }).reason, /already registered/u);

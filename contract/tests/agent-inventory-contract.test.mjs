@@ -124,7 +124,7 @@ test("the platform registers and manages an agent envelope without its definitio
 
   const request = openApi.components.schemas.AgentRegistrationRequest;
   assert.equal(request.additionalProperties, false);
-  assert.deepEqual(request.required, ["agentId", "displayName", "launcherArn", "owner", "tools"]);
+  assert.deepEqual(request.required, ["agentId", "launcherArn", "owner"]);
   assert.deepEqual(Object.keys(request.properties), [
     "agentId",
     "displayName",
@@ -134,6 +134,8 @@ test("the platform registers and manages an agent envelope without its definitio
     "definitionHash",
   ]);
   assert.ok(!Object.hasOwn(request.properties, "definition"));
+  assert.match(request.properties.displayName.description, /defaults to the agent ID/iu);
+  assert.match(request.properties.tools.description, /defaults to an empty envelope/iu);
 
   const registered = openApi.components.schemas.RegisteredAgent;
   assert.deepEqual(registered.required, ["agentId", "displayName", "launcherArn", "owner", "tools"]);
