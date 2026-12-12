@@ -56,6 +56,7 @@ POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the
 POST /api/v1/governor/connections/{connection_id}/authorization-code:resolve the \`authorizationRequestId\` request property \`format\` changed from \`none\` to \`uuid\`
 GET /api/v1/backends added \`subschema #1, subschema #2\` to the \`items/items/spec/capabilities/connectionKinds/items/oneOf[subschema #2]/delegatedAuthorization\` response property \`oneOf\` list for the response status \`200\`
 POST /api/v1/connections/{connection_id}/authorization-requests the response property \`authorizationUrl\` became optional for the status \`201\`
+GET /api/v1/runs the response property \`items/items/roleRef\` became optional for the status \`200\`
 `;
 
 // The last four entries open a published connection key's algorithm and public key in the Backend document, so a
@@ -64,8 +65,9 @@ POST /api/v1/connections/{connection_id}/authorization-requests the response pro
 // value that no backend could ever decrypt, with the version 2 envelope. No caller of the first format exists.
 // The six before the final two make the previously unimplemented delegated-authorization placeholders match the
 // authenticated, subject-bound, resource-versioned lifecycle before a contract release or caller exists. The final
-// two let that pre-release lifecycle add a backend-owned consent variant whose URL arrives asynchronously.
-test("the breaking-change exception is limited to 51 pre-release changes", async () => {
+// two let that pre-release lifecycle add a backend-owned consent variant whose URL arrives asynchronously. The last
+// one lets a person-started run omit the service role that it does not have.
+test("the breaking-change exception is limited to 52 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",
