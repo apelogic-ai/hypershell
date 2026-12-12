@@ -11,7 +11,10 @@ describe("agent management", () => {
     const remove = vi.fn(async () => ({ kind: "removed" as const }));
     render(<AgentManagement
       agentId="review-agent"
-      availableTools={["readItem", "editItem"]}
+      availableTools={[
+        { name: "readItem", action: "read" },
+        { name: "editItem", action: "write" },
+      ]}
       selectedTools={["readItem"]}
       edit={edit}
       remove={remove}
@@ -26,5 +29,21 @@ describe("agent management", () => {
     expect(screen.getByText("Unregister this agent?")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Unregister agent" }));
     await waitFor(() => expect(remove).toHaveBeenCalledWith("review-agent"));
+  });
+
+  it("keeps an empty envelope closed until its owner chooses to edit it", () => {
+    render(<AgentManagement
+      agentId="review-agent"
+      availableTools={[{ name: "readItem", action: "read" }]}
+      selectedTools={[]}
+      edit={vi.fn()}
+      remove={vi.fn()}
+    />);
+
+    expect(screen.getByRole("button", { name: "Edit envelope" })).toBeVisible();
+    expect(screen.queryByRole("checkbox", { name: "readItem" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Edit envelope" }));
+    expect(screen.getByRole("checkbox", { name: "readItem" })).toBeVisible();
+    expect(screen.getByText("Read")).toBeVisible();
   });
 });

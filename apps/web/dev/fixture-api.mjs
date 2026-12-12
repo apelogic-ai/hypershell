@@ -338,7 +338,7 @@ function backendList() {
             kind: "jira",
             modes: ["service", "delegated"],
             tools: [
-              { name: "searchJql", action: "read" },
+              { name: "searchIssues", action: "read" },
               { name: "getIssue", action: "read" },
               { name: "editIssue", action: "write" },
             ],

@@ -50,8 +50,14 @@ test.describe("at desktop width", () => {
     await page.getByRole("checkbox", { name: "editIssue" }).check();
     await page.getByRole("button", { name: "Save envelope" }).click();
     await expect(page.getByText("Envelope saved.")).toBeVisible();
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "desktop-manage-agent.png"), fullPage: true });
+    }
     await page.getByRole("button", { name: "Unregister" }).click();
     await expect(page.getByText("Unregister this agent?")).toBeVisible();
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "desktop-unregister-agent.png"), fullPage: true });
+    }
     await page.getByRole("button", { name: "Unregister agent" }).click();
     await expect(page).toHaveURL(/\/agents$/u);
     await expect(page.getByRole("link", { name: "Release reviewer" })).not.toBeVisible();
@@ -75,6 +81,12 @@ test.describe("at phone width", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "phone-agent.png"), fullPage: true });
+      await page.screenshot({ path: join(screenshotDirectory, "phone-manage-agent.png"), fullPage: true });
+    }
+    await main.getByRole("button", { name: "Unregister" }).click();
+    await expect(main.getByText("Unregister this agent?")).toBeVisible();
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "phone-unregister-agent.png"), fullPage: true });
     }
   });
 

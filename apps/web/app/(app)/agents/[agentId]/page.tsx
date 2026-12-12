@@ -69,7 +69,7 @@ async function AgentSummary({ session, agentId, returnPath }: {
         {runtime === undefined ? null : <><dt>Governance</dt><dd>{row!.governance}</dd></>}
         {detail.agent.launcherArn === undefined ? null : <><dt>Launcher</dt><dd className="break-all font-mono text-sm">{detail.agent.launcherArn}</dd></>}
         {detail.agent.owner === undefined ? null : <><dt>Owner</dt><dd>{detail.agent.owner}</dd></>}
-        {detail.agent.tools === undefined ? null : <><dt>Envelope tools</dt><dd>{envelopeTools.length === 0 ? "None" : envelopeTools.join(", ")}</dd></>}
+        {detail.agent.tools === undefined ? null : <><dt>Envelope tools</dt><dd>{envelopeTools.length === 0 ? "No tools set" : envelopeTools.join(", ")}</dd></>}
         {detail.agent.definitionHash === undefined ? null : <><dt>Definition hash</dt><dd className="break-all font-mono text-sm">{detail.agent.definitionHash}</dd></>}
       </dl>
       {gaps.length === 0 ? null : (
@@ -100,7 +100,7 @@ async function AgentSummary({ session, agentId, returnPath }: {
       {session.role !== "admin" || detail.agent.launcherArn === undefined ? null : (
         <AgentManagement
           agentId={detail.agent.agentId}
-          availableTools={launcher?.tools ?? envelopeTools}
+          availableTools={launcher?.tools ?? envelopeTools.map((name) => ({ name }))}
           selectedTools={envelopeTools}
           edit={editAgentEnvelope}
           remove={unregisterAgent}

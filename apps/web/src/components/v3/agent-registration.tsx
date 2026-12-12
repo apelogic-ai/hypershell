@@ -72,15 +72,21 @@ export function AgentRegistration({ launchers, register }: AgentRegistrationProp
         {launcher.tools.length === 0 ? (
           <p className="m-0 text-sm text-muted-foreground">This backend has not declared any tools.</p>
         ) : launcher.tools.map((tool) => (
-          <label className="flex items-center gap-2 text-sm" key={tool}>
+          <label className="flex items-center gap-2 text-sm" key={tool.name}>
             <input
-              checked={tools.includes(tool)}
+              aria-label={tool.name}
+              checked={tools.includes(tool.name)}
               type="checkbox"
               onChange={(event) => setTools((current) =>
-                event.target.checked ? [...current, tool] : current.filter((item) => item !== tool)
+                event.target.checked ? [...current, tool.name] : current.filter((item) => item !== tool.name)
               )}
             />
-            <span className="font-mono">{tool}</span>
+            <span className="font-mono">{tool.name}</span>
+            {tool.action === undefined ? null : (
+              <span className="rounded-control border border-input px-1.5 py-0.5 text-xs text-muted-foreground">
+                {tool.action[0]!.toUpperCase()}{tool.action.slice(1)}
+              </span>
+            )}
           </label>
         ))}
       </fieldset>

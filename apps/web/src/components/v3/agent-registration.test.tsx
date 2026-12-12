@@ -14,7 +14,10 @@ describe("agent registration", () => {
           launcherArn: "arn:example:runtime/shared",
           name: "Shared launcher",
           backendName: "Primary backend",
-          tools: ["readItem", "editItem"],
+          tools: [
+            { name: "readItem", action: "read" },
+            { name: "editItem", action: "write" },
+          ],
         },
       ]}
       register={register}
@@ -23,6 +26,8 @@ describe("agent registration", () => {
     fireEvent.change(screen.getByLabelText("Agent ID"), { target: { value: "review-agent" } });
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Review agent" } });
     fireEvent.change(screen.getByLabelText("Owner"), { target: { value: "Platform team" } });
+    expect(screen.getByText("Read")).toBeVisible();
+    expect(screen.getByText("Write")).toBeVisible();
     fireEvent.click(screen.getByRole("checkbox", { name: "editItem" }));
     fireEvent.click(screen.getByRole("button", { name: "Register agent" }));
 

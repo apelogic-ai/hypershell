@@ -6,7 +6,7 @@ export interface AgentBackendList {
       capabilities?: {
         connectionKinds?: Array<string | {
           kind: string;
-          tools?: Array<{ name: string }>;
+          tools?: AgentTool[];
         }>;
       };
     };
@@ -29,7 +29,12 @@ export interface AgentLauncher {
   launcherArn: string;
   name: string;
   backendName: string;
-  tools: string[];
+  tools: AgentTool[];
+}
+
+export interface AgentTool {
+  name: string;
+  action?: "read" | "write" | "delete";
 }
 
 export interface RegisterAgentInput {
@@ -55,9 +60,9 @@ export function agentLaunchers(
   return backends.items.flatMap((backend) => {
     const inventory = inventoryByBackend.get(backend.metadata.id);
     if (inventory === undefined) return [];
-    const tools = [...new Set((backend.spec?.capabilities?.connectionKinds ?? []).flatMap((kind) =>
-      typeof kind === "string" ? [] : (kind.tools ?? []).map((tool) => tool.name)
-    ))];
+    const tools = [...new Map((backend.spec?.capabilities?.connectionKinds ?? []).flatMap((kind) =>
+      typeof kind === "string" ? [] : (kind.tools ?? [])
+    ).map((tool) => [tool.name, tool])).values()];
     const backendName = backends.identities?.find(({ backendId }) => backendId === backend.metadata.id)?.backendIdentity
       ?? backend.spec?.displayName
       ?? backend.metadata.id;

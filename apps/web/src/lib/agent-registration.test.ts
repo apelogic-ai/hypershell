@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { agentLaunchers } from "./agent-registration.ts";
+import { agentLaunchers, type AgentBackendList } from "./agent-registration.ts";
 
 describe("agent launchers", () => {
   it("pairs each discovered runtime with only its backend's declared tools", () => {
-    const backends = {
+    const backends: AgentBackendList = {
       items: [
         {
           metadata: { id: "backend-one" },
@@ -13,8 +13,8 @@ describe("agent launchers", () => {
             displayName: "Primary backend",
             capabilities: {
               connectionKinds: [
-                { kind: "work-items", tools: [{ name: "readItem" }, { name: "editItem" }] },
-                { kind: "chat", tools: [{ name: "sendMessage" }, { name: "readItem" }] },
+                { kind: "work-items", tools: [{ name: "readItem", action: "read" }, { name: "editItem", action: "write" }] },
+                { kind: "chat", tools: [{ name: "sendMessage", action: "write" }, { name: "readItem", action: "read" }] },
               ],
             },
           },
@@ -23,7 +23,7 @@ describe("agent launchers", () => {
           metadata: { id: "backend-two" },
           spec: {
             displayName: "Secondary backend",
-            capabilities: { connectionKinds: [{ kind: "files", tools: [{ name: "readFile" }] }] },
+            capabilities: { connectionKinds: [{ kind: "files", tools: [{ name: "readFile", action: "read" }] }] },
           },
         },
       ],
@@ -55,13 +55,17 @@ describe("agent launchers", () => {
         launcherArn: "arn:example:runtime/shared-one",
         name: "Shared launcher",
         backendName: "Primary backend",
-        tools: ["readItem", "editItem", "sendMessage"],
+        tools: [
+          { name: "readItem", action: "read" },
+          { name: "editItem", action: "write" },
+          { name: "sendMessage", action: "write" },
+        ],
       },
       {
         launcherArn: "arn:example:runtime/shared-two",
         name: "shared-two",
         backendName: "Secondary backend",
-        tools: ["readFile"],
+        tools: [{ name: "readFile", action: "read" }],
       },
     ]);
   });
