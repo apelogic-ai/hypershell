@@ -775,3 +775,31 @@ resource "aws_iam_role_policy" "governor_renewal_entry_gateway" {
     ]
   })
 }
+
+resource "aws_iam_role_policy" "governor_renewal_cancel" {
+  count = var.discovery_only ? 0 : 1
+
+  name = "${local.names.governor_renewal_policy}-cancel"
+  role = aws_iam_role.execution["governor_renewal"].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunctionUrl"]
+        Resource = [aws_lambda_function.cancel[0].arn]
+        Condition = {
+          StringEquals = { "lambda:FunctionUrlAuthType" = "AWS_IAM" }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = [aws_lambda_function.cancel[0].arn]
+        Condition = {
+          Bool = { "lambda:InvokedViaFunctionUrl" = "true" }
+        }
+      },
+    ]
+  })
+}

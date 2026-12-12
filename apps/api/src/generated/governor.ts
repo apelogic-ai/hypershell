@@ -1611,7 +1611,7 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": components["schemas"]["StatusUpdate"] | components["schemas"]["ConnectionStatusUpdate"] | components["schemas"]["AuthorizationRequestStatusUpdate"] | components["schemas"]["RunRequestStatusUpdate"];
+                    "application/json": components["schemas"]["StatusUpdate"] | components["schemas"]["ConnectionStatusUpdate"] | components["schemas"]["AuthorizationRequestStatusUpdate"] | components["schemas"]["RunRequestStatusUpdate"] | components["schemas"]["RunStatusUpdate"];
                 };
             };
             responses: {
@@ -3219,6 +3219,20 @@ export interface components {
             /** @description A plain-language reason recorded with the stop request. */
             reason: string;
         };
+        /** @description Strict because a Run status update carries only backend-observed state, never task input or authority. */
+        RunStatusUpdate: {
+            updateId: string;
+            resourceVersion: string;
+            /** @description Strict because a stop confirmation carries only the observed generation, neutral conditions, phase, and finish time. */
+            status: {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @description Known values include Cancelled; consumers must handle unknown values. */
+                phase: string;
+                /** Format: date-time */
+                finishedAt?: string;
+            };
+        };
         PortalRunDetail: components["schemas"]["PortalRunSummary"] & {
             admission: {
                 /** @description Known values are allowed, refused and held; clients handle unknown values. */
@@ -4433,6 +4447,7 @@ export interface components {
             };
             status: {
                 observedGeneration: number;
+                /** @description A Revoked condition is True only after the backend confirms authority revocation or observes a refused call after the stop request. */
                 conditions: components["schemas"]["condition"][];
                 /** @description Known values are Pending, Claimed, Running, Succeeded, Failed, Lost, and Cancelled; consumers must handle unknown values. */
                 phase: string;

@@ -1940,10 +1940,11 @@ run "enforces_sensitive_role_permissions" {
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"entry_gateway_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"cancel_runtime\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_renewal_cancel\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"governor_renewal_entry_gateway\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"runtime_network_boundary\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
       length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"interceptor_updater\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 1 &&
-      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 7
+      length(regexall("resource\\s+\"aws_iam_role_policy\"\\s+\"", join("\n", [for tf_file in fileset(path.module, "*.tf") : file("${path.module}/${tf_file}")]))) == 8
     )
     error_message = "All module roles and inline policies must come from the inventoried base table, the tested alias updater, and one tested Runtime grant."
   }
@@ -2491,7 +2492,7 @@ run "schedules_lease_renewal" {
 
   assert {
     condition = (
-      length(aws_lambda_function.governor_renewal.environment[0].variables) == 19 &&
+      length(aws_lambda_function.governor_renewal.environment[0].variables) == 20 &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_RECIPES"] == "jira" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION"] == "${var.name_prefix}-connection-provisioner" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_NETWORK"] == "open" &&
@@ -2510,6 +2511,7 @@ run "schedules_lease_renewal" {
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_TABLE"] == aws_dynamodb_table.grants[0].name &&
       jsondecode(aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUNTIME_ARNS"]) == [aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn] &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_PRIVATE_NETWORK_VPC_ID"] == var.private_network.vpc_id &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_RUN_CANCEL_URL"] == aws_lambda_function_url.cancel[0].function_url &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS"] == "600"
     )
     error_message = "The renewal function must receive only its renewal, discovery, entry response, local grant-sync, and held-run authority coordinates."
@@ -3219,11 +3221,29 @@ run "plans_local_run_authority_boundaries" {
     condition = (
       aws_lambda_function_url.cancel[0].authorization_type == "AWS_IAM" &&
       aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_INTERCEPTOR_MODE"] == "run-api" &&
+      aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_RUN_CONTROLLER_PRINCIPAL"] == aws_iam_role.execution["governor_renewal"].arn &&
       jsondecode(aws_lambda_function.cancel[0].environment[0].variables["HYPERSHELL_RUNTIME_ENDPOINTS"]) == {
         (aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn) = "DEFAULT"
       }
     )
     error_message = "The in-account run API must require native AWS IAM authentication and receive the install-owned Runtime endpoint."
+  }
+
+  assert {
+    condition = (
+      length(aws_iam_role_policy.governor_renewal_cancel) == 1 &&
+      toset(flatten([
+        for statement in jsondecode(aws_iam_role_policy.governor_renewal_cancel[0].policy).Statement : [
+          for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
+        ]
+        ])) == toset([
+        "lambda:InvokeFunctionUrl|${aws_lambda_function.cancel[0].arn}",
+        "lambda:InvokeFunction|${aws_lambda_function.cancel[0].arn}",
+      ]) &&
+      jsondecode(aws_iam_role_policy.governor_renewal_cancel[0].policy).Statement[0].Condition.StringEquals["lambda:FunctionUrlAuthType"] == "AWS_IAM" &&
+      jsondecode(aws_iam_role_policy.governor_renewal_cancel[0].policy).Statement[1].Condition.Bool["lambda:InvokedViaFunctionUrl"] == "true"
+    )
+    error_message = "Only renewal may invoke the cancellation function, and only through its IAM-authorized URL."
   }
 }
 

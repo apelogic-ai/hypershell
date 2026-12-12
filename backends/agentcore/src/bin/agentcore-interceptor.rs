@@ -12,10 +12,12 @@ use hypershell_agentcore::{
     entry_identity::{IamIdentityVerifier, ReqwestStsIdentityClient, SystemIdentityClock},
     grant_source::FreshGrantSource,
     interceptor::Interceptor,
-    run_status::{RunStatus, RunStatusService},
+    run_status::{RunStatus, RunStatusReader, RunStatusService},
     run_token_settings::{RunTokenAudienceCardinality, RunTokenSettings, parse_run_token_settings},
 };
-use hypershell_governor_core::authority::{AuthorityKeySet, AuthorityVerifier, SystemClock};
+use hypershell_governor_core::authority::{
+    AuthorityKeySet, AuthorityVerifier, SystemClock, normalize_iam_principal,
+};
 use lambda_runtime::{Error, LambdaEvent, service_fn};
 use serde_json::{Value, json};
 use std::{collections::HashMap, env, io, sync::Arc};
@@ -30,6 +32,7 @@ const RUN_TOKEN_TTL_ENV: &str = "HYPERSHELL_RUN_TOKEN_VALID_FOR_SECONDS";
 const LONGEST_CALL_ENV: &str = "HYPERSHELL_LONGEST_CALL_SECONDS";
 const GOVERNED_RUNTIMES_ENV: &str = "HYPERSHELL_GOVERNED_RUNTIMES";
 const RUNTIME_ENDPOINTS_ENV: &str = "HYPERSHELL_RUNTIME_ENDPOINTS";
+const RUN_CONTROLLER_PRINCIPAL_ENV: &str = "HYPERSHELL_RUN_CONTROLLER_PRINCIPAL";
 const STS_DNS_SUFFIX_ENV: &str = "HYPERSHELL_STS_DNS_SUFFIX";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -166,6 +169,14 @@ fn is_response_event(event: &Value) -> bool {
 
 async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
     let runtime_endpoints = Arc::new(required_json_string_map(RUNTIME_ENDPOINTS_ENV)?);
+    let controller_principal = env::var(RUN_CONTROLLER_PRINCIPAL_ENV)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            normalize_iam_principal(&value)
+                .ok_or_else(|| io::Error::other("The run controller identity is invalid."))
+        })
+        .transpose()?;
     let authority = DynamoAuthorityStore::new(
         DynamoClient::new(sdk_config),
         required_env(AUTHORITY_TABLE_ENV)?,
@@ -177,13 +188,24 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
         let runtime_endpoints = Arc::clone(&runtime_endpoints);
         let status = status.clone();
         let stopper = stopper.clone();
+        let controller_principal = controller_principal.clone();
         async move {
             let request = match run_api_request(&event.payload) {
                 Ok(request) => request,
                 Err(_) => return Ok::<_, Error>(run_api_refusal()),
             };
             let (run_id, caller_principal) = request.coordinates();
-            let current = match status.read(run_id, caller_principal).await {
+            let effective_caller = if matches!(request, RunApiRequest::Cancel { .. })
+                && is_run_controller(caller_principal, controller_principal.as_deref())
+            {
+                match authority.run_record(run_id).await {
+                    Ok(Some(record)) => record.caller_principal,
+                    _ => return Ok(run_api_refusal()),
+                }
+            } else {
+                caller_principal.to_owned()
+            };
+            let current = match status.read(run_id, &effective_caller).await {
                 Ok(current) => current,
                 Err(_) => return Ok(run_api_refusal()),
             };
@@ -194,7 +216,7 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
                     run_id,
                     &current.agent_ref.id,
                     None,
-                    caller_principal,
+                    &effective_caller,
                     runtime_endpoints.as_ref(),
                 )
                 .await
@@ -212,6 +234,12 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
         }
     }))
     .await
+}
+
+fn is_run_controller(caller_principal: &str, expected: Option<&str>) -> bool {
+    expected.is_some_and(|expected| {
+        normalize_iam_principal(caller_principal).as_deref() == Some(expected)
+    })
 }
 
 fn entry_coordinates(
@@ -377,8 +405,8 @@ fn required_env(name: &str) -> Result<String, io::Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        InterceptorMode, RunApiRequest, entry_coordinates, is_response_event, load_public_key,
-        run_api_request,
+        InterceptorMode, RunApiRequest, entry_coordinates, is_response_event, is_run_controller,
+        load_public_key, run_api_request,
     };
     use aws_sdk_kms::{
         Client as KmsClient,
@@ -518,6 +546,21 @@ mod tests {
         *malformed.get_mut("rawPath").expect("path") = json!("/api/v1/runs/a/b");
         assert!(run_api_request(&malformed).is_err());
         assert!(run_api_request(&json!({})).is_err());
+    }
+
+    #[test]
+    fn only_the_configured_controller_role_gets_privileged_cancellation() {
+        let controller = "arn:aws:iam::111122223333:role/run-controller";
+        assert!(is_run_controller(controller, Some(controller)));
+        assert!(is_run_controller(
+            "arn:aws:sts::111122223333:assumed-role/run-controller/session-one",
+            Some(controller),
+        ));
+        assert!(!is_run_controller(
+            "arn:aws:iam::111122223333:role/another-controller",
+            Some(controller),
+        ));
+        assert!(!is_run_controller(controller, None));
     }
 
     #[tokio::test]

@@ -330,7 +330,7 @@ beforeEach(async () => {
   await sql`
     TRUNCATE run_request_status_updates, run_requests, held_run_decisions, held_runs, tenant_owners, end_user_identities, end_users, portal_read_audit, inventory_reports, agent_connections, registered_agents, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts,
-             runs, authority_status_updates, authority_admission_attempts,
+             run_status_updates, runs, authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts, governor_credentials,
              backend_registrations, enrollment_tokens
   `;
@@ -2055,4 +2055,86 @@ test("tenant owners and admins stop only their active runs without claiming revo
   assert.equal(ended!.document.metadata.generation, 1);
   assert.equal(ended!.document.spec.desiredState, "Active");
   assert.equal("stopRequest" in ended!.document.spec, false);
+
+  const resources = await fetch(`${baseUrl}/api/v1/governor/resources?limit=100`, {
+    headers: governorHeaders(backend),
+  });
+  assert.equal(resources.status, 200, await resources.clone().text());
+  const stoppedResource = (await resources.json() as { items: Array<Record<string, any>> }).items
+    .find((item) => item.kind === "Run" && item.metadata.id === activeRunId);
+  assert.deepEqual(stoppedResource, changed!.document);
+  const foreignResources = await fetch(`${baseUrl}/api/v1/governor/resources?limit=100`, {
+    headers: governorHeaders(foreignBackend),
+  });
+  assert.equal(foreignResources.status, 200);
+  assert.equal(
+    (await foreignResources.json() as { items: Array<Record<string, any>> }).items
+      .some((item) => item.kind === "Run" && item.metadata.id === activeRunId),
+    false,
+  );
+
+  const updateId = randomUUID();
+  const confirmedStatus = {
+    observedGeneration: 2,
+    conditions: [{
+      type: "Revoked",
+      status: "True",
+      reason: "BackendConfirmed",
+      lastTransitionTime: "2026-12-12T10:01:00.000Z",
+    }],
+    phase: "Cancelled",
+    finishedAt: "2026-12-12T10:01:00.000Z",
+  };
+  const updateStatus = (
+    target: typeof backend,
+    runId: string,
+    id: string,
+    resourceVersion: string,
+    status = confirmedStatus,
+  ) => fetch(
+    `${baseUrl}/api/v1/governor/resources/Run/${runId}/status`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(target), "content-type": "application/json" },
+      body: JSON.stringify({ updateId: id, resourceVersion, status }),
+    },
+  );
+  assert.equal((await updateStatus(
+    foreignBackend,
+    activeRunId,
+    randomUUID(),
+    changed!.document.metadata.resourceVersion,
+  )).status, 404);
+  assert.equal((await updateStatus(
+    backend,
+    endedRunId,
+    randomUUID(),
+    ended!.document.metadata.resourceVersion,
+    { ...confirmedStatus, observedGeneration: 1 },
+  )).status, 409);
+  const confirmed = await updateStatus(
+    backend,
+    activeRunId,
+    updateId,
+    changed!.document.metadata.resourceVersion,
+  );
+  assert.equal(confirmed.status, 200, await confirmed.clone().text());
+  const confirmedRun = await confirmed.json() as Record<string, any>;
+  assert.deepEqual(confirmedRun.status, confirmedStatus);
+  assert.equal(confirmedRun.metadata.generation, 2);
+  assert.notEqual(confirmedRun.metadata.resourceVersion, changed!.document.metadata.resourceVersion);
+  const replayedConfirmation = await updateStatus(
+    backend,
+    activeRunId,
+    updateId,
+    changed!.document.metadata.resourceVersion,
+  );
+  assert.equal(replayedConfirmation.status, 200);
+  assert.deepEqual(await replayedConfirmation.json(), confirmedRun);
+  assert.equal((await updateStatus(
+    backend,
+    activeRunId,
+    randomUUID(),
+    changed!.document.metadata.resourceVersion,
+  )).status, 409);
 });

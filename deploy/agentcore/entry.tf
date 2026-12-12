@@ -326,9 +326,10 @@ resource "aws_lambda_function" "cancel" {
 
   environment {
     variables = {
-      HYPERSHELL_INTERCEPTOR_MODE  = "run-api"
-      HYPERSHELL_AUTHORITY_TABLE   = aws_dynamodb_table.authority[0].name
-      HYPERSHELL_RUNTIME_ENDPOINTS = jsonencode(local.runtime_endpoints)
+      HYPERSHELL_INTERCEPTOR_MODE         = "run-api"
+      HYPERSHELL_AUTHORITY_TABLE          = aws_dynamodb_table.authority[0].name
+      HYPERSHELL_RUNTIME_ENDPOINTS        = jsonencode(local.runtime_endpoints)
+      HYPERSHELL_RUN_CONTROLLER_PRINCIPAL = aws_iam_role.execution["governor_renewal"].arn
     }
   }
 

@@ -73,6 +73,7 @@
         "observedGeneration": { "type": "integer", "minimum": 0 },
         "conditions": {
           "type": "array",
+          "description": "A Revoked condition is True only after the backend confirms authority revocation or observes a refused call after the stop request.",
           "items": { "$ref": "common.schema.json#/$defs/condition" }
         },
         "phase": {

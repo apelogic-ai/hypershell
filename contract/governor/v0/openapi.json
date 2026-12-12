@@ -1080,7 +1080,8 @@
                   { "$ref": "#/components/schemas/StatusUpdate" },
                   { "$ref": "#/components/schemas/ConnectionStatusUpdate" },
                   { "$ref": "#/components/schemas/AuthorizationRequestStatusUpdate" },
-                  { "$ref": "#/components/schemas/RunRequestStatusUpdate" }
+                  { "$ref": "#/components/schemas/RunRequestStatusUpdate" },
+                  { "$ref": "#/components/schemas/RunStatusUpdate" }
                 ]
               }
             }
@@ -3107,6 +3108,31 @@
             "type": "string",
             "minLength": 1,
             "description": "A plain-language reason recorded with the stop request."
+          }
+        }
+      },
+      "RunStatusUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because a Run status update carries only backend-observed state, never task input or authority.",
+        "required": ["updateId", "resourceVersion", "status"],
+        "properties": {
+          "updateId": { "type": "string", "minLength": 1 },
+          "resourceVersion": { "type": "string", "minLength": 1 },
+          "status": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Strict because a stop confirmation carries only the observed generation, neutral conditions, phase, and finish time.",
+            "required": ["observedGeneration", "conditions", "phase"],
+            "properties": {
+              "observedGeneration": { "type": "integer", "minimum": 0 },
+              "conditions": {
+                "type": "array",
+                "items": { "$ref": "./common.schema.json#/$defs/condition" }
+              },
+              "phase": { "type": "string", "minLength": 1, "description": "Known values include Cancelled; consumers must handle unknown values." },
+              "finishedAt": { "type": "string", "format": "date-time" }
+            }
           }
         }
       },

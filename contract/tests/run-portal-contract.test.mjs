@@ -53,6 +53,16 @@ test("privileged tenant users can request a neutral run stop without claiming re
   assert.equal(request.properties.reason.minLength, 1);
 });
 
+test("an enrolled backend reports neutral run status after it handles a stop", () => {
+  const update = openApi.paths["/api/v1/governor/resources/{kind}/{resource_id}/status"].put;
+  const choices = update.requestBody.content["application/json"].schema.anyOf;
+  assert.ok(choices.some((choice) => choice.$ref === "#/components/schemas/RunStatusUpdate"));
+  const run = openApi.components.schemas.RunStatusUpdate;
+  assert.deepEqual(run.required, ["updateId", "resourceVersion", "status"]);
+  assert.deepEqual(run.properties.status.required, ["observedGeneration", "conditions", "phase"]);
+  assert.equal(run.properties.status.properties.finishedAt.format, "date-time");
+});
+
 test("portal run views are evolvable projections, not task input documents", () => {
   const schemas = openApi.components.schemas;
   for (const name of ["PortalRunSummary", "PortalRunDetail", "PortalRunEventList"]) {
