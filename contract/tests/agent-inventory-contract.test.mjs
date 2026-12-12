@@ -106,7 +106,7 @@ test("agent reads merge discovered and registered identities without closing fut
   assert.deepEqual(detail.allOf[1].required, ["agent"]);
 });
 
-test("the platform registers an agent identity without its definition", () => {
+test("the platform registers and manages an agent envelope without its definition", () => {
   const operation = openApi.paths["/api/v1/agents"].post;
   assert.equal(operation["x-hypershell-stability"], "internal");
   assert.deepEqual(operation.security, [{ PortalAccessToken: [] }]);
@@ -127,21 +127,39 @@ test("the platform registers an agent identity without its definition", () => {
   assert.deepEqual(request.required, ["agentId", "launcherArn", "owner"]);
   assert.deepEqual(Object.keys(request.properties), [
     "agentId",
+    "displayName",
     "launcherArn",
     "owner",
+    "tools",
     "definitionHash",
   ]);
   assert.ok(!Object.hasOwn(request.properties, "definition"));
+  assert.match(request.properties.displayName.description, /defaults to the agent ID/iu);
+  assert.match(request.properties.tools.description, /defaults to an empty envelope/iu);
 
   const registered = openApi.components.schemas.RegisteredAgent;
-  assert.deepEqual(registered.required, ["agentId", "launcherArn", "owner"]);
+  assert.deepEqual(registered.required, ["agentId", "displayName", "launcherArn", "owner", "tools"]);
   assert.deepEqual(Object.keys(registered.properties), [
     "agentId",
+    "displayName",
     "launcherArn",
     "owner",
+    "tools",
     "definitionHash",
   ]);
   assert.ok(!Object.hasOwn(registered.properties, "definition"));
+
+  const item = openApi.components.schemas.AgentReadItem;
+  assert.equal(item.properties.tools.items.type, "string");
+
+  const lifecycle = openApi.paths["/api/v1/agents/{agent_id}"];
+  assert.equal(lifecycle.patch.requestBody.content["application/json"].schema.$ref, "#/components/schemas/AgentEnvelopeUpdate");
+  assert.equal(lifecycle.patch.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/RegisteredAgent");
+  assert.equal(lifecycle.delete.responses["204"].description, "The agent was unregistered.");
+  const update = openApi.components.schemas.AgentEnvelopeUpdate;
+  assert.equal(update.additionalProperties, false);
+  assert.deepEqual(update.required, ["tools"]);
+  assert.deepEqual(Object.keys(update.properties), ["tools"]);
 });
 
 test("AgentInventory documents its required discovery fields and known finding codes", async () => {

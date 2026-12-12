@@ -49,6 +49,7 @@ export interface AgentReadItem {
   governanceState?: string;
   launcherArn?: string;
   owner?: string;
+  tools?: string[];
   definitionHash?: string;
   findingCount: number;
 }

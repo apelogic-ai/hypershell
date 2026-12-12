@@ -10,6 +10,8 @@ import { userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
 import { SectionBoundary } from "@/components/section-boundary.tsx";
 import { SignInAgain } from "@/components/sections.tsx";
+import { Button } from "@/components/ui/button.tsx";
+import { PageHeader } from "@/components/v3/page-header.tsx";
 
 export const dynamic = "force-dynamic";
 
@@ -47,7 +49,10 @@ export default async function AgentsPage() {
   const session = await userSession(RETURN_PATH);
   return (
     <Page>
-      <h1>Agents</h1>
+      <PageHeader
+        title="Agents"
+        actions={session.role === "admin" ? <Button asChild><Link href="/agents/register">Register agent</Link></Button> : undefined}
+      />
       <SectionBoundary fallback="Agents could not be loaded. Try again shortly.">
         <Suspense fallback={<ListSkeleton label="Loading agents…" />}>
           <AgentList session={session} />

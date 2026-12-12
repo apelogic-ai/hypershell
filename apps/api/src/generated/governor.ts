@@ -442,10 +442,70 @@ export interface paths {
         };
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Unregister an agent
+         * @description Lets the signed-in tenant owner remove one registered agent from this tenant.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    agent_id: components["parameters"]["AgentId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The agent was unregistered. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                default: components["responses"]["Error"];
+            };
+        };
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Edit an agent envelope
+         * @description Lets the signed-in tenant owner replace a registered agent's tools with names from its backend's current catalog.
+         */
+        patch: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    agent_id: components["parameters"]["AgentId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AgentEnvelopeUpdate"];
+                };
+            };
+            responses: {
+                /** @description The updated registered agent is returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RegisteredAgent"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
         trace?: never;
     };
     "/api/v1/agents/{agent_id}/connections": {
@@ -2457,7 +2517,7 @@ export interface components {
         };
         /** @description One tenant-visible agent. The shape remains open so later assurance evidence can be added without breaking readers. */
         AgentReadItem: {
-            /** @description The runtime ARN for a discovered agent, or the registered agent ID for a platform-registered agent. */
+            /** @description The harness or runtime ARN for a discovered agent, or the registered agent ID for a platform-registered agent. */
             agentId: string;
             displayName: string;
             /** @description Known values are attested for a discovered agent and vouched for a registered agent; readers must handle later values. */
@@ -2466,6 +2526,7 @@ export interface components {
             governanceState?: string;
             launcherArn?: string;
             owner?: string;
+            tools?: string[];
             definitionHash?: string;
             findingCount: number;
         };
@@ -2480,17 +2541,27 @@ export interface components {
         /** @description Strict because unknown fields could submit executable agent content or change the registered identity. */
         AgentRegistrationRequest: {
             agentId: string;
+            /** @description The name shown to people. When omitted by an older client, it defaults to the agent ID. */
+            displayName?: string;
             launcherArn: string;
             owner: string;
+            /** @description The agent envelope, using exact names from the selected backend's tool catalog. When omitted by an older client, it defaults to an empty envelope. */
+            tools?: string[];
             /** @description Optional SHA-256 hash of the externally held agent definition; the definition itself is never submitted. */
             definitionHash?: string;
         };
         /** @description The platform's registered agent identity. The executable agent definition is never stored or returned. */
         RegisteredAgent: {
             agentId: string;
+            displayName: string;
             launcherArn: string;
             owner: string;
+            tools: string[];
             definitionHash?: string;
+        };
+        /** @description Strict because an envelope update may replace only the registered agent's selected tool names. */
+        AgentEnvelopeUpdate: {
+            tools: string[];
         };
         EnrollmentCreated: {
             enrollmentId: string;
