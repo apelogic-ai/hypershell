@@ -716,16 +716,17 @@ const heldRuns = new Map([["run-5c2e9a", {
 }]]);
 
 const activeRunId = "run-7d3b1e";
+const supportAgentId = arn("runtime", "support-agent-x1y2");
 const runSummaries = [{
   runId: activeRunId,
-  agentId: "support-agent-x1y2",
+  agentId: supportAgentId,
   backendId: production.id,
   roleRef: "governed-entry",
   status: "Running",
   startedAt: ago(3),
 }, {
   runId: "run-9f4a2c",
-  agentId: "support-agent-x1y2",
+  agentId: supportAgentId,
   backendId: production.id,
   roleRef: "governed-entry",
   status: "Succeeded",
@@ -741,7 +742,7 @@ const runSummaries = [{
   startedAt: ago(30),
 }, {
   runId: "run-5c2e9a",
-  agentId: "support-agent-x1y2",
+  agentId: supportAgentId,
   backendId: production.id,
   roleRef: "support-reviewer",
   status: "Pending",

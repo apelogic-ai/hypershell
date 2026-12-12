@@ -40,7 +40,7 @@ test.describe("at desktop width", () => {
     await main.getByRole("searchbox", { name: "Search agents" }).fill("");
     await main.getByRole("combobox", { name: "Backend" }).selectOption("agentcore");
     await expect(discovered).toBeVisible();
-    await expect(registered).not.toBeVisible();
+    await expect(registered).toBeVisible();
 
     await discovered.click();
     await expect(page.getByRole("heading", { name: "How it's reached" })).toBeVisible();
@@ -163,6 +163,9 @@ test.describe("at phone width", () => {
     await expect(main.getByText("legacyAdminTool", { exact: false })).toBeVisible();
     await expect(main.getByText("Move this agent to its own runtime", { exact: false })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+    const fontSizes = await main.locator("h1, h2, p, dt, dd, li, label, input, textarea, button").evaluateAll((elements) =>
+      elements.map((element) => Number.parseFloat(getComputedStyle(element).fontSize)));
+    expect(Math.min(...fontSizes)).toBeGreaterThanOrEqual(10.67);
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "agent-page-phone.png"), fullPage: true });
     }

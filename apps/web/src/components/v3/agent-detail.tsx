@@ -219,10 +219,27 @@ function HighPrivilegeFinding({ detail }: { detail: AgentDetail }) {
   );
 }
 
+function OverviewFindings({ findings }: { findings: NeutralFinding[] }) {
+  if (findings.length === 0) return null;
+  return (
+    <Section title="What keeps it from being governed">
+      <ul className="rows">
+        {findings.map((finding) => (
+          <li key={finding.code}>
+            <strong>{finding.summary}</strong>
+            <span>{finding.fix}</span>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
 function Overview({ detail, graph, node }: { detail: AgentDetail; graph?: GovernanceGraph; node?: GovernanceNode }) {
   return (
     <div className="grid gap-6">
       <HighPrivilegeFinding detail={detail} />
+      <OverviewFindings findings={graph?.findings ?? []} />
       {graph === undefined || node === undefined ? (
         <p className="notice">The backend did not report a governance graph for this agent.</p>
       ) : (

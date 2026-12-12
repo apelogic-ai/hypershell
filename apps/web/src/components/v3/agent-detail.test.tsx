@@ -132,6 +132,8 @@ describe("AgentDetailView", () => {
     expect(screen.getByText("Primary backend", { exact: true })).toBeVisible();
     expect(screen.getByRole("navigation", { name: "Agent sections" })).toHaveTextContent("OverviewInstancesEnvelopeFindings 1Runs");
     expect(screen.getByRole("heading", { name: "How it's reached" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "What keeps it from being governed" })).toBeVisible();
+    expect(screen.getByText("Starts are recorded but not enforced.")).toBeVisible();
     expect(screen.getByText("Portal callers")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Controls" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Depends on" })).toBeVisible();
