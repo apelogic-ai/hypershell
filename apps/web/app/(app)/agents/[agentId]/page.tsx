@@ -10,6 +10,7 @@ import {
   type AgentTab,
 } from "@/components/v3/agent-detail.tsx";
 import { readWebConfig } from "@/lib/config.ts";
+import type { AgentReadItem } from "@/lib/onboarding.ts";
 import type { RunDetail, RunSummary } from "@/lib/runs.ts";
 import type { Session } from "@/lib/session.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
@@ -71,12 +72,16 @@ async function AgentSummary({ session, agentId, returnPath, tab }: {
   const canManage = session.role === "admin";
   const shouldReadLaunchers = detail.agent.launcherArn !== undefined || canManage;
   let launchers = [];
+  let agentItems: AgentReadItem[] = [];
   let launcher;
   let runs: RunDetail[] = [];
   try {
-    [launchers, runs] = await Promise.all([
+    [launchers, runs, agentItems] = await Promise.all([
       shouldReadLaunchers ? readAgentLaunchers(session) : Promise.resolve([]),
       tab === "overview" || tab === "runs" ? recentRuns(session, detail.agent.agentId) : Promise.resolve([]),
+      canManage
+        ? userApiRequest<{ agentItems: AgentReadItem[] }>(readWebConfig(), session, "/api/v1/agents").then((result) => result.agentItems)
+        : Promise.resolve([]),
     ]);
     launcher = launchers.find((item) => item.launcherArn === detail.agent.launcherArn);
   } catch (error) {
@@ -91,7 +96,7 @@ async function AgentSummary({ session, agentId, returnPath, tab }: {
       runs={runs}
       tab={tab}
       canManage={canManage}
-      isLauncher={launchers.some((item) => item.launcherArn === detail.agent.agentId)}
+      isLauncher={agentItems.some((item) => item.launcherArn === detail.agent.agentId)}
       now={Date.now()}
       actions={{
         edit: editAgentEnvelope,

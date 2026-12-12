@@ -4,6 +4,17 @@ import { expect, test } from "@playwright/test";
 import { setFixture, signIn } from "./session.ts";
 
 const screenshotDirectory = process.env.LANE_SCREENSHOT_DIR;
+const agentStateScreenshotDirectory = process.env.AGENT_STATE_SCREENSHOT_DIR ?? screenshotDirectory;
+const agentPath = (kind: "runtime" | "harness", id: string) => `/agents/${encodeURIComponent(`arn:aws:bedrock-agentcore:us-east-1:000000000000:${kind}/${id}`)}`;
+const RUNTIME_AGENT = agentPath("runtime", "triage-agent-a9b8");
+const LAUNCHER_AGENT = agentPath("runtime", "support-agent-x1y2");
+const MANAGED_HARNESS = agentPath("harness", "managed-triage-h3");
+
+async function screenshot(page: import("@playwright/test").Page, name: string) {
+  if (agentStateScreenshotDirectory !== undefined) {
+    await page.screenshot({ path: join(agentStateScreenshotDirectory, name), fullPage: true });
+  }
+}
 
 test.beforeEach(async ({ context, baseURL }) => {
   await signIn(context, baseURL);
@@ -12,6 +23,31 @@ test.beforeEach(async ({ context, baseURL }) => {
 
 test.describe("at desktop width", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
+
+  test("renders each agent kind with only its actions", async ({ page }) => {
+    await page.goto(RUNTIME_AGENT);
+    await expect(page.getByRole("heading", { name: "Ticket triage agent", level: 1 })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Add agent to this launcher" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Test run" })).toBeVisible();
+    await screenshot(page, "agent-runtime-desktop.png");
+
+    await page.goto(LAUNCHER_AGENT);
+    await expect(page.getByRole("heading", { name: "Customer support agent", level: 1 })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Add agent to this launcher" })).toBeVisible();
+    await screenshot(page, "agent-launcher-desktop.png");
+
+    await page.goto("/agents/deployment-reviewer");
+    await expect(page.getByRole("link", { name: "Edit tools" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Unregister" })).toBeVisible();
+    await screenshot(page, "agent-page-desktop.png");
+
+    await setFixture("backends=one&inventory=harness&agents=reset");
+    await page.goto(MANAGED_HARNESS);
+    await expect(page.getByRole("heading", { name: "Managed ticket triage", level: 1 })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Add agent to this launcher" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Edit tools" })).toHaveCount(0);
+    await screenshot(page, "agent-managed-harness-desktop.png");
+  });
 
   test("lists and filters backend-reported agents", async ({ page }) => {
     await page.goto("/agents");
@@ -137,6 +173,26 @@ test.describe("at desktop width", () => {
 
 test.describe("at phone width", () => {
   test.use({ viewport: { width: 400, height: 860 } });
+
+  test("renders each agent kind without cutting the page", async ({ page }) => {
+    for (const [path, heading, screenshotName] of [
+      [RUNTIME_AGENT, "Ticket triage agent", "agent-runtime-phone.png"],
+      [LAUNCHER_AGENT, "Customer support agent", "agent-launcher-phone.png"],
+      ["/agents/deployment-reviewer", "deployment-reviewer", "agent-page-phone.png"],
+    ] as const) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { name: heading, level: 1 })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+      await screenshot(page, screenshotName);
+    }
+
+    await setFixture("backends=one&inventory=harness&agents=reset");
+    await page.goto(MANAGED_HARNESS);
+    await expect(page.getByRole("heading", { name: "Managed ticket triage", level: 1 })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Add agent to this launcher" })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+    await screenshot(page, "agent-managed-harness-phone.png");
+  });
 
   test("stacks the agent list without cutting the page", async ({ page }) => {
     await page.goto("/agents");
