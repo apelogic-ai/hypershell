@@ -166,7 +166,7 @@ async function InventorySection({ session, backendId, returnPath, show }: Sectio
   }
   if (show === "map") return <BackendMap view={view} />;
   if (show === "findings") return <BackendFindings view={view} profile={backend.row.profile} />;
-  return <BackendInventoryTables view={view} backendName={backend.row.name} />;
+  return <BackendInventoryTables view={view} />;
 }
 
 async function GovernorSummary({ session, backendId, returnPath }: SectionProps) {

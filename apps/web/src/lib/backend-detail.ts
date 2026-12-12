@@ -3,6 +3,25 @@
 
 export type Tone = "good" | "warn" | "bad" | "high" | "mute" | "info" | "hu";
 export interface Chip { label: string; tone: Tone }
+const INVENTORY_ACRONYMS: Record<string, string> = {
+  api: "API",
+  arn: "ARN",
+  iam: "IAM",
+  id: "ID",
+  jwt: "JWT",
+  mcp: "MCP",
+  url: "URL",
+};
+
+export function inventoryText(value: string): string {
+  const spaced = value
+    .replaceAll(/([A-Z]+)([A-Z][a-z])/gu, "$1 $2")
+    .replaceAll(/([a-z0-9])([A-Z])/gu, "$1 $2")
+    .replaceAll(/[_-]+/gu, " ")
+    .toLowerCase();
+  const words = spaced.split(" ").map((word) => INVENTORY_ACRONYMS[word] ?? word).join(" ");
+  return `${words.slice(0, 1).toUpperCase()}${words.slice(1)}`;
+}
 
 export interface InventoryRuntime {
   agentRuntimeArn: string;
@@ -85,6 +104,76 @@ export interface InventoryGateway {
   workloadIdentityArn?: string;
 }
 
+export interface GovernanceCapability {
+  name: string;
+  status: string;
+  note?: string;
+}
+
+export interface GovernanceNode {
+  id: string;
+  role: string;
+  displayName: string;
+  nativeKind: string;
+  status?: string;
+  identity?: { mode: string; note: string };
+  control?: { state: string; note?: string };
+  nativeRef?: string;
+  nativeDetail?: Record<string, unknown>;
+}
+
+export interface GovernanceEdge {
+  id: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  relation: string;
+  governance: { state: string; checkNodeId?: string; note?: string };
+  detail?: Record<string, unknown>;
+}
+
+export interface NeutralFinding {
+  code: string;
+  severity: string;
+  summary: string;
+  capability: string;
+  nodeIds: string[];
+  fix: string;
+  evidence: Record<string, unknown>;
+}
+
+export interface GovernanceGraph {
+  backend: { type: string; name: string };
+  capabilities: GovernanceCapability[];
+  nodes: GovernanceNode[];
+  edges: GovernanceEdge[];
+  findings: NeutralFinding[];
+}
+
+export interface AgentInstances {
+  status: string;
+  note?: string;
+  items: GovernanceNode[];
+}
+
+export function agentInstances(graph: GovernanceGraph, agentId: string): AgentInstances {
+  const capability = graph.capabilities.find(({ name }) => name === "instanceInventory");
+  if (capability?.status !== "supported") {
+    return {
+      status: capability?.status ?? "notReported",
+      ...(capability?.note === undefined ? {} : { note: capability.note }),
+      items: [],
+    };
+  }
+  const instanceIds = new Set(graph.edges
+    .filter((edge) => edge.relation === "instanceOf" && edge.targetNodeId === agentId)
+    .map((edge) => edge.sourceNodeId));
+  return {
+    status: "supported",
+    ...(capability.note === undefined ? {} : { note: capability.note }),
+    items: graph.nodes.filter((node) => node.role === "instance" && instanceIds.has(node.id)),
+  };
+}
+
 export interface BackendInventoryView {
   backendId: string;
   reportedAt: string;
@@ -93,6 +182,12 @@ export interface BackendInventoryView {
   // The recent reports, newest first, with what each found. Absent from APIs that predate it.
   reports?: InventoryReport[];
   inventory: {
+    graph?: GovernanceGraph;
+    graphStatus?: {
+      status: string;
+      reason?: string;
+      validationError?: { kind: string; referenceId: string };
+    };
     runtimes: InventoryRuntime[];
     // Absent means the Governor version did not report harnesses; an empty array means it read none.
     harnesses?: InventoryHarness[];
@@ -170,7 +265,7 @@ export function coverageChip(state: string | undefined): Chip {
 export function statusChip(status: string | undefined): Chip {
   if (status === "READY") return { label: "Ready", tone: "good" };
   if (status === "FAILED") return { label: "Failed", tone: "bad" };
-  return { label: status ?? "Not reported", tone: "mute" };
+  return { label: status === undefined ? "Not reported" : inventoryText(status), tone: "mute" };
 }
 
 // The Governor's rule: a gateway with a target that routes to an agent runtime is that agent's entry.
@@ -257,8 +352,7 @@ export function openFindingCount(inventory: BackendInventoryView["inventory"], r
 }
 
 export function inventoryCount(inventory: BackendInventoryView["inventory"]): number {
-  return inventory.runtimes.length + (inventory.harnesses?.length ?? 0) + inventory.gateways.length +
-    inventory.gateways.reduce((total, gateway) => total + gateway.targets.length, 0);
+  return inventory.graphStatus?.status === "reported" ? inventory.graph?.nodes.length ?? 0 : 0;
 }
 
 export interface ScanRow { when: string; trigger: string; result: Chip; detail: string }
@@ -285,13 +379,14 @@ function triggerText(source: string): string {
 // scans) get rows of their own. The recent reports come from the inventory read; an API that predates them sends only
 // the latest report.
 export function scanRows(latest: BackendInventoryView | undefined, requests: DiscoveryRequestItem[]): ScanRow[] {
+  const latestGraph = latest?.inventory.graphStatus?.status === "reported" ? latest.inventory.graph : undefined;
   const reports: InventoryReport[] = latest === undefined ? [] : latest.reports ?? [{
     reportedAt: latest.reportedAt,
     source: latest.source,
     ...(latest.requestId === undefined ? {} : { requestId: latest.requestId }),
-    runtimeCount: latest.inventory.runtimes.length,
-    gatewayCount: latest.inventory.gateways.length,
-    findingCount: latest.inventory.findings.length,
+    runtimeCount: latestGraph?.nodes.filter((node) => node.role === "agent").length ?? 0,
+    gatewayCount: latestGraph?.nodes.filter((node) => node.role === "entry" || node.role === "toolGateway").length ?? 0,
+    findingCount: latestGraph?.findings.length ?? 0,
   }];
   const answering = (requestId: string) =>
     reports.find((report) => report.source === "requested" && report.requestId === requestId);

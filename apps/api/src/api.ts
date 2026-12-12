@@ -318,7 +318,8 @@ interface AgentReadItem {
 }
 
 type AgentRuntime = AgentInventory["runtimes"][number];
-type AgentHarness = NonNullable<AgentInventory["harnesses"]>[number];
+type GovernanceGraph = NonNullable<AgentInventory["graph"]>;
+type GovernanceNode = GovernanceGraph["nodes"][number];
 type AgentDetail = AgentInventory & { agent: AgentReadItem };
 
 interface HeldRunRow {
@@ -563,123 +564,97 @@ function registeredAgentResponse(row: RegisteredAgentRow): RegisteredAgent {
   };
 }
 
-function relatedAgentInventory(inventory: AgentInventory, runtime: AgentRuntime): AgentInventory {
-  const references = new Set([
-    runtime.agentRuntimeArn,
-    ...(runtime.workloadIdentityArn === undefined ? [] : [runtime.workloadIdentityArn]),
-    ...runtime.endpoints.map((endpoint) => endpoint.agentRuntimeEndpointArn),
-  ]);
-  const gateways = inventory.gateways.filter((gateway) =>
-    gateway.targets.some((target) => target.detail?.runtimeArn === runtime.agentRuntimeArn)
-  );
-  const gatewayTargetRefs = new Set<string>();
-  for (const gateway of gateways) {
-    references.add(gateway.gatewayArn);
-    if (gateway.workloadIdentityArn !== undefined) references.add(gateway.workloadIdentityArn);
-    if (gateway.policyEngine !== undefined) references.add(gateway.policyEngine.arn);
-    const matchingTargets = gateway.targets.filter((target) =>
-      target.detail?.runtimeArn === runtime.agentRuntimeArn
-    );
-    for (const target of matchingTargets) {
-      references.add(target.targetId);
-      const targetRef = `${gateway.gatewayArn}/target/${target.targetId}`;
-      references.add(targetRef);
-      gatewayTargetRefs.add(targetRef);
-    }
+function reportedGraph(inventory: AgentInventory): GovernanceGraph | undefined {
+  return inventory.graphStatus?.status === "reported" ? inventory.graph : undefined;
+}
+
+function graphFindingCount(graph: GovernanceGraph, nodeId: string): number {
+  return graph.findings.filter((finding) => finding.nodeIds.includes(nodeId)).length;
+}
+
+function graphGovernanceState(graph: GovernanceGraph, nodeId: string): string | undefined {
+  const states = graph.edges
+    .filter((edge) => edge.relation === "starts" && edge.targetNodeId === nodeId)
+    .map((edge) => edge.governance.state);
+  if (states.length === 0) return undefined;
+  if (states.every((state) => state === "enforced")) return "enforced";
+  for (const state of ["bypass", "notChecked", "failsOpen", "auditOnly"] as const) {
+    if (states.includes(state)) return state;
   }
+  return states.find((state) => state !== "enforced");
+}
+
+function discoveredAgentReadItem(graph: GovernanceGraph, node: GovernanceNode): AgentReadItem {
+  const governanceState = graphGovernanceState(graph, node.id);
   return {
-    runtimes: [runtime],
-    gateways,
-    policyEngines: inventory.policyEngines.filter((engine) => references.has(engine.policyEngineArn)),
-    workloadIdentities: inventory.workloadIdentities.filter((workload) =>
-      references.has(workload.workloadIdentityArn)
-    ),
-    credentialProviders: (inventory.credentialProviders ?? []).filter((provider) =>
-      provider.targetRefs.some((targetRef) => gatewayTargetRefs.has(targetRef))
-    ),
-    inferenceAccess: (inventory.inferenceAccess ?? []).filter((access) =>
-      runtime.executionRoleArn !== undefined && access.executionRoleArn === runtime.executionRoleArn
-    ),
-    memories: (inventory.memories ?? []).filter((resource) =>
-      resource.managedByResourceArn === runtime.agentRuntimeArn
-    ),
-    codeInterpreters: (inventory.codeInterpreters ?? []).filter((resource) =>
-      resource.managedByResourceArn === runtime.agentRuntimeArn
-    ),
-    browsers: (inventory.browsers ?? []).filter((resource) =>
-      resource.managedByResourceArn === runtime.agentRuntimeArn
-    ),
-    findings: inventory.findings.filter((finding) => references.has(finding.resourceRef)),
-  };
-}
-
-function harnessRuntime(inventory: AgentInventory, harness: AgentHarness): AgentRuntime | undefined {
-  const environment = harness.environment;
-  if (environment?.runtimeArn !== undefined) {
-    return inventory.runtimes.find((runtime) => runtime.agentRuntimeArn === environment.runtimeArn);
-  }
-  if (environment?.runtimeId !== undefined) {
-    return inventory.runtimes.find((runtime) => runtime.agentRuntimeId === environment.runtimeId);
-  }
-  return undefined;
-}
-
-function relatedHarnessInventory(inventory: AgentInventory, harness: AgentHarness): AgentInventory {
-  const runtime = harnessRuntime(inventory, harness);
-  const related = runtime === undefined
-    ? {
-      runtimes: [],
-      gateways: [],
-      policyEngines: [],
-      workloadIdentities: [],
-      credentialProviders: [],
-      inferenceAccess: [],
-      memories: [],
-      codeInterpreters: [],
-      browsers: [],
-      findings: [],
-    }
-    : relatedAgentInventory(inventory, runtime);
-  return { ...related, harnesses: [harness] };
-}
-
-function discoveredHarnessReadItem(inventory: AgentInventory, harness: AgentHarness): AgentReadItem {
-  const runtime = harnessRuntime(inventory, harness);
-  return {
-    agentId: harness.harnessArn,
-    displayName: harness.harnessName,
-    assurance: "attested",
-    status: harness.status,
-    ...(runtime?.governanceState === undefined ? {} : { governanceState: runtime.governanceState }),
-    findingCount: relatedHarnessInventory(inventory, harness).findings.length,
+    agentId: node.id,
+    displayName: node.displayName,
+    assurance: node.identity?.mode ?? "notReported",
+    ...(node.status === undefined ? {} : { status: node.status }),
+    ...(governanceState === undefined ? {} : { governanceState }),
+    findingCount: graphFindingCount(graph, node.id),
   };
 }
 
 function discoveredAgentItems(inventory: AgentInventory): AgentReadItem[] {
-  const harnesses = inventory.harnesses ?? [];
-  const backingRuntimes = new Set(harnesses.flatMap((harness) => {
-    const runtime = harnessRuntime(inventory, harness);
-    return runtime === undefined ? [] : [runtime.agentRuntimeArn];
-  }));
-  return [
-    ...inventory.runtimes
-      .filter((runtime) => !backingRuntimes.has(runtime.agentRuntimeArn))
-      .map((runtime) => discoveredAgentReadItem(inventory, runtime)),
-    ...harnesses.map((harness) => discoveredHarnessReadItem(inventory, harness)),
-  ];
+  const graph = reportedGraph(inventory);
+  return graph === undefined
+    ? []
+    : graph.nodes.filter((node) => node.role === "agent").map((node) => discoveredAgentReadItem(graph, node));
 }
 
-function discoveredAgentReadItem(
-  inventory: AgentInventory,
-  runtime: AgentRuntime,
-): AgentReadItem {
+function relatedAgentInventory(graph: GovernanceGraph, agentId: string): AgentInventory {
+  const nodeIds = new Set([agentId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const edge of graph.edges) {
+      if (!nodeIds.has(edge.sourceNodeId) && !nodeIds.has(edge.targetNodeId)) continue;
+      for (const relatedId of [edge.sourceNodeId, edge.targetNodeId, edge.governance.checkNodeId]) {
+        if (relatedId !== undefined && !nodeIds.has(relatedId)) {
+          nodeIds.add(relatedId);
+          changed = true;
+        }
+      }
+    }
+    for (const finding of graph.findings) {
+      if (!finding.nodeIds.some((relatedId) => nodeIds.has(relatedId))) continue;
+      for (const relatedId of finding.nodeIds) {
+        if (!nodeIds.has(relatedId)) {
+          nodeIds.add(relatedId);
+          changed = true;
+        }
+      }
+    }
+  }
   return {
-    agentId: runtime.agentRuntimeArn,
-    displayName: runtime.agentRuntimeName,
-    assurance: "attested",
-    status: runtime.status,
-    ...(runtime.governanceState === undefined ? {} : { governanceState: runtime.governanceState }),
-    findingCount: relatedAgentInventory(inventory, runtime).findings.length,
+    graphStatus: { status: "reported" },
+    graph: {
+      backend: graph.backend,
+      capabilities: graph.capabilities,
+      nodes: graph.nodes.filter((node) => nodeIds.has(node.id)),
+      edges: graph.edges.filter((edge) => nodeIds.has(edge.sourceNodeId) && nodeIds.has(edge.targetNodeId)),
+      findings: graph.findings.filter((finding) => finding.nodeIds.some((nodeId) => nodeIds.has(nodeId))),
+    },
+    runtimes: [],
+    gateways: [],
+    policyEngines: [],
+    workloadIdentities: [],
+    findings: [],
+  };
+}
+
+function inventoryReportCounts(inventory: AgentInventory): {
+  runtimeCount: number;
+  gatewayCount: number;
+  findingCount: number;
+} {
+  const graph = reportedGraph(inventory);
+  if (graph === undefined) return { runtimeCount: 0, gatewayCount: 0, findingCount: 0 };
+  return {
+    runtimeCount: graph.nodes.filter((node) => node.role === "agent").length,
+    gatewayCount: graph.nodes.filter((node) => node.role === "entry" || node.role === "toolGateway").length,
+    findingCount: graph.findings.length,
   };
 }
 
@@ -4207,30 +4182,13 @@ class PortalStore {
       `;
       for (const row of rows) {
         const inventory = withInferenceRoutes(row.inventory, this.config.modelGateways ?? []);
-        const harness = (inventory.harnesses ?? []).find((item) =>
-          item.harnessArn === agentId || item.harnessId === agentId
-        );
-        if (harness !== undefined) {
-          await this.audit(transaction, identity, "agents.read", agentId);
-          return {
-            agent: discoveredHarnessReadItem(inventory, harness),
-            ...relatedHarnessInventory(inventory, harness),
-          };
-        }
-        const backingRuntimes = new Set((inventory.harnesses ?? []).flatMap((item) => {
-          const runtime = harnessRuntime(inventory, item);
-          return runtime === undefined ? [] : [runtime.agentRuntimeArn];
-        }));
-        const runtime = inventory.runtimes.find((item) =>
-          !backingRuntimes.has(item.agentRuntimeArn) &&
-          (item.agentRuntimeArn === agentId || item.agentRuntimeId === agentId)
-        );
-        if (runtime === undefined) continue;
-        const related = relatedAgentInventory(inventory, runtime);
+        const graph = reportedGraph(inventory);
+        const node = graph?.nodes.find((item) => item.role === "agent" && item.id === agentId);
+        if (graph === undefined || node === undefined) continue;
         await this.audit(transaction, identity, "agents.read", agentId);
         return {
-          agent: discoveredAgentReadItem(inventory, runtime),
-          ...related,
+          ...relatedAgentInventory(graph, node.id),
+          agent: discoveredAgentReadItem(graph, node),
         };
       }
       const registrations = await transaction<RegisteredAgentRow[]>`
@@ -4435,6 +4393,7 @@ class PortalStore {
         }
       }
       const reportedAt = new Date();
+      const reportCounts = inventoryReportCounts(inventory);
       await transaction`
         INSERT INTO backend_inventories (
           backend_id, tenant_id, request_id, inventory, reported_at
@@ -4454,8 +4413,8 @@ class PortalStore {
           report_id, backend_id, tenant_id, request_id, reported_at, runtime_count, gateway_count, finding_count
         ) VALUES (
           ${transaction.uuid(randomUUID())}, ${backend.backend_id}, ${backend.tenant_id}, ${requestId ?? null},
-          ${reportedAt}, ${transaction.numeric(inventory.runtimes.length)},
-          ${transaction.numeric(inventory.gateways.length)}, ${transaction.numeric(inventory.findings.length)}
+          ${reportedAt}, ${transaction.numeric(reportCounts.runtimeCount)},
+          ${transaction.numeric(reportCounts.gatewayCount)}, ${transaction.numeric(reportCounts.findingCount)}
         )
       `;
       await transaction`

@@ -19,11 +19,76 @@ import type { components } from "../src/generated/governor.ts";
 import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
 
 type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
+type AgentReadItem = components["schemas"]["AgentReadItem"];
 
-const canonicalInventory = JSON.parse(readFileSync(new URL(
+function withTestGraph(source: AgentInventory): AgentInventory {
+  const inventory = structuredClone(source);
+  const harnesses = inventory.harnesses ?? [];
+  const agents = harnesses.length > 0
+    ? harnesses.map((harness) => ({
+      id: harness.harnessArn,
+      displayName: harness.harnessName,
+      nativeKind: "Test harness",
+      status: harness.status,
+      governanceState: inventory.runtimes[0]?.governanceState,
+    }))
+    : inventory.runtimes.map((runtime) => ({
+      id: runtime.agentRuntimeArn,
+      displayName: runtime.agentRuntimeName,
+      nativeKind: "Test runtime",
+      status: runtime.status,
+      governanceState: runtime.governanceState,
+    }));
+  inventory.graphStatus = { status: "reported" };
+  inventory.graph = {
+    backend: { type: "test", name: "Test backend" },
+    capabilities: [{ name: "evidenceCollection", status: "supported" }],
+    nodes: [
+      ...agents.flatMap((agent) => [{
+        id: `caller:${agent.id}`,
+        role: "caller",
+        displayName: "Test callers",
+        nativeKind: "Caller set",
+      }, {
+        id: agent.id,
+        role: "agent",
+        displayName: agent.displayName,
+        nativeKind: agent.nativeKind,
+        ...(agent.status === undefined ? {} : { status: agent.status }),
+        identity: { mode: "attested", note: "Test identity evidence." },
+      }]),
+      ...inventory.gateways.map((gateway) => ({
+        id: gateway.gatewayArn,
+        role: gateway.targets.some((target) => target.detail?.runtimeArn !== undefined) ? "entry" : "toolGateway",
+        displayName: gateway.name,
+        nativeKind: "Test gateway",
+        status: gateway.status,
+      })),
+    ],
+    edges: agents.map((agent) => ({
+      id: `edge:${agent.id}:starts`,
+      sourceNodeId: `caller:${agent.id}`,
+      targetNodeId: agent.id,
+      relation: "starts",
+      governance: { state: agent.governanceState ?? "notChecked" },
+    })),
+    findings: inventory.findings.map((finding, index) => ({
+      code: finding.code,
+      severity: "medium",
+      summary: `Test finding ${index + 1}.`,
+      capability: "evidenceCollection",
+      nodeIds: agents.map((agent) => agent.id),
+      fix: "Review this test finding.",
+      evidence: finding.evidence,
+    })),
+  };
+  return inventory;
+}
+
+const canonicalInventory = withTestGraph(JSON.parse(readFileSync(new URL(
   "../../../contract/governor/v0/examples/agent-inventory.valid.json",
   import.meta.url,
-), "utf8")) as AgentInventory;
+), "utf8")) as AgentInventory);
 
 const keyDirectory = mkdtempSync(join(tmpdir(), "hypershell-portal-"));
 const authorityKeyFile = join(keyDirectory, "authority.pem");
@@ -105,13 +170,14 @@ async function insertAgentBackend(
     SET backend_resource = ${sql.json(resource)}
     WHERE backend_id = ${backend.backendId}
   `;
-  const discovered = structuredClone(canonicalInventory);
+  let discovered = structuredClone(canonicalInventory);
   discovered.runtimes = [{
     ...discovered.runtimes[0]!,
     agentRuntimeArn: launcherArn,
     agentRuntimeId: launcherArn.split("/").at(-1)!,
     agentRuntimeName: "Shared launcher",
   }];
+  discovered = withTestGraph(discovered);
   await sql`
     INSERT INTO backend_inventories (backend_id, tenant_id, request_id, inventory, reported_at)
     VALUES (${backend.backendId}, ${tenantId}, null, ${sql.json(discovered)}, now())
@@ -170,7 +236,7 @@ function governorHeaders(backend: { credential: string; sessionId: string }): Re
   };
 }
 
-const inventory = {
+const inventory = withTestGraph({
   runtimes: [{
     agentRuntimeArn: "arn:example:runtime/agent-one",
     agentRuntimeId: "agent-one",
@@ -217,7 +283,7 @@ const inventory = {
     resourceRef: "arn:example:gateway/gateway-one",
     evidence: { authorizerType: "NONE" },
   }],
-};
+} as AgentInventory);
 
 before(async () => {
   application = createApiApplication({
@@ -596,28 +662,20 @@ test("keeps backend inventory and agent reads inside the credential tenant", asy
     }],
   });
 
-  const detail = await fetch(`${baseUrl}/api/v1/agents/agent-one`, {
+  const agentId = inventory.graph!.nodes.find((node) => node.role === "agent")!.id;
+  const detail = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(agentId)}`, {
     headers: portalHeaders(firstToken),
   });
   assert.equal(detail.status, 200);
-  assert.deepEqual(await detail.json(), {
-    agent: {
-      agentId: inventory.runtimes[0]!.agentRuntimeArn,
-      displayName: inventory.runtimes[0]!.agentRuntimeName,
-      assurance: "attested",
-      status: inventory.runtimes[0]!.status,
-      governanceState: inventory.runtimes[0]!.governanceState,
-      findingCount: inventory.findings.length,
-    },
-    ...inventory,
-    credentialProviders: [],
-    inferenceAccess: [],
-    memories: [],
-    codeInterpreters: [],
-    browsers: [],
-  });
+  const projected = await detail.json() as AgentInventory & { agent: AgentReadItem };
+  assert.equal(projected.agent.agentId, agentId);
+  assert.deepEqual(projected.runtimes, []);
+  assert.deepEqual(projected.gateways, []);
+  assert.deepEqual(projected.findings, []);
+  assert.equal(projected.graph?.nodes.some((node) => node.id === agentId), true);
+  assert.equal(JSON.stringify(projected).includes("Gateway One"), false, "a disconnected legacy gateway is not projected");
 
-  const hiddenAgent = await fetch(`${baseUrl}/api/v1/agents/agent-one`, {
+  const hiddenAgent = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(agentId)}`, {
     headers: portalHeaders(secondToken),
   });
   assert.equal(hiddenAgent.status, 404);
@@ -763,7 +821,7 @@ test("lists one backend's discovery requests, and refuses another tenant's backe
   assert.equal(JSON.stringify(await refused.json()).includes(foreignId), false);
 });
 
-test("lists a managed harness as the agent and returns its runtime as a dependency", async () => {
+test("lists and reads a discovered agent only from the neutral graph", async () => {
   const backend = await insertBackend("tenant-one");
   const response = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
     method: "PUT",
@@ -796,35 +854,26 @@ test("lists a managed harness as the agent and returns its runtime as a dependen
     headers: portalHeaders(token),
   });
   assert.equal(detail.status, 200);
-  assert.deepEqual(await detail.json(), {
-    agent: {
-      agentId: harness.harnessArn,
-      displayName: harness.harnessName,
-      assurance: "attested",
-      status: harness.status,
-      governanceState: runtime.governanceState,
-      findingCount: canonicalInventory.findings.length,
-    },
-    // The control plane adds the inference route; the example's endpoint is on no configured gateway.
-    runtimes: [{ ...runtime, inference: { ...runtime.inference!, route: "gateway" } }],
-    harnesses: [harness],
-    gateways: canonicalInventory.gateways,
-    policyEngines: canonicalInventory.policyEngines,
-    workloadIdentities: canonicalInventory.workloadIdentities,
-    credentialProviders: canonicalInventory.credentialProviders,
-    inferenceAccess: canonicalInventory.inferenceAccess,
-    memories: canonicalInventory.memories,
-    codeInterpreters: [],
-    browsers: [],
-    findings: canonicalInventory.findings,
+  const projected = await detail.json() as AgentInventory & { agent: AgentReadItem };
+  assert.deepEqual(projected.agent, {
+    agentId: harness.harnessArn,
+    displayName: harness.harnessName,
+    assurance: "attested",
+    status: harness.status,
+    governanceState: runtime.governanceState,
+    findingCount: canonicalInventory.graph!.findings.length,
   });
+  assert.deepEqual(projected.runtimes, []);
+  assert.deepEqual(projected.gateways, []);
+  assert.deepEqual(projected.findings, []);
+  assert.equal(projected.graph?.nodes.some((node) => node.id === harness.harnessArn), true);
   const dependency = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(runtime.agentRuntimeArn)}`, {
     headers: portalHeaders(token),
   });
   assert.equal(dependency.status, 404);
 });
 
-test("does not invent a runtime dependency for a harness whose environment is unknown", async () => {
+test("does not expose compatibility arrays through a neutral agent projection", async () => {
   const backend = await insertBackend("tenant-one");
   const unknownEnvironment = structuredClone(canonicalInventory);
   const harness = unknownEnvironment.harnesses?.[0];
@@ -843,7 +892,7 @@ test("does not invent a runtime dependency for a harness whose environment is un
   assert.equal(response.status, 200);
   const detail = await response.json() as { runtimes: unknown[]; harnesses?: unknown[] };
   assert.deepEqual(detail.runtimes, []);
-  assert.deepEqual(detail.harnesses, [harness]);
+  assert.deepEqual(detail.harnesses ?? [], []);
 });
 
 test("merges tenant discovered and registered agents with per-agent assurance", async () => {
@@ -1041,59 +1090,32 @@ test("finds high-privilege tools granted to a vouched agent on a shared runtime"
   }]);
 });
 
-test("excludes inventory sections linked to a different agent", async () => {
+test("an agent detail keeps only its connected neutral graph component", async () => {
   const inventoryWithOtherLinks = structuredClone(canonicalInventory);
-  delete inventoryWithOtherLinks.harnesses;
-  const runtime = inventoryWithOtherLinks.runtimes[0]!;
-  const otherRuntime = {
-    ...runtime,
-    agentRuntimeArn: "arn:example:runtime/other",
-    agentRuntimeId: "other-runtime",
-    agentRuntimeName: "Other runtime",
-    executionRoleArn: "arn:example:role/other",
-    endpoints: [],
-    workloadIdentityArn: "arn:example:workload-identity/other",
-  };
-  inventoryWithOtherLinks.runtimes.push(otherRuntime);
-  const gateway = inventoryWithOtherLinks.gateways[0]!;
-  gateway.targets.push({
-    targetId: "other-target",
-    name: "Other target",
-    status: "READY",
-    targetType: "AGENTCORE_RUNTIME",
-    detail: {
-      kind: "AGENTCORE_RUNTIME",
-      runtimeArn: otherRuntime.agentRuntimeArn,
-    },
+  const graph = inventoryWithOtherLinks.graph!;
+  const agentId = canonicalInventory.graph!.nodes.find((node) => node.role === "agent")!.id;
+  const inbound = graph.edges.find((edge) => edge.relation === "starts" && edge.targetNodeId === agentId)!;
+  inbound.governance = { state: "enforced", checkNodeId: "control:agent-check" };
+  graph.nodes.push({
+    id: "control:agent-check",
+    role: "control",
+    displayName: "Agent check",
+    nativeKind: "Policy",
+    control: { state: "enforced" },
   });
-  inventoryWithOtherLinks.credentialProviders!.push({
-    credentialProviderArn: "arn:example:credential-provider/other",
-    name: "Other provider",
-    type: "API_KEY",
-    targetRefs: [`${gateway.gatewayArn}/target/other-target`],
+  graph.nodes.push({ id: "evidence:agent", role: "evidence", displayName: "Agent evidence", nativeKind: "Evidence" });
+  graph.findings.push({
+    code: "agent_evidence_gap",
+    severity: "medium",
+    summary: "Agent evidence needs review.",
+    capability: "evidenceCollection",
+    nodeIds: [agentId, "evidence:agent"],
+    fix: "Review the evidence.",
+    evidence: {},
   });
-  inventoryWithOtherLinks.inferenceAccess!.push({
-    executionRoleArn: otherRuntime.executionRoleArn,
-    resources: [],
-  });
-  inventoryWithOtherLinks.memories!.push({
-    resourceArn: "arn:example:memory/other",
-    resourceId: "other-memory",
-    status: "ACTIVE",
-    managedByResourceArn: otherRuntime.agentRuntimeArn,
-  });
-  inventoryWithOtherLinks.codeInterpreters!.push({
-    resourceArn: "arn:example:code-interpreter/linked",
-    resourceId: "linked-code-interpreter",
-    status: "READY",
-    managedByResourceArn: runtime.agentRuntimeArn,
-  });
-  inventoryWithOtherLinks.browsers!.push({
-    resourceArn: "arn:example:browser/linked",
-    resourceId: "linked-browser",
-    status: "READY",
-    managedByResourceArn: runtime.agentRuntimeArn,
-  });
+  graph.nodes.push({ id: "caller:other", role: "caller", displayName: "Other callers", nativeKind: "Caller set" });
+  graph.nodes.push({ id: "agent:other", role: "agent", displayName: "Other agent", nativeKind: "Agent" });
+  graph.edges.push({ id: "edge:other", sourceNodeId: "caller:other", targetNodeId: "agent:other", relation: "starts", governance: { state: "notChecked" } });
 
   const backend = await insertBackend("tenant-one");
   const report = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
@@ -1102,16 +1124,56 @@ test("excludes inventory sections linked to a different agent", async () => {
     body: JSON.stringify({ inventory: inventoryWithOtherLinks }),
   });
   assert.equal(report.status, 204);
-  const detail = await fetch(`${baseUrl}/api/v1/agents/${runtime.agentRuntimeId}`, {
+  const detail = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(agentId)}`, {
     headers: portalHeaders(await tokenFor(0)),
   });
   assert.equal(detail.status, 200);
   const body = await detail.json() as AgentInventory;
-  assert.deepEqual(body.credentialProviders, canonicalInventory.credentialProviders);
-  assert.deepEqual(body.inferenceAccess, canonicalInventory.inferenceAccess);
-  assert.deepEqual(body.memories, canonicalInventory.memories);
-  assert.deepEqual(body.codeInterpreters, [inventoryWithOtherLinks.codeInterpreters!.at(-1)]);
-  assert.deepEqual(body.browsers, [inventoryWithOtherLinks.browsers!.at(-1)]);
+  assert.equal(body.graph?.nodes.some((node) => node.id === agentId), true);
+  assert.equal(body.graph?.nodes.some((node) => node.id === "control:agent-check"), true);
+  assert.equal(body.graph?.nodes.some((node) => node.id === "evidence:agent"), true);
+  assert.equal(body.graph?.nodes.some((node) => node.id === "agent:other"), false);
+  assert.equal(body.graph?.edges.every((edge) =>
+    edge.governance.checkNodeId === undefined || body.graph!.nodes.some((node) => node.id === edge.governance.checkNodeId)), true);
+  assert.equal(body.graph?.findings.every((finding) =>
+    finding.nodeIds.every((nodeId) => body.graph!.nodes.some((node) => node.id === nodeId))), true);
+  assert.deepEqual(body.runtimes, []);
+  assert.deepEqual(body.gateways, []);
+});
+
+test("an unknown inbound governance state never appears enforced", async () => {
+  const mixed = structuredClone(canonicalInventory);
+  const graph = mixed.graph!;
+  const agent = graph.nodes.find((node) => node.role === "agent")!;
+  const existing = graph.edges.find((edge) => edge.relation === "starts" && edge.targetNodeId === agent.id)!;
+  existing.governance = { state: "enforced", checkNodeId: "control:known" };
+  graph.nodes.push({
+    id: "control:known",
+    role: "control",
+    displayName: "Known check",
+    nativeKind: "Policy",
+    control: { state: "enforced" },
+  });
+  graph.nodes.push({ id: "caller:future", role: "caller", displayName: "Future caller", nativeKind: "Caller set" });
+  graph.edges.push({
+    id: "edge:future-governance",
+    sourceNodeId: "caller:future",
+    targetNodeId: agent.id,
+    relation: "starts",
+    governance: { state: "futureState" },
+  });
+  const backend = await insertBackend("tenant-one");
+  const report = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ inventory: mixed }),
+  });
+  assert.equal(report.status, 204);
+
+  const listed = await fetch(`${baseUrl}/api/v1/agents`, { headers: portalHeaders(await tokenFor(0)) });
+  assert.equal(listed.status, 200);
+  const body = await listed.json() as { agentItems: AgentReadItem[] };
+  assert.equal(body.agentItems.find((item) => item.agentId === agent.id)?.governanceState, "futureState");
 });
 
 test("runs a tenant-scoped discovery request through Governor inventory and status operations", async () => {
@@ -1295,15 +1357,15 @@ test("returns each runtime's inference route, naming a configured gateway by its
     endpoints: [{ variableName: "LITELLM_URL", host: "litellm.example.test" }],
     route: "bedrock",
   };
+  const reportedInventory = withTestGraph(inventory);
   const put = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
     method: "PUT",
     headers: { ...governorHeaders(backend), "content-type": "application/json" },
-    body: JSON.stringify({ inventory }),
+    body: JSON.stringify({ inventory: reportedInventory }),
   });
   assert.equal(put.status, 204);
   const headers = portalHeaders(await tokenFor(0));
 
-  const detail = await (await fetch(`${baseUrl}/api/v1/agents/${runtime.agentRuntimeId}`, { headers })).json();
   const list = await (await fetch(`${baseUrl}/api/v1/agents`, { headers })).json();
   const backendInventory = await (await fetch(
     `${baseUrl}/api/v1/backends/${backend.backendId}/inventory`,
@@ -1311,7 +1373,7 @@ test("returns each runtime's inference route, naming a configured gateway by its
   )).json();
 
   // The route a Governor sent is replaced by the control plane's on inventory reads.
-  for (const routed of [detail.runtimes[0], backendInventory.inventory.runtimes[0]]) {
+  for (const routed of [backendInventory.inventory.runtimes[0]]) {
     assert.equal(routed.inference.route, "HyperShell LiteLLM");
     assert.deepEqual(routed.inference.endpoints, runtime.inference.endpoints);
   }
@@ -1325,7 +1387,7 @@ test("returns each runtime's inference route, naming a configured gateway by its
     assurance: "attested",
     status: runtime.status,
     governanceState: runtime.governanceState,
-    findingCount: canonicalInventory.findings.length,
+    findingCount: reportedInventory.graph!.findings.length,
   }]);
 });
 
@@ -1366,7 +1428,7 @@ test("lists a backend's recent reports newest first, keeping only the newest 20"
       gatewayCount: inventory.gateways.length,
       findingCount: inventory.findings.length,
     },
-    { source: "scheduled", runtimeCount: inventory.runtimes.length, gatewayCount: inventory.gateways.length, findingCount: 0 },
+    { source: "scheduled", runtimeCount: inventory.runtimes.length, gatewayCount: inventory.gateways.length, findingCount: inventory.graph!.findings.length },
   ]);
   assert.ok(Date.parse(String(listed[0]!.reportedAt)) >= Date.parse(String(listed[1]!.reportedAt)));
   assert.equal(JSON.stringify(listed).includes("agentRuntimeArn"), false, "a report entry carries counts, not the inventory");

@@ -49,10 +49,11 @@ test("Findings expands definitive steps using only discovered resource values", 
 
 test("a managed harness governs its tools while starts stay ungoverned", async ({ page }) => {
   await setFixture("backends=one&inventory=harness&scans=reset");
-  await page.goto(PRODUCTION);
+  await page.goto(`${PRODUCTION}?tab=findings`);
 
-  await page.getByTestId("backend-map-canvas").getByRole("button", { name: "Agent Managed ticket triage" }).click();
-  const panel = page.getByRole("complementary", { name: "Managed ticket triage details" });
+  const findings = page.getByRole("table", { name: "Findings" });
+  const harness = findings.getByRole("row", { name: /^Managed ticket triage Managed harness/ });
+  const panel = harness.locator("+ [role='row'][data-row-kind='detail']");
   await panel.locator("summary").click();
 
   await expect(panel.getByText("What HyperShell does")).toBeVisible();
