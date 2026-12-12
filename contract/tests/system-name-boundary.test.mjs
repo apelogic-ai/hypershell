@@ -39,6 +39,9 @@ const systems = Object.keys(baseline);
 const systemOwnedPaths = {
   github: [
     ".github",
+    "apps/api/src/systems/github",
+    // The adapter registry: the one shared file that names the adapters it wires in.
+    "apps/api/src/systems/registry.ts",
     "backends/agentcore/exit-admit.sh",
     "backends/agentcore/tests/exit_admit.rs",
     "backends/agentcore/tests/exit_workflow.rs",

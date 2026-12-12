@@ -17,8 +17,8 @@ export interface ServerConfig {
   authorityOverlapKeys?: Readonly<Record<string, unknown>>;
   authorityFreshnessValidForSeconds: number;
   authorityAdmissionBearerDigest: Buffer;
-  githubOidcIssuer: string;
-  githubOidcAudience: string;
+  ciOidcIssuer: string;
+  ciOidcAudience: string;
   runTokenSigningPrivateKeyFile: string;
   runTokenSigningKeyId: string;
   runTokenAudience: string;
@@ -331,8 +331,8 @@ export function readServerConfig(environment: Environment = process.env): Server
       { minimum: 1 },
     ),
     authorityAdmissionBearerDigest: Buffer.from(digest, "hex"),
-    githubOidcIssuer: requiredValue(environment, "GITHUB_OIDC_ISSUER"),
-    githubOidcAudience: requiredValue(environment, "GITHUB_OIDC_AUDIENCE"),
+    ciOidcIssuer: requiredValue(environment, "CI_OIDC_ISSUER"),
+    ciOidcAudience: requiredValue(environment, "CI_OIDC_AUDIENCE"),
     runTokenSigningPrivateKeyFile: requiredValue(
       environment,
       "RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE",
