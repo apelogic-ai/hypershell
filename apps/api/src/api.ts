@@ -356,17 +356,43 @@ interface PortalRunFilters {
   agent?: string;
   backend?: string;
   status?: string;
-  person?: string;
+  role?: string;
+  cursor?: string;
+  limit: number;
 }
 
 interface PortalRunSummary {
   runId: string;
   agentId: string;
   backendId: string;
-  startedBy: { kind: "service"; id: string };
+  roleRef: string;
   status: string;
   result?: string;
   startedAt: string;
+}
+
+interface PortalRunCursor {
+  createdAt: string;
+  runId: string;
+}
+
+function encodePortalRunCursor(cursor: PortalRunCursor): string {
+  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
+}
+
+function decodePortalRunCursor(cursor: string): PortalRunCursor {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (
+      Object.keys(parsed).sort().join(",") !== "createdAt,runId" ||
+      typeof parsed.createdAt !== "string" || Number.isNaN(Date.parse(parsed.createdAt)) ||
+      typeof parsed.runId !== "string" || parsed.runId.length === 0 ||
+      encodePortalRunCursor({ createdAt: parsed.createdAt, runId: parsed.runId }) !== cursor
+    ) throw new Error("invalid cursor");
+    return { createdAt: parsed.createdAt, runId: parsed.runId };
+  } catch {
+    throw new ApiError(400, "INVALID_REQUEST", "The page cursor is invalid.");
+  }
 }
 
 function portalRunResult(row: PortalRunRow): string | undefined {
@@ -384,7 +410,7 @@ function portalRunSummary(row: PortalRunRow): PortalRunSummary {
     runId: row.run_id,
     agentId: row.document.spec.agentDefinitionRef.id,
     backendId: row.backend_id,
-    startedBy: { kind: "service", id: row.role_ref },
+    roleRef: row.role_ref,
     status: row.document.status.phase,
     ...(result === undefined ? {} : { result }),
     startedAt: row.document.status.startedAt ?? row.document.metadata.createdAt ?? row.created_at.toISOString(),
@@ -394,6 +420,64 @@ function portalRunSummary(row: PortalRunRow): PortalRunSummary {
 function portalRunApprovalState(row: PortalRunApprovalRow, now: Date): string {
   if (row.decision !== null) return row.decision;
   return row.hold_expires_at.getTime() <= now.getTime() ? "expired" : "held";
+}
+
+function portalRunEvent(document: RunEvent): Record<string, unknown> {
+  const projected: Record<string, unknown> = {
+    eventId: document.eventId,
+    sequence: document.sequence,
+    eventType: document.eventType,
+    occurredAt: document.occurredAt,
+  };
+  const payload = record(document.payload);
+  if (payload === undefined) return projected;
+  if (document.eventType === "step") {
+    const { name, phase, reason } = payload;
+    if (typeof name === "string" && typeof phase === "string") {
+      projected.step = { name, phase, ...(typeof reason === "string" ? { reason } : {}) };
+    }
+  } else if (document.eventType === "toolCall") {
+    const decision = record(payload.decision);
+    const outcome = record(payload.outcome);
+    if (
+      typeof payload.toolName === "string" && decision !== undefined && outcome !== undefined &&
+      typeof decision.effect === "string" && typeof decision.reason === "string" &&
+      typeof outcome.status === "string"
+    ) {
+      projected.toolCall = {
+        toolName: payload.toolName,
+        decision: { effect: decision.effect, reason: decision.reason },
+        outcome: {
+          status: outcome.status,
+          ...(typeof outcome.reason === "string" ? { reason: outcome.reason } : {}),
+        },
+      };
+    }
+  } else if (document.eventType === "modelUsage" && typeof payload.model === "string") {
+    const cost = record(payload.cost);
+    projected.modelUsage = {
+      model: payload.model,
+      ...(typeof payload.inputTokens === "number" ? { inputTokens: payload.inputTokens } : {}),
+      ...(typeof payload.outputTokens === "number" ? { outputTokens: payload.outputTokens } : {}),
+      ...(typeof payload.cachedInputTokens === "number" ? { cachedInputTokens: payload.cachedInputTokens } : {}),
+      ...(cost !== undefined && typeof cost.amount === "number" && typeof cost.currency === "string"
+        ? { cost: { amount: cost.amount, currency: cost.currency } }
+        : {}),
+    };
+  } else if (document.eventType === "logChunk" && typeof payload.stream === "string") {
+    projected.log = {
+      stream: payload.stream,
+      ...(typeof payload.byteLength === "number" ? { byteLength: payload.byteLength } : {}),
+    };
+  } else if (document.eventType === "output" && Array.isArray(payload.outputs)) {
+    projected.outputs = payload.outputs.flatMap((value) => {
+      const output = record(value);
+      return output !== undefined && typeof output.name === "string" && typeof output.mediaType === "string"
+        ? [{ name: output.name, mediaType: output.mediaType }]
+        : [];
+    });
+  }
+  return projected;
 }
 
 interface EnrollmentStatusRow {
@@ -3956,12 +4040,15 @@ class PortalStore {
   async listRuns(
     identity: PortalIdentity & { userId: string },
     filters: PortalRunFilters,
-  ): Promise<{ items: PortalRunSummary[] }> {
+  ): Promise<{ items: PortalRunSummary[]; nextCursor?: string }> {
     return this.sql.begin(async (transaction) => {
       const agent = filters.agent ?? null;
       const backend = filters.backend ?? null;
       const status = filters.status ?? null;
-      const person = filters.person ?? null;
+      const role = filters.role ?? null;
+      const cursor = filters.cursor === undefined ? undefined : decodePortalRunCursor(filters.cursor);
+      const cursorCreatedAt = cursor === undefined ? null : new Date(cursor.createdAt);
+      const cursorRunId = cursor?.runId ?? null;
       const rows = await transaction<PortalRunRow[]>`
         SELECT run.run_id, run.backend_id, run.role_ref, run.document, run.created_at,
                (
@@ -3987,11 +4074,23 @@ class PortalStore {
           AND (${agent}::text IS NULL OR run.document #>> '{spec,agentDefinitionRef,id}' = ${agent})
           AND (${backend}::text IS NULL OR run.backend_id = ${backend})
           AND (${status}::text IS NULL OR run.document #>> '{status,phase}' = ${status})
-          AND (${person}::text IS NULL OR run.role_ref = ${person})
+          AND (${role}::text IS NULL OR run.role_ref = ${role})
+          AND (
+            ${cursorCreatedAt}::timestamptz IS NULL OR run.created_at < ${cursorCreatedAt} OR
+            (run.created_at = ${cursorCreatedAt} AND run.run_id > ${cursorRunId})
+          )
         ORDER BY run.created_at DESC, run.run_id
+        LIMIT ${filters.limit + 1}
       `;
       await this.audit(transaction, identity, "runs.list");
-      return { items: rows.map(portalRunSummary) };
+      const page = rows.slice(0, filters.limit);
+      const last = page.at(-1);
+      return {
+        items: page.map(portalRunSummary),
+        ...(rows.length > filters.limit && last !== undefined
+          ? { nextCursor: encodePortalRunCursor({ createdAt: last.created_at.toISOString(), runId: last.run_id }) }
+          : {}),
+      };
     });
   }
 
@@ -4059,10 +4158,10 @@ class PortalStore {
       return {
         ...portalRunSummary(row),
         admission,
-        runToken: { runId, envelope: row.role_ref },
+        runToken: {},
         approvals: approvalState === undefined
           ? []
-          : [{ state: approvalState, href: `/held-runs/${encodeURIComponent(runId)}` }],
+          : [{ state: approvalState, runId }],
         outputs,
         artifactAccessRequests: [],
       };
@@ -4072,7 +4171,7 @@ class PortalStore {
   async listRunEvents(
     identity: PortalIdentity & { userId: string },
     runId: string,
-  ): Promise<{ items: RunEvent[] }> {
+  ): Promise<{ items: Array<Record<string, unknown>> }> {
     return this.sql.begin(async (transaction) => {
       const runs = await transaction<Array<{ run_id: string }>>`
         SELECT run.run_id
@@ -4089,7 +4188,7 @@ class PortalStore {
         SELECT document FROM run_events WHERE run_id = ${runId} ORDER BY sequence
       `;
       await this.audit(transaction, identity, "runs.events.list", runId);
-      return { items: rows.map((row) => row.document) };
+      return { items: rows.map((row) => portalRunEvent(row.document)) };
     });
   }
 
@@ -6444,7 +6543,12 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         const agent = url.searchParams.get("agent") || undefined;
         const backend = url.searchParams.get("backend") || undefined;
         const status = url.searchParams.get("status") || undefined;
-        const person = url.searchParams.get("person") || undefined;
+        const role = url.searchParams.get("role") || undefined;
+        const cursor = url.searchParams.get("cursor") || undefined;
+        const limitValue = url.searchParams.get("limit") ?? "50";
+        if (!/^[1-9][0-9]*$/.test(limitValue) || Number(limitValue) > 100) {
+          throw new ApiError(400, "INVALID_REQUEST", "The page size must be between 1 and 100.");
+        }
         sendJson(
           response,
           200,
@@ -6452,7 +6556,9 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
             ...(agent === undefined ? {} : { agent }),
             ...(backend === undefined ? {} : { backend }),
             ...(status === undefined ? {} : { status }),
-            ...(person === undefined ? {} : { person }),
+            ...(role === undefined ? {} : { role }),
+            ...(cursor === undefined ? {} : { cursor }),
+            limit: Number(limitValue),
           }),
           { "cache-control": "no-store" },
         );

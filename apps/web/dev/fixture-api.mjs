@@ -305,7 +305,7 @@ const runSummaries = [{
   runId: "run-9f4a2c",
   agentId: "support-agent-x1y2",
   backendId: production.id,
-  startedBy: { kind: "service", id: "governed-entry" },
+  roleRef: "governed-entry",
   status: "Succeeded",
   result: "done",
   startedAt: ago(12),
@@ -313,7 +313,7 @@ const runSummaries = [{
   runId: "run-5c2e9a",
   agentId: "support-agent-x1y2",
   backendId: production.id,
-  startedBy: { kind: "person", id: user.id },
+  roleRef: "support-reviewer",
   status: "Pending",
   result: "held",
   startedAt: ago(45),
@@ -323,8 +323,8 @@ const runDetails = new Map(runSummaries.map((run) => [run.runId, {
   admission: run.result === "held"
     ? { decision: "held", reason: "This run is waiting for approval." }
     : { decision: "allowed" },
-  runToken: { runId: run.runId, envelope: run.startedBy.id },
-  approvals: run.result === "held" ? [{ state: "held", href: `/held-runs/${run.runId}` }] : [],
+  runToken: {},
+  approvals: run.result === "held" ? [{ state: "held", runId: run.runId }] : [],
   outputs: run.result === "done" ? [{
     name: "summary",
     ref: "artifact://run-9f4a2c/summary",
@@ -333,22 +333,21 @@ const runDetails = new Map(runSummaries.map((run) => [run.runId, {
   }] : [],
   artifactAccessRequests: [],
 }]));
-const runEvents = new Map([["run-9f4a2c", [{
-  apiVersion: "v0",
-  kind: "RunEvent",
-  eventId: "event-4d7e1b",
+const toolCallEvent = (eventId, effect, reason, status) => ({
+  eventId,
   sequence: 1,
   eventType: "toolCall",
-  runRef: { id: "run-9f4a2c" },
-  attemptId: "attempt-2a6d",
   occurredAt: ago(11),
-  payload: {
-    callId: "call-8e3c",
+  toolCall: {
     toolName: "issues.read",
-    decision: { effect: "allow", reason: "The tool is in the run envelope." },
-    outcome: { status: "succeeded", outputRef: "artifact://run-9f4a2c/summary" },
+    decision: { effect, reason },
+    outcome: { status },
   },
-}]]]);
+});
+const runEvents = new Map([
+  ["run-9f4a2c", [toolCallEvent("event-4d7e1b", "allow", "The tool is in the run envelope.", "succeeded")]],
+  ["run-5c2e9a", [toolCallEvent("event-9a1b3c", "ask", "This call needs approval.", "notExecuted")]],
+]);
 
 const state = {
   backends: "one",
@@ -733,14 +732,20 @@ async function handle(request, response) {
       agent: url.searchParams.get("agent"),
       backend: url.searchParams.get("backend"),
       status: url.searchParams.get("status"),
-      person: url.searchParams.get("person"),
+      role: url.searchParams.get("role"),
     };
     const items = runSummaries.filter((run) =>
       (filters.agent === null || run.agentId === filters.agent) &&
       (filters.backend === null || run.backendId === filters.backend) &&
       (filters.status === null || run.status === filters.status) &&
-      (filters.person === null || run.startedBy.id === filters.person));
-    return send(200, { items });
+      (filters.role === null || run.roleRef === filters.role));
+    const limit = Number(url.searchParams.get("limit") ?? 50);
+    const offset = Number(url.searchParams.get("cursor") ?? 0);
+    const page = items.slice(offset, offset + limit);
+    return send(200, {
+      items: page,
+      ...(items.length > offset + limit ? { nextCursor: String(offset + limit) } : {}),
+    });
   }
   const recordedRun = url.pathname.match(/^\/api\/v1\/runs\/([^/]+)(\/events)?$/u);
   if (recordedRun && request.method === "GET") {

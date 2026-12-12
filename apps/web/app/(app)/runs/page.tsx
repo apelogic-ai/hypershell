@@ -21,23 +21,25 @@ function first(value: string | string[] | undefined): string | undefined {
   return selected === undefined || selected.length === 0 ? undefined : selected;
 }
 
-async function RunList({ session, filters }: { session: Session; filters: RunFilters }) {
+async function RunList({ session, filters, cursor }: { session: Session; filters: RunFilters; cursor?: string }) {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries(filters)) {
     if (value !== undefined) query.set(name, value);
   }
-  let items: RunSummary[];
+  query.set("limit", "50");
+  if (cursor !== undefined) query.set("cursor", cursor);
+  let result: { items: RunSummary[]; nextCursor?: string };
   try {
-    ({ items } = await userApiRequest<{ items: RunSummary[] }>(
+    result = await userApiRequest<{ items: RunSummary[]; nextCursor?: string }>(
       readWebConfig(),
       session,
-      `/api/v1/runs${query.size === 0 ? "" : `?${query.toString()}`}`,
-    ));
+      `/api/v1/runs?${query.toString()}`,
+    );
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={RETURN_PATH} />;
     throw error;
   }
-  return <RunListView items={items} filters={filters} />;
+  return <RunListView items={result.items} filters={filters} nextCursor={result.nextCursor} />;
 }
 
 export default async function RunsPage({ searchParams }: {
@@ -48,15 +50,16 @@ export default async function RunsPage({ searchParams }: {
     ...(first(query.agent) === undefined ? {} : { agent: first(query.agent)! }),
     ...(first(query.backend) === undefined ? {} : { backend: first(query.backend)! }),
     ...(first(query.status) === undefined ? {} : { status: first(query.status)! }),
-    ...(first(query.person) === undefined ? {} : { person: first(query.person)! }),
+    ...(first(query.role) === undefined ? {} : { role: first(query.role)! }),
   };
+  const cursor = first(query.cursor);
   const session = await userSession(RETURN_PATH);
   return (
     <Page>
       <PageHeader title="Runs" />
       <SectionBoundary fallback="Runs could not be loaded. Try again shortly.">
         <Suspense fallback={<ListSkeleton label="Loading runs…" />}>
-          <RunList session={session} filters={filters} />
+          <RunList session={session} filters={filters} cursor={cursor} />
         </Suspense>
       </SectionBoundary>
     </Page>

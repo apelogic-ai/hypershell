@@ -22,7 +22,20 @@ function dateTime(value: string): string {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
-export function RunListView({ items, filters }: { items: RunSummary[]; filters: RunFilters }) {
+function nextPageHref(filters: RunFilters, cursor: string): string {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(filters)) {
+    if (value !== undefined) query.set(name, value);
+  }
+  query.set("cursor", cursor);
+  return `/runs?${query.toString()}`;
+}
+
+export function RunListView({ items, filters, nextCursor }: {
+  items: RunSummary[];
+  filters: RunFilters;
+  nextCursor?: string;
+}) {
   return (
     <>
       <form action="/runs" method="get" className="grid gap-3 rounded-card border border-border bg-card p-4 md:grid-cols-4">
@@ -30,7 +43,7 @@ export function RunListView({ items, filters }: { items: RunSummary[]; filters: 
           ["Agent", "agent"],
           ["Backend", "backend"],
           ["Status", "status"],
-          ["Person or service", "person"],
+          ["Role", "role"],
         ] as const).map(([label, name]) => (
           <label key={name} className="grid gap-1 text-xs font-semibold text-muted-foreground">
             {label}
@@ -44,21 +57,27 @@ export function RunListView({ items, filters }: { items: RunSummary[]; filters: 
       </form>
       <DataTable
         label="Runs"
-        columns="minmax(150px,1.3fr) repeat(3,minmax(120px,1fr)) repeat(4,minmax(95px,.8fr))"
+        columns="minmax(115px,1.2fr) repeat(3,minmax(85px,1fr)) repeat(4,minmax(72px,.75fr))"
         head={["Run", "Agent", "Backend", "Started by", "Harness", "Status", "Result", "Started"]}
         empty="No runs found."
         stackOnPhone
         rows={items.map((run) => [
-          <Link key="run" href={`/runs/${encodeURIComponent(run.runId)}`} className="break-all font-mono text-sm font-semibold">{run.runId}</Link>,
-          <span key="agent" className="break-all">{run.agentId}</span>,
-          <span key="backend" className="break-all">{run.backendId}</span>,
-          <span key="actor" className="break-all">{run.startedBy.id}</span>,
+          <span key="run" className="grid min-w-0 gap-1">
+            <Link href={`/runs/${encodeURIComponent(run.runId)}`} className="truncate font-mono text-sm font-semibold" title={run.runId}>{run.runId}</Link>
+            <span className="truncate text-xs text-muted-foreground" title={run.roleRef}>Role: {run.roleRef}</span>
+          </span>,
+          <span key="agent" className="truncate" title={run.agentId}>{run.agentId}</span>,
+          <span key="backend" className="truncate" title={run.backendId}>{run.backendId}</span>,
+          <span key="actor" className="truncate" title={run.startedBy?.id}>{display(run.startedBy?.id)}</span>,
           <span key="harness">{display(run.harness)}</span>,
           <span key="status">{run.status}</span>,
           <span key="result">{display(run.result)}</span>,
           <time key="started" dateTime={run.startedAt}>{dateTime(run.startedAt)}</time>,
         ])}
       />
+      {nextCursor === undefined ? null : (
+        <p className="m-0 flex justify-end"><Button asChild variant="outline"><Link href={nextPageHref(filters, nextCursor)}>Next</Link></Button></p>
+      )}
     </>
   );
 }
@@ -70,15 +89,14 @@ function toolCall(event: RunEvent): {
   outcome: string;
 } | undefined {
   if (event.eventType !== "toolCall") return undefined;
-  const toolName = event.payload.toolName;
-  const decision = event.payload.decision;
-  const outcome = event.payload.outcome;
-  if (typeof toolName !== "string" || typeof decision !== "object" || decision === null ||
-      typeof outcome !== "object" || outcome === null) return undefined;
-  const { effect, reason } = decision as { effect?: unknown; reason?: unknown };
-  const { status } = outcome as { status?: unknown };
-  if (typeof effect !== "string" || typeof reason !== "string" || typeof status !== "string") return undefined;
-  return { toolName, effect, reason, outcome: status };
+  const call = event.toolCall;
+  if (call === undefined) return undefined;
+  return {
+    toolName: call.toolName,
+    effect: call.decision.effect,
+    reason: call.decision.reason,
+    outcome: call.outcome.status,
+  };
 }
 
 function verdict(effect: string): string {
@@ -107,6 +125,8 @@ export function RunDetailView({ detail, events }: { detail: RunDetail; events: R
       <Facts>
         <Fact label="Run" mono>{detail.runId}</Fact>
         <Fact label="Agent" mono>{detail.agentId}</Fact>
+        <Fact label="Role" mono>{detail.roleRef}</Fact>
+        <Fact label="Started by">{display(detail.startedBy?.id)}</Fact>
         <Fact label="Status">{detail.status}</Fact>
         <Fact label="Result">{display(detail.result)}</Fact>
         <Fact label="Started">{dateTime(detail.startedAt)}</Fact>
@@ -117,6 +137,8 @@ export function RunDetailView({ detail, events }: { detail: RunDetail; events: R
       <section aria-label="Run token" className="grid gap-3">
         <h2>Run token</h2>
         <dl>
+          <dt>Run</dt><dd>{display(detail.runToken.runId)}</dd>
+          <dt>Envelope</dt><dd>{display(detail.runToken.envelope)}</dd>
           <dt>Agent</dt><dd>{display(detail.runToken.agent)}</dd>
           <dt>Launcher</dt><dd>{display(detail.runToken.launcher)}</dd>
           <dt>Harness</dt><dd>{display(detail.runToken.harness)}</dd>
@@ -142,7 +164,7 @@ export function RunDetailView({ detail, events }: { detail: RunDetail; events: R
       <Section id="approvals" title="Approvals">
         {detail.approvals.length === 0 ? <p className="notice">No approvals recorded.</p> : (
           <ul className="rows">{detail.approvals.map((approval) => (
-            <li key={`${approval.href}-${approval.state}`}><Link href={approval.href}>{title(approval.state)}</Link></li>
+            <li key={`${approval.runId}-${approval.state}`}><Link href={`/held-runs/${encodeURIComponent(approval.runId)}`}>{title(approval.state)}</Link></li>
           ))}</ul>
         )}
       </Section>

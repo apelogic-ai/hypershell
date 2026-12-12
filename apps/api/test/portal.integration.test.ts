@@ -1385,6 +1385,7 @@ test("signed-in tenant members list and read runs without exposing another tenan
   const backend = await insertBackend("tenant-one");
   const otherBackend = await insertBackend("tenant-two");
   const runId = randomUUID();
+  const olderRunId = randomUUID();
   const otherRunId = randomUUID();
   const startedAt = "2026-12-12T04:00:00.000Z";
   const runDocument = (id: string, backendId: string, agentId: string, roleRef: string) => ({
@@ -1411,6 +1412,7 @@ test("signed-in tenant members list and read runs without exposing another tenan
   });
   for (const [id, backendId, agentId, roleRef] of [
     [runId, backend.backendId, "agent-one", "service-one"],
+    [olderRunId, backend.backendId, "agent-old", "service-old"],
     [otherRunId, otherBackend.backendId, "agent-two", "service-two"],
   ] as const) {
     await sql`
@@ -1441,6 +1443,13 @@ test("signed-in tenant members list and read runs without exposing another tenan
         policySnapshotRef: { id: "policy-one" },
       },
       outcome: { status: "succeeded", outputRef: "artifact://result-one" },
+      tokenExchange: {
+        issuer: "https://issuer.example.test",
+        audience: "private-audience",
+        requestedScopes: ["read"],
+        grantedScopes: ["read"],
+        tokenId: "private-token-id",
+      },
     },
   };
   await sql`
@@ -1475,7 +1484,7 @@ test("signed-in tenant members list and read runs without exposing another tenan
   const token = await userTokenFor(0, userId);
   const headers = portalHeaders(token, userId);
   const list = await fetch(
-    `${baseUrl}/api/v1/runs?agent=agent-one&backend=${encodeURIComponent(backend.backendId)}&status=Running&person=service-one`,
+    `${baseUrl}/api/v1/runs?agent=agent-one&backend=${encodeURIComponent(backend.backendId)}&status=Running&role=service-one&limit=1`,
     { headers },
   );
   assert.equal(list.status, 200, await list.clone().text());
@@ -1485,19 +1494,38 @@ test("signed-in tenant members list and read runs without exposing another tenan
     runId,
     agentId: "agent-one",
     backendId: backend.backendId,
-    startedBy: { kind: "service", id: "service-one" },
+    roleRef: "service-one",
     status: "Running",
     result: "done",
     startedAt,
   });
   assert.equal(JSON.stringify(listed).includes("must remain private"), false);
 
+  const firstPageResponse = await fetch(`${baseUrl}/api/v1/runs?limit=1`, { headers });
+  assert.equal(firstPageResponse.status, 200, await firstPageResponse.clone().text());
+  const firstPage = await firstPageResponse.json() as { items: Array<{ runId: string }>; nextCursor?: string };
+  assert.equal(firstPage.items.length, 1);
+  assert.ok(firstPage.nextCursor);
+  const secondPageResponse = await fetch(
+    `${baseUrl}/api/v1/runs?limit=1&cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+    { headers },
+  );
+  assert.equal(secondPageResponse.status, 200, await secondPageResponse.clone().text());
+  const secondPage = await secondPageResponse.json() as { items: Array<{ runId: string }>; nextCursor?: string };
+  assert.equal(secondPage.items.length, 1);
+  assert.notEqual(secondPage.items[0]!.runId, firstPage.items[0]!.runId);
+  assert.equal(secondPage.nextCursor, undefined);
+  for (const query of ["limit=101", "cursor=not-a-cursor"]) {
+    const invalidPage = await fetch(`${baseUrl}/api/v1/runs?${query}`, { headers });
+    assert.equal(invalidPage.status, 400);
+  }
+
   const detail = await fetch(`${baseUrl}/api/v1/runs/${runId}`, { headers });
   assert.equal(detail.status, 200, await detail.clone().text());
   const read = await detail.json() as Record<string, any>;
   assert.equal(read.runId, runId);
   assert.deepEqual(read.admission, { decision: "allowed" });
-  assert.deepEqual(read.runToken, { runId, envelope: "service-one" });
+  assert.deepEqual(read.runToken, {});
   assert.deepEqual(read.approvals, []);
   assert.deepEqual(read.outputs, []);
   assert.deepEqual(read.artifactAccessRequests, []);
@@ -1505,7 +1533,27 @@ test("signed-in tenant members list and read runs without exposing another tenan
 
   const events = await fetch(`${baseUrl}/api/v1/runs/${runId}/events`, { headers });
   assert.equal(events.status, 200, await events.clone().text());
-  assert.deepEqual(await events.json(), { items: [toolEvent, stepEvent] });
+  assert.deepEqual(await events.json(), { items: [{
+    eventId: toolEvent.eventId,
+    sequence: 1,
+    eventType: "toolCall",
+    occurredAt: toolEvent.occurredAt,
+    toolCall: {
+      toolName: "issues.read",
+      decision: { effect: "allow", reason: "The tool is in the run envelope." },
+      outcome: { status: "succeeded" },
+    },
+  }, {
+    eventId: stepEvent.eventId,
+    sequence: 2,
+    eventType: "step",
+    occurredAt: stepEvent.occurredAt,
+    step: { name: "Test run", phase: "completed" },
+  }] });
+  const eventText = JSON.stringify(await (await fetch(`${baseUrl}/api/v1/runs/${runId}/events`, { headers })).json());
+  for (const privateValue of ["artifact://", "policy-one", "private-audience", "private-token-id", "issuer.example.test"]) {
+    assert.equal(eventText.includes(privateValue), false, `${privateValue} is not returned in portal events`);
+  }
 
   const otherTenantUser = randomUUID();
   const otherTenantHeaders = portalHeaders(await userTokenFor(1, otherTenantUser), otherTenantUser);

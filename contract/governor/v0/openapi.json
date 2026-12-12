@@ -593,7 +593,9 @@
           { "name": "agent", "in": "query", "schema": { "type": "string" } },
           { "name": "backend", "in": "query", "schema": { "type": "string" } },
           { "name": "status", "in": "query", "schema": { "type": "string" } },
-          { "name": "person", "in": "query", "schema": { "type": "string" } }
+          { "name": "role", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } },
+          { "name": "cursor", "in": "query", "schema": { "type": "string", "minLength": 1 } }
         ],
         "security": [
           { "PortalAccessToken": [] }
@@ -2944,11 +2946,12 @@
       "PortalRunSummary": {
         "type": "object",
         "description": "A neutral tenant-facing run summary. Task inputs are never included.",
-        "required": ["runId", "agentId", "backendId", "startedBy", "status", "startedAt"],
+        "required": ["runId", "agentId", "backendId", "roleRef", "status", "startedAt"],
         "properties": {
           "runId": { "type": "string", "minLength": 1 },
           "agentId": { "type": "string", "minLength": 1 },
           "backendId": { "type": "string", "minLength": 1 },
+          "roleRef": { "type": "string", "minLength": 1, "description": "The role reference recorded on the run." },
           "startedBy": {
             "type": "object",
             "required": ["kind", "id"],
@@ -2970,7 +2973,8 @@
           "items": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/PortalRunSummary" }
-          }
+          },
+          "nextCursor": { "type": "string", "minLength": 1 }
         }
       },
       "PortalRunDetail": {
@@ -2990,7 +2994,6 @@
               },
               "runToken": {
                 "type": "object",
-                "required": ["runId", "envelope"],
                 "description": "Only claims recorded by this control plane are returned. Missing claims are shown as not recorded by clients.",
                 "properties": {
                   "runId": { "type": "string", "minLength": 1 },
@@ -3006,10 +3009,10 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "required": ["state", "href"],
+                  "required": ["state", "runId"],
                   "properties": {
                     "state": { "type": "string", "minLength": 1 },
-                    "href": { "type": "string", "minLength": 1 }
+                    "runId": { "type": "string", "minLength": 1 }
                   }
                 }
               },
@@ -3031,7 +3034,87 @@
         "properties": {
           "items": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/RunEvent" }
+            "items": { "$ref": "#/components/schemas/PortalRunEvent" }
+          }
+        }
+      },
+      "PortalRunEvent": {
+        "type": "object",
+        "description": "A tenant-facing event projection. Credential metadata and storage references are not included.",
+        "required": ["eventId", "sequence", "eventType", "occurredAt"],
+        "properties": {
+          "eventId": { "type": "string", "minLength": 1 },
+          "sequence": { "type": "integer", "minimum": 1 },
+          "eventType": { "type": "string", "minLength": 1 },
+          "occurredAt": { "type": "string", "format": "date-time" },
+          "step": {
+            "type": "object",
+            "required": ["name", "phase"],
+            "properties": {
+              "name": { "type": "string" },
+              "phase": { "type": "string" },
+              "reason": { "type": "string" }
+            }
+          },
+          "toolCall": {
+            "type": "object",
+            "required": ["toolName", "decision", "outcome"],
+            "properties": {
+              "toolName": { "type": "string" },
+              "decision": {
+                "type": "object",
+                "required": ["effect", "reason"],
+                "properties": {
+                  "effect": { "type": "string" },
+                  "reason": { "type": "string" }
+                }
+              },
+              "outcome": {
+                "type": "object",
+                "required": ["status"],
+                "properties": {
+                  "status": { "type": "string" },
+                  "reason": { "type": "string" }
+                }
+              }
+            }
+          },
+          "modelUsage": {
+            "type": "object",
+            "required": ["model"],
+            "properties": {
+              "model": { "type": "string" },
+              "inputTokens": { "type": "integer", "minimum": 0 },
+              "outputTokens": { "type": "integer", "minimum": 0 },
+              "cachedInputTokens": { "type": "integer", "minimum": 0 },
+              "cost": {
+                "type": "object",
+                "required": ["amount", "currency"],
+                "properties": {
+                  "amount": { "type": "number", "minimum": 0 },
+                  "currency": { "type": "string" }
+                }
+              }
+            }
+          },
+          "log": {
+            "type": "object",
+            "required": ["stream"],
+            "properties": {
+              "stream": { "type": "string" },
+              "byteLength": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "mediaType"],
+              "properties": {
+                "name": { "type": "string" },
+                "mediaType": { "type": "string" }
+              }
+            }
           }
         }
       },

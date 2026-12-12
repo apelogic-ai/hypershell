@@ -938,7 +938,9 @@ export interface paths {
                     agent?: string;
                     backend?: string;
                     status?: string;
-                    person?: string;
+                    role?: string;
+                    limit?: number;
+                    cursor?: string;
                 };
                 header: {
                     /** @description Tenant-local user identifier represented by the portal service for this call. */
@@ -3029,7 +3031,9 @@ export interface components {
             runId: string;
             agentId: string;
             backendId: string;
-            startedBy: {
+            /** @description The role reference recorded on the run. */
+            roleRef: string;
+            startedBy?: {
                 /** @description Known values are person and service; clients handle unknown values. */
                 kind: string;
                 id: string;
@@ -3042,6 +3046,7 @@ export interface components {
         };
         PortalRunList: {
             items: components["schemas"]["PortalRunSummary"][];
+            nextCursor?: string;
         };
         PortalRunDetail: components["schemas"]["PortalRunSummary"] & {
             admission: {
@@ -3051,8 +3056,8 @@ export interface components {
             };
             /** @description Only claims recorded by this control plane are returned. Missing claims are shown as not recorded by clients. */
             runToken: {
-                runId: string;
-                envelope: string;
+                runId?: string;
+                envelope?: string;
                 agent?: string;
                 launcher?: string;
                 harness?: string;
@@ -3062,13 +3067,55 @@ export interface components {
             };
             approvals: {
                 state: string;
-                href: string;
+                runId: string;
             }[];
             outputs: components["schemas"]["items"][];
             artifactAccessRequests: Record<string, never>[];
         };
         PortalRunEventList: {
-            items: components["schemas"]["RunEvent"][];
+            items: components["schemas"]["PortalRunEvent"][];
+        };
+        /** @description A tenant-facing event projection. Credential metadata and storage references are not included. */
+        PortalRunEvent: {
+            eventId: string;
+            sequence: number;
+            eventType: string;
+            /** Format: date-time */
+            occurredAt: string;
+            step?: {
+                name: string;
+                phase: string;
+                reason?: string;
+            };
+            toolCall?: {
+                toolName: string;
+                decision: {
+                    effect: string;
+                    reason: string;
+                };
+                outcome: {
+                    status: string;
+                    reason?: string;
+                };
+            };
+            modelUsage?: {
+                model: string;
+                inputTokens?: number;
+                outputTokens?: number;
+                cachedInputTokens?: number;
+                cost?: {
+                    amount: number;
+                    currency: string;
+                };
+            };
+            log?: {
+                stream: string;
+                byteLength?: number;
+            };
+            outputs?: {
+                name: string;
+                mediaType: string;
+            }[];
         };
         /** @description Strict because unknown batch fields could change ordered event ingestion. */
         RunEventBatch: {
@@ -3997,6 +4044,62 @@ export interface components {
             mediaType: string;
             digest: components["schemas"]["strictDigest"];
         };
+        "connectionKinds-items": string | {
+            kind: string;
+            modes?: string[];
+            /** @description Field names only; never values. */
+            secretFields?: string[];
+            /** @description The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential. */
+            parameters?: {
+                name: string;
+                /** @description What the value is, for the person who enters it. */
+                description?: string;
+                /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
+                format?: string;
+            }[];
+            /** @description The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege. */
+            tools?: {
+                name: string;
+                /**
+                 * @description Strict because every recipe tool must be classified as read, write, or delete.
+                 * @enum {string}
+                 */
+                action: "read" | "write" | "delete";
+            }[];
+            /** @description Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange. */
+            delegatedAuthorization?: {
+                /**
+                 * Format: uri
+                 * @description The provider's HTTPS authorization endpoint.
+                 */
+                authorizationEndpoint: string;
+                /** @description The connection parameter that contains the customer-owned OAuth application's client ID. */
+                clientIdParameter: string;
+                /** @description The fixed scopes requested for this definition. */
+                scopes: string[];
+                /** @description Fixed provider query parameters. Reserved OAuth and PKCE parameters cannot be declared here. */
+                queryParameters?: {
+                    [key: string]: string;
+                };
+            } | {
+                /**
+                 * @description The backend's token vault starts, completes, stores and refreshes this person's authorization.
+                 * @constant
+                 */
+                owner: "backend";
+                /** @description The fixed scopes requested through the backend's token vault. */
+                scopes: string[];
+            };
+        };
+        /** InventoryReport */
+        "inventory-report.schema": {
+            requestId?: string;
+            inventory: components["schemas"]["agent-inventory.schema"];
+        };
+        digest: {
+            algorithm: string;
+            value: string;
+        };
         /** @constant */
         apiVersion: "v0";
         /** @constant */
@@ -4086,62 +4189,6 @@ export interface components {
                 mediaType: string;
                 digest: components["schemas"]["strictDigest"];
             }[];
-        };
-        "connectionKinds-items": string | {
-            kind: string;
-            modes?: string[];
-            /** @description Field names only; never values. */
-            secretFields?: string[];
-            /** @description The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential. */
-            parameters?: {
-                name: string;
-                /** @description What the value is, for the person who enters it. */
-                description?: string;
-                /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
-                format?: string;
-            }[];
-            /** @description The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege. */
-            tools?: {
-                name: string;
-                /**
-                 * @description Strict because every recipe tool must be classified as read, write, or delete.
-                 * @enum {string}
-                 */
-                action: "read" | "write" | "delete";
-            }[];
-            /** @description Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange. */
-            delegatedAuthorization?: {
-                /**
-                 * Format: uri
-                 * @description The provider's HTTPS authorization endpoint.
-                 */
-                authorizationEndpoint: string;
-                /** @description The connection parameter that contains the customer-owned OAuth application's client ID. */
-                clientIdParameter: string;
-                /** @description The fixed scopes requested for this definition. */
-                scopes: string[];
-                /** @description Fixed provider query parameters. Reserved OAuth and PKCE parameters cannot be declared here. */
-                queryParameters?: {
-                    [key: string]: string;
-                };
-            } | {
-                /**
-                 * @description The backend's token vault starts, completes, stores and refreshes this person's authorization.
-                 * @constant
-                 */
-                owner: "backend";
-                /** @description The fixed scopes requested through the backend's token vault. */
-                scopes: string[];
-            };
-        };
-        /** InventoryReport */
-        "inventory-report.schema": {
-            requestId?: string;
-            inventory: components["schemas"]["agent-inventory.schema"];
-        };
-        digest: {
-            algorithm: string;
-            value: string;
         };
         /**
          * AuthorizationRequest

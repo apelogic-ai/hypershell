@@ -7,23 +7,25 @@ const run = {
   runId: "run-one",
   agentId: "agent-one",
   backendId: "backend-one",
-  startedBy: { kind: "service", id: "service-one" },
+  roleRef: "service-one",
   status: "Running",
   startedAt: "2026-12-12T04:00:00.000Z",
 };
 
 describe("RunListView", () => {
   it("shows every requested column and the four filters", () => {
-    render(<RunListView items={[run]} filters={{ agent: "agent-one" }} />);
+    render(<RunListView items={[run]} filters={{ agent: "agent-one" }} nextCursor="next-page" />);
     const table = screen.getByRole("table", { name: "Runs" });
     for (const heading of ["Run", "Agent", "Backend", "Started by", "Harness", "Status", "Result", "Started"]) {
       expect(within(table).getByRole("columnheader", { name: heading })).toBeVisible();
     }
-    for (const label of ["Agent", "Backend", "Status", "Person or service"]) {
+    for (const label of ["Agent", "Backend", "Status", "Role"]) {
       expect(screen.getByRole("textbox", { name: label })).toBeVisible();
     }
     expect(screen.getByRole("link", { name: "run-one" })).toHaveAttribute("href", "/runs/run-one");
-    expect(screen.getAllByText("Not recorded")).toHaveLength(2);
+    expect(screen.getByText("Role: service-one")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Next" })).toHaveAttribute("href", expect.stringContaining("cursor=next-page"));
+    expect(screen.getAllByText("Not recorded")).toHaveLength(3);
   });
 });
 
@@ -32,21 +34,16 @@ describe("RunDetailView", () => {
     render(<RunDetailView detail={{
       ...run,
       admission: { decision: "allowed" },
-      runToken: { runId: "run-one", envelope: "service-one", tools: ["issues.read"] },
-      approvals: [{ state: "held", href: "/held-runs/run-one" }],
+      runToken: { tools: ["issues.read"] },
+      approvals: [{ state: "held", runId: "run-one" }],
       outputs: [],
       artifactAccessRequests: [],
     }} events={[{
-      apiVersion: "v0",
-      kind: "RunEvent",
       eventId: "event-one",
       sequence: 1,
       eventType: "toolCall",
-      runRef: { id: "run-one" },
-      attemptId: "attempt-one",
       occurredAt: "2026-12-12T04:00:01.000Z",
-      payload: {
-        callId: "call-one",
+      toolCall: {
         toolName: "issues.read",
         decision: { effect: "allow", reason: "The tool is in the run envelope." },
         outcome: { status: "succeeded" },

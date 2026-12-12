@@ -11,7 +11,7 @@ test("signed-in tenant members can list and read runs and their events", () => {
   const list = openApi.paths["/api/v1/runs"].get;
   assert.deepEqual(list.security, [{ PortalAccessToken: [] }]);
   assert.ok(list.parameters.some((parameter) => parameter.$ref === "#/components/parameters/ActingUser"));
-  for (const name of ["agent", "backend", "status", "person"]) {
+  for (const name of ["agent", "backend", "status", "role", "limit", "cursor"]) {
     assert.ok(list.parameters.some((parameter) => parameter.name === name));
   }
   assert.equal(
@@ -43,4 +43,20 @@ test("portal run views are evolvable projections, not task input documents", () 
   }
   assert.equal(JSON.stringify(schemas.PortalRunDetail).includes('"inputs"'), false);
   assert.equal(schemas.PortalRunSummary.properties.inputs, undefined);
+  assert.ok(schemas.PortalRunSummary.required.includes("roleRef"));
+  assert.equal(schemas.PortalRunSummary.required.includes("startedBy"), false);
+  assert.ok(schemas.PortalRunList.properties.nextCursor);
+
+  const token = schemas.PortalRunDetail.allOf[1].properties.runToken;
+  assert.deepEqual(token.required ?? [], []);
+  const approval = schemas.PortalRunDetail.allOf[1].properties.approvals.items;
+  assert.deepEqual(approval.required, ["state", "runId"]);
+  assert.equal(approval.properties.href, undefined);
+
+  const events = schemas.PortalRunEventList.properties.items.items;
+  assert.equal(events.$ref, "#/components/schemas/PortalRunEvent");
+  const eventText = JSON.stringify(schemas.PortalRunEvent);
+  for (const privateField of ["outputRef", "policySnapshotRef", "tokenExchange", "tokenId", "issuer", "audience", "ref"]) {
+    assert.equal(eventText.includes(`\"${privateField}\"`), false, `${privateField} is not a portal event field`);
+  }
 });

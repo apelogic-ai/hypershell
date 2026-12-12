@@ -14,14 +14,15 @@ test("lists runs with filters and opens a recorded run", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Runs" })).toBeVisible();
   const table = page.getByRole("table", { name: "Runs" });
   await expect(table.getByRole("columnheader", { name: "Result" })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Person or service" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Role" })).toBeVisible();
   if (screenshotDirectory !== undefined) {
     await page.screenshot({ path: join(screenshotDirectory, "desktop-runs.png"), fullPage: true });
   }
-  await page.getByRole("link", { name: "run-9f4a2c" }).click();
-  await expect(page).toHaveURL(/\/runs\/run-9f4a2c$/u);
+  await page.getByRole("link", { name: "run-5c2e9a" }).click();
+  await expect(page).toHaveURL(/\/runs\/run-5c2e9a$/u);
   await expect(page.getByRole("heading", { name: "Admission" })).toBeVisible();
-  await expect(page.getByText("The tool is in the run envelope.")).toBeVisible();
+  await expect(page.getByText("This call needs approval.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Held" })).toBeVisible();
   await expect(page.getByText("No artifact access requests recorded.")).toBeVisible();
   if (screenshotDirectory !== undefined) {
     await page.screenshot({ path: join(screenshotDirectory, "desktop-run.png"), fullPage: true });
@@ -30,8 +31,8 @@ test("lists runs with filters and opens a recorded run", async ({ page }) => {
 
 test("the run page fits a phone without hiding its verdict", async ({ page }) => {
   await page.setViewportSize({ width: 400, height: 860 });
-  await page.goto("/runs/run-9f4a2c");
-  await expect(page.getByText("Allowed", { exact: true }).last()).toBeVisible();
+  await page.goto("/runs/run-5c2e9a");
+  await expect(page.getByText("Held", { exact: true }).last()).toBeVisible();
   await expect(page.getByRole("region", { name: "Run token" }).getByText("Not recorded").first()).toBeVisible();
   const width = await page.evaluate(() => ({ body: document.body.scrollWidth, viewport: window.innerWidth }));
   expect(width.body).toBeLessThanOrEqual(width.viewport);

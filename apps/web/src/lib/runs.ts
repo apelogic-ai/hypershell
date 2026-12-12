@@ -7,7 +7,8 @@ export interface RunSummary {
   runId: string;
   agentId: string;
   backendId: string;
-  startedBy: RunActor;
+  roleRef: string;
+  startedBy?: RunActor;
   harness?: string;
   status: string;
   result?: string;
@@ -16,7 +17,7 @@ export interface RunSummary {
 
 export interface RunApproval {
   state: string;
-  href: string;
+  runId: string;
 }
 
 export interface RunOutput {
@@ -29,8 +30,8 @@ export interface RunOutput {
 export interface RunDetail extends RunSummary {
   admission: { decision: string; reason?: string };
   runToken: {
-    runId: string;
-    envelope: string;
+    runId?: string;
+    envelope?: string;
     agent?: string;
     launcher?: string;
     harness?: string;
@@ -43,20 +44,24 @@ export interface RunDetail extends RunSummary {
 }
 
 export interface RunEvent {
-  apiVersion: string;
-  kind: string;
   eventId: string;
   sequence: number;
   eventType: string;
-  runRef: { id: string };
-  attemptId: string;
   occurredAt: string;
-  payload: Record<string, unknown>;
+  step?: { name: string; phase: string; reason?: string };
+  toolCall?: {
+    toolName: string;
+    decision: { effect: string; reason: string };
+    outcome: { status: string; reason?: string };
+  };
+  modelUsage?: Record<string, unknown>;
+  log?: { stream: string; byteLength?: number };
+  outputs?: Array<{ name: string; mediaType: string }>;
 }
 
 export interface RunFilters {
   agent?: string;
   backend?: string;
   status?: string;
-  person?: string;
+  role?: string;
 }
