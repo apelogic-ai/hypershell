@@ -94,12 +94,24 @@ test("a heartbeat may say which Governor version and profile is running, and old
   assert.deepEqual(Object.keys(request.properties), [
     "governorVersion",
     "profile",
+    "invokerPrincipal",
     "encryptionKeys",
     "connectionKinds",
     "connectionProvisionerNetwork",
   ]);
   assert.equal(request.properties.profile.enum, undefined, "profile is an open value set");
   assert.match(request.properties.profile.description, /discovery.*governance/u);
+  assert.match(request.properties.invokerPrincipal.description, /start runs/u);
+});
+
+test("a backend keeps its instance identity separate from the principal that starts runs", async () => {
+  const backend = JSON.parse(await readFile(new URL("../governor/v0/backend.schema.json", import.meta.url), "utf8"));
+  const principal = backend.properties.spec.properties.invokerPrincipal;
+  assert.equal(backend.properties.spec.required.includes("invokerPrincipal"), false, "older Governors have not reported it");
+  assert.equal(principal.type, "string");
+  assert.equal(principal.minLength, 1);
+  assert.match(principal.description, /opaque/u);
+  assert.match(principal.description, /start runs/u);
 });
 
 test("a heartbeat publishes the backend's connection keys as data, with an open algorithm and an opaque key name", () => {

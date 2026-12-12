@@ -427,7 +427,10 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS = tostring(var.governor_renewal_interval_minutes * 120)
       HYPERSHELL_GRANT_TABLE                      = aws_dynamodb_table.grants[0].name
       HYPERSHELL_ADMISSION_INTERCEPTOR_ARN        = aws_lambda_alias.admission[0].arn
+      HYPERSHELL_AWS_DNS_SUFFIX                   = data.aws_partition.current.dns_suffix
+      HYPERSHELL_ENTRY_GATEWAY_ARN                = aws_bedrockagentcore_gateway.entry[0].gateway_arn
       HYPERSHELL_ENTRY_GATEWAY_ID                 = aws_bedrockagentcore_gateway.entry[0].gateway_id
+      HYPERSHELL_ENTRY_GATEWAY_URL                = aws_bedrockagentcore_gateway.entry[0].gateway_url
       HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_alias.interceptor[0].arn
       HYPERSHELL_PRIVATE_NETWORK_VPC_ID           = local.private_network.vpc_id
       # Changes with either renewal policy, so a policy edit rolls the configuration again after the IAM wait.

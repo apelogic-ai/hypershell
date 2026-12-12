@@ -508,6 +508,100 @@ export interface paths {
         };
         trace?: never;
     };
+    "/api/v1/agents/{agent_id}/test-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request a governed test run
+         * @description Lets a signed-in tenant owner request a run for a registered agent. The complete tool set must be inside both the current launcher catalog and agent envelope. The prompt is user content and is never logged or copied to events or errors.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    agent_id: components["parameters"]["AgentId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["TestRunCreateRequest"];
+                };
+            };
+            responses: {
+                /** @description The request is waiting for its authenticated backend. */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TestRunView"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test-runs/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a governed test run request
+         * @description Returns the tenant-scoped status without returning the prompt or signed FlowGrant.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    request_id: components["parameters"]["RequestId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The request status is returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TestRunView"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/{agent_id}/connections": {
         parameters: {
             query?: never;
@@ -1452,7 +1546,7 @@ export interface paths {
         get?: never;
         /**
          * Replace a resource's observed status
-         * @description Accepts an idempotent status update for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AuthorizationRequest, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection. Connection producers use ConnectionStatusUpdate; a terminal Connection update removes its submitted ciphertext. A vault backend uses AuthorizationRequestStatusUpdate to publish only its consent URL and opaque session reference.
+         * @description Accepts an idempotent status update for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AuthorizationRequest, AgentDefinition, Backend, DiscoveryRequest, RunRequest, and Run. Authority resources use it to report Applied acceptance or rejection. Connection producers use ConnectionStatusUpdate; a terminal Connection update removes its submitted ciphertext. A vault backend uses AuthorizationRequestStatusUpdate to publish only its consent URL and opaque session reference. A RunRequest preparation binds the enrolled backend caller and one harness before the control plane issues its FlowGrant.
          */
         put: {
             parameters: {
@@ -1468,7 +1562,7 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": components["schemas"]["StatusUpdate"] | components["schemas"]["ConnectionStatusUpdate"] | components["schemas"]["AuthorizationRequestStatusUpdate"];
+                    "application/json": components["schemas"]["StatusUpdate"] | components["schemas"]["ConnectionStatusUpdate"] | components["schemas"]["AuthorizationRequestStatusUpdate"] | components["schemas"]["RunRequestStatusUpdate"];
                 };
             };
             responses: {
@@ -2033,14 +2127,18 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["run.schema"];
+                    };
                 };
                 /** @description The backend-created Run is materialized. */
                 201: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["run.schema"];
+                    };
                 };
                 default: components["responses"]["Error"];
             };
@@ -2516,6 +2614,7 @@ export interface components {
         AgentInventory: components["schemas"]["agent-inventory.schema"];
         ApprovalRecord: components["schemas"]["approval-record.schema"];
         AuthorizationRequest: components["schemas"]["authorization-request.schema"];
+        RunRequest: components["schemas"]["run-request.schema"];
         Backend: components["schemas"]["backend.schema"];
         BudgetLease: components["schemas"]["budget-lease.schema"];
         Connection: components["schemas"]["connection.schema"];
@@ -2679,6 +2778,22 @@ export interface components {
         /** @description Strict because an envelope update may replace only the registered agent's selected tool names. */
         AgentEnvelopeUpdate: {
             tools: string[];
+        };
+        /** @description Strict because unknown fields could change the requested task or authority. The prompt is user content and is never logged or copied to events or errors. */
+        TestRunCreateRequest: {
+            tools: string[];
+            prompt: string;
+            spendCap: components["schemas"]["money"];
+        };
+        /** @description The safe portal view. It never includes the prompt or signed FlowGrant. */
+        TestRunView: {
+            requestId: string;
+            agentId: string;
+            phase: string;
+            /** Format: date-time */
+            expiresAt: string;
+            runId?: string;
+            failureReason?: string;
         };
         EnrollmentCreated: {
             enrollmentId: string;
@@ -2927,6 +3042,8 @@ export interface components {
             governorVersion?: string;
             /** @description The install profile the Governor runs under. Known values are discovery and governance; consumers must handle unknown values. */
             profile?: string;
+            /** @description The opaque authenticated principal this backend currently uses to start runs. A heartbeat that omits it leaves the backend with no current invoker. */
+            invokerPrincipal?: string;
             /** @description The public keys the backend can decrypt connection values with, held by the backend for as long as it publishes them. The control plane offers exactly the keys of the latest heartbeat for encrypting connection values to this backend; a heartbeat that omits the field leaves the backend with none. */
             encryptionKeys?: {
                 /** @description An opaque name for the key that carries no account, region or provider resource path. */
@@ -3035,7 +3152,7 @@ export interface components {
             agentId: string;
             backendId: string;
             /** @description The role reference recorded on the run. */
-            roleRef: string;
+            roleRef?: string;
             startedBy?: {
                 /** @description Known values are person and service; clients handle unknown values. */
                 kind: string;
@@ -3165,6 +3282,34 @@ export interface components {
                 sessionUri: string;
             };
         };
+        /** @description Strict because only the authenticated backend's non-sensitive lifecycle observation may be accepted. Prompt content is forbidden here. */
+        RunRequestStatusUpdate: {
+            updateId: string;
+            resourceVersion: string;
+            status: {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @constant */
+                phase: "Prepared";
+                callerPrincipal: string;
+                harnessId: string;
+            } | {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @constant */
+                phase: "Running";
+                callerPrincipal: string;
+                harnessId: string;
+            } | {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @constant */
+                phase: "Succeeded";
+                callerPrincipal: string;
+                harnessId: string;
+                runRef: components["schemas"]["strictObjectReference"];
+            };
+        };
         EncryptedAuthorizationMaterial: components["schemas"]["ConnectionCreateRequest"]["encryptedValue"];
         /** @description Strict because unknown handoff fields could change the subject or provider authorization material the backend receives. */
         AuthorizationCodeResolveResponse: {
@@ -3175,25 +3320,8 @@ export interface components {
             authorizationCode: components["schemas"]["EncryptedAuthorizationMaterial"];
             pkceVerifier: components["schemas"]["EncryptedAuthorizationMaterial"];
         };
-        BackendCreatedRunRequest: {
-            attemptId?: string;
-            source?: {
-                triggerRef?: string;
-                sourceOccurrence?: string;
-            };
-            workflowDigest?: string;
-            flowGrantRef?: {
-                id?: string;
-                digest?: string;
-            };
-            policySequence?: number;
-            principal?: {
-                roleRef?: string;
-            };
-            inputsDigest?: string;
-            /** Format: date-time */
-            startedAt?: string;
-        };
+        /** @description Strict because every Run identity and authority field is derived from the authenticated backend's same-ID RunRequest and signed FlowGrant. */
+        BackendCreatedRunRequest: Record<string, never>;
         DecisionRequest: {
             decisionRequestId?: string;
             kind?: string;
@@ -4005,6 +4133,12 @@ export interface components {
                 };
             };
         };
+        /** @description Strict because unknown monetary fields would change canonical signed spending authority. */
+        money: {
+            /** @description A non-negative decimal amount represented as a string without exponent notation. */
+            amount: string;
+            currency: string;
+        };
         metadata: {
             id: string;
             generation: number;
@@ -4103,6 +4237,8 @@ export interface components {
             metadata: components["schemas"]["metadata"];
             spec: {
                 displayName: string;
+                /** @description The opaque authenticated principal this backend currently uses to start runs. It is separate from the backend instance identity and absent until the backend reports it. */
+                invokerPrincipal?: string;
                 /** @description Public keys the browser may use to encrypt connection values for this backend. Private key material is never published. */
                 encryptionKeys?: ({
                     keyId: string;
@@ -4547,12 +4683,6 @@ export interface components {
                 };
             };
         };
-        /** @description Strict because unknown monetary fields would change canonical signed spending authority. */
-        money: {
-            /** @description A non-negative decimal amount represented as a string without exponent notation. */
-            amount: string;
-            currency: string;
-        };
         /** @description Strict because unknown fields would change the canonical signed flow authority. */
         signed: {
             grantId: string;
@@ -4560,6 +4690,8 @@ export interface components {
             workflowDigest: string;
             /** @description The admitted principal. The documented entry fields do not close its identity shape. */
             principal: {
+                /** @description The signed-in person who requested this task. It is separate from the backend transport caller. */
+                userRef?: components["schemas"]["strictObjectReference"];
                 /** @description The admitted agent object reference. For a direct runtime agent its id is the runtime ARN; for a launcher agent it is the platform agent id. */
                 agentRef?: components["schemas"]["strictObjectReference"];
                 /** @description The shared launcher runtime ARN for a registered agent. Omitted for a direct runtime agent. */
@@ -4616,6 +4748,8 @@ export interface components {
                     workflowDigest: string;
                     /** @description The admitted principal. The documented entry fields do not close its identity shape. */
                     principal: {
+                        /** @description The signed-in person who requested this task. It is separate from the backend transport caller. */
+                        userRef?: components["schemas"]["strictObjectReference"];
                         /** @description The admitted agent object reference. For a direct runtime agent its id is the runtime ARN; for a launcher agent it is the platform agent id. */
                         agentRef?: components["schemas"]["strictObjectReference"];
                         /** @description The shared launcher runtime ARN for a registered agent. Omitted for a direct runtime agent. */
@@ -4805,7 +4939,72 @@ export interface components {
             };
             status: components["schemas"]["resourceStatus"];
         };
+        /** @description Strict because status may carry only non-sensitive lifecycle observations and the requesting person's result. */
         status: {
+            observedGeneration: number;
+            conditions: components["schemas"]["condition"][];
+            /** @description Known values are Pending, Prepared, Running, Succeeded, Failed, Refused, and Expired; consumers must handle unknown values. */
+            phase: string;
+            /** @description The exact invoker principal the authenticated backend reported and will use to call the entry gateway. */
+            callerPrincipal?: string;
+            /** @description The opaque harness ID the backend will bind into the run token. */
+            harnessId?: string;
+            runRef?: components["schemas"]["objectReference"];
+            /** @description A plain, non-sensitive reason. It never includes the prompt or provider details. */
+            failureReason?: string;
+        };
+        /**
+         * RunRequest
+         * @description Strict because unknown fields could change the person-requested task delivered to one authenticated backend. The prompt is user content and is never copied to status, events, errors, or logs.
+         */
+        "run-request.schema": {
+            /** @constant */
+            apiVersion: "v0";
+            /** @constant */
+            kind: "RunRequest";
+            metadata: components["schemas"]["metadata"];
+            /** @description Strict because unknown fields could change the requested task or its authority. */
+            spec: {
+                backendRef: components["schemas"]["strictObjectReference"];
+                agentRef: components["schemas"]["strictObjectReference"];
+                launcherRef: components["schemas"]["strictObjectReference"];
+                /** @description Strict because only the signed-in person's reference may identify who requested the run. */
+                principal: {
+                    userRef: components["schemas"]["strictObjectReference"];
+                };
+                /** @description The complete requested tool set. It is refused rather than trimmed when any tool is outside the launcher ceiling or agent envelope. */
+                tools: string[];
+                /** @description User content delivered only to the selected backend and runtime. It is never copied to status, events, errors, or logs. */
+                prompt: string;
+                spendCap: components["schemas"]["money"];
+                /** Format: date-time */
+                notAfter: string;
+                /** @description Strict because only the short-lived grant identity added after authenticated backend preparation may be returned. */
+                flowGrantRef?: {
+                    id: string;
+                    resourceVersion: string;
+                    digest: string;
+                };
+            };
+            status: components["schemas"]["status"];
+            $defs: {
+                /** @description Strict because status may carry only non-sensitive lifecycle observations and the requesting person's result. */
+                status: {
+                    observedGeneration: number;
+                    conditions: components["schemas"]["condition"][];
+                    /** @description Known values are Pending, Prepared, Running, Succeeded, Failed, Refused, and Expired; consumers must handle unknown values. */
+                    phase: string;
+                    /** @description The exact invoker principal the authenticated backend reported and will use to call the entry gateway. */
+                    callerPrincipal?: string;
+                    /** @description The opaque harness ID the backend will bind into the run token. */
+                    harnessId?: string;
+                    runRef?: components["schemas"]["objectReference"];
+                    /** @description A plain, non-sensitive reason. It never includes the prompt or provider details. */
+                    failureReason?: string;
+                };
+            };
+        };
+        "$defs-status": {
             observedGeneration: number;
             conditions: components["schemas"]["condition"][];
             phase: components["schemas"]["phase"];
@@ -4824,7 +5023,7 @@ export interface components {
             spec: {
                 backendRef: components["schemas"]["objectReference"];
             };
-            status: components["schemas"]["status"];
+            status: components["schemas"]["$defs-status"];
             $defs: {
                 /** @description Known values are pending, running, done, and failed. Clients accept unknown values. */
                 phase: string;

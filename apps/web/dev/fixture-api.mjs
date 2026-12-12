@@ -58,6 +58,16 @@ const agents = [
 // The production backend's latest inventory, as its Governor reports it. Staging has not reported one yet.
 const arn = (kind, id) => `arn:aws:bedrock-agentcore:us-east-1:000000000000:${kind}/${id}`;
 
+function slotControl(slot) {
+  switch (slot?.classification) {
+    case "empty": return { state: "notApplicable", note: "This interceptor slot is free." };
+    case "hypershell": return { state: "enforced", note: "The verified HyperShell check occupies this slot." };
+    case "customer": return { state: "bypass", note: "Another function occupies this slot." };
+    case "unknown": return { state: "notChecked", note: "The function in this slot could not be verified." };
+    default: return { state: "notChecked", note: "This interceptor slot was not reported." };
+  }
+}
+
 function governanceGraph(inventory) {
   const capabilities = [
     { name: "instanceInventory", status: "notReported", note: "The backend does not list runtime sessions." },
@@ -188,8 +198,14 @@ function governanceGraph(inventory) {
     const isEntry = gateway.targets.some((target) => target.detail?.runtimeArn !== undefined);
     const gatewayId = `gateway:${gateway.gatewayId}`;
     const requestControlId = `control:gateway:${gateway.gatewayId}:request`;
+    const responseControlId = `control:gateway:${gateway.gatewayId}:response`;
     const policyControlId = `control:gateway:${gateway.gatewayId}:policy`;
-    const requestState = (gateway.interceptors?.length ?? 0) > 0 ? "enforced" : "notChecked";
+    const requestState = gateway.interceptorSlots?.request.classification === "hypershell"
+      || (gateway.interceptorSlots === undefined && (gateway.interceptors?.length ?? 0) > 0)
+      ? "enforced"
+      : "notChecked";
+    const requestSlot = slotControl(gateway.interceptorSlots?.request);
+    const responseSlot = slotControl(gateway.interceptorSlots?.response);
     nodes.push({
       id: gatewayId,
       role: isEntry ? "entry" : "toolGateway",
@@ -203,11 +219,19 @@ function governanceGraph(inventory) {
       id: requestControlId,
       role: "control",
       displayName: "Request check",
-      nativeKind: "Gateway interceptor",
-      control: {
-        state: requestState,
-        note: requestState === "enforced" ? "Requests pass through the reported check." : "No enforced request check was reported.",
-      },
+      nativeKind: "Gateway interceptor slot",
+      control: requestSlot,
+      nativeRef: gateway.interceptorSlots?.request.lambdaArn,
+      nativeDetail: { functionName: gateway.interceptorSlots?.request.functionName, reason: gateway.interceptorSlots?.request.reason },
+    });
+    nodes.push({
+      id: responseControlId,
+      role: "control",
+      displayName: "Response check",
+      nativeKind: "Gateway interceptor slot",
+      control: responseSlot,
+      nativeRef: gateway.interceptorSlots?.response.lambdaArn,
+      nativeDetail: { functionName: gateway.interceptorSlots?.response.functionName, reason: gateway.interceptorSlots?.response.reason },
     });
     nodes.push({
       id: policyControlId,
@@ -221,7 +245,16 @@ function governanceGraph(inventory) {
       sourceNodeId: requestControlId,
       targetNodeId: gatewayId,
       relation: "controls",
-      governance: { state: requestState, ...(requestState === "enforced" ? { checkNodeId: requestControlId } : {}) },
+      governance: { state: requestSlot.state, ...(requestSlot.state === "enforced" ? { checkNodeId: requestControlId } : {}) },
+      detail: { slot: "request" },
+    });
+    edges.push({
+      id: `edge:${responseControlId}:${gatewayId}:control`,
+      sourceNodeId: responseControlId,
+      targetNodeId: gatewayId,
+      relation: "controls",
+      governance: { state: responseSlot.state, ...(responseSlot.state === "enforced" ? { checkNodeId: responseControlId } : {}) },
+      detail: { slot: "response" },
     });
     edges.push({
       id: `edge:${policyControlId}:${gatewayId}:control`,
@@ -440,6 +473,7 @@ function productionInventory() {
         ...(state.inventory === "governed" ? [] : [{
           gatewayArn: arn("gateway", "support-entry-k2"), gatewayId: "support-entry-k2", name: "support-entry", status: "READY",
           authorizerType: "CUSTOM_JWT", interceptors: [],
+          interceptorSlots: { request: { classification: "empty" }, response: { classification: "empty" } },
           ...(state.inventory === "callers" ? { callers: {
             evaluation: "listed",
             subjects: [
@@ -453,14 +487,21 @@ function productionInventory() {
           gatewayArn: arn("gateway", "triage-entry-p4"), gatewayId: "triage-entry-p4", name: "triage-entry", status: "READY",
           authorizerType: "CUSTOM_JWT", interceptors: [{ interceptionPoints: ["REQUEST"], lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:check" }],
           ...(state.inventory === "callers" ? { callers: { evaluation: "unknown", subjects: [] } } : {}),
-          ...(state.inventory === "harness" ? { interceptorSlots: {
+          interceptorSlots: state.inventory === "harness" ? {
             request: {
               classification: "customer",
               functionName: "custom-admission-check",
               lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:custom-admission-check:live",
             },
             response: { classification: "empty" },
-          } } : {}),
+          } : {
+            request: {
+              classification: "hypershell",
+              functionName: "hypershell-admission",
+              lambdaArn: "arn:aws:lambda:us-east-1:000000000000:function:hypershell-admission:live",
+            },
+            response: { classification: "empty" },
+          },
           targets: [{ targetId: "rt2", name: "triage-runtime", status: "READY", targetType: "AGENTCORE_RUNTIME", detail: { kind: "AGENTCORE_RUNTIME", runtimeArn: triage.agentRuntimeArn } }],
         },
         ...(state.inventory === "callers" ? [{
@@ -475,6 +516,10 @@ function productionInventory() {
         {
           gatewayArn: arn("gateway", "ticket-tools-m7"), gatewayId: "ticket-tools-m7", name: "ticket-tools", status: "READY",
           authorizerType: "NONE", interceptors: [],
+          interceptorSlots: {
+            request: { classification: "unknown", reason: "The configured request function could not be verified." },
+            response: { classification: "unknown", reason: "The configured response function could not be verified." },
+          },
           targets: state.inventory === "governed" ? [
             { targetId: "tk1", name: "work-items", status: "READY", targetType: "OPEN_API_SCHEMA", toolCount: 2 },
           ] : [

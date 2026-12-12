@@ -43,7 +43,7 @@ test("portal run views are evolvable projections, not task input documents", () 
   }
   assert.equal(JSON.stringify(schemas.PortalRunDetail).includes('"inputs"'), false);
   assert.equal(schemas.PortalRunSummary.properties.inputs, undefined);
-  assert.ok(schemas.PortalRunSummary.required.includes("roleRef"));
+  assert.equal(schemas.PortalRunSummary.required.includes("roleRef"), false);
   assert.equal(schemas.PortalRunSummary.required.includes("startedBy"), false);
   assert.ok(schemas.PortalRunList.properties.nextCursor);
 
@@ -59,4 +59,20 @@ test("portal run views are evolvable projections, not task input documents", () 
   for (const privateField of ["outputRef", "policySnapshotRef", "tokenExchange", "tokenId", "issuer", "audience", "ref"]) {
     assert.equal(eventText.includes(`\"${privateField}\"`), false, `${privateField} is not a portal event field`);
   }
+});
+
+test("a backend-created test run derives its evidence identity from the stored request", () => {
+  const operation = openApi.paths["/api/v1/governor/runs/{run_id}"].put;
+  assert.deepEqual(
+    operation.requestBody.content["application/json"].schema,
+    { $ref: "#/components/schemas/BackendCreatedRunRequest" },
+  );
+  const request = openApi.components.schemas.BackendCreatedRunRequest;
+  assert.equal(request.additionalProperties, false);
+  assert.deepEqual(request.required, []);
+  assert.deepEqual(request.properties, {});
+  assert.deepEqual(
+    openApi.components.schemas.PortalRunSummary.properties.startedBy.required,
+    ["kind", "id"],
+  );
 });

@@ -60,6 +60,7 @@ POST /api/v1/connections/{connection_id}/authorization-requests the response pro
 GET /api/v1/backends/{backend_id}/inventory the response property \`reports/items/findingCount\` became optional for the status \`200\`
 GET /api/v1/backends/{backend_id}/inventory the response property \`reports/items/gatewayCount\` became optional for the status \`200\`
 GET /api/v1/backends/{backend_id}/inventory the response property \`reports/items/runtimeCount\` became optional for the status \`200\`
+GET /api/v1/runs the response property \`items/items/roleRef\` became optional for the status \`200\`
 `;
 
 // The last four entries open a published connection key's algorithm and public key in the Backend document, so a
@@ -69,8 +70,9 @@ GET /api/v1/backends/{backend_id}/inventory the response property \`reports/item
 // The six before the final five make the previously unimplemented delegated-authorization placeholders match the
 // authenticated, subject-bound, resource-versioned lifecycle before a contract release or caller exists. The next
 // two let that pre-release lifecycle add a backend-owned consent variant whose URL arrives asynchronously. The final
-// three preserve unknown report counts when a Governor does not report a neutral graph.
-test("the breaking-change exception is limited to 55 pre-release changes", async () => {
+// three preserve unknown report counts when a Governor does not report a neutral graph. The last one lets a
+// person-started run omit the service role that it does not have.
+test("the breaking-change exception is limited to 56 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",

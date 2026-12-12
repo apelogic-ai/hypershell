@@ -323,6 +323,7 @@ test("a Governor fetches encrypted material separately and reports an idempotent
       "#/components/schemas/StatusUpdate",
       "#/components/schemas/ConnectionStatusUpdate",
       "#/components/schemas/AuthorizationRequestStatusUpdate",
+      "#/components/schemas/RunRequestStatusUpdate",
     ],
     "the shared status operation includes connection provisioning and vault consent results",
   );

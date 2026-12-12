@@ -96,7 +96,7 @@ export const runs = pgTable("runs", {
   runId: text("run_id").primaryKey(),
   attemptId: text("attempt_id").notNull(),
   backendId: text("backend_id").notNull().references(() => backendRegistrations.backendId),
-  roleRef: text("role_ref").notNull(),
+  roleRef: text("role_ref"),
   flowGrantId: text("flow_grant_id").notNull(),
   flowGrantDigest: text("flow_grant_digest").notNull(),
   document: jsonb("document").notNull(),
@@ -264,6 +264,29 @@ export const registeredAgents = pgTable("registered_agents", {
   index("registered_agents_launcher_idx").on(table.tenantId, table.launcherArn, table.agentId),
 ]);
 
+export const runRequests = pgTable("run_requests", {
+  requestId: text("request_id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  backendId: text("backend_id").notNull().references(() => backendRegistrations.backendId),
+  agentId: text("agent_id").notNull(),
+  resourceVersion: text("resource_version").notNull(),
+  resource: jsonb("resource").notNull(),
+  createdAt: timestampWithTimezone("created_at").notNull(),
+  updatedAt: timestampWithTimezone("updated_at").notNull(),
+}, (table) => [
+  index("run_requests_tenant_idx").on(table.tenantId, table.createdAt, table.requestId),
+  index("run_requests_backend_idx").on(table.backendId, table.requestId),
+]);
+
+export const runRequestStatusUpdates = pgTable("run_request_status_updates", {
+  updateId: text("update_id").primaryKey(),
+  requestId: text("request_id").notNull().references(() => runRequests.requestId),
+  backendId: text("backend_id").notNull().references(() => backendRegistrations.backendId),
+  requestDigest: bytea("request_digest").notNull(),
+  response: jsonb("response").notNull(),
+  createdAt: timestampWithTimezone("created_at").notNull(),
+});
+
 export const portalReadAudit = pgTable("portal_read_audit", {
   auditId: uuid("audit_id").primaryKey(),
   tenantId: text("tenant_id").notNull(),
@@ -350,6 +373,8 @@ export const apiSchema = {
   connectionAuthorizationRequests,
   agentConnections,
   registeredAgents,
+  runRequests,
+  runRequestStatusUpdates,
   portalReadAudit,
   endUsers,
   endUserIdentities,

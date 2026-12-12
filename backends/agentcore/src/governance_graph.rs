@@ -1,12 +1,12 @@
 use aws_lc_rs::digest::{SHA256, digest};
 use hypershell_governor_core::{
     generated::{
-        AgentInventory, AgentInventoryEdgeGovernance, AgentInventoryGovernanceBackend,
-        AgentInventoryGovernanceCapability, AgentInventoryGovernanceControl,
-        AgentInventoryGovernanceEdge, AgentInventoryGovernanceGraph,
-        AgentInventoryGovernanceGraphStatus, AgentInventoryGovernanceGraphValidationError,
-        AgentInventoryGovernanceIdentity, AgentInventoryGovernanceNode,
-        AgentInventoryNeutralFinding,
+        AgentInventory, AgentInventoryEdgeGovernance, AgentInventoryGatewayInterceptorSlot,
+        AgentInventoryGovernanceBackend, AgentInventoryGovernanceCapability,
+        AgentInventoryGovernanceControl, AgentInventoryGovernanceEdge,
+        AgentInventoryGovernanceGraph, AgentInventoryGovernanceGraphStatus,
+        AgentInventoryGovernanceGraphValidationError, AgentInventoryGovernanceIdentity,
+        AgentInventoryGovernanceNode, AgentInventoryNeutralFinding,
     },
     governance_graph::{GovernanceGraphError, validate_governance_graph},
 };
@@ -351,31 +351,64 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
 
         let (request_state, request_note) = request_control_state(gateway);
         let request_control_id = format!("control:gateway:{}:request", gateway.gateway_id);
-        let request_native_ref = gateway
+        let request_slot = gateway
             .interceptor_slots
             .as_ref()
-            .and_then(|slots| slots.request.lambda_arn.clone());
-        graph.nodes.push(control_node(
+            .map(|slots| &slots.request);
+        let (request_slot_state, request_slot_note) = slot_control_state(request_slot);
+        let request_node = slot_control_node(
             &request_control_id,
             "Request check",
-            "Gateway interceptor",
-            request_state,
-            request_note,
-            request_native_ref.clone(),
-        ));
+            request_slot,
+            request_slot_state,
+            request_slot_note,
+        );
+        let request_native_ref = request_node.native_ref.clone();
+        graph.nodes.push(request_node);
         if let Some(native_ref) = request_native_ref {
             native_to_node.insert(native_ref, request_control_id.clone());
         }
         gateway_request_controls.insert(gateway.gateway_arn.as_str(), request_control_id.clone());
-        graph.edges.push(edge(
+        let mut request_slot_edge = edge(
             format!("edge:{request_control_id}:{gateway_id}:control"),
             &request_control_id,
             &gateway_id,
             "controls",
-            request_state,
-            check_for_state(request_state, &request_control_id),
-            request_note,
+            request_slot_state,
+            check_for_state(request_slot_state, &request_control_id),
+            request_slot_note,
+        );
+        request_slot_edge
+            .detail
+            .insert("slot".to_owned(), Value::String("request".to_owned()));
+        graph.edges.push(request_slot_edge);
+
+        let response_control_id = format!("control:gateway:{}:response", gateway.gateway_id);
+        let response_slot = gateway
+            .interceptor_slots
+            .as_ref()
+            .map(|slots| &slots.response);
+        let (response_state, response_note) = slot_control_state(response_slot);
+        graph.nodes.push(slot_control_node(
+            &response_control_id,
+            "Response check",
+            response_slot,
+            response_state,
+            response_note,
         ));
+        let mut response_slot_edge = edge(
+            format!("edge:{response_control_id}:{gateway_id}:control"),
+            &response_control_id,
+            &gateway_id,
+            "controls",
+            response_state,
+            check_for_state(response_state, &response_control_id),
+            response_note,
+        );
+        response_slot_edge
+            .detail
+            .insert("slot".to_owned(), Value::String("response".to_owned()));
+        graph.edges.push(response_slot_edge);
 
         let (policy_state, policy_note) = policy_control_state(gateway);
         let policy_control_id = format!("control:gateway:{}:policy", gateway.gateway_id);
@@ -746,6 +779,28 @@ fn control_node(
     }
 }
 
+fn slot_control_node(
+    id: &str,
+    display_name: &str,
+    slot: Option<&AgentInventoryGatewayInterceptorSlot>,
+    state: &str,
+    note: &str,
+) -> AgentInventoryGovernanceNode {
+    let mut node = control_node(
+        id,
+        display_name,
+        "Gateway interceptor slot",
+        state,
+        note,
+        slot.and_then(|slot| slot.lambda_arn.clone()),
+    );
+    node.native_detail = object(json!({
+        "functionName": slot.and_then(|slot| slot.function_name.as_ref()),
+        "reason": slot.and_then(|slot| slot.reason.as_ref()),
+    }));
+    node
+}
+
 fn edge(
     id: String,
     source: &str,
@@ -806,6 +861,25 @@ fn request_control_state(
         ),
         Some("unknown") => ("notChecked", "The request check could not be verified."),
         _ => ("notChecked", "No request check is configured."),
+    }
+}
+
+fn slot_control_state(
+    slot: Option<&AgentInventoryGatewayInterceptorSlot>,
+) -> (&'static str, &'static str) {
+    match slot.map(|slot| slot.classification.as_str()) {
+        Some("empty") => ("notApplicable", "This interceptor slot is free."),
+        Some("hypershell") => (
+            "enforced",
+            "The verified HyperShell check occupies this slot.",
+        ),
+        Some("customer") => ("bypass", "Another function occupies this slot."),
+        Some("unknown") => (
+            "notChecked",
+            "The function in this slot could not be verified.",
+        ),
+        Some(_) => ("notChecked", "The reported slot state is not recognized."),
+        None => ("notChecked", "This interceptor slot was not reported."),
     }
 }
 
