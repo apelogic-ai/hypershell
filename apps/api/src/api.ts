@@ -527,7 +527,11 @@ function portalRunStopReason(value: unknown): string {
     throw new ApiError(400, "INVALID_REQUEST", "The stop request must be a JSON object.");
   }
   exactProperties(input, ["reason"], "stop request");
-  return requiredString(input.reason, "reason");
+  const reason = requiredString(input.reason, "reason").trim();
+  if (reason.length === 0) {
+    throw new ApiError(400, "INVALID_REQUEST", "The stop reason is required.");
+  }
+  return reason;
 }
 
 interface EnrollmentStatusRow {

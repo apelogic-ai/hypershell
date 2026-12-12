@@ -51,6 +51,7 @@ test("privileged tenant users can request a neutral run stop without claiming re
   assert.deepEqual(request.required, ["reason"]);
   assert.equal(request.additionalProperties, false);
   assert.equal(request.properties.reason.minLength, 1);
+  assert.equal(request.properties.reason.pattern, "\\S");
 });
 
 test("an enrolled backend reports neutral run status after it handles a stop", () => {

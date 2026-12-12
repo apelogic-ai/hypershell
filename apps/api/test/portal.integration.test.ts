@@ -2174,8 +2174,9 @@ test("tenant owners and admins stop only their active runs without claiming revo
   assert.equal((await stop(activeRunId, memberToken, member)).status, 403);
   assert.equal((await stop(activeRunId, foreignToken, foreignOwner)).status, 404);
   assert.equal((await stop(activeRunId, ownerToken, owner, "")).status, 400);
+  assert.equal((await stop(activeRunId, ownerToken, owner, "   ")).status, 400);
 
-  const stopped = await stop(activeRunId, ownerToken, owner);
+  const stopped = await stop(activeRunId, ownerToken, owner, "  No longer needed.  ");
   assert.equal(stopped.status, 204, await stopped.clone().text());
   const [changed] = await sql<Array<{ document: Record<string, any> }>>`
     SELECT document FROM runs WHERE run_id = ${activeRunId}

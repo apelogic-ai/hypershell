@@ -3108,6 +3108,7 @@
           "reason": {
             "type": "string",
             "minLength": 1,
+            "pattern": "\\S",
             "description": "A plain-language reason recorded with the stop request."
           }
         }
@@ -3160,7 +3161,7 @@
                 "properties": {
                   "state": { "type": "string", "description": "Known values are stopping and revoked; clients handle unknown values." },
                   "requestedBy": { "$ref": "./common.schema.json#/$defs/objectReference" },
-                  "reason": { "type": "string", "minLength": 1 },
+                  "reason": { "type": "string", "minLength": 1, "pattern": "\\S" },
                   "requestedAt": { "type": "string", "format": "date-time" }
                 }
               },
