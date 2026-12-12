@@ -104,13 +104,15 @@ impl AwsConnectionStore {
     /// The IAM actions this type calls or AWS enforces as dependencies. The deployment policy is
     /// tested against this list.
     #[must_use]
-    pub const fn required_iam_actions() -> [&'static str; 15] {
+    pub const fn required_iam_actions() -> [&'static str; 16] {
         [
             "secretsmanager:CreateSecret",
             "secretsmanager:PutSecretValue",
             "secretsmanager:DescribeSecret",
             "secretsmanager:TagResource",
             "secretsmanager:DeleteSecret",
+            // Provider creation reads the client secret through the caller's permission.
+            "secretsmanager:GetSecretValue",
             "bedrock-agentcore:CreateOauth2CredentialProvider",
             // AWS enforces this for provider creation although its service-authorization reference omits it.
             "bedrock-agentcore:CreateTokenVault",

@@ -1862,6 +1862,7 @@ run "enforces_sensitive_role_permissions" {
           ])
           connection_provisioner = [
             "Allow|kms:Decrypt|${aws_kms_key.connection[0].arn}",
+            "Allow|secretsmanager:GetSecretValue|${local.connection_secret_arn_pattern}",
             "Allow|secretsmanager:PutSecretValue|${local.connection_secret_arn_pattern}",
           ]
           governor_renewal = concat([
@@ -2050,6 +2051,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           connection_provisioner = [
             "Allow|kms:Decrypt|${aws_kms_key.connection[0].arn}",
+            "Allow|secretsmanager:GetSecretValue|${local.connection_secret_arn_pattern}",
             "Allow|secretsmanager:PutSecretValue|${local.connection_secret_arn_pattern}",
           ]
           governor_renewal = [
@@ -2178,6 +2180,16 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
           Resource = ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${var.name_prefix}/connections/*"]
         },
         {
+          Effect   = "Allow"
+          Action   = ["secretsmanager:GetSecretValue"]
+          Resource = ["arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${var.name_prefix}/connections/*"]
+          Condition = {
+            "ForAnyValue:StringEquals" = {
+              "aws:CalledVia" = ["bedrock-agentcore.amazonaws.com"]
+            }
+          }
+        },
+        {
           Effect = "Allow"
           Action = ["bedrock-agentcore:CreateOauth2CredentialProvider", "bedrock-agentcore:TagResource"]
           Resource = [
@@ -2229,20 +2241,32 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
     error_message = "The connection provisioner's role must allow exactly its own log, decryption with the connection key, and what a recipe makes under the install's own names."
   }
 
-  # The policy's actions are the ones the code says it needs, and none reads a secret back or uses a wildcard.
+  # The policy's actions are the recipe's exact direct and service-dependent calls on its own resources, with
+  # no wildcard action.
   assert {
     condition = (
       toset(flatten([
-        for statement in slice(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement, 2, 11) : statement.Action
+        for statement in slice(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement, 2, 12) : statement.Action
       ])) == toset(jsondecode(file("${path.module}/connection-provisioning-actions.json")).recipe) &&
       jsondecode(file("${path.module}/connection-provisioning-actions.json")).provisioner == ["kms:Decrypt"] &&
       jsondecode(file("${path.module}/connection-provisioning-actions.json")).renewal == ["lambda:InvokeFunction"] &&
       !anytrue([
         for action in flatten([for statement in jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement : statement.Action]) :
-        action == "secretsmanager:GetSecretValue" || endswith(action, ":*") || action == "*"
+        endswith(action, ":*") || action == "*"
       ])
     )
-    error_message = "The provisioner's permissions must be the recipe's action list, with no reading a secret back and no wildcard action."
+    error_message = "The provisioner's permissions must be the recipe's exact action list with no wildcard action."
+  }
+
+  # The service-dependent read succeeds through AgentCore's forward access session, but the provisioner cannot
+  # use the same permission for a direct secret read.
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement :
+      !contains(statement.Action, "secretsmanager:GetSecretValue") ||
+      try(statement.Condition["ForAnyValue:StringEquals"]["aws:CalledVia"], []) == ["bedrock-agentcore.amazonaws.com"]
+    ])
+    error_message = "The provisioner may read a connection secret only when AWS records AgentCore as the calling service."
   }
 
   # The provisioner is the Governor package in another mode. It is given the keys, the recipes the install is
@@ -2300,10 +2324,10 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
         },
       ] &&
       length(jsondecode(aws_iam_role_policy.execution["gateway"].policy).Statement) == 4 &&
-      # No other role may read a connection's secret.
-      [for role, policy in aws_iam_role_policy.execution : role if strcontains(policy.policy, "secretsmanager:GetSecretValue") && strcontains(policy.policy, "/connections/")] == ["gateway"]
+      # Only provisioning through AgentCore Identity and gateway token use may read a connection's secret.
+      [for role, policy in aws_iam_role_policy.execution : role if strcontains(policy.policy, "secretsmanager:GetSecretValue") && strcontains(policy.policy, "/connections/")] == ["connection_provisioner", "gateway"]
     )
-    error_message = "Only the tool gateway's role may get a connection's token and read its client secret, under the install's own names."
+    error_message = "Only the connection provisioner and tool gateway roles may read a connection's client secret, under the install's own names."
   }
 
   # Only renewal may invoke the provisioner, and that is the only function renewal may invoke.
@@ -3695,7 +3719,7 @@ run "leaves_the_provisioner_on_lambdas_own_network_by_default" {
       length(aws_security_group.connection_provisioner) == 0 &&
       length(aws_security_group.connection_provisioner_endpoints) == 0 &&
       length(data.aws_subnet.connection_provisioner) == 0 &&
-      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 11 &&
+      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 12 &&
       !strcontains(aws_iam_role_policy.execution["connection_provisioner"].policy, "ec2:") &&
       output.connection_provisioner.network == "open" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_NETWORK"] == "open"
@@ -3758,7 +3782,7 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
           Condition = { StringEquals = { "kms:EncryptionAlgorithm" = "RSAES_OAEP_SHA_256" } }
         },
       ] &&
-      jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement[11] == {
+      jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement[12] == {
         Effect = "Allow"
         Action = [
           "ec2:AssignPrivateIpAddresses",
@@ -3770,7 +3794,7 @@ run "puts_the_provisioner_in_subnets_that_reach_only_its_endpoints" {
         ]
         Resource = ["*"]
       } &&
-      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 12
+      length(jsondecode(aws_iam_role_policy.execution["connection_provisioner"].policy).Statement) == 13
     )
     error_message = "The option may add only the network-interface statement to the provisioner's role and the VPC boundary to the key policy; it must leave the role, key shape and log group unchanged."
   }

@@ -482,8 +482,9 @@ locals {
         },
         ],
         # What a recipe makes: a secret under the install's own path, a credential provider under the install's
-        # own name, and a target on the install's one tool gateway. It can remove those same resources, but
-        # cannot read a secret back.
+        # own name, and a target on the install's one tool gateway. A live provider-creation proof confirmed
+        # AgentCore Identity retrieves the external client secret through a forward access session, so the
+        # read is limited to requests that AWS records as called through AgentCore.
         [
           {
             Effect = "Allow"
@@ -495,6 +496,16 @@ locals {
               "secretsmanager:DeleteSecret",
             ]
             Resource = [local.connection_secret_arn_pattern]
+          },
+          {
+            Effect   = "Allow"
+            Action   = ["secretsmanager:GetSecretValue"]
+            Resource = [local.connection_secret_arn_pattern]
+            Condition = {
+              "ForAnyValue:StringEquals" = {
+                "aws:CalledVia" = ["bedrock-agentcore.amazonaws.com"]
+              }
+            }
           },
           {
             Effect   = "Allow"
