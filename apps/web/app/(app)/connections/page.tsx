@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/v3/page-header";
 import { delegatedConnectionsEnabled, readWebConfig } from "@/lib/config.ts";
 import {
   connectionBackends,
+  visibleConnections,
   type ConnectionList,
   type ConnectionsBackendList,
 } from "@/lib/connections.ts";
@@ -37,7 +38,7 @@ async function ConnectionsSection({ session, selectedBackendId }: { session: Ses
   return <Connections
     backends={connectionBackends(backends, Date.now())}
     selectedBackendId={selectedBackendId}
-    connections={connections}
+    connections={visibleConnections(connections)}
     createConnection={createConnection}
     deleteConnection={deleteConnection}
     startAuthorization={startAuthorization}

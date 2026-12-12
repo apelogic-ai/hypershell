@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { connectionBackends, connectionName, connectionRequestBody, systemName, type ConnectionsBackendList, type CreateConnectionInput } from "./connections.ts";
+import { connectionBackends, connectionName, connectionRequestBody, systemName, visibleConnections, type ConnectionList, type ConnectionsBackendList, type CreateConnectionInput } from "./connections.ts";
 
 const key = {
   keyId: "connection-key-v1",
@@ -64,6 +64,31 @@ test("backends and systems come only from each backend declaration", () => {
   assert.deepEqual(backends[1]?.kinds, []);
   assert.equal(backends[1]?.lastHeartbeat, undefined);
   assert.equal(systemName("work-tracker"), "Work tracker");
+});
+
+test("the page query removes Deleted connections but keeps Deleting service and people rows", () => {
+  const connection = (id: string, mode: string, phase: string) => ({
+    metadata: { id },
+    spec: {
+      displayName: id,
+      connectionKind: "work-tracker",
+      backendRef: { id: "ready" },
+      authorization: { mode, ...(mode === "delegated" ? { subjectRef: "person-one" } : {}) },
+    },
+    status: { phase },
+  });
+  const connections = {
+    items: [
+      connection("service-deleted", "service", "Revoked"),
+      connection("service-deleting", "service", "Revoking"),
+      connection("person-deleted", "delegated", "Revoked"),
+      connection("person-deleting", "delegated", "Revoking"),
+    ],
+  } as ConnectionList;
+  assert.deepEqual(
+    visibleConnections(connections).items.map(({ metadata }) => metadata.id),
+    ["service-deleting", "person-deleting"],
+  );
 });
 
 test("the server derives delegated subject and scopes and strips client authority", () => {
