@@ -7,7 +7,7 @@ const screenshotDirectory = process.env.LANE_SCREENSHOT_DIR;
 
 test.beforeEach(async ({ context, baseURL }) => {
   await signIn(context, baseURL);
-  await setFixture("backends=one&inventory=reported");
+  await setFixture("backends=one&inventory=reported&agents=reset");
 });
 
 test.describe("at desktop width", () => {
@@ -29,6 +29,33 @@ test.describe("at desktop width", () => {
       await page.screenshot({ path: join(screenshotDirectory, "desktop-agent-high-privilege.png"), fullPage: true });
     }
   });
+
+  test("registers, edits and unregisters an agent from a discovered launcher", async ({ page }) => {
+    await page.goto("/agents");
+    await page.getByRole("link", { name: "Register agent" }).click();
+    await expect(page.getByRole("heading", { name: "Register agent" })).toBeVisible();
+    await page.getByLabel("Agent ID").fill("release-reviewer");
+    await page.getByLabel("Name").fill("Release reviewer");
+    await page.getByLabel("Owner").fill("Release team");
+    await page.getByRole("checkbox", { name: "getIssue" }).check();
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "desktop-register-agent.png"), fullPage: true });
+    }
+    await page.getByRole("button", { name: "Register agent" }).click();
+    await expect(page).toHaveURL(/\/agents\/release-reviewer$/u);
+    await expect(page.getByText("Release reviewer", { exact: true })).toBeVisible();
+    await expect(page.getByText("getIssue", { exact: false })).toBeVisible();
+
+    await page.getByRole("checkbox", { name: "getIssue" }).uncheck();
+    await page.getByRole("checkbox", { name: "editIssue" }).check();
+    await page.getByRole("button", { name: "Save envelope" }).click();
+    await expect(page.getByText("Envelope saved.")).toBeVisible();
+    await page.getByRole("button", { name: "Unregister" }).click();
+    await expect(page.getByText("Unregister this agent?")).toBeVisible();
+    await page.getByRole("button", { name: "Unregister agent" }).click();
+    await expect(page).toHaveURL(/\/agents$/u);
+    await expect(page.getByRole("link", { name: "Release reviewer" })).not.toBeVisible();
+  });
 });
 
 test.describe("at phone width", () => {
@@ -48,6 +75,16 @@ test.describe("at phone width", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "phone-agent.png"), fullPage: true });
+    }
+  });
+
+  test("fits agent registration on a phone", async ({ page }) => {
+    await page.goto("/agents/register");
+    await expect(page.getByRole("heading", { name: "Register agent" })).toBeVisible();
+    await expect(page.getByRole("checkbox", { name: "editIssue" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "phone-register-agent.png"), fullPage: true });
     }
   });
 });
