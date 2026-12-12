@@ -305,6 +305,7 @@ test("AgentInventory accepts the previous runtime shape without governance field
 test("AgentInventory carries a backend-neutral governance graph", async () => {
   const schema = await readJson("agent-inventory.schema.json");
   assert.equal(schema.properties.graph.$ref, "#/$defs/governanceGraph");
+  assert.equal(schema.properties.graphStatus.$ref, "#/$defs/governanceGraphStatus");
   assert.deepEqual(schema.$defs.governanceGraph.required, [
     "backend",
     "capabilities",
@@ -347,8 +348,32 @@ test("AgentInventory carries a backend-neutral governance graph", async () => {
   const validate = await validator("agent-inventory.schema.json");
   const inventory = await readJson("examples/agent-inventory.valid.json");
   inventory.graph = structuredClone(validGovernanceGraph);
+  inventory.graphStatus = { status: "reported" };
   inventory.driverDetail = { providerInventory: { futureField: true } };
   assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
+});
+
+test("graph status distinguishes reported, withheld, and older reports", async () => {
+  const validate = await validator("agent-inventory.schema.json");
+  const older = await readJson("examples/agent-inventory.valid.json");
+  assert.equal(validate(older), true, validate.errors?.map(String).join("\n"));
+
+  const reported = structuredClone(older);
+  reported.graph = structuredClone(validGovernanceGraph);
+  reported.graphStatus = { status: "reported" };
+  assert.equal(validate(reported), true, validate.errors?.map(String).join("\n"));
+
+  const withheld = structuredClone(older);
+  withheld.graphStatus = {
+    status: "withheld",
+    reason: "The governance graph contains a duplicate edge ID.",
+    validationError: {
+      kind: "duplicate edge ID",
+      referenceId: "edge:gateway:runtime:starts",
+    },
+  };
+  assert.equal(validate(withheld), true, validate.errors?.map(String).join("\n"));
+
 });
 
 test("governed and observed edges identify their enforcing check", async () => {
@@ -356,6 +381,7 @@ test("governed and observed edges identify their enforcing check", async () => {
   for (const state of ["enforced", "auditOnly", "failsOpen"]) {
     const inventory = await readJson("examples/agent-inventory.valid.json");
     inventory.graph = structuredClone(validGovernanceGraph);
+    inventory.graphStatus = { status: "reported" };
     inventory.graph.edges[1].governance = { state };
     assert.equal(validate(inventory), false, `${state} without a check must be refused`);
   }
@@ -363,6 +389,7 @@ test("governed and observed edges identify their enforcing check", async () => {
   for (const state of ["notChecked", "bypass", "notApplicable", "futureState"]) {
     const inventory = await readJson("examples/agent-inventory.valid.json");
     inventory.graph = structuredClone(validGovernanceGraph);
+    inventory.graphStatus = { status: "reported" };
     inventory.graph.edges[1].governance = { state };
     assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
   }
@@ -370,6 +397,7 @@ test("governed and observed edges identify their enforcing check", async () => {
   for (const state of ["notChecked", "bypass", "notApplicable"]) {
     const inventory = await readJson("examples/agent-inventory.valid.json");
     inventory.graph = structuredClone(validGovernanceGraph);
+    inventory.graphStatus = { status: "reported" };
     inventory.graph.edges[1].governance = {
       state,
       checkNodeId: "control:admission",

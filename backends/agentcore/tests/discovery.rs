@@ -442,6 +442,10 @@ fn governance_graph_deduplicates_a_gateway_starting_one_runtime_through_two_targ
 
     attach_governance_graph(&mut report);
 
+    assert_eq!(
+        serde_json::to_value(&report.graph_status).expect("serialize graph status"),
+        serde_json::json!({ "status": "reported" })
+    );
     let graph = report.graph.expect("valid neutral governance graph");
     assert_eq!(
         graph
@@ -469,6 +473,17 @@ fn an_invalid_governance_graph_is_withheld_without_changing_the_inventory() {
 
     assert!(report.graph.is_none());
     assert_eq!(
+        serde_json::to_value(&report.graph_status).expect("serialize graph status"),
+        serde_json::json!({
+            "status": "withheld",
+            "reason": "The governance graph was withheld after validation found duplicate node ID: gateway:example.",
+            "validationError": {
+                "kind": "duplicate node ID",
+                "referenceId": "gateway:example"
+            }
+        })
+    );
+    assert_eq!(
         serde_json::to_value(&report.runtimes).expect("serialize runtimes"),
         runtimes
     );
@@ -484,7 +499,7 @@ fn an_invalid_governance_graph_is_withheld_without_changing_the_inventory() {
         report.driver_detail["agentcore"]["governanceGraph"],
         serde_json::json!({
             "status": "withheld",
-            "reason": "The governance graph did not pass semantic validation."
+            "reason": "The governance graph was withheld after validation found duplicate node ID: gateway:example."
         })
     );
 }
@@ -496,6 +511,7 @@ fn inventory(healthy: bool) -> AgentInventory {
         credential_providers: Some(vec![]),
         driver_detail: serde_json::Map::new(),
         graph: None,
+        graph_status: None,
         harnesses: None,
         runtimes: vec![AgentInventoryRuntime {
             agent_runtime_arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example"
@@ -911,6 +927,10 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
         .as_object_mut()
         .expect("inventory object")
         .remove("graph");
+    compatibility
+        .as_object_mut()
+        .expect("inventory object")
+        .remove("graphStatus");
     compatibility
         .as_object_mut()
         .expect("inventory object")

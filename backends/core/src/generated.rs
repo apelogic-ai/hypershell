@@ -29,6 +29,12 @@ pub struct AgentInventory {
     #[doc = "The backend-neutral governance graph. New Governors report this field; consumers treat its open role, relation, capability, and finding values as data rather than allowlists."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub graph: ::std::option::Option<AgentInventoryGovernanceGraph>,
+    #[doc = "Whether the neutral graph was reported or withheld. Its absence means the Governor did not report graph status."]
+    #[serde(
+        rename = "graphStatus",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub graph_status: ::std::option::Option<AgentInventoryGovernanceGraphStatus>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub harnesses: ::std::option::Option<::std::vec::Vec<AgentInventoryHarness>>,
     #[serde(
@@ -308,6 +314,29 @@ pub struct AgentInventoryGovernanceGraph {
     pub edges: ::std::vec::Vec<AgentInventoryGovernanceEdge>,
     pub findings: ::std::vec::Vec<AgentInventoryNeutralFinding>,
     pub nodes: ::std::vec::Vec<AgentInventoryGovernanceNode>,
+}
+#[doc = "`AgentInventoryGovernanceGraphStatus`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceGraphStatus {
+    #[doc = "A plain-language explanation when the graph is withheld."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<std::string::String>,
+    #[doc = "Known statuses are reported and withheld; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed."]
+    pub status: std::string::String,
+    #[serde(
+        rename = "validationError",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub validation_error: ::std::option::Option<AgentInventoryGovernanceGraphValidationError>,
+}
+#[doc = "`AgentInventoryGovernanceGraphValidationError`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceGraphValidationError {
+    #[doc = "The validator error kind in plain language, such as duplicate edge ID or missing node."]
+    pub kind: std::string::String,
+    #[doc = "The non-secret node, edge, or capability identifier named by the validator."]
+    #[serde(rename = "referenceId")]
+    pub reference_id: std::string::String,
 }
 #[doc = "`AgentInventoryGovernanceIdentity`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

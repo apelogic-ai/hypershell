@@ -3134,6 +3134,12 @@ export interface components {
             generation?: number;
             resourceVersion?: string;
         };
+        governanceGraphValidationError: {
+            /** @description The validator error kind in plain language, such as duplicate edge ID or missing node. */
+            kind: string;
+            /** @description The non-secret node, edge, or capability identifier named by the validator. */
+            referenceId: string;
+        };
         /** @description Known states are enforced, auditOnly, failsOpen, notChecked, bypass, and notApplicable; consumers must handle unknown values. Enforced means the named check blocks refusal, auditOnly observes but does not block, failsOpen stops enforcing when its check is unavailable, notChecked has no observed check, bypass identifies an alternate path around a check, and notApplicable means this relation has no meaningful governance boundary. */
         governanceState: string;
         governanceIdentity: {
@@ -3333,6 +3339,13 @@ export interface components {
             edges: components["schemas"]["governanceEdge"][];
             findings: components["schemas"]["neutralFinding"][];
         };
+        governanceGraphStatus: {
+            /** @description Known statuses are reported and withheld; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed. */
+            status: string;
+            /** @description A plain-language explanation when the graph is withheld. */
+            reason?: string;
+            validationError?: components["schemas"]["governanceGraphValidationError"];
+        };
         harness: {
             harnessArn: string;
             harnessId: string;
@@ -3404,6 +3417,8 @@ export interface components {
         "agent-inventory.schema": {
             /** @description The backend-neutral governance graph. New Governors report this field; consumers treat its open role, relation, capability, and finding values as data rather than allowlists. */
             graph?: components["schemas"]["governanceGraph"];
+            /** @description Whether the neutral graph was reported or withheld. Its absence means the Governor did not report graph status. */
+            graphStatus?: components["schemas"]["governanceGraphStatus"];
             /** @description Opaque, non-secret detail owned by the driver. Generic platform behavior must not depend on its shape. During the v0 compatibility window, a driver may also repeat fields here that older consumers still read from the inventory root. */
             driverDetail?: {
                 [key: string]: unknown;
@@ -3420,6 +3435,19 @@ export interface components {
             browsers?: components["schemas"]["agentCoreResource"][];
             findings: components["schemas"]["finding"][];
             $defs: {
+                governanceGraphValidationError: {
+                    /** @description The validator error kind in plain language, such as duplicate edge ID or missing node. */
+                    kind: string;
+                    /** @description The non-secret node, edge, or capability identifier named by the validator. */
+                    referenceId: string;
+                };
+                governanceGraphStatus: {
+                    /** @description Known statuses are reported and withheld; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed. */
+                    status: string;
+                    /** @description A plain-language explanation when the graph is withheld. */
+                    reason?: string;
+                    validationError?: components["schemas"]["governanceGraphValidationError"];
+                };
                 /** @description Known states are enforced, auditOnly, failsOpen, notChecked, bypass, and notApplicable; consumers must handle unknown values. Enforced means the named check blocks refusal, auditOnly observes but does not block, failsOpen stops enforcing when its check is unavailable, notChecked has no observed check, bypass identifies an alternate path around a check, and notApplicable means this relation has no meaningful governance boundary. */
                 governanceState: string;
                 governanceBackend: {

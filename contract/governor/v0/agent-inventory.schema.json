@@ -9,6 +9,10 @@
       "$ref": "#/$defs/governanceGraph",
       "description": "The backend-neutral governance graph. New Governors report this field; consumers treat its open role, relation, capability, and finding values as data rather than allowlists."
     },
+    "graphStatus": {
+      "$ref": "#/$defs/governanceGraphStatus",
+      "description": "Whether the neutral graph was reported or withheld. Its absence means the Governor did not report graph status."
+    },
     "driverDetail": {
       "type": "object",
       "description": "Opaque, non-secret detail owned by the driver. Generic platform behavior must not depend on its shape. During the v0 compatibility window, a driver may also repeat fields here that older consumers still read from the inventory root.",
@@ -60,6 +64,39 @@
     }
   },
   "$defs": {
+    "governanceGraphValidationError": {
+      "type": "object",
+      "required": ["kind", "referenceId"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The validator error kind in plain language, such as duplicate edge ID or missing node."
+        },
+        "referenceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The non-secret node, edge, or capability identifier named by the validator."
+        }
+      }
+    },
+    "governanceGraphStatus": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known statuses are reported and withheld; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A plain-language explanation when the graph is withheld."
+        },
+        "validationError": { "$ref": "#/$defs/governanceGraphValidationError" }
+      }
+    },
     "governanceState": {
       "type": "string",
       "minLength": 1,

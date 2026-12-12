@@ -4,10 +4,11 @@ use hypershell_governor_core::{
         AgentInventory, AgentInventoryEdgeGovernance, AgentInventoryGovernanceBackend,
         AgentInventoryGovernanceCapability, AgentInventoryGovernanceControl,
         AgentInventoryGovernanceEdge, AgentInventoryGovernanceGraph,
+        AgentInventoryGovernanceGraphStatus, AgentInventoryGovernanceGraphValidationError,
         AgentInventoryGovernanceIdentity, AgentInventoryGovernanceNode,
         AgentInventoryNeutralFinding,
     },
-    governance_graph::validate_governance_graph,
+    governance_graph::{GovernanceGraphError, validate_governance_graph},
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -21,7 +22,7 @@ const TOOL_REQUESTS: &str = "toolRequests";
 
 pub fn attach_governance_graph(inventory: &mut AgentInventory) {
     let graph = build_governance_graph(inventory);
-    let graph_is_valid = validate_governance_graph(&graph).is_ok();
+    let validation = validate_governance_graph(&graph);
     let mut driver_detail = object(json!({
         "agentcore": {
             "browsers": &inventory.browsers,
@@ -37,23 +38,60 @@ pub fn attach_governance_graph(inventory: &mut AgentInventory) {
             "workloadIdentities": &inventory.workload_identities
         }
     }));
-    if graph_is_valid {
-        inventory.graph = Some(graph);
-    } else {
+    if let Err(error) = validation {
+        let (kind, reference_id) = validation_error_detail(&error);
+        let reason = format!(
+            "The governance graph was withheld after validation found {kind}: {reference_id}."
+        );
         inventory.graph = None;
+        inventory.graph_status = Some(AgentInventoryGovernanceGraphStatus {
+            status: "withheld".to_owned(),
+            reason: Some(reason.clone()),
+            validation_error: Some(AgentInventoryGovernanceGraphValidationError {
+                kind: kind.to_owned(),
+                reference_id: reference_id.to_owned(),
+            }),
+        });
         driver_detail
             .get_mut("agentcore")
             .and_then(Value::as_object_mut)
             .expect("AgentCore driver detail is an object")
             .insert(
                 "governanceGraph".to_owned(),
-                json!({
-                    "status": "withheld",
-                    "reason": "The governance graph did not pass semantic validation."
-                }),
+                json!({ "status": "withheld", "reason": reason }),
             );
+    } else {
+        inventory.graph = Some(graph);
+        inventory.graph_status = Some(AgentInventoryGovernanceGraphStatus {
+            status: "reported".to_owned(),
+            reason: None,
+            validation_error: None,
+        });
     }
     inventory.driver_detail = driver_detail;
+}
+
+fn validation_error_detail(error: &GovernanceGraphError) -> (&'static str, &str) {
+    match error {
+        GovernanceGraphError::DuplicateCapability(id) => ("duplicate capability", id),
+        GovernanceGraphError::DuplicateEdgeId(id) => ("duplicate edge ID", id),
+        GovernanceGraphError::DuplicateNodeId(id) => ("duplicate node ID", id),
+        GovernanceGraphError::MissingCheckNode(id) => ("missing check-node reference", id),
+        GovernanceGraphError::MissingNode(id) => ("missing node", id),
+        GovernanceGraphError::CheckNodeIsNotControl(id) => {
+            ("check-node reference that does not name a control", id)
+        }
+        GovernanceGraphError::CheckStateMismatch(id) => ("edge and control state mismatch", id),
+        GovernanceGraphError::UnexpectedCheckNode(id) => ("unexpected check-node reference", id),
+        GovernanceGraphError::ControlNodeHasNoState(id) => ("control node without a state", id),
+        GovernanceGraphError::InstanceHasNoAgent(id) => ("instance without exactly one agent", id),
+        GovernanceGraphError::FindingCapabilityMissing(id) => {
+            ("finding with a missing capability", id)
+        }
+        GovernanceGraphError::FindingForNotApplicableCapability(id) => {
+            ("finding for a not-applicable capability", id)
+        }
+    }
 }
 
 fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanceGraph {

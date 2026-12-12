@@ -1977,6 +1977,7 @@ impl AwsDiscoveryScanner {
             credential_providers: Some(credential_providers),
             driver_detail: Map::new(),
             graph: None,
+            graph_status: None,
             harnesses: Some(harnesses),
             runtimes,
             gateways,

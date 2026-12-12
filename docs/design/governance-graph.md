@@ -8,11 +8,14 @@ The canonical schema is `contract/governor/v0/agent-inventory.schema.json#/$defs
 
 New inventory reports set:
 
-- `graph`: the neutral graph described here;
+- `graphStatus`: `reported` when `graph` is present, or `withheld` with a plain reason and the validation error kind and referenced ID when the driver built an invalid graph;
+- `graph`: the neutral graph described here when `graphStatus` is `reported`;
 - `driverDetail`: an opaque, non-secret object owned by the driver;
 - the v0 compatibility fields required by the existing inventory envelope.
 
 The compatibility fields are temporary inputs for older consumers. A new non-AgentCore driver may report their required arrays as empty. Generic consumers must use `graph`, never inspect `driverDetail`, and never infer governance from a compatibility field. AgentCore repeats its current discovery arrays in `driverDetail.agentcore` while v0 consumers migrate.
+
+A report without `graph` means the graph was not reported. A consumer shows that state and must not describe an agent, path, or backend as governed—or as having no findings—on the strength of a missing graph. The same rule applies when `graphStatus.status` is `withheld`. Until consumers move to the graph, the existing root `findings` remain the source of governance gaps; withholding an invalid graph does not remove or change those root findings or the resource inventory.
 
 Every graph has `backend`, `capabilities`, `nodes`, `edges`, and `findings`. Backend `type` is a stable open driver identifier. Backend `name` is suitable for display.
 
@@ -213,4 +216,4 @@ Before reporting a graph, a driver validates all of these rules:
 
 Rust drivers can call `hypershell_governor_core::governance_graph::validate_governance_graph` before reporting. The JSON Schema also enforces the structural fields and the required check reference for enforcing or observing states.
 
-A graph validation failure must not discard an otherwise successful inventory. Withhold the invalid `graph` and record a plain explanation in driver detail or the driver log so the inventory remains usable and the graph defect is diagnosable.
+A graph validation failure must not discard an otherwise successful inventory. Set `graphStatus` to `withheld`, include the plain reason plus the validator's error kind and referenced non-secret ID, and omit the invalid `graph` so the inventory remains usable and the graph defect is diagnosable.
