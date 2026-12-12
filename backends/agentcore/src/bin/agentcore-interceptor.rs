@@ -195,17 +195,24 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
                 Err(_) => return Ok::<_, Error>(run_api_refusal()),
             };
             let (run_id, caller_principal) = request.coordinates();
-            let effective_caller = if matches!(request, RunApiRequest::Cancel { .. })
+            let stored_caller = if matches!(request, RunApiRequest::Cancel { .. })
                 && is_run_controller(caller_principal, controller_principal.as_deref())
             {
                 match authority.run_record(run_id).await {
-                    Ok(Some(record)) => record.caller_principal,
+                    Ok(Some(record)) => Some(record.caller_principal),
                     _ => return Ok(run_api_refusal()),
                 }
             } else {
-                caller_principal.to_owned()
+                None
             };
-            let current = match status.read(run_id, &effective_caller).await {
+            let Some(effective_caller) = select_run_api_caller(
+                &request,
+                controller_principal.as_deref(),
+                stored_caller.as_deref(),
+            ) else {
+                return Ok(run_api_refusal());
+            };
+            let current = match status.read(run_id, effective_caller).await {
                 Ok(current) => current,
                 Err(_) => return Ok(run_api_refusal()),
             };
@@ -216,7 +223,7 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
                     run_id,
                     &current.agent_ref.id,
                     None,
-                    &effective_caller,
+                    effective_caller,
                     runtime_endpoints.as_ref(),
                 )
                 .await
@@ -224,7 +231,7 @@ async fn run_run_api(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
                 {
                     return Ok(run_api_refusal());
                 }
-                let cancelled = match status.read(run_id, caller_principal).await {
+                let cancelled = match status.read(run_id, effective_caller).await {
                     Ok(cancelled) => cancelled,
                     Err(_) => return Ok(run_api_refusal()),
                 };
@@ -240,6 +247,21 @@ fn is_run_controller(caller_principal: &str, expected: Option<&str>) -> bool {
     expected.is_some_and(|expected| {
         normalize_iam_principal(caller_principal).as_deref() == Some(expected)
     })
+}
+
+fn select_run_api_caller<'a>(
+    request: &'a RunApiRequest,
+    expected_controller: Option<&str>,
+    stored_caller: Option<&'a str>,
+) -> Option<&'a str> {
+    let (_, caller_principal) = request.coordinates();
+    if matches!(request, RunApiRequest::Cancel { .. })
+        && is_run_controller(caller_principal, expected_controller)
+    {
+        stored_caller
+    } else {
+        Some(caller_principal)
+    }
 }
 
 fn entry_coordinates(
@@ -406,7 +428,7 @@ fn required_env(name: &str) -> Result<String, io::Error> {
 mod tests {
     use super::{
         InterceptorMode, RunApiRequest, entry_coordinates, is_response_event, is_run_controller,
-        load_public_key, run_api_request,
+        load_public_key, run_api_request, select_run_api_caller,
     };
     use aws_sdk_kms::{
         Client as KmsClient,
@@ -561,6 +583,25 @@ mod tests {
             Some(controller),
         ));
         assert!(!is_run_controller(controller, None));
+    }
+
+    #[test]
+    fn controller_cancellation_keeps_the_stored_caller_for_confirmation() {
+        let controller = "arn:aws:iam::111122223333:role/run-controller";
+        let stored_caller = "arn:aws:iam::111122223333:role/run-caller";
+        let request = RunApiRequest::Cancel {
+            run_id: "run-example".to_owned(),
+            caller_principal: controller.to_owned(),
+        };
+
+        assert_eq!(
+            select_run_api_caller(&request, Some(controller), Some(stored_caller)),
+            Some(stored_caller),
+        );
+        assert_eq!(
+            select_run_api_caller(&request, Some(controller), None),
+            None
+        );
     }
 
     #[tokio::test]
