@@ -620,6 +620,8 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
             .get(&finding.resource_ref)
             .cloned()
             .unwrap_or_else(|| "control:inventory".to_owned());
+        let mut evidence = finding.evidence.clone();
+        evidence.insert("nativeCode".to_owned(), Value::String(finding.code.clone()));
         graph.findings.push(AgentInventoryNeutralFinding {
             code: code.to_owned(),
             capability: capability.to_owned(),
@@ -627,7 +629,7 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
             summary: summary.to_owned(),
             node_ids: vec![node_id],
             fix: fix.to_owned(),
-            evidence: finding.evidence.clone(),
+            evidence,
         });
     }
 
@@ -786,17 +788,17 @@ fn neutral_finding(
             "Give the agent a distinct execution identity or reduce the shared permissions.",
         ),
         "gateway.interceptor.unapproved" => (
-            "admission_fails_open",
+            "admission_not_verified",
             ADMISSION,
             "high",
             "The expected request check could not be verified.",
             "Attach the verified request check and confirm it fails closed.",
         ),
         "gateway.authorizer.none" => (
-            "admin_without_roles",
+            "entry_unauthenticated",
             ADMISSION,
             "high",
-            "The entry path does not identify an authorized caller set.",
+            "The entry path does not authenticate callers.",
             "Configure caller authentication or place the path behind a governed entry check.",
         ),
         "runtime.resource-policy.unrestricted" => (
@@ -912,9 +914,160 @@ fn stable_tool_id_component(
 #[cfg(test)]
 mod tests {
     use super::{
-        direct_start_state, native_identity_id, resource_policy_state, stable_id_component,
-        stable_tool_id_component,
+        ADMISSION, EVIDENCE_COLLECTION, IDENTITY_ATTRIBUTION, NETWORK_EGRESS, TOOL_REQUESTS,
+        direct_start_state, native_identity_id, neutral_finding, resource_policy_state,
+        stable_id_component, stable_tool_id_component,
     };
+
+    #[test]
+    fn native_findings_have_pinned_neutral_meanings() {
+        let cases = [
+            (
+                "agent.shared-runtime.high-privilege",
+                (
+                    "high_privilege_on_shared_identity",
+                    IDENTITY_ATTRIBUTION,
+                    "high",
+                    "High privilege is attached to a shared identity.",
+                    "Give the agent a distinct execution identity or reduce the shared permissions.",
+                ),
+            ),
+            (
+                "gateway.interceptor.unapproved",
+                (
+                    "admission_not_verified",
+                    ADMISSION,
+                    "high",
+                    "The expected request check could not be verified.",
+                    "Attach the verified request check and confirm it fails closed.",
+                ),
+            ),
+            (
+                "gateway.authorizer.none",
+                (
+                    "entry_unauthenticated",
+                    ADMISSION,
+                    "high",
+                    "The entry path does not authenticate callers.",
+                    "Configure caller authentication or place the path behind a governed entry check.",
+                ),
+            ),
+            (
+                "runtime.resource-policy.unrestricted",
+                (
+                    "start_not_governed",
+                    ADMISSION,
+                    "high",
+                    "The runtime accepts a start path outside the governed entry.",
+                    "Restrict direct runtime starts to the governed entry identity.",
+                ),
+            ),
+            (
+                "gateway.policy-enforcement.log-only",
+                (
+                    "tool_policy_audit_only",
+                    TOOL_REQUESTS,
+                    "medium",
+                    "A tool policy records decisions without enforcing them.",
+                    "Set the policy engine to enforce after confirming the intended rules.",
+                ),
+            ),
+            (
+                "policy.enforcement.log-only",
+                (
+                    "tool_policy_audit_only",
+                    TOOL_REQUESTS,
+                    "medium",
+                    "A tool policy records decisions without enforcing them.",
+                    "Set the policy engine to enforce after confirming the intended rules.",
+                ),
+            ),
+            (
+                "runtime.network.public",
+                (
+                    "network_not_restricted",
+                    NETWORK_EGRESS,
+                    "medium",
+                    "The reported network path is not restricted to the governed boundary.",
+                    "Use the backend network controls to restrict the path and report their state.",
+                ),
+            ),
+            (
+                "runtime.network.shared-governed-vpc",
+                (
+                    "network_not_restricted",
+                    NETWORK_EGRESS,
+                    "medium",
+                    "The reported network path is not restricted to the governed boundary.",
+                    "Use the backend network controls to restrict the path and report their state.",
+                ),
+            ),
+            (
+                "connection.provisioner.network.open",
+                (
+                    "network_not_restricted",
+                    NETWORK_EGRESS,
+                    "medium",
+                    "The reported network path is not restricted to the governed boundary.",
+                    "Use the backend network controls to restrict the path and report their state.",
+                ),
+            ),
+            (
+                "inventory.evidence-missing",
+                (
+                    "evidence_loss_risk",
+                    EVIDENCE_COLLECTION,
+                    "medium",
+                    "The driver could not collect evidence for a governance decision.",
+                    "Restore the documented discovery read and run inventory again.",
+                ),
+            ),
+            (
+                "runtime.network.evidence-missing",
+                (
+                    "evidence_loss_risk",
+                    EVIDENCE_COLLECTION,
+                    "medium",
+                    "The driver could not collect evidence for a governance decision.",
+                    "Restore the documented discovery read and run inventory again.",
+                ),
+            ),
+            (
+                "gateway.policy-enforcement.evidence-missing",
+                (
+                    "evidence_loss_risk",
+                    EVIDENCE_COLLECTION,
+                    "medium",
+                    "The driver could not collect evidence for a governance decision.",
+                    "Restore the documented discovery read and run inventory again.",
+                ),
+            ),
+            (
+                "policy.enforcement.evidence-missing",
+                (
+                    "evidence_loss_risk",
+                    EVIDENCE_COLLECTION,
+                    "medium",
+                    "The driver could not collect evidence for a governance decision.",
+                    "Restore the documented discovery read and run inventory again.",
+                ),
+            ),
+            (
+                "future.native-code",
+                (
+                    "governance_gap",
+                    EVIDENCE_COLLECTION,
+                    "medium",
+                    "The driver reported a governance gap.",
+                    "Follow the backend detail and driver guidance for this finding.",
+                ),
+            ),
+        ];
+
+        for (native, expected) in cases {
+            assert_eq!(neutral_finding(native), expected, "{native}");
+        }
+    }
 
     #[test]
     fn identity_id_comes_from_the_native_reference() {

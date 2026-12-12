@@ -348,6 +348,16 @@ test("governed and observed edges identify their enforcing check", async () => {
     inventory.graph.edges[1].governance = { state };
     assert.equal(validate(inventory), true, validate.errors?.map(String).join("\n"));
   }
+
+  for (const state of ["notChecked", "bypass", "notApplicable"]) {
+    const inventory = await readJson("examples/agent-inventory.valid.json");
+    inventory.graph = structuredClone(validGovernanceGraph);
+    inventory.graph.edges[1].governance = {
+      state,
+      checkNodeId: "control:admission",
+    };
+    assert.equal(validate(inventory), false, `${state} with a check must be refused`);
+  }
 });
 
 test("AgentInventory documents runtime and gateway target detail from existing reads", async () => {

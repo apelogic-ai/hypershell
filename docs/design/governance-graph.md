@@ -63,7 +63,30 @@ A shared supervisor, launcher, or process is not automatically a vouched identit
 
 A `control` node includes `control.state` and may include a plain `control.note`. Examples are an admission check, request interceptor, policy engine, egress policy, approval switch, or identity check. An edge in `enforced`, `auditOnly`, or `failsOpen` state names its control node in `governance.checkNodeId`.
 
+A control's state describes the control itself, independently of any one path:
+
+| Control state | Meaning |
+| --- | --- |
+| `enforced` | The control evaluates the action and can block a refusal. |
+| `auditOnly` | The control evaluates and records the action but cannot block it. |
+| `failsOpen` | The control can block while healthy but allows the action when unavailable. |
+| `notChecked` | The driver did not observe an effective check or cannot establish how it behaves. |
+
+`bypass` and `notApplicable` describe paths or descriptive relations, not control behavior. A known checking edge (`enforced`, `auditOnly`, or `failsOpen`) must have exactly the same state as the control it names. For example, an `enforced` edge cannot name an `auditOnly` control.
+
 ## Edges and governance states
+
+Known relations have these directions. Relations remain open strings, so another backend may add a relation with its own documented role pairing.
+
+| Relation | Source role | Target role | Meaning |
+| --- | --- | --- | --- |
+| `starts` | `caller` or `entry` | `entry` or `agent` | The source can begin execution through the target. Known paths are caller to entry, caller directly to agent, and entry to agent. |
+| `reachesToolsVia` | `agent` or `instance` | `toolGateway` | The agent or instance reaches tools through this gateway. |
+| `dependsOn` | `agent` or `instance` | `dependency` | The source uses the model, image, memory, workspace, or other dependency. |
+| `runsAsIdentity` | `agent` or `instance` | `identity` | The source executes with the target identity. |
+| `instanceOf` | `instance` | `agent` | The execution instance belongs to the durable agent. |
+| `controls` | `control` | `entry`, `agent`, `instance`, `toolGateway`, `toolTarget`, `dependency`, or `identity` | The control is attached to the target resource. A governed path still names that control directly with `checkNodeId`; consumers do not infer path enforcement from this relation alone. |
+| `targets` | `toolGateway` | `toolTarget` | The gateway routes requests to the target behind it. |
 
 Known relations include `starts`, `reachesToolsVia`, `dependsOn`, `runsAsIdentity`, `instanceOf`, `controls`, and `targets`. Every edge carries a governance state, including edges that are merely descriptive.
 
@@ -77,6 +100,8 @@ Known relations include `starts`, `reachesToolsVia`, `dependsOn`, `runsAsIdentit
 | `notApplicable` | The relation has no meaningful governance boundary. It is not a gap and has no enforcing control reference. | An instance is linked to its agent with `instanceOf`. |
 
 Do not use `notApplicable` to hide missing evidence. If the boundary exists but cannot be assessed, use `notChecked`, `auditOnly`, or `failsOpen` as observed and report the relevant capability as `notReported` when its evidence is unavailable.
+
+Edges in `notChecked`, `bypass`, or `notApplicable` state must not carry `checkNodeId`. They may describe a missing or alternate path, but they must not imply that a named control checked it. An unknown future state may define its own reference rule; consumers must not reinterpret it as one of the known states.
 
 ## Capabilities: not applicable versus a gap
 
@@ -92,6 +117,17 @@ Capabilities are open data. They do not enable or refuse platform behavior. A la
 
 Every finding names the capability that produced it. Semantic validation refuses a finding whose capability is absent or `notApplicable`.
 
+Known capability names cover these evidence classes:
+
+| Capability | Evidence covered | Relations or findings that depend on it |
+| --- | --- | --- |
+| `instanceInventory` | Whether current agent instances are completely listed. | `instanceOf`; missing instance evidence may produce `evidence_loss_risk`. |
+| `admission` | Who can start an agent and which checks govern each start path. | `starts`; admission, unauthenticated-entry, and ungoverned-start findings. |
+| `toolRequests` | How agents reach tools and which request or policy controls apply. | `reachesToolsVia`, `targets`, and tool-policy findings. |
+| `networkEgress` | Which outbound network paths exist and how they are restricted. | Network `dependsOn` paths and egress/network findings. |
+| `identityAttribution` | Which execution or workload identity an agent or instance uses. | `runsAsIdentity` and shared/high-privilege identity findings. |
+| `evidenceCollection` | Whether the driver completed the reads needed to support its graph. | `evidence_loss_risk` and the `governance_gap` fallback for an unmapped native finding. |
+
 ## Findings
 
 A finding contains:
@@ -104,7 +140,36 @@ A finding contains:
 - a driver-supplied plain `fix` that fits this backend;
 - open, non-secret `evidence`.
 
-Known neutral codes include `start_not_governed`, `admission_fails_open`, `egress_audit_only`, `unattended_policy_widening`, `credential_reflection_risk`, `admin_without_roles`, `evidence_loss_risk`, `high_privilege_on_shared_identity`, and `cluster_internal_reachable`. Drivers may add neutral codes. Do not expose a provider error code as the finding code; keep safe native evidence inside `evidence` or `driverDetail`.
+Finding codes are open strings. The table below defines the known neutral meanings; drivers may add codes. Do not expose a provider error code as the finding code. A mapped driver may keep its safe native code in `evidence.nativeCode`, and other safe native evidence belongs in `evidence` or `driverDetail`.
+
+Known severities are ordered by operator impact, not by a backend's native label:
+
+| Severity | Meaning |
+| --- | --- |
+| `info` | An observation with no current control weakness. |
+| `low` | A limited weakness with small reach or impact. |
+| `medium` | A meaningful weakness that should be corrected but is not an immediate broad control failure. |
+| `high` | A likely or demonstrated control failure with substantial reach or impact. |
+| `critical` | An immediate, broadly exploitable loss of a primary security boundary. |
+
+Known finding codes have these meanings. “Related state” is the state normally present on the affected edge or control; a finding may also be based on capability evidence rather than one edge.
+
+| Code | Meaning | Capability | Related state |
+| --- | --- | --- | --- |
+| `start_not_governed` | A start path reaches an agent outside the governed entry. | `admission` | `bypass`, or `notChecked` when no governed alternate path is observed |
+| `admission_fails_open` | The admission control allows starts when that control is unavailable. | `admission` | `failsOpen` |
+| `admission_not_verified` | A purported admission check is present but the driver cannot verify its behavior. | `admission` | `notChecked` |
+| `entry_unauthenticated` | An entry path accepts callers without authenticating them. | `admission` | `notChecked` |
+| `egress_audit_only` | A network egress control records destinations but cannot refuse them. | `networkEgress` | `auditOnly` |
+| `unattended_policy_widening` | A policy can be widened without an observed approval or admission control. | the policy's capability | `notChecked` |
+| `credential_reflection_risk` | A credential can be returned through an agent or tool result instead of remaining behind the identity boundary. | `identityAttribution` or `toolRequests` | `notChecked` |
+| `admin_without_roles` | Administrative actions are available without an observed separation of administrative roles. | `identityAttribution` or `toolRequests` | `notChecked` or `bypass` |
+| `evidence_loss_risk` | A required discovery read is missing, so the driver cannot support a governance conclusion. | `evidenceCollection` or the affected capability | `notChecked`; capability is normally `notReported` |
+| `high_privilege_on_shared_identity` | Multiple agents share an identity whose privilege creates cross-agent impact. | `identityAttribution` | the `runsAsIdentity` relation remains `notApplicable`; the risk is in the shared identity |
+| `cluster_internal_reachable` | A cluster-internal agent or dependency is reachable through an ungoverned path. | `networkEgress` or `admission` | `bypass` or `notChecked` |
+| `network_not_restricted` | The observed network path is not restricted to the intended governed boundary. | `networkEgress` | `bypass` or `notChecked` |
+| `tool_policy_audit_only` | A tool policy records decisions but cannot refuse the tool request. | `toolRequests` | `auditOnly` |
+| `governance_gap` | The driver reported a native gap for which it has no more specific neutral mapping. The native code belongs in `evidence.nativeCode`. | `evidenceCollection` | depends on the safe native evidence; never infer enforcement from this code |
 
 ## Generic example
 
@@ -138,11 +203,12 @@ Before reporting a graph, a driver validates all of these rules:
 
 1. Node IDs, edge IDs, and capability names are unique.
 2. Every edge source and target exists.
-3. Every `enforced`, `auditOnly`, or `failsOpen` edge names an existing `control` node.
-4. Every control node carries its observed state.
-5. Every instance has exactly one `instanceOf` edge to an agent.
-6. Every finding references existing nodes and an existing capability.
-7. A `notApplicable` capability has no finding.
-8. Native references and detail are non-secret and are not parsed by generic behavior.
+3. Every `enforced`, `auditOnly`, or `failsOpen` edge names an existing `control` node with the same state.
+4. A `notChecked`, `bypass`, or `notApplicable` edge does not name a check node.
+5. Every control node carries its observed state.
+6. Every instance has exactly one `instanceOf` edge to an agent.
+7. Every finding references existing nodes and an existing capability.
+8. A `notApplicable` capability has no finding.
+9. Native references and detail are non-secret and are not parsed by generic behavior.
 
 Rust drivers can call `hypershell_governor_core::governance_graph::validate_governance_graph` before reporting. The JSON Schema also enforces the structural fields and the required check reference for enforcing or observing states.

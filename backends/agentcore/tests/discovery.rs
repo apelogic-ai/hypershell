@@ -831,6 +831,17 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
             .count(),
         5
     );
+    assert!(
+        graph
+            .findings
+            .iter()
+            .filter(|finding| { finding.code == "evidence_loss_risk" })
+            .all(|finding| {
+                finding.evidence["nativeCode"]
+                    .as_str()
+                    .is_some_and(|code| code.ends_with("evidence-missing"))
+            })
+    );
     assert_eq!(
         inventory.driver_detail["agentcore"]["runtimes"],
         serde_json::to_value(&inventory.runtimes).expect("serialize runtimes")

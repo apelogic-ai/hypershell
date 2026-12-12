@@ -186,7 +186,7 @@
         "checkNodeId": {
           "type": "string",
           "minLength": 1,
-          "description": "The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen."
+          "description": "The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen; forbidden for notChecked, bypass, and notApplicable."
         },
         "note": {
           "type": "string",
@@ -206,6 +206,18 @@
             "required": ["state"]
           },
           "then": { "required": ["checkNodeId"] }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": ["notChecked", "bypass", "notApplicable"],
+                "description": "Strict because these known nonchecking states select the structural prohibition on checkNodeId; the reported state field itself remains open."
+              }
+            },
+            "required": ["state"]
+          },
+          "then": { "not": { "required": ["checkNodeId"] } }
         }
       ]
     },
@@ -236,7 +248,7 @@
         "code": {
           "type": "string",
           "minLength": 1,
-          "description": "A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, and cluster_internal_reachable; consumers must handle unknown values."
+          "description": "A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values."
         },
         "severity": {
           "type": "string",

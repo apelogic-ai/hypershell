@@ -3078,11 +3078,11 @@ export interface components {
         };
         edgeGovernance: {
             state: components["schemas"]["governanceState"];
-            /** @description The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen. */
+            /** @description The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen; forbidden for notChecked, bypass, and notApplicable. */
             checkNodeId?: string;
             /** @description A plain-language explanation of the observed path state. */
             note?: string;
-        } & unknown;
+        } & (unknown & unknown);
         governanceBackend: {
             /** @description A stable open backend type supplied by the driver. */
             type: string;
@@ -3129,7 +3129,7 @@ export interface components {
             };
         };
         neutralFinding: {
-            /** @description A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, and cluster_internal_reachable; consumers must handle unknown values. */
+            /** @description A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values. */
             code: string;
             /** @description Known severities are info, low, medium, high, and critical; consumers must handle unknown values. */
             severity: string;
@@ -3397,11 +3397,11 @@ export interface components {
                 } & unknown;
                 edgeGovernance: {
                     state: components["schemas"]["governanceState"];
-                    /** @description The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen. */
+                    /** @description The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen; forbidden for notChecked, bypass, and notApplicable. */
                     checkNodeId?: string;
                     /** @description A plain-language explanation of the observed path state. */
                     note?: string;
-                } & unknown;
+                } & (unknown & unknown);
                 governanceEdge: {
                     id: string;
                     sourceNodeId: string;
@@ -3415,7 +3415,7 @@ export interface components {
                     };
                 };
                 neutralFinding: {
-                    /** @description A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, and cluster_internal_reachable; consumers must handle unknown values. */
+                    /** @description A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values. */
                     code: string;
                     /** @description Known severities are info, low, medium, high, and critical; consumers must handle unknown values. */
                     severity: string;

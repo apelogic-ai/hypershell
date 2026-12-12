@@ -77,7 +77,7 @@ pub struct AgentInventoryCredentialProvider {
 #[doc = "`AgentInventoryEdgeGovernance`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryEdgeGovernance {
-    #[doc = "The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen."]
+    #[doc = "The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen; forbidden for notChecked, bypass, and notApplicable."]
     #[serde(
         rename = "checkNodeId",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -526,7 +526,7 @@ pub struct AgentInventoryInferenceResourceAccess {
 pub struct AgentInventoryNeutralFinding {
     #[doc = "The open capability name whose supported or not-reported evidence produced this finding. A capability reported as notApplicable must not produce a finding."]
     pub capability: std::string::String,
-    #[doc = "A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, and cluster_internal_reachable; consumers must handle unknown values."]
+    #[doc = "A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values."]
     pub code: std::string::String,
     #[doc = "Open, non-secret evidence. Native fields remain driver-owned data."]
     pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,

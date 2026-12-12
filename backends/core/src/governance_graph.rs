@@ -14,6 +14,8 @@ pub enum GovernanceGraphError {
     MissingCheckNode(String),
     MissingNode(String),
     CheckNodeIsNotControl(String),
+    CheckStateMismatch(String),
+    UnexpectedCheckNode(String),
     ControlNodeHasNoState(String),
     InstanceHasNoAgent(String),
     FindingCapabilityMissing(String),
@@ -67,7 +69,14 @@ pub fn validate_governance_graph(
             edge.governance.state.as_str(),
             "enforced" | "auditOnly" | "failsOpen"
         );
+        let forbids_check = matches!(
+            edge.governance.state.as_str(),
+            "notChecked" | "bypass" | "notApplicable"
+        );
         if let Some(check_node_id) = edge.governance.check_node_id.as_ref() {
+            if forbids_check {
+                return Err(GovernanceGraphError::UnexpectedCheckNode(edge.id.clone()));
+            }
             let Some(check) = nodes.get(check_node_id.as_str()) else {
                 return Err(GovernanceGraphError::MissingNode(check_node_id.clone()));
             };
@@ -75,6 +84,14 @@ pub fn validate_governance_graph(
                 return Err(GovernanceGraphError::CheckNodeIsNotControl(
                     check_node_id.clone(),
                 ));
+            }
+            if requires_check
+                && check
+                    .control
+                    .as_ref()
+                    .is_none_or(|control| control.state.as_str() != edge.governance.state.as_str())
+            {
+                return Err(GovernanceGraphError::CheckStateMismatch(edge.id.clone()));
             }
         } else if requires_check {
             return Err(GovernanceGraphError::MissingCheckNode(edge.id.clone()));
@@ -219,7 +236,7 @@ mod tests {
 
         let optional_check = changed(value(graph()), |graph| {
             graph["edges"][0]["governance"] = json!({
-                "state": "notChecked",
+                "state": "futureState",
                 "checkNodeId": "control:missing"
             });
         });
@@ -252,6 +269,35 @@ mod tests {
                 "agent:one".into()
             ))
         );
+
+        let mismatched = changed(value(graph()), |graph| {
+            graph["nodes"][2]["control"]["state"] = json!("auditOnly");
+        });
+        assert_eq!(
+            validate_governance_graph(&mismatched),
+            Err(GovernanceGraphError::CheckStateMismatch(
+                "edge:admission".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn nonchecking_states_refuse_a_check_reference() {
+        for state in ["notChecked", "bypass", "notApplicable"] {
+            let graph = changed(value(graph()), |graph| {
+                graph["edges"][1]["governance"] = json!({
+                    "state": state,
+                    "checkNodeId": "control:admission"
+                });
+            });
+            assert_eq!(
+                validate_governance_graph(&graph),
+                Err(GovernanceGraphError::UnexpectedCheckNode(
+                    "edge:admission".into()
+                )),
+                "{state} must not name a check"
+            );
+        }
     }
 
     #[test]
