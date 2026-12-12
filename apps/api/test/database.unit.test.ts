@@ -155,7 +155,8 @@ test("the Data API driver uses exact coordinates and preserves PostgreSQL values
            ${occurredAt} AS occurred_at,
            ${database.numeric("12")} AS lease_generation,
            ${database.uuid(auditId)} AS audit_id,
-           ${database.timestamptz(null)} AS optional_at
+           ${database.timestamptz(null)} AS optional_at,
+           ${database.numeric(null)} AS optional_count
   `;
   await database.begin(async (transaction) => {
     await transaction`SELECT ${"inside"} AS value`;
@@ -180,7 +181,7 @@ test("the Data API driver uses exact coordinates and preserves PostgreSQL values
   const first = commands[0] as ExecuteStatementCommand;
   assert.match(
     first.input.sql ?? "",
-    /decode\(:1, 'hex'\).*:2::timestamptz.*:3::numeric.*:4::uuid.*:5::timestamptz/s,
+    /decode\(:1, 'hex'\).*:2::timestamptz.*:3::numeric.*:4::uuid.*:5::timestamptz.*:6::numeric/s,
   );
   assert.deepEqual(first.input.parameters, [
     { name: "1", value: { stringValue: "0405" }, typeHint: undefined },
@@ -192,6 +193,7 @@ test("the Data API driver uses exact coordinates and preserves PostgreSQL values
     { name: "3", value: { stringValue: "12" }, typeHint: undefined },
     { name: "4", value: { stringValue: auditId }, typeHint: undefined },
     { name: "5", value: { isNull: true }, typeHint: undefined },
+    { name: "6", value: { isNull: true }, typeHint: undefined },
   ]);
   const transactional = commands[2] as ExecuteStatementCommand;
   const committed = commands[3] as CommitTransactionCommand;

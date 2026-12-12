@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  agentInstances,
   backendTab,
   cardTone,
   findingGuidance,
@@ -38,6 +39,21 @@ import {
 
 const runtimeArn = "arn:example:runtime/support";
 const inventory: BackendInventoryView["inventory"] = {
+  graphStatus: { status: "reported" },
+  graph: {
+    backend: { type: "example", name: "Example backend" },
+    capabilities: [],
+    nodes: [
+      { id: "agent:support", role: "agent", displayName: "Support agent", nativeKind: "Agent" },
+      { id: "entry:main", role: "entry", displayName: "Main entry", nativeKind: "Ingress" },
+      { id: "gateway:tools", role: "toolGateway", displayName: "Tools", nativeKind: "Proxy" },
+      { id: "caller:users", role: "caller", displayName: "Users", nativeKind: "Caller set" },
+      { id: "control:admission", role: "control", displayName: "Admission", nativeKind: "Policy" },
+      { id: "target:tickets", role: "toolTarget", displayName: "Tickets", nativeKind: "MCP server" },
+    ],
+    edges: [],
+    findings: [],
+  },
   runtimes: [{
     agentRuntimeArn: runtimeArn,
     agentRuntimeId: "support",
@@ -90,7 +106,7 @@ test("coverage chips say plainly how much of an agent is governed, and show stat
 test("status chips are plain words, with unknown statuses shown as they are", () => {
   assert.deepEqual(statusChip("READY"), { label: "Ready", tone: "good" });
   assert.deepEqual(statusChip("FAILED"), { label: "Failed", tone: "bad" });
-  assert.deepEqual(statusChip("UPDATING"), { label: "UPDATING", tone: "mute" });
+  assert.deepEqual(statusChip("UPDATING"), { label: "Updating", tone: "mute" });
 });
 
 test("a gateway that routes to an agent runtime is an entry gateway; any other is a tools gateway", () => {
@@ -140,8 +156,8 @@ test("an agent's open findings are those about its runtime, endpoints and the ga
   assert.equal(openFindingCount(inventory, inventory.runtimes[0]!), 2);
 });
 
-test("the inventory count includes reported harnesses while older reports still count as before", () => {
-  assert.equal(inventoryCount(inventory), 1 + 2 + 3);
+test("the inventory count uses only the reported neutral graph", () => {
+  assert.equal(inventoryCount(inventory), 6);
   assert.equal(inventoryCount({
     ...inventory,
     harnesses: [{
@@ -154,7 +170,32 @@ test("the inventory count includes reported harnesses while older reports still 
       tools: [],
       hooks: [],
     }],
-  }), 1 + 1 + 2 + 3);
+  }), 6);
+  assert.equal(inventoryCount({ ...inventory, graphStatus: { status: "notReported" } }), undefined);
+});
+
+test("agent instances are listed only when the neutral capability says the list is complete", () => {
+  const graph = structuredClone(inventory.graph!);
+  graph.capabilities = [{ name: "instanceInventory", status: "supported" }];
+  graph.nodes.push({ id: "instance:support-1", role: "instance", displayName: "Support run 1", nativeKind: "Sandbox", status: "ready" });
+  graph.edges.push({
+    id: "edge:instance",
+    sourceNodeId: "instance:support-1",
+    targetNodeId: "agent:support",
+    relation: "instanceOf",
+    governance: { state: "notApplicable" },
+  });
+  assert.deepEqual(agentInstances(graph, "agent:support"), {
+    status: "supported",
+    items: [graph.nodes.at(-1)],
+  });
+
+  graph.capabilities = [{ name: "instanceInventory", status: "notReported", note: "The backend did not list sessions." }];
+  assert.deepEqual(agentInstances(graph, "agent:support"), {
+    status: "notReported",
+    note: "The backend did not list sessions.",
+    items: [],
+  });
 });
 
 test("scans are the latest report and each requested discovery, newest first, without repeating a request", () => {
@@ -178,6 +219,12 @@ test("scans are the latest report and each requested discovery, newest first, wi
   });
   assert.deepEqual(scanRows(undefined, []), []);
   assert.deepEqual(scanRows(undefined, [{ requestId: "r9", status: "running" }])[0]?.result, { label: "Running", tone: "info" });
+
+  const notReported = structuredClone(latest);
+  notReported.inventory.graphStatus = { status: "withheld", reason: "The graph was invalid." };
+  delete notReported.inventory.graph;
+  notReported.reports = [{ reportedAt: notReported.reportedAt, source: "scheduled" }];
+  assert.equal(scanRows(notReported, [])[0]?.detail, "Graph not reported");
 });
 
 test("the backend page opens on the Map tab and knows its four tabs", () => {

@@ -24,7 +24,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { cardTone, type BackendInventoryView } from "@/lib/backend-detail.ts";
+import { cardTone, graphNotReportedText, type BackendInventoryView } from "@/lib/backend-detail.ts";
 
 import {
   buildBackendMapModel,
@@ -65,6 +65,7 @@ const LETTERS: Record<MapNodeKind, string> = {
   "entry-gateway": "E",
   agent: "A",
   dependency: "D",
+  resource: "?",
   "tool-gateway": "G",
   "tool-target": "T",
   "missing-entry": "!",
@@ -74,6 +75,7 @@ const KINDS: Record<MapNodeKind, string> = {
   "entry-gateway": "Entry gateway",
   agent: "Agent",
   dependency: "Dependency",
+  resource: "Resource",
   "tool-gateway": "Tool gateway",
   "tool-target": "Tool target",
   "missing-entry": "Missing entry gateway",
@@ -229,12 +231,12 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
 }
 
 function flowEdges(edges: readonly BackendMapEdge[], active: ReadonlySet<string> | undefined, gapsOnly: boolean): Edge[] {
-  const colors: Record<MapEdgeTone, string> = { checked: "#495f41", unchecked: "#ed8332", bypass: "#000000" };
+  const colors: Record<MapEdgeTone, string> = { checked: "#495f41", unchecked: "#ed8332", bypass: "#000000", neutral: "#829078" };
   return edges.map((edge) => {
     const { route, ...relationship } = edge;
     const emphasized = active === undefined || (active.has(edge.source) && active.has(edge.target));
-    const dimmed = !emphasized || (gapsOnly && edge.tone === "checked");
-    const dashed = edge.tone !== "checked";
+    const dimmed = !emphasized || (gapsOnly && (edge.tone === "checked" || edge.tone === "neutral"));
+    const dashed = edge.tone === "unchecked" || edge.tone === "bypass";
     return {
       ...relationship,
       ...(edge.tone === "bypass" ? { type: "bypass" } : route === undefined ? {} : { type: route }),
@@ -253,9 +255,10 @@ function flowEdges(edges: readonly BackendMapEdge[], active: ReadonlySet<string>
 function MapLegend() {
   return (
     <div aria-label="Path legend" className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
-      <span className="flex items-center gap-1.5"><span className="h-0 w-8 border-t-2 border-hunter" />Checked by HyperShell</span>
-      <span className="flex items-center gap-1.5"><span className="map-legend-dash h-0 w-8 border-t-2 border-dashed border-tangerine" />Not checked</span>
-      <span className="flex items-center gap-1.5"><span className="map-legend-dash h-0 w-8 border-t-2 border-dashed border-foreground" />Bypasses admission</span>
+      <span className="flex items-center gap-1.5"><span className="h-0 w-8 border-t-2 border-hunter" />Enforced</span>
+      <span className="flex items-center gap-1.5"><span className="map-legend-dash h-0 w-8 border-t-2 border-dashed border-tangerine" />Not enforced</span>
+      <span className="flex items-center gap-1.5"><span className="map-legend-dash h-0 w-8 border-t-2 border-dashed border-foreground" />Bypass</span>
+      <span className="flex items-center gap-1.5"><span className="h-0 w-8 border-t-2 border-muted-foreground" />Descriptive</span>
     </div>
   );
 }
@@ -567,7 +570,10 @@ export function BackendMap({ view }: { view: BackendInventoryView }) {
     return () => window.removeEventListener("keydown", close);
   }, [selected]);
 
-  if (model.nodes.length === 0) return <p className="notice">Nothing discovered yet. The first scan may still be running.</p>;
+  if (view.inventory.graphStatus?.status !== "reported" || view.inventory.graph === undefined) {
+    return <p className="notice">{graphNotReportedText(view.inventory)}</p>;
+  }
+  if (model.nodes.length === 0) return <p className="notice">No resources were reported in this relationship map.</p>;
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">

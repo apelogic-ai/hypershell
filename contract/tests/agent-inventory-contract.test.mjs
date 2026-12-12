@@ -856,7 +856,7 @@ test("a backend's inventory read may list its recent reports, newest first, with
   const item = reports.items;
   assert.deepEqual(
     [...item.required].sort(),
-    ["findingCount", "gatewayCount", "reportedAt", "runtimeCount", "source"],
+    ["reportedAt", "source"],
   );
   assert.equal(item.properties.reportedAt.format, "date-time");
   assert.equal(item.properties.source.enum, undefined, "source is an open value set");
@@ -864,6 +864,7 @@ test("a backend's inventory read may list its recent reports, newest first, with
   for (const count of ["runtimeCount", "gatewayCount", "findingCount"]) {
     assert.equal(item.properties[count].type, "integer", count);
     assert.equal(item.properties[count].minimum, 0, count);
+    assert.match(item.properties[count].description, /Absent when the graph was not reported/u, count);
   }
   assert.notEqual(item.additionalProperties, false);
 });
