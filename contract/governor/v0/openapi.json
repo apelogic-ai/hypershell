@@ -585,6 +585,31 @@
       }
     },
     "/api/v1/runs": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "List runs visible to a signed-in tenant member",
+        "parameters": [
+          { "$ref": "#/components/parameters/ActingUser" },
+          { "name": "agent", "in": "query", "schema": { "type": "string" } },
+          { "name": "backend", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } },
+          { "name": "person", "in": "query", "schema": { "type": "string" } }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tenant's runs are returned.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PortalRunList" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
       "post": {
         "x-hypershell-stability": "internal",
         "summary": "Admit a Run from an authenticated CI workflow",
@@ -619,6 +644,56 @@
               }
             }
           },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "Read one run visible to a signed-in tenant member",
+        "parameters": [
+          { "$ref": "#/components/parameters/RunId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run is returned without task inputs.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PortalRunDetail" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/events": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "List recorded events for one run",
+        "parameters": [
+          { "$ref": "#/components/parameters/RunId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run's recorded events are returned in sequence order.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PortalRunEventList" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/Error" },
           "default": { "$ref": "#/components/responses/Error" }
         }
       }
@@ -2864,6 +2939,100 @@
         "properties": {
           "run": { "$ref": "#/components/schemas/Run" },
           "runToken": { "type": "string", "minLength": 1 }
+        }
+      },
+      "PortalRunSummary": {
+        "type": "object",
+        "description": "A neutral tenant-facing run summary. Task inputs are never included.",
+        "required": ["runId", "agentId", "backendId", "startedBy", "status", "startedAt"],
+        "properties": {
+          "runId": { "type": "string", "minLength": 1 },
+          "agentId": { "type": "string", "minLength": 1 },
+          "backendId": { "type": "string", "minLength": 1 },
+          "startedBy": {
+            "type": "object",
+            "required": ["kind", "id"],
+            "properties": {
+              "kind": { "type": "string", "description": "Known values are person and service; clients handle unknown values." },
+              "id": { "type": "string", "minLength": 1 }
+            }
+          },
+          "harness": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "minLength": 1 },
+          "result": { "type": "string", "minLength": 1 },
+          "startedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PortalRunList": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/PortalRunSummary" }
+          }
+        }
+      },
+      "PortalRunDetail": {
+        "allOf": [
+          { "$ref": "#/components/schemas/PortalRunSummary" },
+          {
+            "type": "object",
+            "required": ["admission", "runToken", "approvals", "outputs", "artifactAccessRequests"],
+            "properties": {
+              "admission": {
+                "type": "object",
+                "required": ["decision"],
+                "properties": {
+                  "decision": { "type": "string", "description": "Known values are allowed, refused and held; clients handle unknown values." },
+                  "reason": { "type": "string", "minLength": 1 }
+                }
+              },
+              "runToken": {
+                "type": "object",
+                "required": ["runId", "envelope"],
+                "description": "Only claims recorded by this control plane are returned. Missing claims are shown as not recorded by clients.",
+                "properties": {
+                  "runId": { "type": "string", "minLength": 1 },
+                  "envelope": { "type": "string", "minLength": 1 },
+                  "agent": { "type": "string", "minLength": 1 },
+                  "launcher": { "type": "string", "minLength": 1 },
+                  "harness": { "type": "string", "minLength": 1 },
+                  "tools": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+                  "expiresAt": { "type": "string", "format": "date-time" }
+                }
+              },
+              "approvals": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["state", "href"],
+                  "properties": {
+                    "state": { "type": "string", "minLength": 1 },
+                    "href": { "type": "string", "minLength": 1 }
+                  }
+                }
+              },
+              "outputs": {
+                "type": "array",
+                "items": { "$ref": "./run-event.schema.json#/$defs/output/properties/outputs/items" }
+              },
+              "artifactAccessRequests": {
+                "type": "array",
+                "items": { "type": "object" }
+              }
+            }
+          }
+        ]
+      },
+      "PortalRunEventList": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RunEvent" }
+          }
         }
       },
       "RunEventBatch": {

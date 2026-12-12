@@ -336,6 +336,66 @@ interface HeldRunRow {
   decided_at: Date | null;
 }
 
+interface PortalRunRow {
+  run_id: string;
+  backend_id: string;
+  role_ref: string;
+  document: RunResource;
+  created_at: Date;
+  latest_step_phase: string | null;
+  approval_state: string | null;
+}
+
+interface PortalRunApprovalRow {
+  hold_expires_at: Date;
+  decision: "approved" | "denied" | null;
+  decided_at: Date | null;
+}
+
+interface PortalRunFilters {
+  agent?: string;
+  backend?: string;
+  status?: string;
+  person?: string;
+}
+
+interface PortalRunSummary {
+  runId: string;
+  agentId: string;
+  backendId: string;
+  startedBy: { kind: "service"; id: string };
+  status: string;
+  result?: string;
+  startedAt: string;
+}
+
+function portalRunResult(row: PortalRunRow): string | undefined {
+  if (row.approval_state === "held") return "held";
+  if (row.approval_state === "denied" || row.approval_state === "expired") return "refused";
+  if (row.latest_step_phase === "completed" || row.document.status.phase === "Succeeded") return "done";
+  if (row.latest_step_phase === "failed" || row.document.status.phase === "Failed" ||
+      row.document.status.phase === "Lost") return "failed";
+  return undefined;
+}
+
+function portalRunSummary(row: PortalRunRow): PortalRunSummary {
+  const result = portalRunResult(row);
+  return {
+    runId: row.run_id,
+    agentId: row.document.spec.agentDefinitionRef.id,
+    backendId: row.backend_id,
+    startedBy: { kind: "service", id: row.role_ref },
+    status: row.document.status.phase,
+    ...(result === undefined ? {} : { result }),
+    startedAt: row.document.status.startedAt ?? row.document.metadata.createdAt ?? row.created_at.toISOString(),
+  };
+}
+
+function portalRunApprovalState(row: PortalRunApprovalRow, now: Date): string {
+  if (row.decision !== null) return row.decision;
+  return row.hold_expires_at.getTime() <= now.getTime() ? "expired" : "held";
+}
+
 interface EnrollmentStatusRow {
   token_id: string;
   expires_at: Date;
@@ -3893,6 +3953,146 @@ class PortalStore {
     });
   }
 
+  async listRuns(
+    identity: PortalIdentity & { userId: string },
+    filters: PortalRunFilters,
+  ): Promise<{ items: PortalRunSummary[] }> {
+    return this.sql.begin(async (transaction) => {
+      const agent = filters.agent ?? null;
+      const backend = filters.backend ?? null;
+      const status = filters.status ?? null;
+      const person = filters.person ?? null;
+      const rows = await transaction<PortalRunRow[]>`
+        SELECT run.run_id, run.backend_id, run.role_ref, run.document, run.created_at,
+               (
+                 SELECT event.document #>> '{payload,phase}'
+                 FROM run_events AS event
+                 WHERE event.run_id = run.run_id AND event.document ->> 'eventType' = 'step'
+                 ORDER BY event.sequence DESC LIMIT 1
+               ) AS latest_step_phase,
+               (
+                 SELECT CASE
+                   WHEN decision.decision IS NOT NULL THEN decision.decision
+                   WHEN held.hold_expires_at <= CURRENT_TIMESTAMP THEN 'expired'
+                   ELSE 'held'
+                 END
+                 FROM held_runs AS held
+                 LEFT JOIN held_run_decisions AS decision USING (run_id)
+                 WHERE held.run_id = run.run_id AND held.tenant_id = ${identity.tenantId}
+               ) AS approval_state
+        FROM runs AS run
+        JOIN backend_registrations AS backend_registration
+          ON backend_registration.backend_id = run.backend_id
+        WHERE backend_registration.tenant_id = ${identity.tenantId}
+          AND (${agent}::text IS NULL OR run.document #>> '{spec,agentDefinitionRef,id}' = ${agent})
+          AND (${backend}::text IS NULL OR run.backend_id = ${backend})
+          AND (${status}::text IS NULL OR run.document #>> '{status,phase}' = ${status})
+          AND (${person}::text IS NULL OR run.role_ref = ${person})
+        ORDER BY run.created_at DESC, run.run_id
+      `;
+      await this.audit(transaction, identity, "runs.list");
+      return { items: rows.map(portalRunSummary) };
+    });
+  }
+
+  async readRun(
+    identity: PortalIdentity & { userId: string },
+    runId: string,
+  ): Promise<PortalRunSummary & Record<string, unknown>> {
+    return this.sql.begin(async (transaction) => {
+      const rows = await transaction<PortalRunRow[]>`
+        SELECT run.run_id, run.backend_id, run.role_ref, run.document, run.created_at,
+               (
+                 SELECT event.document #>> '{payload,phase}'
+                 FROM run_events AS event
+                 WHERE event.run_id = run.run_id AND event.document ->> 'eventType' = 'step'
+                 ORDER BY event.sequence DESC LIMIT 1
+               ) AS latest_step_phase,
+               (
+                 SELECT CASE
+                   WHEN decision.decision IS NOT NULL THEN decision.decision
+                   WHEN held.hold_expires_at <= CURRENT_TIMESTAMP THEN 'expired'
+                   ELSE 'held'
+                 END
+                 FROM held_runs AS held
+                 LEFT JOIN held_run_decisions AS decision USING (run_id)
+                 WHERE held.run_id = run.run_id AND held.tenant_id = ${identity.tenantId}
+               ) AS approval_state
+        FROM runs AS run
+        JOIN backend_registrations AS backend_registration
+          ON backend_registration.backend_id = run.backend_id
+        WHERE run.run_id = ${runId}
+          AND backend_registration.tenant_id = ${identity.tenantId}
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      const approvals = await transaction<PortalRunApprovalRow[]>`
+        SELECT held.hold_expires_at, decision.decision, decision.decided_at
+        FROM held_runs AS held
+        LEFT JOIN held_run_decisions AS decision USING (run_id)
+        WHERE held.run_id = ${runId} AND held.tenant_id = ${identity.tenantId}
+      `;
+      const approval = approvals[0];
+      const approvalState = approval === undefined
+        ? undefined
+        : portalRunApprovalState(approval, new Date());
+      const admission = approvalState === "held"
+        ? { decision: "held", reason: "This run is waiting for approval." }
+        : approvalState === "denied"
+          ? { decision: "refused", reason: "The approval was denied." }
+          : approvalState === "expired"
+            ? { decision: "refused", reason: "The approval expired." }
+            : { decision: "allowed" };
+      const eventRows = await transaction<Array<{ document: RunEvent }>>`
+        SELECT document
+        FROM run_events
+        WHERE run_id = ${runId} AND document ->> 'eventType' = 'output'
+        ORDER BY sequence
+      `;
+      const outputs = eventRows.flatMap(({ document }) => {
+        const payload = record(document.payload);
+        return Array.isArray(payload?.outputs) ? payload.outputs : [];
+      });
+      await this.audit(transaction, identity, "runs.read", runId);
+      return {
+        ...portalRunSummary(row),
+        admission,
+        runToken: { runId, envelope: row.role_ref },
+        approvals: approvalState === undefined
+          ? []
+          : [{ state: approvalState, href: `/held-runs/${encodeURIComponent(runId)}` }],
+        outputs,
+        artifactAccessRequests: [],
+      };
+    });
+  }
+
+  async listRunEvents(
+    identity: PortalIdentity & { userId: string },
+    runId: string,
+  ): Promise<{ items: RunEvent[] }> {
+    return this.sql.begin(async (transaction) => {
+      const runs = await transaction<Array<{ run_id: string }>>`
+        SELECT run.run_id
+        FROM runs AS run
+        JOIN backend_registrations AS backend_registration
+          ON backend_registration.backend_id = run.backend_id
+        WHERE run.run_id = ${runId}
+          AND backend_registration.tenant_id = ${identity.tenantId}
+      `;
+      if (runs[0] === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      const rows = await transaction<Array<{ document: RunEvent }>>`
+        SELECT document FROM run_events WHERE run_id = ${runId} ORDER BY sequence
+      `;
+      await this.audit(transaction, identity, "runs.events.list", runId);
+      return { items: rows.map((row) => row.document) };
+    });
+  }
+
   async readAgent(identity: PortalIdentity, agentId: string): Promise<AgentDetail> {
     return this.sql.begin(async (transaction) => {
       const rows = await transaction<InventoryRow[]>`
@@ -5372,6 +5572,7 @@ class AuthorityStore {
 }
 
 type RunResource = WithoutSchemaDefinitions<components["schemas"]["Run"]>;
+type RunEvent = WithoutSchemaDefinitions<components["schemas"]["RunEvent"]>;
 
 interface RunAdmissionInput {
   attemptId: string;
@@ -6236,6 +6437,50 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
             decodeURIComponent(discoveryReadMatch[1]!),
             decodeURIComponent(discoveryReadMatch[2]!),
           ),
+        );
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/v1/runs") {
+        const agent = url.searchParams.get("agent") || undefined;
+        const backend = url.searchParams.get("backend") || undefined;
+        const status = url.searchParams.get("status") || undefined;
+        const person = url.searchParams.get("person") || undefined;
+        sendJson(
+          response,
+          200,
+          await portal.listRuns(await portal.authenticateUser(request), {
+            ...(agent === undefined ? {} : { agent }),
+            ...(backend === undefined ? {} : { backend }),
+            ...(status === undefined ? {} : { status }),
+            ...(person === undefined ? {} : { person }),
+          }),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
+      const runEventsReadMatch = url.pathname.match(/^\/api\/v1\/runs\/([^/]+)\/events$/);
+      if (request.method === "GET" && runEventsReadMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await portal.listRunEvents(
+            await portal.authenticateUser(request),
+            decodeURIComponent(runEventsReadMatch[1]!),
+          ),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
+      const runReadMatch = url.pathname.match(/^\/api\/v1\/runs\/([^/]+)$/);
+      if (request.method === "GET" && runReadMatch !== null) {
+        sendJson(
+          response,
+          200,
+          await portal.readRun(
+            await portal.authenticateUser(request),
+            decodeURIComponent(runReadMatch[1]!),
+          ),
+          { "cache-control": "no-store" },
         );
         return;
       }
