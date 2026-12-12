@@ -9,6 +9,7 @@ import {
 import { shortDateTime } from "@/lib/format.ts";
 
 import { DataTable } from "./data-table";
+import { findingDetailHref } from "./backend-finding-detail";
 import { ToneChip } from "./tone-chip";
 
 function severityChip(severity: string): Chip {
@@ -60,7 +61,7 @@ export function BackendFindings({ view }: { view: BackendInventoryView }) {
       columns="minmax(0,1.25fr) minmax(0,1.8fr) minmax(0,0.65fr) minmax(0,0.7fr) minmax(0,1.5fr)"
       head={["Resource", "Finding", "Severity", "State", "What to do"]}
       empty={`No findings. Last scanned ${shortDateTime(view.reportedAt)} UTC.`}
-      rows={(graph?.findings ?? []).map((finding) => [
+      rows={(graph?.findings ?? []).map((finding, findingIndex) => [
         <span key="resource" className="flex min-w-0 flex-col gap-2">
           {finding.nodeIds.map((nodeId) => {
             const node = nodes.get(nodeId) ?? {
@@ -72,7 +73,13 @@ export function BackendFindings({ view }: { view: BackendInventoryView }) {
             return <FindingResource key={nodeId} node={node} />;
           })}
         </span>,
-        <span key="finding" className="text-sm font-semibold">{finding.summary}</span>,
+        <Link
+          key="finding"
+          href={findingDetailHref(view, findingIndex)}
+          className="self-start text-sm font-semibold underline decoration-link-underline underline-offset-[3px] hover:bg-link-hover hover:decoration-tangerine"
+        >
+          {finding.summary}
+        </Link>,
         <ToneChip key="severity" chip={severityChip(finding.severity)} />,
         <ToneChip key="state" chip={stateChip(finding.state)} />,
         <span key="action" className="text-sm">{finding.fix}</span>,

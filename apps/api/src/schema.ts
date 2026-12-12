@@ -110,6 +110,15 @@ export const runAdmissionAttempts = pgTable("run_admission_attempts", {
   createdAt: timestampWithTimezone("created_at").notNull().defaultNow(),
 });
 
+export const runStatusUpdates = pgTable("run_status_updates", {
+  updateId: text("update_id").primaryKey(),
+  runId: text("run_id").notNull().references(() => runs.runId),
+  backendId: text("backend_id").notNull().references(() => backendRegistrations.backendId),
+  requestDigest: bytea("request_digest").notNull(),
+  response: jsonb("response").notNull(),
+  createdAt: timestampWithTimezone("created_at").notNull().defaultNow(),
+});
+
 export const runEvents = pgTable("run_events", {
   runId: text("run_id").notNull().references(() => runs.runId),
   eventId: text("event_id").notNull(),
@@ -362,6 +371,7 @@ export const apiSchema = {
   authorityStatusUpdates,
   runs,
   runAdmissionAttempts,
+  runStatusUpdates,
   runEvents,
   runEventBatches,
   discoveryRequests,

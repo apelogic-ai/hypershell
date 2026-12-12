@@ -433,6 +433,7 @@ resource "aws_lambda_function" "governor_renewal" {
       HYPERSHELL_ENTRY_GATEWAY_URL                = aws_bedrockagentcore_gateway.entry[0].gateway_url
       HYPERSHELL_INTERCEPTOR_ARN                  = aws_lambda_alias.interceptor[0].arn
       HYPERSHELL_PRIVATE_NETWORK_VPC_ID           = local.private_network.vpc_id
+      HYPERSHELL_RUN_CANCEL_URL                   = aws_lambda_function_url.cancel[0].function_url
       # Changes with either renewal policy, so a policy edit rolls the configuration again after the IAM wait.
       HYPERSHELL_RENEWAL_POLICY_SHA256 = sha256(jsonencode(time_sleep.renewal_iam_propagation[0].triggers))
       HYPERSHELL_RUNTIME_ARNS          = jsonencode(local.governed_runtime_arns)
@@ -459,6 +460,7 @@ resource "aws_lambda_function" "governor_renewal" {
     time_sleep.renewal_iam_propagation,
     aws_cloudwatch_log_group.governor_renewal,
     aws_iam_role_policy.execution["governor_renewal"],
+    aws_iam_role_policy.governor_renewal_cancel,
     aws_iam_role_policy.governor_renewal_entry_gateway,
   ]
 }
@@ -471,6 +473,7 @@ resource "time_sleep" "renewal_iam_propagation" {
   create_duration = "60s"
   triggers = {
     renewal_policy_sha256               = sha256(aws_iam_role_policy.execution["governor_renewal"].policy)
+    renewal_cancel_policy_sha256        = sha256(aws_iam_role_policy.governor_renewal_cancel[0].policy)
     renewal_entry_gateway_policy_sha256 = sha256(aws_iam_role_policy.governor_renewal_entry_gateway[0].policy)
   }
 }

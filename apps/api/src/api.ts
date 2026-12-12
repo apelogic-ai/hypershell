@@ -382,6 +382,12 @@ interface PortalRunApprovalRow {
   decided_at: Date | null;
 }
 
+interface RunStatusAttemptRow {
+  backend_id: string;
+  request_digest: Buffer;
+  response: RunResource;
+}
+
 interface PortalRunFilters {
   agent?: string;
   backend?: string;
@@ -518,6 +524,19 @@ function portalRunEvent(document: RunEvent): Record<string, unknown> {
     projected.outputs = portalRunOutputs(payload.outputs);
   }
   return projected;
+}
+
+function portalRunStopReason(value: unknown): string {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The stop request must be a JSON object.");
+  }
+  exactProperties(input, ["reason"], "stop request");
+  const reason = requiredString(input.reason, "reason").trim();
+  if (reason.length === 0) {
+    throw new ApiError(400, "INVALID_REQUEST", "The stop reason is required.");
+  }
+  return reason;
 }
 
 interface EnrollmentStatusRow {
@@ -4626,9 +4645,25 @@ class PortalStore {
         const payload = record(document.payload);
         return portalRunOutputs(payload?.outputs);
       });
+      const privileged = await this.isTenantOwner(transaction, identity);
+      const terminal = ["Succeeded", "Failed", "Lost", "Cancelled"].includes(row.document.status.phase);
+      const stopRequest = row.document.spec.stopRequest;
+      const revoked = row.document.status.conditions.some((condition) =>
+        condition.type === "Revoked" && condition.status === "True"
+      );
       await this.audit(transaction, identity, "runs.read", runId);
       return {
         ...portalRunSummary(row),
+        canStop: privileged && !terminal && row.document.spec.desiredState !== "Cancelled",
+        connections: row.document.spec.connectionRefs.map((connection) => ({ id: connection.id })),
+        ...(stopRequest === undefined ? {} : {
+          stop: {
+            state: revoked ? "revoked" : "stopping",
+            requestedBy: { id: stopRequest.requestedBy.id },
+            reason: stopRequest.reason,
+            requestedAt: stopRequest.requestedAt,
+          },
+        }),
         admission,
         runToken: {},
         approvals: approvalState === undefined
@@ -4661,6 +4696,66 @@ class PortalStore {
       `;
       await this.audit(transaction, identity, "runs.events.list", runId);
       return { items: rows.map((row) => portalRunEvent(row.document)) };
+    });
+  }
+
+  async stopRun(
+    identity: PortalIdentity & { userId: string },
+    runId: string,
+    value: unknown,
+  ): Promise<void> {
+    const reason = portalRunStopReason(value);
+    await this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(
+        transaction,
+        identity,
+        "Only a tenant owner or admin can stop runs.",
+      );
+      const rows = await transaction<PortalRunRow[]>`
+        SELECT run.run_id, run.backend_id, run.role_ref, run.document, run.created_at,
+               null::text AS latest_step_phase, null::text AS approval_state
+        FROM runs AS run
+        JOIN backend_registrations AS backend_registration
+          ON backend_registration.backend_id = run.backend_id
+        WHERE run.run_id = ${runId}
+          AND backend_registration.tenant_id = ${identity.tenantId}
+        FOR UPDATE OF run
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (
+        row.document.spec.desiredState === "Cancelled" ||
+        ["Succeeded", "Failed", "Lost", "Cancelled"].includes(row.document.status.phase)
+      ) {
+        await this.audit(transaction, identity, "runs.stop", runId);
+        return;
+      }
+      const now = new Date().toISOString();
+      const document: RunResource = {
+        ...row.document,
+        metadata: {
+          ...row.document.metadata,
+          generation: row.document.metadata.generation + 1,
+          resourceVersion: randomUUID(),
+          updatedAt: now,
+        },
+        spec: {
+          ...row.document.spec,
+          desiredState: "Cancelled",
+          stopRequest: {
+            requestedBy: { id: identity.userId },
+            reason,
+            requestedAt: now,
+          },
+        },
+      };
+      await transaction`
+        UPDATE runs SET document = ${transaction.json(document)}
+        WHERE run_id = ${runId}
+      `;
+      await this.audit(transaction, identity, "runs.stop", runId);
     });
   }
 
@@ -4994,15 +5089,21 @@ class PortalStore {
         SELECT resource FROM run_requests
         WHERE backend_id = ${backend.backend_id}
       `;
+      const backendRuns = await transaction<Array<{ document: RunResource }>>`
+        SELECT document FROM runs
+        WHERE backend_id = ${backend.backend_id}
+      `;
       for (const approval of approvals) validateStoredAuthority(approval);
       const resources: Array<
-        DiscoveryRequest | AuthorityResource | ConnectionResource | AuthorizationRequestResource | RunRequestResource
+        DiscoveryRequest | AuthorityResource | ConnectionResource | AuthorizationRequestResource |
+        RunRequestResource | RunResource
       > = [
         ...discovery.map((row) => row.resource),
         ...approvals.map((row) => row.document),
         ...connections.map((row) => row.document),
         ...authorizationRequests.map((row) => row.resource),
         ...runRequests.map((row) => row.resource),
+        ...backendRuns.map((row) => row.document),
       ];
       resources.sort((left, right) =>
         compareResourceCursor(resourceCursor(left), resourceCursor(right))
@@ -5047,6 +5148,103 @@ class PortalStore {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
       }
       return rows[0].resource;
+    });
+  }
+
+  async readRunForGovernor(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    runId: string,
+  ): Promise<RunResource> {
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      const rows = await transaction<Array<{ document: RunResource }>>`
+        SELECT document FROM runs
+        WHERE run_id = ${runId} AND backend_id = ${backend.backend_id}
+      `;
+      if (rows[0] === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      return rows[0].document;
+    });
+  }
+
+  async updateRunStatus(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    runId: string,
+    value: unknown,
+  ): Promise<RunResource> {
+    const input = validateRunStatusUpdate(value);
+    const digest = hashSecret(canonicalJson({
+      runId,
+      resourceVersion: input.resourceVersion,
+      status: input.status,
+    }));
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${input.updateId}, 0))`;
+      const attempts = await transaction<RunStatusAttemptRow[]>`
+        SELECT backend_id, request_digest, response
+        FROM run_status_updates
+        WHERE update_id = ${input.updateId}
+      `;
+      if (attempts[0] !== undefined) {
+        if (
+          attempts[0].backend_id === backend.backend_id &&
+          equalDigest(attempts[0].request_digest, digest)
+        ) return attempts[0].response;
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "The update identity was already used.");
+      }
+      const rows = await transaction<RunRow[]>`
+        SELECT run_id, attempt_id, backend_id, role_ref, document
+        FROM runs WHERE run_id = ${runId}
+        FOR UPDATE
+      `;
+      const row = rows[0];
+      if (row === undefined || row.backend_id !== backend.backend_id) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (row.document.metadata.resourceVersion !== input.resourceVersion) {
+        throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The resource version is stale.");
+      }
+      if (input.status.observedGeneration !== row.document.metadata.generation) {
+        throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The observed generation is stale.");
+      }
+      const revoked = input.status.conditions.some((condition) =>
+        condition.type === "Revoked" && condition.status === "True");
+      if (
+        revoked &&
+        (row.document.spec.desiredState !== "Cancelled" || input.status.phase !== "Cancelled")
+      ) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "Revocation is not confirmed for this Run.");
+      }
+      const nextVersion = randomUUID();
+      const now = new Date();
+      const resource: RunResource = {
+        ...row.document,
+        metadata: {
+          ...row.document.metadata,
+          resourceVersion: nextVersion,
+          updatedAt: now.toISOString(),
+        },
+        status: { ...row.document.status, ...input.status },
+      };
+      await transaction`
+        UPDATE runs SET document = ${transaction.json(resource)}
+        WHERE run_id = ${runId}
+      `;
+      await transaction`
+        INSERT INTO run_status_updates (
+          update_id, run_id, backend_id, request_digest, response, created_at
+        ) VALUES (
+          ${input.updateId}, ${runId}, ${backend.backend_id}, ${digest},
+          ${transaction.json(resource)}, ${now}
+        )
+      `;
+      return resource;
     });
   }
 
@@ -5754,6 +5952,49 @@ function validateStatusUpdate(value: unknown): {
     updateId: requiredString(input.updateId, "updateId"),
     resourceVersion: requiredString(input.resourceVersion, "resourceVersion"),
     status,
+  };
+}
+
+function validateRunStatusUpdate(value: unknown): {
+  updateId: string;
+  resourceVersion: string;
+  status: RunResource["status"];
+} {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The status update must be a JSON object.");
+  }
+  exactProperties(input, ["updateId", "resourceVersion", "status"], "status update");
+  const status = record(input.status);
+  if (status === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The status field must be an object.");
+  }
+  exactProperties(status, ["observedGeneration", "conditions", "phase", "finishedAt"], "Run status");
+  const common = validateStatusUpdate({
+    updateId: input.updateId,
+    resourceVersion: input.resourceVersion,
+    status: {
+      observedGeneration: status.observedGeneration,
+      conditions: status.conditions,
+    },
+  });
+  const phase = requiredString(status.phase, "phase");
+  const finishedAtValue = status.finishedAt === undefined
+    ? undefined
+    : requiredString(status.finishedAt, "finishedAt");
+  const finishedAt = finishedAtValue === undefined ? undefined : new Date(finishedAtValue);
+  if (finishedAt !== undefined && !Number.isFinite(finishedAt.getTime())) {
+    throw new ApiError(400, "INVALID_REQUEST", "The finishedAt field must be a date-time.");
+  }
+  return {
+    updateId: common.updateId,
+    resourceVersion: common.resourceVersion,
+    status: {
+      observedGeneration: common.status.observedGeneration as number,
+      conditions: common.status.conditions as RunResource["status"]["conditions"],
+      phase,
+      ...(finishedAt === undefined ? {} : { finishedAt: finishedAt.toISOString() }),
+    },
   };
 }
 
@@ -7224,6 +7465,17 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         );
         return;
       }
+      const runStopMatch = url.pathname.match(/^\/api\/v1\/runs\/([^/]+)\/stop$/);
+      if (request.method === "POST" && runStopMatch !== null) {
+        await portal.stopRun(
+          await portal.authenticateUser(request),
+          decodeURIComponent(runStopMatch[1]!),
+          await readJson(request),
+        );
+        response.writeHead(204, { "cache-control": "no-store" });
+        response.end();
+        return;
+      }
       const runReadMatch = url.pathname.match(/^\/api\/v1\/runs\/([^/]+)$/);
       if (request.method === "GET" && runReadMatch !== null) {
         sendJson(
@@ -7495,6 +7747,17 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           sendJson(response, 200, result, { "cache-control": "no-store" });
           return;
         }
+        if (kindName === "Run") {
+          const result = await portal.updateRunStatus(
+            identity.token,
+            identity.sessionId,
+            identity.leaseGeneration,
+            decodeURIComponent(statusMatch[2]!),
+            await readJson(request),
+          );
+          sendJson(response, 200, result, { "cache-control": "no-store" });
+          return;
+        }
         const kind = authorityKind(kindName);
         if (kind === undefined) {
           throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
@@ -7538,6 +7801,16 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         }
         if (kindName === "Connection") {
           const resource = await portal.readConnectionForGovernor(
+            identity.token,
+            identity.sessionId,
+            identity.leaseGeneration,
+            decodeURIComponent(match[2]!),
+          );
+          sendJson(response, 200, resource, { "cache-control": "no-store" });
+          return;
+        }
+        if (kindName === "Run") {
+          const resource = await portal.readRunForGovernor(
             identity.token,
             identity.sessionId,
             identity.leaseGeneration,
@@ -7614,6 +7887,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/017_neutral_inventory_report_counts.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/018_run_requests.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/019_person_started_runs.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/020_run_status_updates.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

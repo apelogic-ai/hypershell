@@ -426,7 +426,7 @@ optional boundary.
 - `aws_dynamodb_table.grants`, `aws_cloudwatch_log_group.admission`, `aws_cloudwatch_log_group.cancel`
 - `aws_lambda_function.admission`, `aws_lambda_alias.admission`, `aws_lambda_function.cancel`, `aws_lambda_function_url.cancel`
 - `aws_bedrockagentcore_gateway.entry`, `aws_bedrockagentcore_gateway_target.governed`
-- `aws_iam_role_policy.entry_gateway_runtime`, `aws_iam_role_policy.cancel_runtime`, `aws_iam_role_policy.governor_renewal_entry_gateway`
+- `aws_iam_role_policy.entry_gateway_runtime`, `aws_iam_role_policy.cancel_runtime`, `aws_iam_role_policy.governor_renewal_entry_gateway`, `aws_iam_role_policy.governor_renewal_cancel`
 - `aws_route53_resolver_firewall_domain_list.runtime_allowed`, `aws_route53_resolver_firewall_domain_list.runtime_blocked`
 - `aws_route53_resolver_firewall_rule_group.runtime`, `aws_route53_resolver_firewall_rule.runtime_allowed`, `aws_route53_resolver_firewall_rule.runtime_blocked`, `aws_route53_resolver_firewall_rule_group_association.runtime`
 - `aws_iam_role_policy.runtime_network_boundary`, `aws_lambda_invocation.private_network_check`

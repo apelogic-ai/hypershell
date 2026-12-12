@@ -1,5 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { PendingTestRunView, RunDetailView, RunListView } from "./runs";
 
@@ -44,6 +44,8 @@ describe("RunDetailView", () => {
   it("shows the admission, recorded token fields and per-tool verdicts in plain language", () => {
     render(<RunDetailView detail={{
       ...run,
+      canStop: false,
+      connections: [],
       admission: { decision: "allowed" },
       runToken: { tools: ["issues.read"] },
       approvals: [{ state: "held", runId: "run-one" }],
@@ -59,7 +61,7 @@ describe("RunDetailView", () => {
         decision: { effect: "allow", reason: "The tool is in the run envelope." },
         outcome: { status: "succeeded" },
       },
-    }]} />);
+    }]} requestStop={vi.fn()} />);
     const admission = screen.getByRole("heading", { name: "Admission" }).closest("section")!;
     expect(within(admission).getByText("Allowed")).toBeVisible();
     const token = screen.getByRole("region", { name: "Run token" });
@@ -71,11 +73,14 @@ describe("RunDetailView", () => {
     expect(screen.getByRole("link", { name: "Held" })).toHaveAttribute("href", "/held-runs/run-one");
     expect(screen.getByText("No outputs recorded.")).toBeVisible();
     expect(screen.getByText("No artifact access requests recorded.")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Stop run" })).toBeNull();
   });
 
   it("shows held tool calls once in plain language and omits private output references", () => {
     render(<RunDetailView detail={{
       ...run,
+      canStop: false,
+      connections: [],
       result: "notExecuted",
       admission: { decision: "held" },
       runToken: {},
@@ -100,6 +105,40 @@ describe("RunDetailView", () => {
     expect(screen.getByText("summary")).toBeVisible();
     expect(screen.getByText("text/plain")).toBeVisible();
     expect(document.body.textContent).not.toContain("artifact://");
+  });
+
+  it("shows stopping and revoked only from the neutral stop record, with usable links", () => {
+    const detail = {
+      ...run,
+      canStop: false,
+      connections: [{ id: "connection-one" }],
+      stop: {
+        state: "stopping",
+        requestedBy: { id: "person-one" },
+        reason: "No longer needed.",
+        requestedAt: "2026-12-12T10:01:00.000Z",
+      },
+      admission: { decision: "allowed" },
+      runToken: {},
+      approvals: [],
+      outputs: [],
+      artifactAccessRequests: [],
+    };
+    const { rerender } = render(<RunDetailView detail={detail} events={[]} />);
+
+    expect(screen.getByText("Stopping")).toBeVisible();
+    expect(screen.queryByText("Revoked")).toBeNull();
+    expect(screen.getByText("person-one")).toBeVisible();
+    expect(screen.getByText("No longer needed.")).toBeVisible();
+    expect(screen.getByRole("link", { name: "agent-one" })).toHaveAttribute("href", "/agents/agent-one");
+    expect(screen.getByRole("link", { name: "backend-one" })).toHaveAttribute("href", "/backends/backend-one");
+    expect(screen.getByRole("link", { name: "connection-one" })).toHaveAttribute(
+      "href",
+      "/connections?backend=backend-one",
+    );
+
+    rerender(<RunDetailView detail={{ ...detail, stop: { ...detail.stop, state: "revoked" } }} events={[]} />);
+    expect(screen.getByText("Revoked")).toBeVisible();
   });
 });
 
