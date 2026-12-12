@@ -1,18 +1,21 @@
 import { Suspense } from "react";
-import { Page } from "@/components/page.tsx";
-import { DetailSkeleton } from "@/components/skeletons.tsx";
 
+import { Page } from "@/components/page.tsx";
+import { SectionBoundary } from "@/components/section-boundary.tsx";
+import { SignInAgain } from "@/components/sections.tsx";
+import { DetailSkeleton } from "@/components/skeletons.tsx";
+import {
+  AgentDetailView,
+  type AgentDetail,
+  type AgentTab,
+} from "@/components/v3/agent-detail.tsx";
 import { readWebConfig } from "@/lib/config.ts";
-import { agentInstances, inventoryText, type GovernanceGraph } from "@/lib/backend-detail.ts";
-import { agentRows, type AgentReadItem } from "@/lib/onboarding.ts";
+import type { RunDetail, RunSummary } from "@/lib/runs.ts";
 import type { Session } from "@/lib/session.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
-import { SectionBoundary } from "@/components/section-boundary.tsx";
-import { SignInAgain } from "@/components/sections.tsx";
-import { AgentManagement } from "@/components/v3/agent-management.tsx";
-import { AgentTestRun } from "@/components/v3/agent-test-run.tsx";
 
+import { stopRun } from "../../runs/actions.ts";
 import { editAgentEnvelope, startAgentTestRun, unregisterAgent } from "../actions.ts";
 import { readAgentLaunchers } from "../launchers.ts";
 
@@ -26,146 +29,93 @@ function decodedAgentId(value: string): string {
   }
 }
 
-interface AgentDetail {
-  agent: AgentReadItem;
-  graph?: GovernanceGraph;
-  graphStatus?: { status: string };
-  findings?: Array<{ code?: string; evidence?: unknown }>;
+function selectedTab(value: string | string[] | undefined): AgentTab {
+  const tab = Array.isArray(value) ? value[0] : value;
+  return tab === "instances" || tab === "envelope" || tab === "findings" || tab === "runs"
+    ? tab
+    : "overview";
 }
 
-function sharedRuntimeTools(detail: AgentDetail): Array<{ name: string; action: string }> {
-  const finding = detail.findings?.find(({ code }) => code === "agent.shared-runtime.high-privilege");
-  if (finding === undefined || typeof finding.evidence !== "object" || finding.evidence === null) return [];
-  const tools = (finding.evidence as { tools?: unknown }).tools;
-  if (!Array.isArray(tools)) return [];
-  return tools.flatMap((tool) => {
-    if (typeof tool !== "object" || tool === null) return [];
-    const { name, action } = tool as { name?: unknown; action?: unknown };
-    return typeof name === "string" && typeof action === "string" ? [{ name, action }] : [];
-  });
+async function recentRuns(session: Session, agentId: string): Promise<RunDetail[]> {
+  const config = readWebConfig();
+  const query = new URLSearchParams({ agent: agentId, limit: "10" });
+  const result = await userApiRequest<{ items: RunSummary[] }>(
+    config,
+    session,
+    `/api/v1/runs?${query.toString()}`,
+  );
+  return Promise.all(result.items.map((run) =>
+    userApiRequest<RunDetail>(config, session, `/api/v1/runs/${encodeURIComponent(run.runId)}`)
+  ));
 }
 
-async function AgentSummary({ session, agentId, returnPath }: {
+async function AgentSummary({ session, agentId, returnPath, tab }: {
   session: Session;
   agentId: string;
   returnPath: string;
+  tab: AgentTab;
 }) {
   let detail: AgentDetail;
   try {
     detail = await userApiRequest<AgentDetail>(
-      readWebConfig(), session, `/api/v1/agents/${encodeURIComponent(agentId)}`,
+      readWebConfig(),
+      session,
+      `/api/v1/agents/${encodeURIComponent(agentId)}`,
     );
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
     if (error instanceof UserApiError && error.status === 404) return <p className="notice">This agent was not found.</p>;
     throw error;
   }
-  const [row] = agentRows([detail.agent]);
-  const graph = detail.graphStatus?.status === "reported" ? detail.graph : undefined;
-  const graphAgentId = graph?.nodes.find((node) => node.role === "agent" && (
-    node.id === detail.agent.agentId || node.nativeRef === detail.agent.agentId
-  ))?.id;
-  const gaps = graph?.findings.map((finding) => finding.summary) ?? [];
-  const reachedThrough = graph?.edges
-    .filter((edge) => edge.relation === "starts" && edge.targetNodeId === graphAgentId)
-    .flatMap((edge) => graph.nodes.find((node) => node.id === edge.sourceNodeId)?.displayName ?? []) ?? [];
-  const instances = graph === undefined || graphAgentId === undefined ? undefined : agentInstances(graph, graphAgentId);
-  const highPrivilegeTools = sharedRuntimeTools(detail);
-  const envelopeTools = detail.agent.tools ?? [];
-  const launcher = session.role === "admin" && detail.agent.launcherArn !== undefined
-    ? (await readAgentLaunchers(session)).find((item) => item.launcherArn === detail.agent.launcherArn)
-    : undefined;
+
+  const canManage = session.role === "admin";
+  const shouldReadLauncher = detail.agent.launcherArn !== undefined && (canManage || tab === "envelope");
+  let launcher;
+  let runs: RunDetail[] = [];
+  try {
+    [launcher, runs] = await Promise.all([
+      shouldReadLauncher
+        ? readAgentLaunchers(session).then((items) => items.find((item) => item.launcherArn === detail.agent.launcherArn))
+        : Promise.resolve(undefined),
+      tab === "runs" ? recentRuns(session, detail.agent.agentId) : Promise.resolve([]),
+    ]);
+  } catch (error) {
+    if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
+    throw error;
+  }
+
   return (
-    <>
-      <dl>
-        <dt>Name</dt><dd>{row!.name}</dd>
-        <dt>Assurance</dt><dd>{row!.assurance}</dd>
-        <dt>Agent ID</dt><dd className="break-all font-mono text-sm">{row!.id}</dd>
-        {row!.status === undefined ? null : <><dt>Status</dt><dd>{inventoryText(row!.status)}</dd></>}
-        {detail.agent.governanceState === undefined ? null : <><dt>Governance</dt><dd>{row!.governance}</dd></>}
-        {detail.agent.launcherArn === undefined ? null : <><dt>Launcher</dt><dd className="break-all font-mono text-sm">{detail.agent.launcherArn}</dd></>}
-        {detail.agent.owner === undefined ? null : <><dt>Owner</dt><dd>{detail.agent.owner}</dd></>}
-        {detail.agent.tools === undefined ? null : <><dt>Envelope tools</dt><dd>{envelopeTools.length === 0 ? "No tools set" : envelopeTools.join(", ")}</dd></>}
-        {detail.agent.definitionHash === undefined ? null : <><dt>Definition hash</dt><dd className="break-all font-mono text-sm">{detail.agent.definitionHash}</dd></>}
-      </dl>
-      {gaps.length === 0 ? null : (
-        <>
-          <h2>What keeps it from being governed</h2>
-          <ul className="rows">{gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>
-        </>
-      )}
-      {reachedThrough.length === 0 ? null : (
-        <>
-          <h2>Reached through</h2>
-          <ul className="rows">{reachedThrough.map((name) => <li key={name}>{name}</li>)}</ul>
-        </>
-      )}
-      {instances === undefined ? null : (
-        <>
-          <h2>Instances</h2>
-          {instances.status === "supported" ? (
-            <>
-              <p>{instances.items.length} reported</p>
-              {instances.items.length === 0 ? null : (
-                <ul className="rows">
-                  {instances.items.map((instance) => (
-                    <li key={instance.id}>
-                      {instance.displayName}
-                      {instance.status === undefined ? null : ` · ${inventoryText(instance.status)}`}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          ) : (
-            <p>{inventoryText(instances.status)}{instances.note === undefined ? "" : `. ${instances.note}`}</p>
-          )}
-        </>
-      )}
-      {highPrivilegeTools.length === 0 ? null : (
-        <>
-          <h2>High-privilege tools on a shared runtime</h2>
-          <p>This vouched agent can use high-privilege tools while sharing its launcher runtime.</p>
-          <ul className="rows">
-            {highPrivilegeTools.map(({ name, action }) => (
-              <li key={name}><span className="font-mono">{name}</span> · {action}</li>
-            ))}
-          </ul>
-          <h3>What to do</h3>
-          <p>Move this agent to its own runtime so its high-privilege tools are isolated.</p>
-        </>
-      )}
-      {session.role !== "admin" || detail.agent.launcherArn === undefined ? null : (
-        <AgentTestRun
-          agentId={detail.agent.agentId}
-          envelopeTools={envelopeTools}
-          start={startAgentTestRun}
-        />
-      )}
-      {session.role !== "admin" || detail.agent.launcherArn === undefined ? null : (
-        <AgentManagement
-          agentId={detail.agent.agentId}
-          availableTools={launcher?.tools ?? envelopeTools.map((name) => ({ name }))}
-          selectedTools={envelopeTools}
-          edit={editAgentEnvelope}
-          remove={unregisterAgent}
-        />
-      )}
-    </>
+    <AgentDetailView
+      detail={detail}
+      launcher={launcher}
+      runs={runs}
+      tab={tab}
+      canManage={canManage}
+      now={Date.now()}
+      actions={{
+        edit: editAgentEnvelope,
+        remove: unregisterAgent,
+        start: startAgentTestRun,
+        stop: stopRun,
+      }}
+    />
   );
 }
 
-export default async function AgentPage({ params }: { params: Promise<{ agentId: string }> }) {
-  const route = await params;
+export default async function AgentPage({ params, searchParams }: {
+  params: Promise<{ agentId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const [route, query] = await Promise.all([params, searchParams]);
   const agentId = decodedAgentId(route.agentId);
-  const returnPath = `/agents/${encodeURIComponent(agentId)}`;
+  const tab = selectedTab(query.tab);
+  const returnPath = `/agents/${encodeURIComponent(agentId)}${tab === "overview" ? "" : `?tab=${tab}`}`;
   const session = await userSession(returnPath);
   return (
     <Page>
-      <h1>Agent</h1>
       <SectionBoundary fallback="This agent could not be loaded. Try again shortly.">
         <Suspense fallback={<DetailSkeleton label="Loading the agent…" />}>
-          <AgentSummary session={session} agentId={agentId} returnPath={returnPath} />
+          <AgentSummary session={session} agentId={agentId} returnPath={returnPath} tab={tab} />
         </Suspense>
       </SectionBoundary>
     </Page>

@@ -621,6 +621,7 @@ function registeredAgentReadItem(
         name: context.graph.backend.name,
       },
       identityNote: `Shares the identity reported for ${context.node.displayName}.`,
+      instances: graphAgentInstances(context.graph, context.node.id),
     }),
     ...(governanceState === undefined ? {} : { governanceState }),
     ...(lastSeenAt === undefined ? {} : { lastSeenAt: lastSeenAt.toISOString() }),
@@ -4792,6 +4793,7 @@ class PortalStore {
       `;
       const registration = registrations[0];
       if (registration !== undefined) {
+        const context = registeredAgentGraphContext(registration.launcher_arn, rows, inventories);
         const findings = (await sharedRuntimeToolFindings(
           transaction,
           identity.tenantId,
@@ -4808,16 +4810,19 @@ class PortalStore {
         `;
         await this.audit(transaction, identity, "agents.read", agentId);
         return {
+          ...(context === undefined ? {
+            runtimes: [],
+            gateways: [],
+            policyEngines: [],
+            workloadIdentities: [],
+            findings: [],
+          } : relatedAgentInventory(context.graph, context.node.id)),
           agent: registeredAgentReadItem(
             registration,
             findings,
-            registeredAgentGraphContext(registration.launcher_arn, rows, inventories),
+            context,
             latestRuns[0]?.last_seen_at,
           ),
-          runtimes: [],
-          gateways: [],
-          policyEngines: [],
-          workloadIdentities: [],
           findings,
         };
       }
