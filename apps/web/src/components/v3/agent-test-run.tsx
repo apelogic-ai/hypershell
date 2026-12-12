@@ -37,9 +37,10 @@ export function AgentTestRun({ agentId, envelopeTools, start }: AgentTestRunProp
     setPending(false);
     if (result.kind === "started") {
       notify({
-        tone: "success",
-        title: "Test run started.",
-        action: { label: "View run", href: `/runs/${encodeURIComponent(result.requestId)}` },
+        tone: "info",
+        title: "Waiting for the backend…",
+        detail: `Status: ${result.status}.`,
+        duration: null,
       });
       return;
     }

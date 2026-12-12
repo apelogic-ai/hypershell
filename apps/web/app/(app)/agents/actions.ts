@@ -83,7 +83,7 @@ export async function startAgentTestRun(
   const session = await ownerSession();
   if (session === undefined) return OWNER_REFUSAL;
   try {
-    const started = await userApiRequest<{ requestId: string }>(
+    const started = await userApiRequest<{ requestId: string; phase: "Pending" }>(
       readWebConfig(),
       session,
       `/api/v1/agents/${encodeURIComponent(agentId)}/test-runs`,
@@ -100,7 +100,7 @@ export async function startAgentTestRun(
         }),
       },
     );
-    return { kind: "started", requestId: started.requestId };
+    return { kind: "started", requestId: started.requestId, status: started.phase };
   } catch (error) {
     if (error instanceof UserSignInRequired) {
       return { kind: "refused", message: "Sign in again, then try starting the test run." };

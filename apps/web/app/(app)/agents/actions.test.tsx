@@ -83,7 +83,7 @@ describe("agent actions", () => {
       tools: ["readItem"],
       prompt: "Read the open item.",
       spendCap: { amount: "1.00", currency: "USD" },
-    })).resolves.toEqual({ kind: "started", requestId: "run-request-1" });
+    })).resolves.toEqual({ kind: "started", requestId: "run-request-1", status: "Pending" });
 
     expect(mocks.userApiRequest).toHaveBeenCalledWith(
       undefined,

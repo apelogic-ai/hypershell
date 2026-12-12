@@ -11,7 +11,7 @@ function renderTestRun(props: ComponentProps<typeof AgentTestRun>) {
 
 describe("agent test run", () => {
   it("requires an envelope tool, prompt, amount, and currency before starting", async () => {
-    const start = vi.fn(async () => ({ kind: "started" as const, requestId: "run-request-1" }));
+    const start = vi.fn(async () => ({ kind: "started" as const, requestId: "run-request-1", status: "Pending" as const }));
     renderTestRun({
       agentId: "review-agent",
       envelopeTools: ["readItem", "editItem"],
@@ -36,8 +36,9 @@ describe("agent test run", () => {
       spendCap: { amount: "1.00", currency: "USD" },
     }));
     const notifications = screen.getByRole("region", { name: "Notifications" });
-    expect(notifications).toHaveTextContent("Test run started.");
-    expect(screen.getByRole("link", { name: "View run" })).toHaveAttribute("href", "/runs/run-request-1");
+    expect(notifications).toHaveTextContent("Waiting for the backend…");
+    expect(notifications).toHaveTextContent("Status: Pending.");
+    expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
   });
 
   it("shows a refusal without linking to a run", async () => {
