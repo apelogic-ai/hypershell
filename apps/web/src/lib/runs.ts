@@ -1,0 +1,65 @@
+export interface RunActor {
+  kind: string;
+  id: string;
+}
+
+export interface RunSummary {
+  runId: string;
+  agentId: string;
+  backendId: string;
+  roleRef: string;
+  startedBy?: RunActor;
+  harness?: string;
+  status: string;
+  result?: string;
+  startedAt: string;
+}
+
+export interface RunApproval {
+  state: string;
+  runId: string;
+}
+
+export interface RunOutput {
+  name: string;
+  mediaType: string;
+}
+
+export interface RunDetail extends RunSummary {
+  admission: { decision: string; reason?: string };
+  runToken: {
+    runId?: string;
+    envelope?: string;
+    agent?: string;
+    launcher?: string;
+    harness?: string;
+    tools?: string[];
+    expiresAt?: string;
+  };
+  approvals: RunApproval[];
+  outputs: RunOutput[];
+  artifactAccessRequests: Array<Record<string, unknown>>;
+}
+
+export interface RunEvent {
+  eventId: string;
+  sequence: number;
+  eventType: string;
+  occurredAt: string;
+  step?: { name: string; phase: string; reason?: string };
+  toolCall?: {
+    toolName: string;
+    decision: { effect: string; reason: string };
+    outcome: { status: string; reason?: string };
+  };
+  modelUsage?: Record<string, unknown>;
+  log?: { stream: string; byteLength?: number };
+  outputs?: Array<{ name: string; mediaType: string }>;
+}
+
+export interface RunFilters {
+  agent?: string;
+  backend?: string;
+  status?: string;
+  role?: string;
+}

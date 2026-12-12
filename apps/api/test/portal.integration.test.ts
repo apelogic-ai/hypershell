@@ -1380,3 +1380,225 @@ test("lists a backend's recent reports newest first, keeping only the newest 20"
   `;
   assert.equal(rows[0]?.count, "20", "older reports are deleted, not only hidden");
 });
+
+test("signed-in tenant members list and read runs without exposing another tenant or task inputs", async () => {
+  const backend = await insertBackend("tenant-one");
+  const otherBackend = await insertBackend("tenant-two");
+  const runId = randomUUID();
+  const olderRunId = randomUUID();
+  const otherRunId = randomUUID();
+  const startedAt = "2026-12-12T04:00:00.000Z";
+  const runDocument = (id: string, backendId: string, agentId: string, roleRef: string) => ({
+    apiVersion: "v0",
+    kind: "Run",
+    metadata: {
+      id,
+      generation: 1,
+      resourceVersion: randomUUID(),
+      createdAt: startedAt,
+      updatedAt: startedAt,
+    },
+    spec: {
+      attemptId: `attempt-${id}`,
+      desiredState: "Active",
+      principal: { roleRef: { id: roleRef } },
+      policySnapshotRef: { id: "policy-one", sequence: 1 },
+      connectionRefs: [],
+      agentDefinitionRef: { id: agentId },
+      backendRef: { id: backendId },
+      inputs: { prompt: "must remain private" },
+    },
+    status: { observedGeneration: 0, conditions: [], phase: "Running" },
+  });
+  for (const [id, backendId, agentId, roleRef] of [
+    [runId, backend.backendId, "agent-one", "service-one"],
+    [olderRunId, backend.backendId, "agent-old", "service-old"],
+    [otherRunId, otherBackend.backendId, "agent-two", "service-two"],
+  ] as const) {
+    await sql`
+      INSERT INTO runs (
+        run_id, attempt_id, backend_id, role_ref, flow_grant_id,
+        flow_grant_digest, document, created_at
+      ) VALUES (
+        ${id}, ${`attempt-${id}`}, ${backendId}, ${roleRef}, ${`grant-${id}`},
+        ${`sha256:${"1".repeat(64)}`}, ${sql.json(runDocument(id, backendId, agentId, roleRef))}, ${new Date(startedAt)}
+      )
+    `;
+  }
+  const toolEvent = {
+    apiVersion: "v0",
+    kind: "RunEvent",
+    eventId: randomUUID(),
+    sequence: 1,
+    eventType: "toolCall",
+    runRef: { id: runId },
+    attemptId: `attempt-${runId}`,
+    occurredAt: "2026-12-12T04:00:01.000Z",
+    payload: {
+      callId: "call-one",
+      toolName: "issues.read",
+      decision: {
+        effect: "allow",
+        reason: "The tool is in the run envelope.",
+        policySnapshotRef: { id: "policy-one" },
+      },
+      outcome: { status: "succeeded", outputRef: "artifact://result-one" },
+      tokenExchange: {
+        issuer: "https://issuer.example.test",
+        audience: "private-audience",
+        requestedScopes: ["read"],
+        grantedScopes: ["read"],
+        tokenId: "private-token-id",
+      },
+    },
+  };
+  await sql`
+    INSERT INTO run_events (
+      run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at
+    ) VALUES (
+      ${runId}, ${toolEvent.eventId}, 1, ${toolEvent.attemptId}, ${Buffer.alloc(32)},
+      ${sql.json(toolEvent)}, ${new Date(toolEvent.occurredAt)}
+    )
+  `;
+  const stepEvent = {
+    apiVersion: "v0",
+    kind: "RunEvent",
+    eventId: randomUUID(),
+    sequence: 2,
+    eventType: "step",
+    runRef: { id: runId },
+    attemptId: `attempt-${runId}`,
+    occurredAt: "2026-12-12T04:00:02.000Z",
+    payload: { stepId: "step-one", name: "Test run", phase: "completed" },
+  };
+  await sql`
+    INSERT INTO run_events (
+      run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at
+    ) VALUES (
+      ${runId}, ${stepEvent.eventId}, 2, ${stepEvent.attemptId}, ${Buffer.alloc(32)},
+      ${sql.json(stepEvent)}, ${new Date(stepEvent.occurredAt)}
+    )
+  `;
+  const outputEvent = {
+    apiVersion: "v0",
+    kind: "RunEvent",
+    eventId: randomUUID(),
+    sequence: 3,
+    eventType: "output",
+    runRef: { id: runId },
+    attemptId: `attempt-${runId}`,
+    occurredAt: "2026-12-12T04:00:03.000Z",
+    payload: {
+      outputs: [{
+        name: "summary",
+        ref: "artifact://private-output",
+        mediaType: "text/plain",
+        digest: `sha256:${"2".repeat(64)}`,
+      }],
+    },
+  };
+  await sql`
+    INSERT INTO run_events (
+      run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at
+    ) VALUES (
+      ${runId}, ${outputEvent.eventId}, 3, ${outputEvent.attemptId}, ${Buffer.alloc(32)},
+      ${sql.json(outputEvent)}, ${new Date(outputEvent.occurredAt)}
+    )
+  `;
+
+  const userId = randomUUID();
+  const token = await userTokenFor(0, userId);
+  const headers = portalHeaders(token, userId);
+  const list = await fetch(
+    `${baseUrl}/api/v1/runs?agent=agent-one&backend=${encodeURIComponent(backend.backendId)}&status=Running&role=service-one&limit=1`,
+    { headers },
+  );
+  assert.equal(list.status, 200, await list.clone().text());
+  const listed = await list.json() as { items: Array<Record<string, any>> };
+  assert.equal(listed.items.length, 1);
+  assert.deepEqual(listed.items[0], {
+    runId,
+    agentId: "agent-one",
+    backendId: backend.backendId,
+    roleRef: "service-one",
+    status: "Running",
+    result: "done",
+    startedAt,
+  });
+  assert.equal(JSON.stringify(listed).includes("must remain private"), false);
+
+  const firstPageResponse = await fetch(`${baseUrl}/api/v1/runs?limit=1`, { headers });
+  assert.equal(firstPageResponse.status, 200, await firstPageResponse.clone().text());
+  const firstPage = await firstPageResponse.json() as { items: Array<{ runId: string }>; nextCursor?: string };
+  assert.equal(firstPage.items.length, 1);
+  assert.ok(firstPage.nextCursor);
+  const secondPageResponse = await fetch(
+    `${baseUrl}/api/v1/runs?limit=1&cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+    { headers },
+  );
+  assert.equal(secondPageResponse.status, 200, await secondPageResponse.clone().text());
+  const secondPage = await secondPageResponse.json() as { items: Array<{ runId: string }>; nextCursor?: string };
+  assert.equal(secondPage.items.length, 1);
+  assert.notEqual(secondPage.items[0]!.runId, firstPage.items[0]!.runId);
+  assert.equal(secondPage.nextCursor, undefined);
+  for (const query of ["limit=101", "cursor=not-a-cursor"]) {
+    const invalidPage = await fetch(`${baseUrl}/api/v1/runs?${query}`, { headers });
+    assert.equal(invalidPage.status, 400);
+  }
+
+  const detail = await fetch(`${baseUrl}/api/v1/runs/${runId}`, { headers });
+  assert.equal(detail.status, 200, await detail.clone().text());
+  const read = await detail.json() as Record<string, any>;
+  assert.equal(read.runId, runId);
+  assert.deepEqual(read.admission, { decision: "allowed" });
+  assert.deepEqual(read.runToken, {});
+  assert.deepEqual(read.approvals, []);
+  assert.deepEqual(read.outputs, [{ name: "summary", mediaType: "text/plain" }]);
+  assert.deepEqual(read.artifactAccessRequests, []);
+  assert.equal("inputs" in read, false);
+  const detailText = JSON.stringify(read);
+  for (const privateValue of ["artifact://private-output", `sha256:${"2".repeat(64)}`]) {
+    assert.equal(detailText.includes(privateValue), false, `${privateValue} is not returned in the run detail`);
+  }
+
+  const events = await fetch(`${baseUrl}/api/v1/runs/${runId}/events`, { headers });
+  assert.equal(events.status, 200, await events.clone().text());
+  assert.deepEqual(await events.json(), { items: [{
+    eventId: toolEvent.eventId,
+    sequence: 1,
+    eventType: "toolCall",
+    occurredAt: toolEvent.occurredAt,
+    toolCall: {
+      toolName: "issues.read",
+      decision: { effect: "allow", reason: "The tool is in the run envelope." },
+      outcome: { status: "succeeded" },
+    },
+  }, {
+    eventId: stepEvent.eventId,
+    sequence: 2,
+    eventType: "step",
+    occurredAt: stepEvent.occurredAt,
+    step: { name: "Test run", phase: "completed" },
+  }, {
+    eventId: outputEvent.eventId,
+    sequence: 3,
+    eventType: "output",
+    occurredAt: outputEvent.occurredAt,
+    outputs: [{ name: "summary", mediaType: "text/plain" }],
+  }] });
+  const eventText = JSON.stringify(await (await fetch(`${baseUrl}/api/v1/runs/${runId}/events`, { headers })).json());
+  for (const privateValue of ["artifact://", "policy-one", "private-audience", "private-token-id", "issuer.example.test"]) {
+    assert.equal(eventText.includes(privateValue), false, `${privateValue} is not returned in portal events`);
+  }
+
+  const otherTenantUser = randomUUID();
+  const otherTenantHeaders = portalHeaders(await userTokenFor(1, otherTenantUser), otherTenantUser);
+  for (const path of [`/api/v1/runs/${runId}`, `/api/v1/runs/${runId}/events`]) {
+    const refused = await fetch(`${baseUrl}${path}`, { headers: otherTenantHeaders });
+    assert.equal(refused.status, 404);
+  }
+  const serviceOnly = await fetch(`${baseUrl}/api/v1/runs`, {
+    headers: portalHeaders(await tokenFor(0)),
+  });
+  assert.equal(serviceOnly.status, 403);
+});

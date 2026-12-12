@@ -16,6 +16,7 @@ The web app keeps the user id, tenant, provider, display names, and short-lived 
 - **Connected account** (`/backends/<id>`): registration and discovery times, a "Run discovery" button, and its result.
 - **Agents** (`/agents`, `/agents/<id>`): discovered agents, whether each is governed, and why not.
 - **Held runs** (`/held-runs`): runs waiting for the signed-in user's decision.
+- **Runs** (`/runs`): tenant runs, admission details, recorded token claims, tool-call verdicts and outputs.
 
 Each page checks the session first. Each data section loads in its own Suspense boundary and error boundary, so one failing section leaves the rest of the page working.
 

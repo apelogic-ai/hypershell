@@ -17,6 +17,7 @@ describe("SidebarNav", () => {
     expect(links).toEqual([
       ["Home", "/"],
       ["Agents", "/agents"],
+      ["Runs", "/runs"],
       ["Approvals", "/held-runs"],
       ["Connections", "/connections"],
       ["Backends", "/backends"],
@@ -25,7 +26,7 @@ describe("SidebarNav", () => {
 
   it("shows no entry for screens that are not built yet", () => {
     render(<SidebarNav />);
-    for (const label of ["Envelopes", "Runs", "Audit log", "Settings"]) {
+    for (const label of ["Envelopes", "Audit log", "Settings"]) {
       expect(screen.queryByRole("link", { name: label })).toBeNull();
     }
   });

@@ -12,6 +12,7 @@ const GROUPS = [
     label: "Govern",
     items: [
       { label: "Agents", href: "/agents" },
+      { label: "Runs", href: "/runs" },
       { label: "Approvals", href: "/held-runs" },
     ],
   },

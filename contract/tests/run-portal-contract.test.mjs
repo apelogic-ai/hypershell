@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+const openApi = JSON.parse(await readFile(
+  new URL("../governor/v0/openapi.json", import.meta.url),
+  "utf8",
+));
+
+test("signed-in tenant members can list and read runs and their events", () => {
+  const list = openApi.paths["/api/v1/runs"].get;
+  assert.deepEqual(list.security, [{ PortalAccessToken: [] }]);
+  assert.ok(list.parameters.some((parameter) => parameter.$ref === "#/components/parameters/ActingUser"));
+  for (const name of ["agent", "backend", "status", "role", "limit", "cursor"]) {
+    assert.ok(list.parameters.some((parameter) => parameter.name === name));
+  }
+  assert.equal(
+    list.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/PortalRunList",
+  );
+
+  const detail = openApi.paths["/api/v1/runs/{run_id}"].get;
+  assert.deepEqual(detail.security, [{ PortalAccessToken: [] }]);
+  assert.equal(
+    detail.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/PortalRunDetail",
+  );
+  assert.ok(detail.responses["404"]);
+
+  const events = openApi.paths["/api/v1/runs/{run_id}/events"].get;
+  assert.deepEqual(events.security, [{ PortalAccessToken: [] }]);
+  assert.equal(
+    events.responses["200"].content["application/json"].schema.$ref,
+    "#/components/schemas/PortalRunEventList",
+  );
+  assert.ok(events.responses["404"]);
+});
+
+test("portal run views are evolvable projections, not task input documents", () => {
+  const schemas = openApi.components.schemas;
+  for (const name of ["PortalRunSummary", "PortalRunDetail", "PortalRunEventList"]) {
+    assert.notEqual(schemas[name].additionalProperties, false);
+  }
+  assert.equal(JSON.stringify(schemas.PortalRunDetail).includes('"inputs"'), false);
+  assert.equal(schemas.PortalRunSummary.properties.inputs, undefined);
+  assert.ok(schemas.PortalRunSummary.required.includes("roleRef"));
+  assert.equal(schemas.PortalRunSummary.required.includes("startedBy"), false);
+  assert.ok(schemas.PortalRunList.properties.nextCursor);
+
+  const token = schemas.PortalRunDetail.allOf[1].properties.runToken;
+  assert.deepEqual(token.required ?? [], []);
+  const approval = schemas.PortalRunDetail.allOf[1].properties.approvals.items;
+  assert.deepEqual(approval.required, ["state", "runId"]);
+  assert.equal(approval.properties.href, undefined);
+
+  const events = schemas.PortalRunEventList.properties.items.items;
+  assert.equal(events.$ref, "#/components/schemas/PortalRunEvent");
+  const eventText = JSON.stringify(schemas.PortalRunEvent);
+  for (const privateField of ["outputRef", "policySnapshotRef", "tokenExchange", "tokenId", "issuer", "audience", "ref"]) {
+    assert.equal(eventText.includes(`\"${privateField}\"`), false, `${privateField} is not a portal event field`);
+  }
+});

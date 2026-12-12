@@ -25,7 +25,7 @@ export function DataTable({ columns, head, rows, empty, label, stackOnPhone = fa
   const responsiveColumns = { "--table-columns": columns } as CSSProperties;
   return (
     <div className="overflow-x-auto rounded-card border border-border bg-card">
-      <div role="table" aria-label={label} className={stackOnPhone ? "" : "min-w-[720px]"}>
+      <div role="table" aria-label={label} className={stackOnPhone ? "md:min-w-[850px]" : "min-w-[720px]"}>
         <div role="row" className={`gap-4 bg-table-head px-4 py-[9px] text-xs font-semibold text-muted-foreground ${stackOnPhone ? "hidden md:grid md:[grid-template-columns:var(--table-columns)]" : "grid"}`} style={stackOnPhone ? responsiveColumns : { gridTemplateColumns: columns }}>
           {head.map((cell) => <span key={cell} role="columnheader">{cell}</span>)}
         </div>

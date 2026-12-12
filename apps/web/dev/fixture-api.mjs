@@ -301,6 +301,52 @@ const heldRuns = new Map([["run-5c2e9a", {
   state: "held",
 }]]);
 
+const runSummaries = [{
+  runId: "run-9f4a2c",
+  agentId: "support-agent-x1y2",
+  backendId: production.id,
+  roleRef: "governed-entry",
+  status: "Succeeded",
+  result: "done",
+  startedAt: ago(12),
+}, {
+  runId: "run-5c2e9a",
+  agentId: "support-agent-x1y2",
+  backendId: production.id,
+  roleRef: "support-reviewer",
+  status: "Pending",
+  result: "held",
+  startedAt: ago(45),
+}];
+const runDetails = new Map(runSummaries.map((run) => [run.runId, {
+  ...run,
+  admission: run.result === "held"
+    ? { decision: "held", reason: "This run is waiting for approval." }
+    : { decision: "allowed" },
+  runToken: {},
+  approvals: run.result === "held" ? [{ state: "held", runId: run.runId }] : [],
+  outputs: run.result === "done" ? [{
+    name: "summary",
+    mediaType: "text/plain",
+  }] : [],
+  artifactAccessRequests: [],
+}]));
+const toolCallEvent = (eventId, effect, reason, status) => ({
+  eventId,
+  sequence: 1,
+  eventType: "toolCall",
+  occurredAt: ago(11),
+  toolCall: {
+    toolName: "issues.read",
+    decision: { effect, reason },
+    outcome: { status },
+  },
+});
+const runEvents = new Map([
+  ["run-9f4a2c", [toolCallEvent("event-4d7e1b", "allow", "The tool is in the run envelope.", "succeeded")]],
+  ["run-5c2e9a", [toolCallEvent("event-9a1b3c", "ask", "This call needs approval.", "notExecuted")]],
+]);
+
 const state = {
   backends: "one",
   enrollment: undefined,
@@ -679,6 +725,35 @@ async function handle(request, response) {
     return send(201, { enrollmentId, code: `${enrollmentId}.Zml4dHVyZS1jb2RlLW9ubHk`, expiresAt: new Date(state.enrollment.expiresAt).toISOString() });
   }
   if (route === `GET /api/v1/enrollments/${enrollmentId}`) return send(200, enrollmentView());
+  if (route === "GET /api/v1/runs") {
+    const filters = {
+      agent: url.searchParams.get("agent"),
+      backend: url.searchParams.get("backend"),
+      status: url.searchParams.get("status"),
+      role: url.searchParams.get("role"),
+    };
+    const items = runSummaries.filter((run) =>
+      (filters.agent === null || run.agentId === filters.agent) &&
+      (filters.backend === null || run.backendId === filters.backend) &&
+      (filters.status === null || run.status === filters.status) &&
+      (filters.role === null || run.roleRef === filters.role));
+    const limit = Number(url.searchParams.get("limit") ?? 50);
+    const offset = Number(url.searchParams.get("cursor") ?? 0);
+    const page = items.slice(offset, offset + limit);
+    return send(200, {
+      items: page,
+      ...(items.length > offset + limit ? { nextCursor: String(offset + limit) } : {}),
+    });
+  }
+  const recordedRun = url.pathname.match(/^\/api\/v1\/runs\/([^/]+)(\/events)?$/u);
+  if (recordedRun && request.method === "GET") {
+    const runId = decodeURIComponent(recordedRun[1]);
+    const run = runDetails.get(runId);
+    if (run === undefined) return send(404, { error: "not_found" });
+    return recordedRun[2]
+      ? send(200, { items: runEvents.get(runId) ?? [] })
+      : send(200, run);
+  }
   if (route === "GET /api/v1/held-runs") return send(200, { items: [...heldRuns.values()].filter((run) => run.state === "held") });
   const held = url.pathname.match(/^\/api\/v1\/held-runs\/([^/]+)(\/decision)?$/u);
   if (held) {
