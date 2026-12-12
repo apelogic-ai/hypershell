@@ -61,13 +61,14 @@ async function AgentSummary({ session, agentId, returnPath }: {
   }
   const [row] = agentRows([detail.agent]);
   const graph = detail.graphStatus?.status === "reported" ? detail.graph : undefined;
-  const gaps = graph?.findings
-    .filter((finding) => finding.nodeIds.includes(detail.agent.agentId))
-    .map((finding) => finding.summary) ?? [];
+  const graphAgentId = graph?.nodes.find((node) => node.role === "agent" && (
+    node.id === detail.agent.agentId || node.nativeRef === detail.agent.agentId
+  ))?.id;
+  const gaps = graph?.findings.map((finding) => finding.summary) ?? [];
   const reachedThrough = graph?.edges
-    .filter((edge) => edge.relation === "starts" && edge.targetNodeId === detail.agent.agentId)
+    .filter((edge) => edge.relation === "starts" && edge.targetNodeId === graphAgentId)
     .flatMap((edge) => graph.nodes.find((node) => node.id === edge.sourceNodeId)?.displayName ?? []) ?? [];
-  const instances = graph === undefined ? undefined : agentInstances(graph, detail.agent.agentId);
+  const instances = graph === undefined || graphAgentId === undefined ? undefined : agentInstances(graph, graphAgentId);
   const highPrivilegeTools = sharedRuntimeTools(detail);
   const envelopeTools = detail.agent.tools ?? [];
   const launcher = session.role === "admin" && detail.agent.launcherArn !== undefined

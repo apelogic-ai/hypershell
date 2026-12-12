@@ -519,18 +519,18 @@ const INVENTORY_REPORTS_KEPT = 20;
 interface InventoryReportRow {
   request_id: string | null;
   reported_at: Date;
-  runtime_count: number;
-  gateway_count: number;
-  finding_count: number;
+  runtime_count: number | null;
+  gateway_count: number | null;
+  finding_count: number | null;
 }
 
 interface InventoryReportEntry {
   reportedAt: string;
   source: string;
   requestId?: string;
-  runtimeCount: number;
-  gatewayCount: number;
-  findingCount: number;
+  runtimeCount?: number;
+  gatewayCount?: number;
+  findingCount?: number;
 }
 
 interface InventoryRow {
@@ -568,10 +568,6 @@ function reportedGraph(inventory: AgentInventory): GovernanceGraph | undefined {
   return inventory.graphStatus?.status === "reported" ? inventory.graph : undefined;
 }
 
-function graphFindingCount(graph: GovernanceGraph, nodeId: string): number {
-  return graph.findings.filter((finding) => finding.nodeIds.includes(nodeId)).length;
-}
-
 function graphGovernanceState(graph: GovernanceGraph, nodeId: string): string | undefined {
   const states = graph.edges
     .filter((edge) => edge.relation === "starts" && edge.targetNodeId === nodeId)
@@ -586,13 +582,15 @@ function graphGovernanceState(graph: GovernanceGraph, nodeId: string): string | 
 
 function discoveredAgentReadItem(graph: GovernanceGraph, node: GovernanceNode): AgentReadItem {
   const governanceState = graphGovernanceState(graph, node.id);
+  const relatedNodeIds = relatedGraphNodeIds(graph, node.id);
   return {
-    agentId: node.id,
+    agentId: node.nativeRef ?? node.id,
     displayName: node.displayName,
     assurance: node.identity?.mode ?? "notReported",
     ...(node.status === undefined ? {} : { status: node.status }),
     ...(governanceState === undefined ? {} : { governanceState }),
-    findingCount: graphFindingCount(graph, node.id),
+    findingCount: graph.findings.filter((finding) =>
+      finding.nodeIds.some((relatedId) => relatedNodeIds.has(relatedId))).length,
   };
 }
 
@@ -603,7 +601,7 @@ function discoveredAgentItems(inventory: AgentInventory): AgentReadItem[] {
     : graph.nodes.filter((node) => node.role === "agent").map((node) => discoveredAgentReadItem(graph, node));
 }
 
-function relatedAgentInventory(graph: GovernanceGraph, agentId: string): AgentInventory {
+function relatedGraphNodeIds(graph: GovernanceGraph, agentId: string): Set<string> {
   const nodeIds = new Set([agentId]);
   let changed = true;
   while (changed) {
@@ -627,6 +625,11 @@ function relatedAgentInventory(graph: GovernanceGraph, agentId: string): AgentIn
       }
     }
   }
+  return nodeIds;
+}
+
+function relatedAgentInventory(graph: GovernanceGraph, agentId: string): AgentInventory {
+  const nodeIds = relatedGraphNodeIds(graph, agentId);
   return {
     graphStatus: { status: "reported" },
     graph: {
@@ -645,12 +648,12 @@ function relatedAgentInventory(graph: GovernanceGraph, agentId: string): AgentIn
 }
 
 function inventoryReportCounts(inventory: AgentInventory): {
-  runtimeCount: number;
-  gatewayCount: number;
-  findingCount: number;
+  runtimeCount: number | null;
+  gatewayCount: number | null;
+  findingCount: number | null;
 } {
   const graph = reportedGraph(inventory);
-  if (graph === undefined) return { runtimeCount: 0, gatewayCount: 0, findingCount: 0 };
+  if (graph === undefined) return { runtimeCount: null, gatewayCount: null, findingCount: null };
   return {
     runtimeCount: graph.nodes.filter((node) => node.role === "agent").length,
     gatewayCount: graph.nodes.filter((node) => node.role === "entry" || node.role === "toolGateway").length,
@@ -4183,7 +4186,8 @@ class PortalStore {
       for (const row of rows) {
         const inventory = withInferenceRoutes(row.inventory, this.config.modelGateways ?? []);
         const graph = reportedGraph(inventory);
-        const node = graph?.nodes.find((item) => item.role === "agent" && item.id === agentId);
+        const node = graph?.nodes.find((item) =>
+          item.role === "agent" && (item.id === agentId || item.nativeRef === agentId));
         if (graph === undefined || node === undefined) continue;
         await this.audit(transaction, identity, "agents.read", agentId);
         return {
@@ -4253,9 +4257,9 @@ class PortalStore {
           reportedAt: report.reported_at.toISOString(),
           source: report.request_id === null ? "scheduled" : "requested",
           ...(report.request_id === null ? {} : { requestId: report.request_id }),
-          runtimeCount: report.runtime_count,
-          gatewayCount: report.gateway_count,
-          findingCount: report.finding_count,
+          ...(report.runtime_count === null ? {} : { runtimeCount: report.runtime_count }),
+          ...(report.gateway_count === null ? {} : { gatewayCount: report.gateway_count }),
+          ...(report.finding_count === null ? {} : { findingCount: report.finding_count }),
         })),
         inventory: withInferenceRoutes(row.inventory, this.config.modelGateways ?? []),
       };
@@ -4413,8 +4417,9 @@ class PortalStore {
           report_id, backend_id, tenant_id, request_id, reported_at, runtime_count, gateway_count, finding_count
         ) VALUES (
           ${transaction.uuid(randomUUID())}, ${backend.backend_id}, ${backend.tenant_id}, ${requestId ?? null},
-          ${reportedAt}, ${transaction.numeric(reportCounts.runtimeCount)},
-          ${transaction.numeric(reportCounts.gatewayCount)}, ${transaction.numeric(reportCounts.findingCount)}
+          ${reportedAt}, ${reportCounts.runtimeCount === null ? null : transaction.numeric(reportCounts.runtimeCount)},
+          ${reportCounts.gatewayCount === null ? null : transaction.numeric(reportCounts.gatewayCount)},
+          ${reportCounts.findingCount === null ? null : transaction.numeric(reportCounts.findingCount)}
         )
       `;
       await transaction`
@@ -6902,6 +6907,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/014_backend_owned_authorization.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/015_registered_agents.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/016_registered_agent_envelopes.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/017_neutral_inventory_report_counts.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

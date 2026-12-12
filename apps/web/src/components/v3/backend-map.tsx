@@ -24,7 +24,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { cardTone, type BackendInventoryView } from "@/lib/backend-detail.ts";
+import { cardTone, graphNotReportedText, type BackendInventoryView } from "@/lib/backend-detail.ts";
 
 import {
   buildBackendMapModel,
@@ -65,6 +65,7 @@ const LETTERS: Record<MapNodeKind, string> = {
   "entry-gateway": "E",
   agent: "A",
   dependency: "D",
+  resource: "?",
   "tool-gateway": "G",
   "tool-target": "T",
   "missing-entry": "!",
@@ -74,6 +75,7 @@ const KINDS: Record<MapNodeKind, string> = {
   "entry-gateway": "Entry gateway",
   agent: "Agent",
   dependency: "Dependency",
+  resource: "Resource",
   "tool-gateway": "Tool gateway",
   "tool-target": "Tool target",
   "missing-entry": "Missing entry gateway",
@@ -569,10 +571,7 @@ export function BackendMap({ view }: { view: BackendInventoryView }) {
   }, [selected]);
 
   if (view.inventory.graphStatus?.status !== "reported" || view.inventory.graph === undefined) {
-    const reason = view.inventory.graphStatus?.status === "withheld"
-      ? view.inventory.graphStatus.reason ?? "The Governor withheld an invalid relationship map."
-      : "This Governor has not reported a neutral relationship map yet. Scan again after it is upgraded.";
-    return <p className="notice">{reason}</p>;
+    return <p className="notice">{graphNotReportedText(view.inventory)}</p>;
   }
   if (model.nodes.length === 0) return <p className="notice">No resources were reported in this relationship map.</p>;
   return (

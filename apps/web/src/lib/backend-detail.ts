@@ -201,9 +201,9 @@ export interface InventoryReport {
   reportedAt: string;
   source: string;
   requestId?: string;
-  runtimeCount: number;
-  gatewayCount: number;
-  findingCount: number;
+  runtimeCount?: number;
+  gatewayCount?: number;
+  findingCount?: number;
 }
 
 export interface DiscoveryRequestItem {
@@ -351,8 +351,14 @@ export function openFindingCount(inventory: BackendInventoryView["inventory"], r
   return inventory.findings.filter((finding) => references.has(finding.resourceRef)).length;
 }
 
-export function inventoryCount(inventory: BackendInventoryView["inventory"]): number {
-  return inventory.graphStatus?.status === "reported" ? inventory.graph?.nodes.length ?? 0 : 0;
+export function inventoryCount(inventory: BackendInventoryView["inventory"]): number | undefined {
+  return inventory.graphStatus?.status === "reported" ? inventory.graph?.nodes.length ?? 0 : undefined;
+}
+
+export function graphNotReportedText(inventory: BackendInventoryView["inventory"]): string {
+  return inventory.graphStatus?.status === "withheld"
+    ? `Graph not reported. ${inventory.graphStatus.reason ?? "The reported graph could not be used."}`
+    : "Graph not reported. This Governor has not reported a neutral graph yet.";
 }
 
 export interface ScanRow { when: string; trigger: string; result: Chip; detail: string }
@@ -367,8 +373,10 @@ function requestResult(status: string): Chip {
   }
 }
 
-function found(runtimes: number, gateways: number): string {
-  return `${plural(runtimes, "runtime")}, ${plural(gateways, "gateway")}`;
+function found(report: Pick<InventoryReport, "runtimeCount" | "gatewayCount">): string {
+  return report.runtimeCount === undefined || report.gatewayCount === undefined
+    ? "Graph not reported"
+    : `${plural(report.runtimeCount, "runtime")}, ${plural(report.gatewayCount, "gateway")}`;
 }
 
 function triggerText(source: string): string {
@@ -384,9 +392,11 @@ export function scanRows(latest: BackendInventoryView | undefined, requests: Dis
     reportedAt: latest.reportedAt,
     source: latest.source,
     ...(latest.requestId === undefined ? {} : { requestId: latest.requestId }),
-    runtimeCount: latestGraph?.nodes.filter((node) => node.role === "agent").length ?? 0,
-    gatewayCount: latestGraph?.nodes.filter((node) => node.role === "entry" || node.role === "toolGateway").length ?? 0,
-    findingCount: latestGraph?.findings.length ?? 0,
+    ...(latestGraph === undefined ? {} : {
+      runtimeCount: latestGraph.nodes.filter((node) => node.role === "agent").length,
+      gatewayCount: latestGraph.nodes.filter((node) => node.role === "entry" || node.role === "toolGateway").length,
+      findingCount: latestGraph.findings.length,
+    }),
   }];
   const answering = (requestId: string) =>
     reports.find((report) => report.source === "requested" && report.requestId === requestId);
@@ -398,7 +408,7 @@ export function scanRows(latest: BackendInventoryView | undefined, requests: Dis
       result: requestResult(request.status),
       detail: request.status === "failed"
         ? request.failureReason ?? ""
-        : report === undefined ? "" : found(report.runtimeCount, report.gatewayCount),
+        : report === undefined ? "" : found(report),
     };
   });
   for (const report of reports) {
@@ -407,7 +417,7 @@ export function scanRows(latest: BackendInventoryView | undefined, requests: Dis
       when: report.reportedAt,
       trigger: triggerText(report.source),
       result: { label: "Completed", tone: "good" },
-      detail: found(report.runtimeCount, report.gatewayCount),
+      detail: found(report),
     });
   }
   return rows.sort((left, right) => right.when.localeCompare(left.when));

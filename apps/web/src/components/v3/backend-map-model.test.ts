@@ -17,7 +17,7 @@ function view(): BackendInventoryView {
         nodes: [
           { id: "caller:users", role: "caller", displayName: "Users", nativeKind: "Caller set" },
           { id: "entry:main", role: "entry", displayName: "Main entry", nativeKind: "Ingress" },
-          { id: "agent:review", role: "agent", displayName: "Review agent", nativeKind: "Agent template", status: "ready", nativeDetail: { version: "4", replicas: 2 } },
+          { id: "agent:review", role: "agent", displayName: "Review agent", nativeKind: "Agent template", status: "ready", nativeRef: "arn:example:agent/review", nativeDetail: { version: "4", replicas: 2 } },
           { id: "instance:review-1", role: "instance", displayName: "Review run 1", nativeKind: "Sandbox", status: "running" },
           { id: "control:admission", role: "control", displayName: "Admission", nativeKind: "Policy", control: { state: "enforced", note: "Refused starts stop here." } },
           { id: "gateway:tools", role: "toolGateway", displayName: "Tool gateway", nativeKind: "Proxy" },
@@ -29,7 +29,7 @@ function view(): BackendInventoryView {
           { id: "edge:start", sourceNodeId: "entry:main", targetNodeId: "agent:review", relation: "starts", governance: { state: "enforced", checkNodeId: "control:admission" } },
           { id: "edge:tools", sourceNodeId: "agent:review", targetNodeId: "gateway:tools", relation: "reachesToolsVia", governance: { state: "auditOnly", checkNodeId: "control:admission" } },
           { id: "edge:target", sourceNodeId: "gateway:tools", targetNodeId: "target:tickets", relation: "targets", governance: { state: "notApplicable" } },
-          { id: "edge:future", sourceNodeId: "agent:review", targetNodeId: "future:one", relation: "futureRelation", governance: { state: "bypass" } },
+          { id: "edge:future", sourceNodeId: "agent:review", targetNodeId: "future:one", relation: "futureRelation", governance: { state: "futureState" } },
           { id: "edge:instance", sourceNodeId: "instance:review-1", targetNodeId: "agent:review", relation: "instanceOf", governance: { state: "notApplicable" } },
         ],
         findings: [{
@@ -67,11 +67,14 @@ describe("backend map model", () => {
       ["edge:start", "checked"],
       ["edge:tools", "unchecked"],
       ["edge:target", "neutral"],
-      ["edge:future", "bypass"],
+      ["edge:future", "neutral"],
       ["edge:instance", "neutral"],
     ]);
     expect(model.nodeById["instance:review-1"]).toMatchObject({ kind: "dependency", column: "dependencies" });
     expect(model.nodeById["instance:review-1"]?.href).toBeUndefined();
+    expect(model.nodeById["future:one"]).toMatchObject({ kind: "resource", column: "dependencies" });
+    expect(model.nodeById["future:one"]?.facts).toContainEqual({ label: "Role", value: "Future role" });
+    expect(model.edges.find(({ id }) => id === "edge:future")).toMatchObject({ label: "Future state" });
   });
 
   it("shows neutral findings and safe native detail on their affected nodes", () => {
@@ -81,7 +84,7 @@ describe("backend map model", () => {
     expect(agent.chips).toContainEqual({ label: "1 gap", tone: "high" });
     expect(agent.facts).toContainEqual({ label: "Version", value: "4" });
     expect(agent.facts).toContainEqual({ label: "Replicas", value: "2" });
-    expect(agent.href).toBe("/agents/agent%3Areview");
+    expect(agent.href).toBe("/agents/arn%3Aexample%3Aagent%2Freview");
   });
 
   it("finds the complete connected path", () => {

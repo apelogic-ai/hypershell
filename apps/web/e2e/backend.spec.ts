@@ -1,8 +1,11 @@
+import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { setFixture, signIn } from "./session.ts";
 
 const PRODUCTION = "/backends/7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01";
+const SUPPORT_AGENT = "/agents/arn%3Aaws%3Abedrock-agentcore%3Aus-east-1%3A000000000000%3Aruntime%2Fsupport-agent-x1y2";
+const screenshotDirectory = process.env.MAP_SCREENSHOT_DIR;
 
 test.beforeEach(async ({ context, baseURL }) => {
   await signIn(context, baseURL);
@@ -17,7 +20,7 @@ async function expectReadOnly(page: Page) {
   const buttons = page.locator("main").getByRole("button");
   await expect(buttons.filter({ hasText: "Scan now" })).toHaveCount(1);
   for (const label of await buttons.evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") || item.textContent?.trim()))) {
-    expect(label).toMatch(/^(Scan now|Scanning…|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Caller|Entry gateway|Agent|Dependency|Tool gateway|Tool target) .+)$/u);
+    expect(label).toMatch(/^(Scan now|Scanning…|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Caller|Entry gateway|Agent|Dependency|Resource|Tool gateway|Tool target) .+)$/u);
   }
 }
 
@@ -66,7 +69,7 @@ test("the backend opens on the complete neutral relationship map", async ({ page
   await expect(panel.getByText("Native kind", { exact: true }).locator("+ dd")).toHaveText("AgentCore runtime");
   await expect(panel).toContainText("The agent can be started outside an enforced entry path.");
   await expect(panel.getByRole("link", { name: "Open agent" })).toHaveAttribute(
-    "href", "/agents/agent%3Aruntime%3Asupport-agent-x1y2",
+    "href", SUPPORT_AGENT,
   );
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
@@ -93,7 +96,7 @@ test("the Inventory tab lists neutral resources, capabilities and native detail"
     "Tool gateway", "AgentCore tool gateway", "Ready", "1",
   ]);
   await expect(resources.getByRole("link", { name: "Customer support agent" })).toHaveAttribute(
-    "href", "/agents/agent%3Aruntime%3Asupport-agent-x1y2",
+    "href", SUPPORT_AGENT,
   );
 
   const capabilities = page.getByRole("table", { name: "Capabilities" });
@@ -165,6 +168,73 @@ test("a backend without a report says so without inventing a graph", async ({ pa
   await expect(page.getByTestId("backend-map-canvas")).toHaveCount(0);
 });
 
+for (const inventory of ["graph-absent", "graph-withheld"] as const) {
+  test(`${inventory} stays unknown on every graph surface`, async ({ page }) => {
+    await setFixture(`backends=one&inventory=${inventory}&scans=reset`);
+    for (const tab of ["map", "inventory", "findings"] as const) {
+      await page.goto(`${PRODUCTION}?tab=${tab}`);
+      await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link"))
+        .toHaveText(["Map", "Inventory", "Findings", "Governor"]);
+      await expect(page.getByText(/^Graph not reported\./u)).toBeVisible();
+      await expect(page.getByText(/No findings/u)).toHaveCount(0);
+    }
+    await page.goto(`${PRODUCTION}?tab=governor`);
+    const scans = page.getByRole("table", { name: "Scans" });
+    await expect(scans.getByRole("row").nth(1)).toContainText("Graph not reported");
+  });
+}
+
+test("the managed-harness map keeps bypass paths readable and column headers aligned", async ({ page }) => {
+  await setFixture("backends=one&inventory=harness&scans=reset");
+  await page.goto(PRODUCTION);
+  const canvas = page.getByTestId("backend-map-canvas");
+  const harness = canvas.getByRole("button", { name: "Agent Managed ticket triage" });
+  const caller = canvas.getByRole("button", { name: "Caller Harness callers" });
+  await expect(harness).toBeVisible();
+  await expect(caller).toBeVisible();
+
+  const bypass = canvas.locator('[data-testid="rf__edge-edge:caller:harness:managed-triage-h3:agent:harness:managed-triage-h3:starts"]');
+  await expect(bypass).toHaveClass(/map-edge-animated/u);
+  await expect(bypass.locator("path.react-flow__edge-path")).toHaveCSS("stroke-dasharray", "8px, 6px");
+  const toolPath = canvas.locator('[data-testid="rf__edge-edge:agent:harness:managed-triage-h3:gateway:ticket-tools-m7:tools"]');
+  await expect(toolPath).toBeVisible();
+
+  const scaledText = await harness.evaluate((button) => {
+    const title = button.querySelector(".font-mono");
+    const detail = title?.nextElementSibling;
+    const viewport = document.querySelector<HTMLElement>(".react-flow__viewport");
+    const zoom = viewport === null ? 0 : new DOMMatrix(getComputedStyle(viewport).transform).a;
+    return {
+      title: title === null ? 0 : Number.parseFloat(getComputedStyle(title).fontSize) * zoom,
+      detail: detail == null ? 0 : Number.parseFloat(getComputedStyle(detail).fontSize) * zoom,
+    };
+  });
+  expect(scaledText.title).toBeGreaterThanOrEqual(12);
+  expect(scaledText.detail).toBeGreaterThanOrEqual(10);
+
+  const headerOffset = async () => page.evaluate(() => {
+    const header = document.querySelector<HTMLElement>('[data-column-id="agents"]');
+    const node = document.querySelector<HTMLElement>('[data-id="agent:harness:managed-triage-h3"]');
+    if (header === null || node === null) return Number.POSITIVE_INFINITY;
+    return Math.abs(header.getBoundingClientRect().left - node.getBoundingClientRect().left);
+  });
+  await expect.poll(headerOffset).toBeLessThan(2);
+  await canvas.getByRole("button", { name: "Zoom in" }).click();
+  await expect.poll(headerOffset).toBeLessThan(2);
+  const pane = canvas.locator(".react-flow__pane");
+  const box = await pane.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + box!.width / 2 + 80, box!.y + box!.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(headerOffset).toBeLessThan(2);
+  await canvas.getByRole("button", { name: "Reset layout" }).click();
+  if (screenshotDirectory !== undefined) {
+    await page.screenshot({ path: join(screenshotDirectory, "harness-map-desktop.png"), fullPage: true });
+  }
+});
+
 test.describe("at phone width", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
@@ -185,5 +255,17 @@ test.describe("at phone width", () => {
     await expect(page.getByRole("table", { name: "Resources" })).toBeVisible();
     await expect(page.getByRole("table", { name: "Capabilities" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test("the managed-harness bypass path remains legible on a phone", async ({ page }) => {
+    await setFixture("backends=one&inventory=harness&scans=reset");
+    await page.goto(PRODUCTION);
+    const mobile = page.getByTestId("backend-map-mobile");
+    await expect(mobile.getByRole("button", { name: "Caller Harness callers" })).toBeVisible();
+    await expect(mobile.getByRole("button", { name: "Agent Managed ticket triage" })).toContainText("Managed harness");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "harness-map-phone.png"), fullPage: true });
+    }
   });
 });

@@ -9,7 +9,7 @@ import {
 } from "@/lib/backend-detail.ts";
 
 export type MapColumnId = "callers" | "entry-gateways" | "agents" | "dependencies" | "tool-gateways" | "tool-targets";
-export type MapNodeKind = "caller" | "entry-gateway" | "agent" | "dependency" | "tool-gateway" | "tool-target" | "missing-entry";
+export type MapNodeKind = "caller" | "entry-gateway" | "agent" | "dependency" | "resource" | "tool-gateway" | "tool-target" | "missing-entry";
 export type MapEdgeTone = "checked" | "unchecked" | "bypass" | "neutral";
 
 export interface MapFact { label: string; value: string }
@@ -33,6 +33,7 @@ export interface BackendMapEdge {
   source: string;
   target: string;
   tone: MapEdgeTone;
+  label?: string;
   route?: "tool-path";
 }
 
@@ -62,7 +63,10 @@ function nodePlacement(role: string): { column: MapColumnId; kind: MapNodeKind }
     case "instance": return { column: "dependencies", kind: "dependency" };
     case "toolGateway": return { column: "tool-gateways", kind: "tool-gateway" };
     case "toolTarget": return { column: "tool-targets", kind: "tool-target" };
-    default: return { column: "dependencies", kind: "dependency" };
+    case "dependency":
+    case "identity":
+    case "control": return { column: "dependencies", kind: "dependency" };
+    default: return { column: "dependencies", kind: "resource" };
   }
 }
 
@@ -113,8 +117,17 @@ function edgeTone(edge: GovernanceEdge): MapEdgeTone {
     case "enforced": return "checked";
     case "bypass": return "bypass";
     case "notApplicable": return "neutral";
-    default: return "unchecked";
+    case "auditOnly":
+    case "failsOpen":
+    case "notChecked": return "unchecked";
+    default: return "neutral";
   }
+}
+
+function edgeLabel(edge: GovernanceEdge): string | undefined {
+  return ["enforced", "bypass", "notApplicable", "auditOnly", "failsOpen", "notChecked"].includes(edge.governance.state)
+    ? undefined
+    : inventoryText(edge.governance.state);
 }
 
 export function buildBackendMapModel(view: BackendInventoryView): BackendMapModel {
@@ -137,7 +150,7 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       gap: findings.length > 0,
       facts: nodeFacts(node),
       gaps: findings.map((finding) => finding.summary),
-      ...(node.role === "agent" ? { href: `/agents/${encodeURIComponent(node.id)}` } : {}),
+      ...(node.role === "agent" ? { href: `/agents/${encodeURIComponent(node.nativeRef ?? node.id)}` } : {}),
     };
   });
   const nodeIds = new Set(nodes.map((node) => node.id));
@@ -148,6 +161,7 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       source: edge.sourceNodeId,
       target: edge.targetNodeId,
       tone: edgeTone(edge),
+      ...(edgeLabel(edge) === undefined ? {} : { label: edgeLabel(edge) }),
       ...(edge.relation === "reachesToolsVia" ? { route: "tool-path" } : {}),
     }));
   const nodeById = Object.fromEntries(nodes.map((node) => [node.id, node]));

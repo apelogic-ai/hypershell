@@ -33,6 +33,7 @@ const view: BackendInventoryView = {
           role: "agent",
           displayName: "Review agent",
           nativeKind: "Agent template",
+          nativeRef: runtimeArn,
           status: "ready",
           identity: { mode: "workload", note: "Uses its workload identity." },
           nativeDetail: { version: "4", replicas: 2 },
@@ -142,7 +143,7 @@ describe("backend detail", () => {
     expect(within(panel).getByText("Version").nextSibling).toHaveTextContent("4");
     expect(panel).toHaveTextContent("Tool requests are recorded but cannot be refused.");
     expect(within(panel).getByRole("link", { name: "Open agent" })).toHaveAttribute(
-      "href", "/agents/agent%3Areview",
+      "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
     );
     expect(within(panel).getByRole("link", { name: "View findings" })).toHaveAttribute("href", "/backends/b1?tab=findings");
 
@@ -286,6 +287,9 @@ describe("backend detail", () => {
     const agent = within(resources).getByRole("link", { name: "Review agent" }).closest<HTMLElement>('[role="row"]');
     expect(agent).not.toBeNull();
     expect(cells(agent!)).toEqual(["RAReview agentagent:review", "Agent", "Agent template", "Ready", "1"]);
+    expect(within(resources).getByRole("link", { name: "Review agent" })).toHaveAttribute(
+      "href", "/agents/arn%3Aexample%3Aruntime%2Fsupport",
+    );
     expect(within(resources).queryByText("Support agent")).toBeNull();
 
     const capabilities = screen.getByRole("table", { name: "Capabilities" });
@@ -309,13 +313,13 @@ describe("backend detail", () => {
     const notReported = structuredClone(view);
     notReported.inventory.graphStatus = { status: "notReported" };
     const { unmount } = render(<BackendInventoryTables view={notReported} />);
-    expect(screen.getByText("This Governor has not reported a neutral inventory yet. Scan again after it is upgraded.")).toBeInTheDocument();
+    expect(screen.getByText("Graph not reported. This Governor has not reported a neutral graph yet.")).toBeInTheDocument();
     unmount();
 
     const withheld = structuredClone(view);
     withheld.inventory.graphStatus = { status: "withheld", reason: "The relationship references a missing resource." };
     render(<BackendInventoryTables view={withheld} />);
-    expect(screen.getByText("The relationship references a missing resource.")).toBeInTheDocument();
+    expect(screen.getByText("Graph not reported. The relationship references a missing resource.")).toBeInTheDocument();
   });
 
   it("summarizes the Governor with only the facts the control plane has", () => {

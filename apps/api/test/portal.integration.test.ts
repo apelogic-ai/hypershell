@@ -26,14 +26,16 @@ function withTestGraph(source: AgentInventory): AgentInventory {
   const harnesses = inventory.harnesses ?? [];
   const agents = harnesses.length > 0
     ? harnesses.map((harness) => ({
-      id: harness.harnessArn,
+      id: `agent:harness:${harness.harnessId}`,
+      nativeRef: harness.harnessArn,
       displayName: harness.harnessName,
       nativeKind: "Test harness",
       status: harness.status,
       governanceState: inventory.runtimes[0]?.governanceState,
     }))
     : inventory.runtimes.map((runtime) => ({
-      id: runtime.agentRuntimeArn,
+      id: `agent:runtime:${runtime.agentRuntimeId}`,
+      nativeRef: runtime.agentRuntimeArn,
       displayName: runtime.agentRuntimeName,
       nativeKind: "Test runtime",
       status: runtime.status,
@@ -54,6 +56,7 @@ function withTestGraph(source: AgentInventory): AgentInventory {
         role: "agent",
         displayName: agent.displayName,
         nativeKind: agent.nativeKind,
+        nativeRef: agent.nativeRef,
         ...(agent.status === undefined ? {} : { status: agent.status }),
         identity: { mode: "attested", note: "Test identity evidence." },
       }]),
@@ -662,7 +665,8 @@ test("keeps backend inventory and agent reads inside the credential tenant", asy
     }],
   });
 
-  const agentId = inventory.graph!.nodes.find((node) => node.role === "agent")!.id;
+  const agentNode = inventory.graph!.nodes.find((node) => node.role === "agent")!;
+  const agentId = agentNode.nativeRef!;
   const detail = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(agentId)}`, {
     headers: portalHeaders(firstToken),
   });
@@ -672,7 +676,7 @@ test("keeps backend inventory and agent reads inside the credential tenant", asy
   assert.deepEqual(projected.runtimes, []);
   assert.deepEqual(projected.gateways, []);
   assert.deepEqual(projected.findings, []);
-  assert.equal(projected.graph?.nodes.some((node) => node.id === agentId), true);
+  assert.equal(projected.graph?.nodes.some((node) => node.id === agentNode.id), true);
   assert.equal(JSON.stringify(projected).includes("Gateway One"), false, "a disconnected legacy gateway is not projected");
 
   const hiddenAgent = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(agentId)}`, {
@@ -866,7 +870,7 @@ test("lists and reads a discovered agent only from the neutral graph", async () 
   assert.deepEqual(projected.runtimes, []);
   assert.deepEqual(projected.gateways, []);
   assert.deepEqual(projected.findings, []);
-  assert.equal(projected.graph?.nodes.some((node) => node.id === harness.harnessArn), true);
+  assert.equal(projected.graph?.nodes.some((node) => node.nativeRef === harness.harnessArn), true);
   const dependency = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(runtime.agentRuntimeArn)}`, {
     headers: portalHeaders(token),
   });
@@ -1124,7 +1128,8 @@ test("an agent detail keeps only its connected neutral graph component", async (
     body: JSON.stringify({ inventory: inventoryWithOtherLinks }),
   });
   assert.equal(report.status, 204);
-  const detail = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(agentId)}`, {
+  const readId = graph.nodes.find((node) => node.id === agentId)!.nativeRef!;
+  const detail = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(readId)}`, {
     headers: portalHeaders(await tokenFor(0)),
   });
   assert.equal(detail.status, 200);
@@ -1154,6 +1159,15 @@ test("an unknown inbound governance state never appears enforced", async () => {
     nativeKind: "Policy",
     control: { state: "enforced" },
   });
+  graph.findings = [{
+    code: "path_check_gap",
+    severity: "medium",
+    summary: "The connected path check needs review.",
+    capability: "evidenceCollection",
+    nodeIds: ["control:known"],
+    fix: "Review the path check.",
+    evidence: {},
+  }];
   graph.nodes.push({ id: "caller:future", role: "caller", displayName: "Future caller", nativeKind: "Caller set" });
   graph.edges.push({
     id: "edge:future-governance",
@@ -1173,7 +1187,9 @@ test("an unknown inbound governance state never appears enforced", async () => {
   const listed = await fetch(`${baseUrl}/api/v1/agents`, { headers: portalHeaders(await tokenFor(0)) });
   assert.equal(listed.status, 200);
   const body = await listed.json() as { agentItems: AgentReadItem[] };
-  assert.equal(body.agentItems.find((item) => item.agentId === agent.id)?.governanceState, "futureState");
+  const listedAgent = body.agentItems.find((item) => item.agentId === agent.nativeRef);
+  assert.equal(listedAgent?.governanceState, "futureState");
+  assert.equal(listedAgent?.findingCount, 1, "a finding on the connected control stays attached to the agent");
 });
 
 test("runs a tenant-scoped discovery request through Governor inventory and status operations", async () => {
@@ -1441,6 +1457,43 @@ test("lists a backend's recent reports newest first, keeping only the newest 20"
     SELECT count(*)::text AS count FROM inventory_reports WHERE backend_id = ${backend.backendId}
   `;
   assert.equal(rows[0]?.count, "20", "older reports are deleted, not only hidden");
+});
+
+test("recent reports keep graph counts unknown when the graph is absent or withheld", async () => {
+  const backend = await insertBackend("tenant-one");
+  const store = async (reported: AgentInventory) => {
+    const response = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json" },
+      body: JSON.stringify({ inventory: reported }),
+    });
+    assert.equal(response.status, 204);
+  };
+  const absent = structuredClone(inventory);
+  delete absent.graph;
+  delete absent.graphStatus;
+  await store(absent);
+
+  const withheld = structuredClone(inventory);
+  delete withheld.graph;
+  withheld.graphStatus = {
+    status: "withheld",
+    reason: "The neutral graph did not pass validation.",
+    validationError: { kind: "missing node", referenceId: "edge:test" },
+  };
+  await store(withheld);
+
+  const read = await fetch(`${baseUrl}/api/v1/backends/${backend.backendId}/inventory`, {
+    headers: portalHeaders(await tokenFor(0)),
+  });
+  assert.equal(read.status, 200);
+  const body = await read.json() as { reports: Array<Record<string, unknown>> };
+  assert.equal(body.reports.length, 2);
+  for (const report of body.reports) {
+    assert.equal("runtimeCount" in report, false);
+    assert.equal("gatewayCount" in report, false);
+    assert.equal("findingCount" in report, false);
+  }
 });
 
 test("signed-in tenant members list and read runs without exposing another tenant or task inputs", async () => {

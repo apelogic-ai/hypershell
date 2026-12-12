@@ -45,6 +45,12 @@ test("Findings expands definitive steps using only discovered resource values", 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: join(screenshotDirectory, "phone-govern-this.png"), fullPage: true });
   }
+
+  await runtime.getByRole("link", { name: "Customer support agent" }).click();
+  await expect(page).toHaveURL(/\/agents\/arn%3Aaws%3Abedrock-agentcore/u);
+  await expect(page.getByRole("heading", { name: "What keeps it from being governed" })).toBeVisible();
+  await expect(page.getByText("The gateway does not have an enforced request check.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Instances" })).toBeVisible();
 });
 
 test("a managed harness governs its tools while starts stay ungoverned", async ({ page }) => {

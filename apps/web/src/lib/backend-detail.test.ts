@@ -171,7 +171,7 @@ test("the inventory count uses only the reported neutral graph", () => {
       hooks: [],
     }],
   }), 6);
-  assert.equal(inventoryCount({ ...inventory, graphStatus: { status: "notReported" } }), 0);
+  assert.equal(inventoryCount({ ...inventory, graphStatus: { status: "notReported" } }), undefined);
 });
 
 test("agent instances are listed only when the neutral capability says the list is complete", () => {
@@ -219,6 +219,12 @@ test("scans are the latest report and each requested discovery, newest first, wi
   });
   assert.deepEqual(scanRows(undefined, []), []);
   assert.deepEqual(scanRows(undefined, [{ requestId: "r9", status: "running" }])[0]?.result, { label: "Running", tone: "info" });
+
+  const notReported = structuredClone(latest);
+  notReported.inventory.graphStatus = { status: "withheld", reason: "The graph was invalid." };
+  delete notReported.inventory.graph;
+  notReported.reports = [{ reportedAt: notReported.reportedAt, source: "scheduled" }];
+  assert.equal(scanRows(notReported, [])[0]?.detail, "Graph not reported");
 });
 
 test("the backend page opens on the Map tab and knows its four tabs", () => {

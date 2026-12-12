@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { initials } from "@/components/shell/initials";
 import {
   backendKindText,
+  graphNotReportedText,
   inventoryText,
   profileChip,
   scanRows,
@@ -75,10 +76,7 @@ function displayValue(value: unknown): string {
 export function BackendInventoryTables({ view }: { view: BackendInventoryView }) {
   const graph = view.inventory.graphStatus?.status === "reported" ? view.inventory.graph : undefined;
   if (graph === undefined) {
-    const reason = view.inventory.graphStatus?.status === "withheld"
-      ? view.inventory.graphStatus.reason ?? "The Governor withheld an invalid neutral inventory."
-      : "This Governor has not reported a neutral inventory yet. Scan again after it is upgraded.";
-    return <p className="notice">{reason}</p>;
+    return <p className="notice">{graphNotReportedText(view.inventory)}</p>;
   }
   const detailRows = graph.nodes.flatMap((node) => Object.entries(node.nativeDetail ?? {}).map(([field, value]) => ({
     node,
@@ -100,7 +98,7 @@ export function BackendInventoryTables({ view }: { view: BackendInventoryView })
                 key="resource"
                 initials={initials(node.displayName)}
                 title={node.displayName}
-                href={node.role === "agent" ? `/agents/${encodeURIComponent(node.id)}` : undefined}
+                href={node.role === "agent" ? `/agents/${encodeURIComponent(node.nativeRef ?? node.id)}` : undefined}
                 sub={node.id}
               />,
               <span key="role" className="text-sm">{inventoryText(node.role)}</span>,
