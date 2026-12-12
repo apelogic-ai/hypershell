@@ -6,11 +6,11 @@ import { after, before, test } from "node:test";
 
 import { exportJWK, SignJWT } from "jose";
 
-import { createGithubCiIdentityVerifier } from "../src/api.ts";
+import { createCiIdentityVerifier } from "../src/systems/registry.ts";
 
 const audience = "example-api";
 const repositoryId = "12345";
-const workflowRef = "example/repository/.github/workflows/run.yml@refs/heads/main";
+const workflowRef = "example/repository/workflows/run.yml@refs/heads/main";
 const signing = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const other = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const psSigning = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -59,12 +59,12 @@ async function token(options: {
 }
 
 test("verifies immutable repository and direct workflow claims through remote JWKS", async () => {
-  const verifier = createGithubCiIdentityVerifier(issuer, audience);
+  const verifier = createCiIdentityVerifier(issuer, audience);
   assert.deepEqual(await verifier.verify(await token()), { repositoryId, workflowRef });
 });
 
 test("refuses the wrong issuer, audience, signature, or missing identity claims", async () => {
-  const verifier = createGithubCiIdentityVerifier(issuer, audience);
+  const verifier = createCiIdentityVerifier(issuer, audience);
   await assert.rejects(verifier.verify(await token({ issuer: `${issuer}/other` })));
   await assert.rejects(verifier.verify(await token({ audience: "other-api" })));
   await assert.rejects(verifier.verify(await token({ privateKey: other.privateKey })));
@@ -75,7 +75,7 @@ test("refuses the wrong issuer, audience, signature, or missing identity claims"
 });
 
 test("refuses expired, not-yet-valid, and non-RS256 identity tokens", async () => {
-  const verifier = createGithubCiIdentityVerifier(issuer, audience);
+  const verifier = createCiIdentityVerifier(issuer, audience);
   await assert.rejects(verifier.verify(await token({ expirationTime: "-1s" })));
   await assert.rejects(verifier.verify(await token({ notBefore: "5m" })));
   await assert.rejects(verifier.verify(await token({

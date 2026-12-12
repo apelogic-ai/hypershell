@@ -16,6 +16,15 @@ async function screenshot(page: import("@playwright/test").Page, name: string) {
   }
 }
 
+// The desktop main pane scrolls on its own, so a full-page capture stops at the viewport; a card is captured whole.
+async function cardScreenshot(page: import("@playwright/test").Page, card: import("@playwright/test").Locator, name: string) {
+  if (agentStateScreenshotDirectory === undefined) return;
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: viewport?.width ?? 1280, height: 3200 });
+  await card.screenshot({ path: join(agentStateScreenshotDirectory, name) });
+  if (viewport !== null) await page.setViewportSize(viewport);
+}
+
 test.beforeEach(async ({ context, baseURL }) => {
   await signIn(context, baseURL);
   await setFixture("backends=one&inventory=reported&agents=reset");
@@ -47,6 +56,39 @@ test.describe("at desktop width", () => {
     await expect(page.getByRole("link", { name: "Add agent to this launcher" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Edit tools" })).toHaveCount(0);
     await screenshot(page, "agent-managed-harness-desktop.png");
+  });
+
+  test("shows each finding's playbook with copy buttons, a check, an undo and Scan now", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.goto(`${LAUNCHER_AGENT}?tab=findings`);
+    const runtimeCard = page.getByRole("article", { name: "The agent can be started outside an enforced entry path." });
+    await expect(runtimeCard).toContainText("Needs a change in AWS account 000000000000");
+    await expect(runtimeCard.getByText("Before you start")).toBeVisible();
+    const steps = runtimeCard.getByRole("list", { name: "Steps" });
+    await expect(steps.getByRole("listitem")).toHaveCount(2);
+    expect(await steps.evaluate((list) => getComputedStyle(list).listStyleType)).toBe("decimal");
+    expect(await steps.getByRole("listitem").first().evaluate((item) => getComputedStyle(item).display)).toBe("list-item");
+    const close = steps.getByRole("listitem").nth(1);
+    await expect(close.getByRole("tab")).toHaveText(["Terraform", "Policy", "CLI"]);
+    await close.getByRole("tab", { name: "Policy" }).click();
+    await expect(close).toContainText("bedrock-agentcore:InvokeAgentRuntime*");
+    await close.getByRole("button", { name: "Copy" }).click();
+    await expect(close.getByRole("button", { name: "Copied" })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("\"Effect\": \"Deny\"");
+    await expect(runtimeCard.getByText("Check")).toBeVisible();
+    await expect(runtimeCard.locator("details")).not.toHaveAttribute("open");
+    await expect(runtimeCard.getByRole("button", { name: "Scan now" })).toBeVisible();
+    await screenshot(page, "finding-runtime-start-desktop.png");
+    await cardScreenshot(page, runtimeCard, "finding-runtime-start-card-desktop.png");
+
+    await setFixture("backends=one&inventory=harness&agents=reset");
+    await page.goto(`${MANAGED_HARNESS}?tab=findings`);
+    const harnessCard = page.getByRole("article", { name: "Managed harness starts are not checked by an enforced entry boundary." });
+    await expect(harnessCard).toContainText("Needs an IAM change in AWS account 000000000000");
+    await expect(harnessCard.getByRole("list", { name: "Steps" }).getByRole("listitem")).toHaveCount(3);
+    await expect(harnessCard).toContainText("bedrock-agentcore:InvokeHarness");
+    await screenshot(page, "finding-harness-start-desktop.png");
+    await cardScreenshot(page, harnessCard, "finding-harness-start-card-desktop.png");
   });
 
   test("lists and filters backend-reported agents", async ({ page }) => {
@@ -192,6 +234,20 @@ test.describe("at phone width", () => {
     await expect(page.getByRole("link", { name: "Add agent to this launcher" })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
     await screenshot(page, "agent-managed-harness-phone.png");
+  });
+
+  test("fits each finding's playbook on a phone", async ({ page }) => {
+    await page.goto(`${LAUNCHER_AGENT}?tab=findings`);
+    await expect(page.getByRole("list", { name: "Steps" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+    await screenshot(page, "finding-runtime-start-phone.png");
+
+    await setFixture("backends=one&inventory=harness&agents=reset");
+    await page.goto(`${MANAGED_HARNESS}?tab=findings`);
+    const harnessCard = page.getByRole("article", { name: "Managed harness starts are not checked by an enforced entry boundary." });
+    await expect(harnessCard.getByRole("list", { name: "Steps" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+    await screenshot(page, "finding-harness-start-phone.png");
   });
 
   test("stacks the agent list without cutting the page", async ({ page }) => {

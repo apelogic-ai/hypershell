@@ -315,12 +315,72 @@
           "minLength": 1,
           "description": "A driver-supplied plain-language action that fits this backend."
         },
+        "fixDetail": { "$ref": "#/$defs/fixDetail" },
         "evidence": {
           "type": "object",
           "description": "Open, non-secret evidence. Native fields remain driver-owned data.",
           "additionalProperties": true
         }
       }
+    },
+    "fixDetail": {
+      "type": "object",
+      "required": ["actor", "playbook"],
+      "description": "Optional driver-supplied steps for fixing a finding, filled with the backend's real resource identifiers. Only steps that remain are listed. Consumers without it show fix.",
+      "properties": {
+        "actor": { "$ref": "#/$defs/fixActor" },
+        "before": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What the fix changes, what could break, and the access it needs."
+        },
+        "playbook": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/fixStep" },
+          "description": "Ordered entries. Consecutive entries with the same title are alternative forms of one step."
+        },
+        "verify": { "$ref": "#/$defs/fixEntry" },
+        "undo": { "$ref": "#/$defs/fixEntry" }
+      }
+    },
+    "fixActor": {
+      "type": "object",
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Who makes the change. Known kinds are customer and platform; consumers must handle unknown values."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Names the account or system that changes and why the platform does not make the change itself."
+        }
+      }
+    },
+    "fixStep": {
+      "type": "object",
+      "required": ["kind", "title", "text"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/fixEntryKind" },
+        "title": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1 }
+      }
+    },
+    "fixEntry": {
+      "type": "object",
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/fixEntryKind" },
+        "text": { "type": "string", "minLength": 1 }
+      }
+    },
+    "fixEntryKind": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Known kinds are cli, terraform, policy, console, and note; consumers must handle unknown values. A value the customer must choose appears as a marked fill-in in angle brackets."
     },
     "governanceGraph": {
       "type": "object",

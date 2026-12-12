@@ -121,6 +121,7 @@ const actions = {
   remove: vi.fn(),
   start: vi.fn(),
   stop: vi.fn(),
+  scan: { start: vi.fn(), progress: vi.fn() },
 };
 
 function view(
@@ -234,6 +235,34 @@ describe("AgentDetailView", () => {
 
     expect(screen.getByRole("navigation", { name: "Agent sections" })).toHaveTextContent("OverviewInstances 1Findings 1Runs");
     expect(screen.getByRole("table", { name: "Instances" })).toHaveTextContent("Instance one");
+  });
+
+  it("shows each finding's playbook with Scan now for admins only", () => {
+    const playbookGraph: GovernanceGraph = {
+      ...graph,
+      findings: [{
+        ...graph.findings[0]!,
+        fixDetail: {
+          actor: { kind: "customer", text: "Needs a change in the account that owns the launcher." },
+          playbook: [{ kind: "cli", title: "Enforce starts", text: "tool enforce --agent review-agent" }],
+          verify: { kind: "cli", text: "tool show --agent review-agent" },
+        },
+      }],
+    };
+    const rendered = view("findings", true, { shownGraph: playbookGraph });
+
+    const card = screen.getByRole("article", { name: "Starts are recorded but not enforced." });
+    expect(within(card).getByText("Needs a change in the account that owns the launcher.")).toBeVisible();
+    expect(within(card).getByText("tool enforce --agent review-agent")).toBeVisible();
+    expect(within(card).getByRole("button", { name: "Scan now" })).toBeVisible();
+    expect(screen.queryByRole("table", { name: "Findings" })).toBeNull();
+
+    rendered.unmount();
+    view("findings", false, { shownGraph: playbookGraph });
+    const memberCard = screen.getByRole("article", { name: "Starts are recorded but not enforced." });
+    expect(within(memberCard).getByText("tool enforce --agent review-agent")).toBeVisible();
+    expect(within(memberCard).queryByRole("button", { name: "Scan now" })).toBeNull();
+    expect(memberCard).toHaveTextContent("Then scan the backend again.");
   });
 
   it("shows findings and recent runs while keeping controls hidden from members", () => {

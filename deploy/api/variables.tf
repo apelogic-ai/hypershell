@@ -212,14 +212,18 @@ variable "runtime" {
     authority_key_id                  = string
     authority_freshness_seconds       = number
     governor_lease_seconds            = number
-    github_oidc_issuer                = string
-    github_oidc_audience              = string
-    run_token_key_id                  = string
-    run_token_audience                = string
-    run_token_valid_seconds           = number
-    portal_token_audience             = string
-    portal_token_valid_seconds        = number
-    public_origin                     = optional(string)
+    # The issuer and audience of the CI identity tokens that admit runs.
+    ci_oidc_issuer   = optional(string)
+    ci_oidc_audience = optional(string)
+    # The earlier names of the same two settings, read for one release when the neutral ones are not set.
+    github_oidc_issuer         = optional(string)
+    github_oidc_audience       = optional(string)
+    run_token_key_id           = string
+    run_token_audience         = string
+    run_token_valid_seconds    = number
+    portal_token_audience      = string
+    portal_token_valid_seconds = number
+    public_origin              = optional(string)
     # Earlier authority public keys still published for resources signed before a rotation, by key ID.
     authority_overlap_keys = optional(map(object({
       kty = string
@@ -240,8 +244,8 @@ variable "runtime" {
       alltrue([
         for value in [
           var.runtime.authority_key_id,
-          var.runtime.github_oidc_issuer,
-          var.runtime.github_oidc_audience,
+          coalesce(var.runtime.ci_oidc_issuer, var.runtime.github_oidc_issuer, " "),
+          coalesce(var.runtime.ci_oidc_audience, var.runtime.github_oidc_audience, " "),
           var.runtime.run_token_key_id,
           var.runtime.run_token_audience,
           var.runtime.portal_token_audience,

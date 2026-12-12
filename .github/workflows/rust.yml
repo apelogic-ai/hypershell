@@ -122,8 +122,8 @@ jobs:
           export RUN_TOKEN_SIGNING_KEY_ID="ci-run-token-key"
           export RUN_TOKEN_AUDIENCE="ci-gateway"
           export RUN_TOKEN_VALID_FOR_SECONDS=300
-          export GITHUB_OIDC_ISSUER="https://oidc.example.invalid"
-          export GITHUB_OIDC_AUDIENCE="ci-api"
+          export CI_OIDC_ISSUER="https://oidc.example.invalid"
+          export CI_OIDC_AUDIENCE="ci-api"
           export PORTAL_SERVICE_CLIENTS_JSON="[{\"tenantId\":\"ci-tenant\",\"clientId\":\"ci-portal-client\",\"secretSha256\":\"${portal_client_digest}\"}]"
 
           api_pid=

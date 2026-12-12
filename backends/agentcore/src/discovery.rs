@@ -1,4 +1,4 @@
-use crate::governance_graph::attach_governance_graph;
+use crate::governance_graph::attach_governance_graph_with_release;
 use crate::run_token_settings::{
     RUN_TOKEN_AUDIENCE_ENV, RUN_TOKEN_AUDIENCES_ENV, RunTokenAudienceCardinality,
     RunTokenSettingsError, parse_run_token_settings,
@@ -1054,6 +1054,7 @@ pub struct AwsDiscoveryScanner {
     lambda_client: LambdaClient,
     private_network: Option<PrivateNetworkDiscovery>,
     connection_provisioner_network: Option<String>,
+    release: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1499,7 +1500,17 @@ impl AwsDiscoveryScanner {
             lambda_client,
             private_network: None,
             connection_provisioner_network: None,
+            release: None,
         }
+    }
+
+    /// The Governor's own release, which fix playbooks use to reference the published modules.
+    #[must_use]
+    pub fn with_release(mut self, release: Option<&str>) -> Self {
+        self.release = release
+            .filter(|release| !release.trim().is_empty())
+            .map(ToOwned::to_owned);
+        self
     }
 
     #[must_use]
@@ -2013,7 +2024,7 @@ impl AwsDiscoveryScanner {
         }
         inventory.findings.extend(supplemental_findings);
         sort_findings(&mut inventory.findings);
-        attach_governance_graph(&mut inventory);
+        attach_governance_graph_with_release(&mut inventory, self.release.as_deref());
         Ok(inventory)
     }
 

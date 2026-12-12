@@ -39,7 +39,12 @@ const systems = Object.keys(baseline);
 const systemOwnedPaths = {
   github: [
     ".github",
+    "apps/api/src/systems/github",
+    // The adapter registry: the one shared file that names the adapters it wires in.
+    "apps/api/src/systems/registry.ts",
     "backends/agentcore/exit-admit.sh",
+    // The source of HyperShell's own published Terraform modules, which fix playbooks point at: hosting, not a connected system.
+    "backends/agentcore/src/published_modules.rs",
     "backends/agentcore/tests/exit_admit.rs",
     "backends/agentcore/tests/exit_workflow.rs",
     "deploy/agentcore/scripts/fetch-governor-package.sh",

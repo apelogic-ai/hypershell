@@ -130,6 +130,18 @@ describe("Scan now", () => {
     expect(screen.getByRole("button", { name: "Scan now" })).toBeEnabled();
   });
 
+  it("shows only the button when bare, for use inside a sentence", async () => {
+    const start = vi.fn().mockResolvedValue({ kind: "started", requestId: "disc-1" });
+    const progress = vi.fn().mockResolvedValue(queued);
+    render(<ScanNow bare backendId="backend-1" start={start} progress={progress} />);
+
+    expect(screen.queryByTestId("last-scanned")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Scan now" }));
+    await flush();
+    expect(start).toHaveBeenCalledWith("backend-1");
+    expect(screen.getByRole("button", { name: "Scanning…" })).toBeDisabled();
+  });
+
   it("says quietly when the backend was last scanned, with the exact time on hover and for assistive technology", () => {
     const lastScanned = { at: "2026-12-09T12:00:00Z", ago: "12 min ago", exact: "Dec 9 12:00 UTC" };
     const { rerender } = render(

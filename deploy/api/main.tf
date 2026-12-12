@@ -248,8 +248,8 @@ resource "aws_lambda_function" "api" {
       AUTHORITY_SIGNING_KEY_ID                 = var.runtime.authority_key_id
       AUTHORITY_FRESHNESS_VALID_FOR_SECONDS    = tostring(var.runtime.authority_freshness_seconds)
       AUTHORITY_ADMISSION_BEARER_SHA256        = var.runtime.authority_admission_bearer_sha256
-      GITHUB_OIDC_ISSUER                       = var.runtime.github_oidc_issuer
-      GITHUB_OIDC_AUDIENCE                     = var.runtime.github_oidc_audience
+      CI_OIDC_ISSUER                           = coalesce(var.runtime.ci_oidc_issuer, var.runtime.github_oidc_issuer)
+      CI_OIDC_AUDIENCE                         = coalesce(var.runtime.ci_oidc_audience, var.runtime.github_oidc_audience)
       RUN_TOKEN_SIGNING_KEY_ID                 = var.runtime.run_token_key_id
       RUN_TOKEN_AUDIENCE                       = var.runtime.run_token_audience
       RUN_TOKEN_VALID_FOR_SECONDS              = tostring(var.runtime.run_token_valid_seconds)

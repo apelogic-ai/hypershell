@@ -105,6 +105,61 @@ pub struct AgentInventoryFinding {
     #[doc = "Known topics are entry, runtime, network, tools, and upgrades; consumers must handle unknown topics."]
     pub topic: std::string::String,
 }
+#[doc = "`AgentInventoryFixActor`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryFixActor {
+    #[doc = "Who makes the change. Known kinds are customer and platform; consumers must handle unknown values."]
+    pub kind: std::string::String,
+    #[doc = "Names the account or system that changes and why the platform does not make the change itself."]
+    pub text: std::string::String,
+}
+#[doc = "Optional driver-supplied steps for fixing a finding, filled with the backend's real resource identifiers. Only steps that remain are listed. Consumers without it show fix."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryFixDetail {
+    pub actor: AgentInventoryFixActor,
+    #[doc = "What the fix changes, what could break, and the access it needs."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub before: ::std::option::Option<std::string::String>,
+    #[doc = "Ordered entries. Consecutive entries with the same title are alternative forms of one step."]
+    pub playbook: ::std::vec::Vec<AgentInventoryFixStep>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub undo: ::std::option::Option<AgentInventoryFixEntry>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub verify: ::std::option::Option<AgentInventoryFixEntry>,
+}
+#[doc = "`AgentInventoryFixEntry`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryFixEntry {
+    pub kind: AgentInventoryFixEntryKind,
+    pub text: std::string::String,
+}
+#[doc = "Known kinds are cli, terraform, policy, console, and note; consumers must handle unknown values. A value the customer must choose appears as a marked fill-in in angle brackets."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct AgentInventoryFixEntryKind(pub std::string::String);
+impl ::std::ops::Deref for AgentInventoryFixEntryKind {
+    type Target = std::string::String;
+    fn deref(&self) -> &std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<AgentInventoryFixEntryKind> for std::string::String {
+    fn from(value: AgentInventoryFixEntryKind) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<std::string::String> for AgentInventoryFixEntryKind {
+    fn from(value: std::string::String) -> Self {
+        Self(value)
+    }
+}
+#[doc = "`AgentInventoryFixStep`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryFixStep {
+    pub kind: AgentInventoryFixEntryKind,
+    pub text: std::string::String,
+    pub title: std::string::String,
+}
 #[doc = "`AgentInventoryGateway`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryGateway {
@@ -561,6 +616,11 @@ pub struct AgentInventoryNeutralFinding {
     pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[doc = "A driver-supplied plain-language action that fits this backend."]
     pub fix: std::string::String,
+    #[serde(
+        rename = "fixDetail",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub fix_detail: ::std::option::Option<AgentInventoryFixDetail>,
     #[doc = "Stable IDs of affected graph nodes."]
     #[serde(rename = "nodeIds")]
     pub node_ids: ::std::vec::Vec<std::string::String>,
