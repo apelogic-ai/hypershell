@@ -36,7 +36,7 @@ export function AgentManagement({
     const result = await edit(agentId, tools);
     setPending(false);
     if (result.kind === "saved") {
-      notify({ tone: "success", title: "Envelope saved." });
+      notify({ tone: "success", title: "Tools saved." });
       router.refresh();
     } else {
       setMessage(result.message);
@@ -62,7 +62,7 @@ export function AgentManagement({
       <h2 className="m-0">Manage agent</h2>
       {editing ? (
         <fieldset className="grid gap-2">
-          <legend className="text-sm font-semibold">Envelope tools</legend>
+          <legend className="text-sm font-semibold">Tools</legend>
           {availableTools.length === 0 ? (
             <p className="m-0 text-sm text-muted-foreground">This backend has not declared any tools.</p>
           ) : availableTools.map((tool) => (
@@ -87,16 +87,16 @@ export function AgentManagement({
       ) : null}
       <div className="flex flex-wrap gap-2">
         {editing ? (
-          <Button disabled={pending} onClick={() => void save()}>Save envelope</Button>
+          <Button disabled={pending} onClick={() => void save()}>Save tools</Button>
         ) : (
-          <Button disabled={pending} onClick={() => setEditing(true)}>Edit envelope</Button>
+          <Button disabled={pending} onClick={() => setEditing(true)}>Edit tools</Button>
         )}
         <Button disabled={pending} variant="outline" onClick={() => setConfirming(true)}>Unregister</Button>
       </div>
       {confirming ? (
         <div className="grid gap-3 rounded-card border border-input p-4">
           <strong>Unregister this agent?</strong>
-          <p className="m-0 text-sm">The agent identity and envelope will be removed.</p>
+          <p className="m-0 text-sm">The agent and its tool access will be removed.</p>
           <div className="flex flex-wrap gap-2">
             <Button disabled={pending} variant="destructive" onClick={() => void unregister()}>Unregister agent</Button>
             <Button disabled={pending} variant="outline" onClick={() => setConfirming(false)}>Cancel</Button>

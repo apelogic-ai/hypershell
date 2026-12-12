@@ -38,10 +38,10 @@ test("Findings shows driver-reported severity, state and remediation", async ({ 
 
   await runtime.getByRole("link", { name: "Customer support agent" }).click();
   await expect(page).toHaveURL(/\/agents\/arn%3Aaws%3Abedrock-agentcore/u);
-  await expect(page.getByRole("heading", { name: "What keeps it from being governed" })).toBeVisible();
-  await expect(page.getByText("The gateway does not have an enforced request check.", { exact: true })).toBeVisible();
-  await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Instances" }).click();
-  await expect(page.getByRole("heading", { name: "Instances" })).toBeVisible();
+  const signals = page.getByRole("list", { name: "Agent checks" });
+  await expect(signals.getByText("Admission")).toBeVisible();
+  await expect(signals.getByRole("link", { name: "Findings" }).first()).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Instances" })).toHaveCount(0);
 });
 
 test("a finding opens its exact report with resources, evidence and driver remediation", async ({ page }) => {

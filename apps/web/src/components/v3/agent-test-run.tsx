@@ -58,7 +58,7 @@ export function AgentTestRun({ agentId, envelopeTools, start }: AgentTestRunProp
         <fieldset className="grid gap-2">
           <legend className="text-sm font-semibold">Tools</legend>
           {envelopeTools.length === 0 ? (
-            <p className="m-0 text-sm text-muted-foreground">This agent has no envelope tools.</p>
+            <p className="m-0 text-sm text-muted-foreground">This agent has no tools.</p>
           ) : envelopeTools.map((tool) => (
             <label className="flex items-center gap-2 text-sm" key={tool}>
               <input

@@ -28,9 +28,9 @@ describe("agent management", () => {
 
     fireEvent.click(screen.getByRole("checkbox", { name: "readItem" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "editItem" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save envelope" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save tools" }));
     await waitFor(() => expect(edit).toHaveBeenCalledWith("review-agent", ["editItem"]));
-    expect(screen.getByRole("region", { name: "Notifications" })).toHaveTextContent("Envelope saved.");
+    expect(screen.getByRole("region", { name: "Notifications" })).toHaveTextContent("Tools saved.");
 
     fireEvent.click(screen.getByRole("button", { name: "Unregister" }));
     expect(screen.getByText("Unregister this agent?")).toBeVisible();
@@ -47,9 +47,9 @@ describe("agent management", () => {
       remove: vi.fn(),
     });
 
-    expect(screen.getByRole("button", { name: "Edit envelope" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Edit tools" })).toBeVisible();
     expect(screen.queryByRole("checkbox", { name: "readItem" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Edit envelope" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit tools" }));
     expect(screen.getByRole("checkbox", { name: "readItem" })).toBeVisible();
     expect(screen.getByText("Read")).toBeVisible();
   });

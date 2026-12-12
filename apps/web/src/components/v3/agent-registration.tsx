@@ -9,12 +9,16 @@ import type { AgentLauncher, AgentSaveResult, RegisterAgentInput } from "@/lib/a
 
 interface AgentRegistrationProps {
   launchers: AgentLauncher[];
+  initialLauncherArn?: string;
   register(input: RegisterAgentInput): Promise<AgentSaveResult>;
 }
 
-export function AgentRegistration({ launchers, register }: AgentRegistrationProps) {
+export function AgentRegistration({ launchers, initialLauncherArn, register }: AgentRegistrationProps) {
   const router = useRouter();
-  const [launcherArn, setLauncherArn] = useState(launchers[0]?.launcherArn ?? "");
+  const initialLauncher = launchers.some((item) => item.launcherArn === initialLauncherArn)
+    ? initialLauncherArn!
+    : launchers[0]?.launcherArn ?? "";
+  const [launcherArn, setLauncherArn] = useState(initialLauncher);
   const [tools, setTools] = useState<string[]>([]);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string>();
@@ -68,7 +72,7 @@ export function AgentRegistration({ launchers, register }: AgentRegistrationProp
       <Field label="Name" name="displayName" />
       <Field label="Owner" name="owner" />
       <fieldset className="grid gap-2">
-        <legend className="text-sm font-semibold">Envelope tools</legend>
+        <legend className="text-sm font-semibold">Tools</legend>
         {launcher.tools.length === 0 ? (
           <p className="m-0 text-sm text-muted-foreground">This backend has not declared any tools.</p>
         ) : launcher.tools.map((tool) => (
