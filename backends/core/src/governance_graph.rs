@@ -192,6 +192,7 @@ mod tests {
             "findings": [{
                 "code": "start_not_governed",
                 "severity": "medium",
+                "state": "open",
                 "summary": "Another start path is not governed.",
                 "capability": "admission",
                 "nodeIds": ["agent:one"],
@@ -213,7 +214,9 @@ mod tests {
 
     #[test]
     fn valid_graph_passes() {
-        assert_eq!(validate_governance_graph(&graph()), Ok(()));
+        let graph = graph();
+        assert_eq!(graph.findings[0].state, "open");
+        assert_eq!(validate_governance_graph(&graph), Ok(()));
     }
 
     #[test]

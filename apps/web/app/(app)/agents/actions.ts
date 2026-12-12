@@ -1,7 +1,13 @@
 "use server";
 
 import { readWebConfig } from "@/lib/config.ts";
-import type { AgentRemoveResult, AgentSaveResult, RegisterAgentInput } from "@/lib/agent-registration.ts";
+import type {
+  AgentRemoveResult,
+  AgentSaveResult,
+  AgentTestRunInput,
+  AgentTestRunResult,
+  RegisterAgentInput,
+} from "@/lib/agent-registration.ts";
 import { UserApiError, userApiRequest, userApiRequestVoid, UserSignInRequired } from "@/lib/user-api.ts";
 import { currentUserSession } from "@/lib/user-session.ts";
 
@@ -67,6 +73,43 @@ export async function editAgentEnvelope(agentId: string, tools: string[]): Promi
     return { kind: "saved", agentId: saved.agentId };
   } catch (error) {
     return refusal(error, "updated");
+  }
+}
+
+export async function startAgentTestRun(
+  agentId: string,
+  input: AgentTestRunInput,
+): Promise<AgentTestRunResult> {
+  const session = await ownerSession();
+  if (session === undefined) return OWNER_REFUSAL;
+  try {
+    const started = await userApiRequest<{ requestId: string; phase: "Pending" }>(
+      readWebConfig(),
+      session,
+      `/api/v1/agents/${encodeURIComponent(agentId)}/test-runs`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          tools: input.tools,
+          prompt: input.prompt,
+          spendCap: {
+            amount: input.spendCap.amount,
+            currency: input.spendCap.currency,
+          },
+        }),
+      },
+    );
+    return { kind: "started", requestId: started.requestId, status: started.phase };
+  } catch (error) {
+    if (error instanceof UserSignInRequired) {
+      return { kind: "refused", message: "Sign in again, then try starting the test run." };
+    }
+    if (error instanceof UserApiError && error.status === 403) return OWNER_REFUSAL;
+    if (error instanceof UserApiError && error.status === 404) {
+      return { kind: "refused", message: "That agent was not found." };
+    }
+    return { kind: "refused", message: "The test run could not be started. Try again." };
   }
 }
 

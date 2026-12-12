@@ -693,6 +693,7 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
                 code: "start_not_governed".to_owned(),
                 capability: ADMISSION.to_owned(),
                 severity: "medium".to_owned(),
+                state: "open".to_owned(),
                 summary: "Harness starts are not governed.".to_owned(),
                 node_ids: vec![agent_id],
                 fix: "Keep tool access behind governed gateways and restrict starts when the backend supports it."
@@ -714,6 +715,7 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
             code: code.to_owned(),
             capability: capability.to_owned(),
             severity: severity.to_owned(),
+            state: "open".to_owned(),
             summary: summary.to_owned(),
             node_ids: vec![node_id],
             fix: fix.to_owned(),
