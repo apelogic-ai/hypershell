@@ -18,7 +18,7 @@
         "connectionKind": {
           "type": "string",
           "pattern": "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$",
-          "description": "The system the connection reaches as a lower-case slug, such as jira, slack or github. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability."
+          "description": "The system the connection reaches as a lower-case slug. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability."
         },
         "name": {
           "type": "string",

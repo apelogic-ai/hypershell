@@ -1637,7 +1637,7 @@ pub struct ConnectionSpec {
     pub authorization: ConnectionSpecAuthorization,
     #[serde(rename = "backendRef")]
     pub backend_ref: StrictObjectReference,
-    #[doc = "The system the connection reaches as a lower-case slug, such as jira, slack or github. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability."]
+    #[doc = "The system the connection reaches as a lower-case slug. An open set: a system is supported where a backend's driver declares it in its connectionKinds capability."]
     #[serde(rename = "connectionKind")]
     pub connection_kind: ::std::string::String,
     #[doc = "Opaque reference into the backend secret store; never a credential value."]

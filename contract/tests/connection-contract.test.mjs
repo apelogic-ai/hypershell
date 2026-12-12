@@ -54,7 +54,7 @@ test("a connection has an immutable name, unique per tenant and system, so sever
   for (const name of ["", "Triage", "has space", "-lead", "trail-", "x".repeat(33)]) {
     assert.equal(validate({ ...example, spec: { ...example.spec, name } }), false, `name ${JSON.stringify(name)} is refused`);
   }
-  for (const connectionKind of ["", "Jira", "jira cloud", "-jira", "jira-", "x".repeat(33)]) {
+  for (const connectionKind of ["", "Example", "example system", "-example", "example-", "x".repeat(33)]) {
     assert.equal(validate({ ...example, spec: { ...example.spec, connectionKind } }), false,
       `system ${JSON.stringify(connectionKind)} is refused`);
   }
@@ -137,7 +137,7 @@ test("creating a connection may carry only a strict browser-encrypted value", as
 
   const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
   const validate = ajv.compile({ ...request, $defs: undefined });
-  const body = { backendId: "b1", connectionKind: "jira", name: "triage", authorization: { mode: "service" } };
+  const body = { backendId: "b1", connectionKind: "example-system", name: "triage", authorization: { mode: "service" } };
   assert.equal(validate(body), true, JSON.stringify(validate.errors));
   const withEncryptedValue = {
     ...body,
@@ -169,7 +169,7 @@ test("creating a connection may carry only a strict browser-encrypted value", as
     assert.equal(validate({ ...body, [field]: "x" }), false, `${field} is refused`);
   }
   assert.equal(validate({ ...withEncryptedValue, encryptedValue: { ...withEncryptedValue.encryptedValue, plaintext: "x" } }), false);
-  for (const connectionKind of ["", "Jira", "jira cloud", "-jira", "jira-", "x".repeat(33)]) {
+  for (const connectionKind of ["", "Example", "example system", "-example", "example-", "x".repeat(33)]) {
     assert.equal(validate({ ...body, connectionKind }), false, `system ${JSON.stringify(connectionKind)} is refused`);
   }
   assert.equal(validate({ ...body, authorization: { mode: "service", subjectRef: "user-1" } }), false,
@@ -468,7 +468,11 @@ test("a vault backend owns delegated consent without exposing tokens to HyperShe
   assert.equal(backendOwned.additionalProperties, false);
   assert.deepEqual([...backendOwned.required].sort(), ["owner", "scopes"]);
   assert.equal(backendOwned.properties.scopes.uniqueItems, true);
-  assert.equal(JSON.stringify(backendOwned), JSON.stringify(backendOwned).replace(/jira|agentcore/giu, ""),
+  // The known systems come from the system-name guard's list, so this test names none itself.
+  const systems = Object.keys(JSON.parse(readFileSync(new URL("fixtures/system-name-baseline.json", import.meta.url), "utf8")));
+  const implementations = new RegExp([...systems, "agentcore"].join("|"), "giu");
+  assert.ok(systems.length > 0);
+  assert.equal(JSON.stringify(backendOwned), JSON.stringify(backendOwned).replace(implementations, ""),
     "the bridge is not tied to a system or backend implementation");
 
   const request = await readJson("authorization-request.schema.json");
