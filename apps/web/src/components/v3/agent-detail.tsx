@@ -1,3 +1,4 @@
+import { Check, Minus, X } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
@@ -12,7 +13,6 @@ import type {
 import {
   agentInstances,
   inventoryText,
-  type GovernanceEdge,
   type GovernanceGraph,
   type GovernanceNode,
   type NeutralFinding,
@@ -23,13 +23,14 @@ import type { RunDetail } from "@/lib/runs.ts";
 
 import { AgentManagement } from "./agent-management.tsx";
 import { AgentTestRun } from "./agent-test-run.tsx";
+import { CopyButton } from "./copy-button.tsx";
 import { DataTable } from "./data-table.tsx";
-import { Fact, Facts } from "./facts.tsx";
 import { PageHeader } from "./page-header.tsx";
 import { RunStop, type StopRunAction } from "./run-stop.tsx";
+import { TabCount } from "./tab-count.tsx";
 import { ToneChip } from "./tone-chip.tsx";
 
-export type AgentTab = "overview" | "instances" | "envelope" | "findings" | "runs";
+export type AgentTab = "overview" | "instances" | "findings" | "runs";
 
 export interface AgentDetail {
   agent: AgentReadItem;
@@ -66,10 +67,8 @@ function nodeName(graph: GovernanceGraph, nodeId: string): string {
   return graph.nodes.find((node) => node.id === nodeId)?.displayName ?? nodeId;
 }
 
-function stateTone(state: string | undefined): "good" | "warn" | "mute" {
-  if (state === "enforced" || state === "governed" || state === "supported" || state === "fixed") return "good";
-  if (state === undefined || state === "notReported" || state === "notApplicable" || state === "unknown") return "mute";
-  return "warn";
+function isPass(state: string | undefined): boolean {
+  return state === "enforced" || state === "governed" || state === "supported" || state === "fixed";
 }
 
 function findingTone(severity: string): "high" | "warn" | "mute" {
@@ -78,124 +77,213 @@ function findingTone(severity: string): "high" | "warn" | "mute" {
   return "mute";
 }
 
-function AgentTabs({ agentId, current, vouched, findingCount }: {
+function AgentTabs({ agentId, current, findingCount, instanceCount }: {
   agentId: string;
   current: AgentTab;
-  vouched: boolean;
-  findingCount?: number;
+  findingCount: number;
+  instanceCount?: number;
 }) {
-  const tabs: Array<[AgentTab, string]> = [
-    ["overview", "Overview"],
-    ["instances", "Instances"],
-    ...(vouched ? [["envelope", "Envelope"]] as Array<[AgentTab, string]> : []),
-    ["findings", findingCount === undefined ? "Findings" : `Findings ${findingCount}`],
-    ["runs", "Runs"],
+  const tabs: Array<[AgentTab, string, number | undefined]> = [
+    ["overview", "Overview", undefined],
+    ...(instanceCount === undefined ? [] : [["instances", "Instances", instanceCount] as [AgentTab, string, number]]),
+    ["findings", "Findings", findingCount > 0 ? findingCount : undefined],
+    ["runs", "Runs", undefined],
   ];
   return (
     <nav aria-label="Agent sections" className="flex gap-5 overflow-x-auto border-b border-border">
-      {tabs.map(([tab, label]) => (
+      {tabs.map(([tab, label, count]) => (
         <Link
           key={tab}
           href={`/agents/${encodeURIComponent(agentId)}?tab=${tab}`}
           aria-current={tab === current ? "page" : undefined}
-          className={`-mb-px flex h-[38px] shrink-0 items-center border-b-2 text-sm ${
+          className={`-mb-px flex h-[38px] shrink-0 items-center gap-1.5 border-b-2 text-sm ${
             tab === current ? "border-hunter font-bold text-hunter" : "border-transparent text-muted-foreground hover:text-foreground"
           }`}
         >
-          {label}
+          {label}{count === undefined ? null : <>{" "}<TabCount count={count} /></>}
         </Link>
       ))}
     </nav>
   );
 }
 
-function ReachedPath({ graph, node }: { graph: GovernanceGraph; node: GovernanceNode }) {
-  const starts = graph.edges.filter((edge) => edge.relation === "starts" && edge.targetNodeId === node.id);
-  return (
-    <Section title="How it's reached">
-      {starts.length === 0 ? <p className="notice">No start path available.</p> : (
-        <DataTable
-          label="How this agent is reached"
-          stackOnPhone
-          columns="minmax(0,1fr) minmax(0,1fr) minmax(0,.7fr) minmax(0,1.5fr)"
-          head={["From", "To", "State", "Note"]}
-          empty="No start path available."
-          rows={starts.map((edge) => [
-            <span key="from" className="text-sm font-semibold">{nodeName(graph, edge.sourceNodeId)}</span>,
-            <span key="to" className="text-sm">{nodeName(graph, edge.targetNodeId)}</span>,
-            <ToneChip key="state" chip={{ label: inventoryText(edge.governance.state), tone: stateTone(edge.governance.state) }} />,
-            <span key="note" className="text-sm text-muted-foreground">{edge.governance.note ?? "No note."}</span>,
-          ])}
-        />
-      )}
-    </Section>
-  );
+type SignalState = "pass" | "gap" | "unknown";
+
+interface AgentSignal {
+  label: "Admission" | "Tools" | "Network" | "Identity";
+  state: SignalState;
+  text: string;
+  finding: boolean;
 }
 
-function Controls({ nodes }: { nodes: GovernanceNode[] }) {
-  const controls = nodes.filter((node) => node.role === "control");
-  return (
-    <Section title="Controls">
-      {controls.length === 0 ? <p className="notice">No controls available.</p> : (
-        <ul className="rows">
-          {controls.map((node) => (
-            <li key={node.id}>
-              <span className="flex flex-wrap items-center gap-2">
-                <strong>{node.displayName}</strong>
-                <ToneChip chip={{ label: inventoryText(node.control?.state ?? "notReported"), tone: stateTone(node.control?.state) }} />
-              </span>
-              {node.control?.note === undefined ? null : <span>{node.control.note}</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-    </Section>
-  );
+function capabilityNote(graph: GovernanceGraph | undefined, name: string): string | undefined {
+  return graph?.capabilities.find((capability) => capability.name === name)?.note;
 }
 
-function Dependencies({ graph }: { graph: GovernanceGraph }) {
-  const dependencies = graph.edges.filter((edge) => edge.relation === "dependsOn" || edge.relation === "runsAsIdentity");
-  return (
-    <Section title="Depends on">
-      {dependencies.length === 0 ? <p className="notice">No dependencies available.</p> : (
-        <ul className="rows">
-          {dependencies.map((edge) => (
-            <li key={edge.id}>
-              <strong>{inventoryText(edge.relation)}</strong>
-              <span>{nodeName(graph, edge.targetNodeId)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Section>
-  );
+function capabilityFinding(graph: GovernanceGraph | undefined, name: string): NeutralFinding | undefined {
+  return graph?.findings.find((finding) => finding.capability === name);
 }
 
-function displayNative(value: unknown): string {
-  if (value === null) return "None";
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
-  return JSON.stringify(value);
+function admissionSignal(graph: GovernanceGraph | undefined, node: GovernanceNode | undefined): AgentSignal {
+  if (graph === undefined || node === undefined) {
+    return { label: "Admission", state: "unknown", text: "No data", finding: false };
+  }
+  const edges = graph.edges.filter((edge) => edge.relation === "starts" && edge.targetNodeId === node.id);
+  const finding = capabilityFinding(graph, "admission");
+  const gap = edges.find((edge) => !isPass(edge.governance.state));
+  if (finding !== undefined || gap !== undefined) {
+    const check = gap?.governance.checkNodeId === undefined
+      ? undefined
+      : graph.nodes.find((candidate) => candidate.id === gap.governance.checkNodeId)?.control?.note;
+    return {
+      label: "Admission",
+      state: "gap",
+      text: finding?.summary ?? gap?.governance.note ?? check ?? "A start path is not checked.",
+      finding: finding !== undefined,
+    };
+  }
+  if (edges.length === 0) {
+    return { label: "Admission", state: "unknown", text: capabilityNote(graph, "admission") ?? "No data", finding: false };
+  }
+  const sources = [...new Set(edges.map((edge) => nodeName(graph, edge.sourceNodeId)))];
+  return { label: "Admission", state: "pass", text: `Only through ${sources.join(", ")}`, finding: false };
 }
 
-function BackendDetails({ node, backendType }: { node: GovernanceNode; backendType: string }) {
-  const entries = Object.entries(node.nativeDetail ?? {});
-  if (entries.length === 0) return null;
+function toolsSignal(agent: AgentReadItem, graph: GovernanceGraph | undefined, node: GovernanceNode | undefined): AgentSignal {
+  if (graph === undefined || node === undefined) {
+    return { label: "Tools", state: "unknown", text: "No data", finding: false };
+  }
+  const edges = graph.edges.filter((edge) => edge.relation === "reachesToolsVia" && edge.sourceNodeId === node.id);
+  const finding = capabilityFinding(graph, "toolRequests");
+  const state = (edge: (typeof edges)[number]) => edge.governance.checkNodeId === undefined
+    ? edge.governance.state
+    : graph.nodes.find((candidate) => candidate.id === edge.governance.checkNodeId)?.control?.state ?? edge.governance.state;
+  const gap = edges.find((edge) => !isPass(state(edge)));
+  if (finding !== undefined || gap !== undefined) {
+    return {
+      label: "Tools",
+      state: "gap",
+      text: finding?.summary ?? gap?.governance.note ?? "A tool path is not checked.",
+      finding: finding !== undefined,
+    };
+  }
+  if (edges.length === 0) {
+    return {
+      label: "Tools",
+      state: "unknown",
+      text: agent.tools?.length ? agent.tools.join(", ") : capabilityNote(graph, "toolRequests") ?? "No data",
+      finding: false,
+    };
+  }
+  const gateways = [...new Set(edges.map((edge) => nodeName(graph, edge.targetNodeId)))];
+  const tools = agent.tools?.length ? `${agent.tools.join(", ")} through ` : "Through ";
+  return { label: "Tools", state: "pass", text: `${tools}${gateways.join(", ")} (checked)`, finding: false };
+}
+
+function networkSignal(graph: GovernanceGraph | undefined): AgentSignal {
+  if (graph === undefined) return { label: "Network", state: "unknown", text: "No data", finding: false };
+  const finding = capabilityFinding(graph, "networkEgress");
+  if (finding !== undefined) return { label: "Network", state: "gap", text: finding.summary, finding: true };
+  const capability = graph.capabilities.find(({ name }) => name === "networkEgress");
+  if (capability?.status === "supported") {
+    return { label: "Network", state: "pass", text: capability.note ?? "No gap reported.", finding: false };
+  }
+  return { label: "Network", state: "unknown", text: capability?.note ?? "No data", finding: false };
+}
+
+function identitySignal(launcher: AgentLauncher | undefined, detail: AgentDetail): AgentSignal {
+  const finding = detail.findings?.find(({ code }) => code === "agent.shared-runtime.high-privilege");
+  return {
+    label: "Identity",
+    state: "gap",
+    text: finding === undefined
+      ? `Shared with ${launcher?.name ?? "its launcher"}`
+      : "Write access shares the launcher's identity.",
+    finding: finding !== undefined,
+  };
+}
+
+function agentSignals(detail: AgentDetail, launcher: AgentLauncher | undefined, graph: GovernanceGraph | undefined, node: GovernanceNode | undefined): AgentSignal[] {
+  const common = [admissionSignal(graph, node), toolsSignal(detail.agent, graph, node)];
+  return detail.agent.assurance === "vouched"
+    ? [...common, identitySignal(launcher, detail)]
+    : [...common, networkSignal(graph)];
+}
+
+function SignalMark({ state }: { state: SignalState }) {
+  const Icon = state === "pass" ? Check : state === "gap" ? X : Minus;
+  return <Icon aria-hidden="true" className={`size-4 shrink-0 ${state === "pass" ? "text-hunter" : state === "gap" ? "text-warn-foreground" : "text-muted-foreground"}`} />;
+}
+
+function Overview({ detail, graph, node, launcher, runs, now }: {
+  detail: AgentDetail;
+  graph?: GovernanceGraph;
+  node?: GovernanceNode;
+  launcher?: AgentLauncher;
+  runs: RunDetail[];
+  now: number;
+}) {
+  const signals = agentSignals(detail, launcher, graph, node);
+  const latest = [...runs].sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt))[0];
+  const startPaths = graph === undefined || node === undefined ? [] : graph.edges.filter((edge) => edge.relation === "starts" && edge.targetNodeId === node.id);
+  const controls = graph?.nodes.filter((item) => item.role === "control") ?? [];
+  const dependencies = graph === undefined || node === undefined ? [] : graph.edges.filter((edge) =>
+    edge.sourceNodeId === node.id && (edge.relation === "dependsOn" || edge.relation === "runsAsIdentity"));
   return (
-    <details className="rounded-card border border-border bg-card p-4">
-      <summary className="cursor-pointer text-sm font-semibold">Backend details · {backendType}</summary>
-      <dl className="mt-4">
-        {entries.map(([field, value]) => (
-          <div key={field}>
-            <dt>{field}</dt>
-            <dd className="break-all font-mono text-sm">{displayNative(value)}</dd>
-          </div>
+    <div className="grid gap-4">
+      <ul aria-label="Agent checks" className="m-0 grid list-none overflow-hidden rounded-card border border-border p-0">
+        {signals.map((signal) => (
+          <li className="grid grid-cols-[minmax(90px,120px)_minmax(0,1fr)_auto] items-center gap-3 border-t border-row px-4 py-3 first:border-t-0 max-[560px]:grid-cols-[minmax(0,1fr)_auto]" key={signal.label}>
+            <strong className="text-sm max-[560px]:col-span-2">{signal.label}</strong>
+            <span className="flex min-w-0 items-center gap-2 text-sm"><SignalMark state={signal.state} /><span>{signal.text}</span></span>
+            {signal.finding ? <Link className="text-sm" href={`/agents/${encodeURIComponent(detail.agent.agentId)}?tab=findings`}>Findings</Link> : <span />}
+          </li>
         ))}
-      </dl>
-    </details>
+        <li className="grid grid-cols-[minmax(90px,120px)_minmax(0,1fr)_auto] items-center gap-3 border-t border-row px-4 py-3 max-[560px]:grid-cols-[minmax(0,1fr)_auto]">
+          <strong className="text-sm max-[560px]:col-span-2">Last run</strong>
+          <span className="text-sm">{latest === undefined ? "None yet" : `${latest.result === undefined ? latest.status : inventoryText(latest.result)} · ${relativeAge(latest.startedAt, now)}`}</span>
+          <Link className="text-sm" href={`/agents/${encodeURIComponent(detail.agent.agentId)}?tab=runs`}>Runs</Link>
+        </li>
+      </ul>
+      <details className="rounded-card border border-border px-4 py-3">
+        <summary className="cursor-pointer text-sm font-semibold">Details</summary>
+        {graph === undefined || node === undefined ? <p className="mb-0 text-sm text-muted-foreground">No data</p> : (
+          <dl className="mt-3 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm max-[560px]:grid-cols-1">
+            <dt className="font-semibold">Admission path</dt>
+            <dd className="m-0">{startPaths.length === 0 ? "No data" : startPaths.map((edge) => `${nodeName(graph, edge.sourceNodeId)} → ${nodeName(graph, edge.targetNodeId)}`).join("; ")}</dd>
+            <dt className="font-semibold">Checks</dt>
+            <dd className="m-0">{controls.length === 0 ? "No data" : controls.map((control) => `${control.displayName}: ${inventoryText(control.control?.state ?? "notReported")}`).join("; ")}</dd>
+            <dt className="font-semibold">Dependencies</dt>
+            <dd className="m-0">{dependencies.length === 0 ? "No data" : dependencies.map((edge) => nodeName(graph, edge.targetNodeId)).join(", ")}</dd>
+          </dl>
+        )}
+      </details>
+    </div>
   );
 }
 
-function HighPrivilegeFinding({ detail }: { detail: AgentDetail }) {
+function Instances({ graph, node }: { graph?: GovernanceGraph; node?: GovernanceNode }) {
+  const instances = graph === undefined || node === undefined ? undefined : agentInstances(graph, node.id);
+  const items = instances?.items ?? [];
+  return (
+    <Section title="Instances">
+      <DataTable
+        label="Instances"
+        stackOnPhone
+        columns="minmax(0,1.5fr) minmax(0,.8fr) minmax(0,1fr)"
+        head={["Instance", "Status", "Kind"]}
+        empty="No data"
+        rows={items.map((instance) => [
+          <span key="instance" className="font-mono text-sm [overflow-wrap:anywhere]">{instance.displayName}</span>,
+          <span key="status" className="text-sm">{inventoryText(instance.status ?? "notReported")}</span>,
+          <span key="kind" className="text-sm">{instance.nativeKind}</span>,
+        ])}
+      />
+    </Section>
+  );
+}
+
+function SharedIdentityFinding({ detail }: { detail: AgentDetail }) {
   const finding = detail.findings?.find(({ code }) => code === "agent.shared-runtime.high-privilege");
   const tools = typeof finding?.evidence === "object" && finding.evidence !== null && Array.isArray((finding.evidence as { tools?: unknown }).tools)
     ? (finding.evidence as { tools: unknown[] }).tools.flatMap((tool) => {
@@ -207,128 +295,33 @@ function HighPrivilegeFinding({ detail }: { detail: AgentDetail }) {
   if (finding === undefined) return null;
   return (
     <section className="grid gap-3 rounded-card border border-warn bg-warn/30 p-4">
-      <h2 className="m-0 text-[15px] font-bold text-hunter">High-privilege tools on a shared runtime</h2>
-      <p className="m-0 text-sm">This vouched agent can use high-privilege tools while sharing its launcher runtime.</p>
+      <h2 className="m-0 text-[15px] font-bold text-hunter">Write access uses a shared identity</h2>
+      <p className="m-0 text-sm">Move this agent to its own runtime so its write access is isolated.</p>
       {tools.length === 0 ? null : (
         <ul className="rows">{tools.map(({ name, action }) => (
           <li key={name}><span className="font-mono">{name}</span><span>{inventoryText(action)}</span></li>
         ))}</ul>
       )}
-      <p className="m-0 text-sm"><strong>What to do:</strong> Move this agent to its own runtime so its high-privilege tools are isolated.</p>
     </section>
-  );
-}
-
-function OverviewFindings({ findings }: { findings: NeutralFinding[] }) {
-  if (findings.length === 0) return null;
-  return (
-    <Section title="What keeps it from being governed">
-      <ul className="rows">
-        {findings.map((finding) => (
-          <li key={finding.code}>
-            <strong>{finding.summary}</strong>
-            <span>{finding.fix}</span>
-          </li>
-        ))}
-      </ul>
-    </Section>
-  );
-}
-
-function Overview({ detail, graph, node }: { detail: AgentDetail; graph?: GovernanceGraph; node?: GovernanceNode }) {
-  if (graph === undefined || node === undefined) return <p className="notice">No data</p>;
-  return (
-    <div className="grid gap-6">
-      <HighPrivilegeFinding detail={detail} />
-      <OverviewFindings findings={graph.findings} />
-      <ReachedPath graph={graph} node={node} />
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Controls nodes={graph.nodes} />
-        <Dependencies graph={graph} />
-      </div>
-      <BackendDetails node={node} backendType={graph.backend.type} />
-    </div>
-  );
-}
-
-function Instances({ graph, node, agent }: { graph?: GovernanceGraph; node?: GovernanceNode; agent: AgentReadItem }) {
-  if (graph === undefined || node === undefined) return <Section title="Instances"><p className="notice">No data</p></Section>;
-  const instances = graph === undefined || node === undefined ? undefined : agentInstances(graph, node.id);
-  const status = instances?.status ?? agent.instances?.status ?? "notReported";
-  const note = instances?.note ?? agent.instances?.note;
-  if (status !== "supported") {
-    return <Section title="Instances"><p className="notice">{inventoryText(status)}{note === undefined ? "." : `. ${note}`}</p></Section>;
-  }
-  const items = instances?.items ?? [];
-  return (
-    <Section title="Instances">
-      <DataTable
-        label="Instances"
-        stackOnPhone
-        columns="minmax(0,1.5fr) minmax(0,.8fr) minmax(0,1fr)"
-        head={["Instance", "Status", "Kind"]}
-        empty="No instances are running."
-        rows={items.map((instance) => [
-          <span key="instance" className="font-mono text-sm [overflow-wrap:anywhere]">{instance.displayName}</span>,
-          <span key="status" className="text-sm">{inventoryText(instance.status ?? "notReported")}</span>,
-          <span key="kind" className="text-sm">{instance.nativeKind}</span>,
-        ])}
-      />
-    </Section>
-  );
-}
-
-function Envelope({ agent, launcher }: { agent: AgentReadItem; launcher?: AgentLauncher }) {
-  const selected = new Set(agent.tools ?? []);
-  const ceiling = new Map(launcher?.tools.map((tool) => [tool.name, tool]));
-  const names = [...new Set([...(launcher?.tools.map(({ name }) => name) ?? []), ...(agent.tools ?? [])])];
-  return (
-    <div className="grid gap-3">
-      <h2 className="m-0 text-[15px] font-bold text-hunter">What a run may use</h2>
-      <p className="m-0 text-sm text-muted-foreground">A run may use only tools in both the agent envelope and the launcher's available tools.</p>
-      <DataTable
-        label="Envelope"
-        stackOnPhone
-        columns="minmax(0,1.5fr) minmax(0,.7fr) minmax(0,.7fr) minmax(0,.7fr) minmax(0,.8fr)"
-        head={["Tool", "Effect", "Envelope", "Ceiling", "Run may use"]}
-        empty="No envelope or launcher tools available."
-        rows={names.map((name) => {
-          const tool = ceiling.get(name);
-          const inEnvelope = selected.has(name);
-          const inCeiling = tool !== undefined;
-          return [
-            <span key="tool" className="font-mono text-sm [overflow-wrap:anywhere]">{name}</span>,
-            <span key="effect" className="text-sm">{inventoryText(tool?.action ?? "notReported")}</span>,
-            <span key="envelope" className="text-sm">{inEnvelope ? "Yes" : "No"}</span>,
-            <span key="ceiling" className="text-sm">{launcher === undefined ? "Not reported" : inCeiling ? "Yes" : "No"}</span>,
-            <ToneChip key="allowed" chip={{
-              label: launcher === undefined ? "Not reported" : inEnvelope && inCeiling ? "Yes" : "No",
-              tone: launcher !== undefined && inEnvelope && inCeiling ? "good" : "mute",
-            }} />,
-          ];
-        })}
-      />
-    </div>
   );
 }
 
 function Findings({ findings, detail }: { findings: NeutralFinding[]; detail: AgentDetail }) {
   return (
     <div className="grid gap-4">
-      <HighPrivilegeFinding detail={detail} />
+      <SharedIdentityFinding detail={detail} />
       {findings.length === 0 ? (
-        detail.findings?.length ? null : <p className="notice">No findings.</p>
+        detail.findings?.length ? null : <p className="notice">No data</p>
       ) : (
         <DataTable
           label="Findings"
           stackOnPhone
-          columns="minmax(0,1.5fr) minmax(0,.65fr) minmax(0,.7fr) minmax(0,1.5fr)"
-          head={["Finding", "Severity", "State", "What to do"]}
-          empty="No findings."
+          columns="minmax(0,1.5fr) minmax(0,.65fr) minmax(0,1.5fr)"
+          head={["Finding", "Severity", "What to do"]}
+          empty="No data"
           rows={findings.map((finding) => [
-            <span key="summary" className="grid gap-1 text-sm"><strong>{finding.summary}</strong><span className="font-mono text-xs text-muted-foreground">{finding.code}</span></span>,
+            <strong key="summary" className="text-sm">{finding.summary}</strong>,
             <ToneChip key="severity" chip={{ label: inventoryText(finding.severity), tone: findingTone(finding.severity) }} />,
-            <ToneChip key="state" chip={{ label: inventoryText(finding.state ?? "notReported"), tone: stateTone(finding.state) }} />,
             <span key="fix" className="text-sm">{finding.fix}</span>,
           ])}
         />
@@ -337,22 +330,20 @@ function Findings({ findings, detail }: { findings: NeutralFinding[]; detail: Ag
   );
 }
 
-function Runs({ runs, canManage, stop }: { runs: RunDetail[]; canManage: boolean; stop: StopRunAction }) {
+function Runs({ runs, canManage, stop, now }: { runs: RunDetail[]; canManage: boolean; stop: StopRunAction; now: number }) {
   return (
     <DataTable
       label="Runs"
       stackOnPhone
-      columns="minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,.8fr) minmax(0,.8fr) minmax(0,1fr)"
-      head={["Run", "Started by", "Harness", "Status", "Result", "Started"]}
-      empty="No runs were recorded for this agent."
+      columns="minmax(0,1fr) minmax(0,1fr) minmax(0,.8fr) minmax(0,1fr)"
+      head={["Run", "Started by", "Result", "When"]}
+      empty="No data"
       rows={runs.map((run) => ({
         cells: [
           <Link key="run" href={`/runs/${encodeURIComponent(run.runId)}`} className="font-mono text-sm font-semibold underline decoration-link-underline underline-offset-[3px]">{run.runId}</Link>,
           <span key="actor" className="text-sm">{run.startedBy?.id ?? "Not recorded"}</span>,
-          <span key="harness" className="text-sm">{run.harness ?? "Not recorded"}</span>,
-          <span key="status" className="text-sm">{run.status}</span>,
-          <span key="result" className="text-sm">{run.result === undefined ? "Not recorded" : inventoryText(run.result)}</span>,
-          <time key="started" className="text-sm" dateTime={run.startedAt}>{new Date(run.startedAt).toLocaleString()}</time>,
+          <span key="result" className="text-sm">{inventoryText(run.result ?? run.status)}</span>,
+          <time key="started" className="text-sm" dateTime={run.startedAt}>{relativeAge(run.startedAt, now)}</time>,
         ],
         detail: canManage && run.canStop ? <RunStop runId={run.runId} stop={stop} /> : undefined,
       }))}
@@ -360,77 +351,84 @@ function Runs({ runs, canManage, stop }: { runs: RunDetail[]; canManage: boolean
   );
 }
 
-export function AgentDetailView({ detail, launcher, runs, tab, canManage, now, actions }: {
+function Metadata({ detail, launcher, now }: { detail: AgentDetail; launcher?: AgentLauncher; now: number }) {
+  const { agent } = detail;
+  const row = agentRows([agent])[0]!;
+  const vouched = agent.assurance === "vouched";
+  const kind = vouched ? `Agent on ${launcher?.name ?? "a launcher"}` : agent.kind ?? "Not reported";
+  const identity = vouched ? `Shared with ${launcher?.name ?? "its launcher"}` : agent.assurance === "attested" ? "Own" : row.assurance;
+  return (
+    <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm max-[560px]:grid-cols-1 max-[560px]:gap-y-0">
+      <dt className="font-semibold">Backend</dt>
+      <dd className="m-0">{agent.backend === undefined ? "Not reported" : <Link href={`/backends/${encodeURIComponent(agent.backend.id)}`}>{agent.backend.name}</Link>}</dd>
+      <dt className="font-semibold">Kind</dt><dd className="m-0">{kind}</dd>
+      <dt className="font-semibold">Identity</dt><dd className="m-0">{identity}</dd>
+      <dt className="font-semibold">Last seen</dt><dd className="m-0">{agent.lastSeenAt === undefined ? "Never seen" : relativeAge(agent.lastSeenAt, now)}</dd>
+      <dt className="font-semibold">ID</dt>
+      <dd className="m-0 flex min-w-0 items-center gap-1">
+        <span className="min-w-0 break-all font-mono text-[13px]">{agent.agentId}</span>
+        <CopyButton label="Copy ID" value={agent.agentId} />
+      </dd>
+    </dl>
+  );
+}
+
+export function AgentDetailView({ detail, launcher, runs, tab, canManage, isLauncher, now, actions }: {
   detail: AgentDetail;
   launcher?: AgentLauncher;
   runs: RunDetail[];
   tab: AgentTab;
   canManage: boolean;
+  isLauncher: boolean;
   now: number;
   actions: AgentDetailActions;
 }) {
   const { agent } = detail;
-  const [row] = agentRows([agent]);
   const graph = detail.graphStatus?.status === "reported" ? detail.graph : undefined;
   const node = agentNode({ ...detail, graph });
   const vouched = agent.assurance === "vouched";
-  const current = tab === "envelope" && !vouched ? "overview" : tab;
-  const legacyFindingCount = detail.findings?.length ?? 0;
-  const findingCount = graph === undefined
-    ? legacyFindingCount === 0 ? undefined : legacyFindingCount
-    : graph.findings.length + legacyFindingCount;
-  const instanceText = agent.instances?.status === "supported"
-    ? `${agent.instances.count ?? 0} found`
-    : inventoryText(agent.instances?.status ?? "notReported");
+  const findingCount = (graph?.findings.length ?? 0) + (detail.findings?.length ?? 0);
+  const instances = graph === undefined || node === undefined ? undefined : agentInstances(graph, node.id);
+  const instanceCount = instances?.status === "supported" ? instances.items.length : undefined;
+  const current = tab === "instances" && instanceCount === undefined ? "overview" : tab;
+  const signals = agentSignals(detail, launcher, graph, node);
+  const passing = signals.filter((signal) => signal.state === "pass").length;
+  const actionsView = canManage ? (
+    <>
+      {isLauncher ? (
+        <Button asChild variant="outline"><Link href={`/agents/register?launcher=${encodeURIComponent(agent.agentId)}`}>Add agent to this launcher</Link></Button>
+      ) : null}
+      <Button asChild><Link href="#test-run">Test run</Link></Button>
+      {vouched ? <Button asChild variant="outline"><Link href="#manage-agent">Edit tools</Link></Button> : null}
+      {vouched ? <Button asChild variant="outline"><Link href="#manage-agent">Unregister</Link></Button> : null}
+    </>
+  ) : undefined;
   return (
     <>
       <PageHeader
         title={agent.displayName}
         back={{ href: "/agents", label: "← Agents" }}
-        badges={(
-          <>
-            {agent.backend === undefined ? null : <ToneChip chip={{ label: agent.backend.type, tone: "info" }} />}
-            <ToneChip chip={{ label: row!.assurance, tone: vouched || agent.assurance === "attested" ? "good" : "mute" }} />
-            <ToneChip chip={{ label: row!.governance, tone: stateTone(agent.governanceState) }} />
-          </>
-        )}
-        actions={canManage ? (
-          <>
-            {agent.launcherArn === undefined ? <Button asChild variant="outline"><Link href="/agents/register">Register agent</Link></Button> : null}
-            {agent.launcherArn === undefined ? null : <Button asChild><Link href="#test-run">Test run</Link></Button>}
-          </>
-        ) : undefined}
+        badges={<span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${passing === signals.length ? "bg-good text-good-foreground" : "bg-warn text-warn-foreground"}`}>{passing} of {signals.length} checks</span>}
+        actions={actionsView}
       />
-      <Facts>
-        <Fact label="Agent ID" mono>{agent.agentId}</Fact>
-        <Fact label="Backend">{agent.backend === undefined ? "Not reported" : (
-          <Link href={`/backends/${encodeURIComponent(agent.backend.id)}`}>{agent.backend.name}</Link>
-        )}</Fact>
-        <Fact label="Kind">{agent.kind ?? "Not reported"}</Fact>
-        <Fact label="Identity">{row!.assurance}{agent.identityNote === undefined ? "" : ` · ${agent.identityNote}`}</Fact>
-        <Fact label="Instances">{instanceText}{agent.instances?.note === undefined ? "" : ` · ${agent.instances.note}`}</Fact>
-        <Fact label="Last seen">{agent.lastSeenAt === undefined ? "Never seen" : relativeAge(agent.lastSeenAt, now)}</Fact>
-        {agent.owner === undefined ? null : <Fact label="Owner">{agent.owner}</Fact>}
-        {agent.launcherArn === undefined ? null : <Fact label="Launcher" mono>{agent.launcherArn}</Fact>}
-      </Facts>
-      <AgentTabs agentId={agent.agentId} current={current} vouched={vouched} findingCount={findingCount} />
-      {current === "overview" ? <Overview detail={detail} graph={graph} node={node} /> : null}
-      {current === "instances" ? <Instances graph={graph} node={node} agent={agent} /> : null}
-      {current === "envelope" ? <Envelope agent={agent} launcher={launcher} /> : null}
-      {current === "findings" ? graph === undefined
-        ? <p className="notice">No data</p>
-        : <Findings findings={graph.findings} detail={detail} /> : null}
-      {current === "runs" ? <Runs runs={runs} canManage={canManage} stop={actions.stop} /> : null}
-      {canManage && agent.launcherArn !== undefined ? (
-        <div id="test-run" className="grid gap-8 border-t border-border pt-6 lg:grid-cols-2">
-          <AgentTestRun agentId={agent.agentId} envelopeTools={agent.tools ?? []} start={actions.start} />
-          <AgentManagement
-            agentId={agent.agentId}
-            availableTools={launcher?.tools ?? (agent.tools ?? []).map((name) => ({ name }))}
-            selectedTools={agent.tools ?? []}
-            edit={actions.edit}
-            remove={actions.remove}
-          />
+      <Metadata detail={detail} launcher={launcher} now={now} />
+      <AgentTabs agentId={agent.agentId} current={current} findingCount={findingCount} instanceCount={instanceCount} />
+      {current === "overview" ? <Overview detail={detail} graph={graph} node={node} launcher={launcher} runs={runs} now={now} /> : null}
+      {current === "instances" ? <Instances graph={graph} node={node} /> : null}
+      {current === "findings" ? <Findings findings={graph?.findings ?? []} detail={detail} /> : null}
+      {current === "runs" ? <Runs runs={runs} canManage={canManage} stop={actions.stop} now={now} /> : null}
+      {canManage ? (
+        <div className={`grid gap-8 border-t border-border pt-6 ${vouched ? "lg:grid-cols-2" : ""}`}>
+          <div id="test-run"><AgentTestRun agentId={agent.agentId} envelopeTools={agent.tools ?? []} start={actions.start} /></div>
+          {vouched ? (
+            <div id="manage-agent"><AgentManagement
+              agentId={agent.agentId}
+              availableTools={launcher?.tools ?? (agent.tools ?? []).map((name) => ({ name }))}
+              selectedTools={agent.tools ?? []}
+              edit={actions.edit}
+              remove={actions.remove}
+            /></div>
+          ) : null}
         </div>
       ) : null}
     </>

@@ -11,7 +11,11 @@ import { readAgentLaunchers } from "../launchers.ts";
 export const dynamic = "force-dynamic";
 const RETURN_PATH = "/agents/register";
 
-export default async function RegisterAgentPage() {
+export default async function RegisterAgentPage({ searchParams }: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const query = await searchParams;
+  const requestedLauncher = Array.isArray(query.launcher) ? query.launcher[0] : query.launcher;
   const session = await userSession(RETURN_PATH);
   if (session.role !== "admin") {
     return <Page><p className="notice">Only the organization owner can register agents.</p></Page>;
@@ -25,6 +29,7 @@ export default async function RegisterAgentPage() {
       </p>
       <AgentRegistration
         launchers={launchers}
+        initialLauncherArn={requestedLauncher}
         register={registerAgent}
       />
       <p className="m-0 text-sm"><Link href="/agents">Cancel</Link></p>

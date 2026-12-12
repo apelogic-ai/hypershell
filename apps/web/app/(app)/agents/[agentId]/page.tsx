@@ -10,6 +10,7 @@ import {
   type AgentTab,
 } from "@/components/v3/agent-detail.tsx";
 import { readWebConfig } from "@/lib/config.ts";
+import type { AgentReadItem } from "@/lib/onboarding.ts";
 import type { RunDetail, RunSummary } from "@/lib/runs.ts";
 import type { Session } from "@/lib/session.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
@@ -31,7 +32,7 @@ function decodedAgentId(value: string): string {
 
 function selectedTab(value: string | string[] | undefined): AgentTab {
   const tab = Array.isArray(value) ? value[0] : value;
-  return tab === "instances" || tab === "envelope" || tab === "findings" || tab === "runs"
+  return tab === "instances" || tab === "findings" || tab === "runs"
     ? tab
     : "overview";
 }
@@ -69,16 +70,20 @@ async function AgentSummary({ session, agentId, returnPath, tab }: {
   }
 
   const canManage = session.role === "admin";
-  const shouldReadLauncher = detail.agent.launcherArn !== undefined && (canManage || tab === "envelope");
+  const shouldReadLaunchers = detail.agent.launcherArn !== undefined || canManage;
+  let launchers = [];
+  let agentItems: AgentReadItem[] = [];
   let launcher;
   let runs: RunDetail[] = [];
   try {
-    [launcher, runs] = await Promise.all([
-      shouldReadLauncher
-        ? readAgentLaunchers(session).then((items) => items.find((item) => item.launcherArn === detail.agent.launcherArn))
-        : Promise.resolve(undefined),
-      tab === "runs" ? recentRuns(session, detail.agent.agentId) : Promise.resolve([]),
+    [launchers, runs, agentItems] = await Promise.all([
+      shouldReadLaunchers ? readAgentLaunchers(session) : Promise.resolve([]),
+      tab === "overview" || tab === "runs" ? recentRuns(session, detail.agent.agentId) : Promise.resolve([]),
+      canManage
+        ? userApiRequest<{ agentItems: AgentReadItem[] }>(readWebConfig(), session, "/api/v1/agents").then((result) => result.agentItems)
+        : Promise.resolve([]),
     ]);
+    launcher = launchers.find((item) => item.launcherArn === detail.agent.launcherArn);
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
     throw error;
@@ -91,6 +96,7 @@ async function AgentSummary({ session, agentId, returnPath, tab }: {
       runs={runs}
       tab={tab}
       canManage={canManage}
+      isLauncher={agentItems.some((item) => item.launcherArn === detail.agent.agentId)}
       now={Date.now()}
       actions={{
         edit: editAgentEnvelope,
