@@ -3340,7 +3340,7 @@ export interface components {
             findings: components["schemas"]["neutralFinding"][];
         };
         governanceGraphStatus: {
-            /** @description Known statuses are reported and withheld; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed. */
+            /** @description Known statuses are reported, withheld, and notReported; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed. NotReported means the Governor did not report a graph. */
             status: string;
             /** @description A plain-language explanation when the graph is withheld. */
             reason?: string;
@@ -3442,7 +3442,7 @@ export interface components {
                     referenceId: string;
                 };
                 governanceGraphStatus: {
-                    /** @description Known statuses are reported and withheld; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed. */
+                    /** @description Known statuses are reported, withheld, and notReported; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed. NotReported means the Governor did not report a graph. */
                     status: string;
                     /** @description A plain-language explanation when the graph is withheld. */
                     reason?: string;

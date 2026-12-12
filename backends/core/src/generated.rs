@@ -321,7 +321,7 @@ pub struct AgentInventoryGovernanceGraphStatus {
     #[doc = "A plain-language explanation when the graph is withheld."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub reason: ::std::option::Option<std::string::String>,
-    #[doc = "Known statuses are reported and withheld; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed."]
+    #[doc = "Known statuses are reported, withheld, and notReported; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed. NotReported means the Governor did not report a graph."]
     pub status: std::string::String,
     #[serde(
         rename = "validationError",

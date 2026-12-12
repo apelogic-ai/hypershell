@@ -8,14 +8,14 @@ The canonical schema is `contract/governor/v0/agent-inventory.schema.json#/$defs
 
 New inventory reports set:
 
-- `graphStatus`: `reported` when `graph` is present, or `withheld` with a plain reason and the validation error kind and referenced ID when the driver built an invalid graph;
+- `graphStatus`: `reported` when `graph` is present, `withheld` with a plain reason and the validation error kind and referenced ID when the driver built an invalid graph, or `notReported` when the Governor did not report a graph;
 - `graph`: the neutral graph described here when `graphStatus` is `reported`;
 - `driverDetail`: an opaque, non-secret object owned by the driver;
 - the v0 compatibility fields required by the existing inventory envelope.
 
 The compatibility fields are temporary inputs for older consumers. A new non-AgentCore driver may report their required arrays as empty. Generic consumers must use `graph`, never inspect `driverDetail`, and never infer governance from a compatibility field. AgentCore repeats its current discovery arrays in `driverDetail.agentcore` while v0 consumers migrate.
 
-A report without `graph` means the graph was not reported. A consumer shows that state and must not describe an agent, path, or backend as governed—or as having no findings—on the strength of a missing graph. The same rule applies when `graphStatus.status` is `withheld`. Until consumers move to the graph, the existing root `findings` remain the source of governance gaps; withholding an invalid graph does not remove or change those root findings or the resource inventory.
+A report without `graph` means the graph was not reported, whether `graphStatus.status` is `notReported` or the status is absent on an older report. A consumer shows that state and must not describe an agent, path, or backend as governed—or as having no findings—on the strength of a missing graph. The same rule applies when `graphStatus.status` is `withheld`. Until consumers move to the graph, the existing root `findings` remain the source of governance gaps; withholding an invalid graph does not remove or change those root findings or the resource inventory.
 
 Every graph has `backend`, `capabilities`, `nodes`, `edges`, and `findings`. Backend `type` is a stable open driver identifier. Backend `name` is suitable for display.
 

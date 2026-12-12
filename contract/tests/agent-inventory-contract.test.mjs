@@ -358,6 +358,13 @@ test("graph status distinguishes reported, withheld, and older reports", async (
   const older = await readJson("examples/agent-inventory.valid.json");
   assert.equal(validate(older), true, validate.errors?.map(String).join("\n"));
 
+  const notReported = structuredClone(older);
+  notReported.graphStatus = {
+    status: "notReported",
+    reason: "This Governor did not report a governance graph.",
+  };
+  assert.equal(validate(notReported), true, validate.errors?.map(String).join("\n"));
+
   const reported = structuredClone(older);
   reported.graph = structuredClone(validGovernanceGraph);
   reported.graphStatus = { status: "reported" };
