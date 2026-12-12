@@ -61,7 +61,7 @@ export async function encryptConnectionValue(
   randomBytes: (length: number) => Uint8Array = defaultRandomBytes,
 ): Promise<EncryptedConnectionValue> {
   const key = input.encryptionKeys.find(isSupportedEncryptionKey);
-  if (key === undefined) throw new Error("This backend cannot encrypt a Jira connection yet.");
+  if (key === undefined) throw new Error("This backend cannot encrypt this connection yet.");
 
   const plaintext = canonicalize(input.value);
   if (plaintext === undefined || plaintext === null) {

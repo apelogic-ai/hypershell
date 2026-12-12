@@ -55,6 +55,7 @@ const systemOwnedPaths = {
     "backends/agentcore/tests/connection_provisioning.rs",
     "backends/agentcore/tests/delegated_authorization.rs",
     "backends/agentcore/tests/provisioner_process.rs",
+    "deploy/agentcore/connection-recipes.tf",
   ],
 };
 
