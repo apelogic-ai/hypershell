@@ -19,8 +19,10 @@ import {
   gatewayConfiguration,
   interceptorSlotText,
   gatewayRole,
+  graphNotReportedText,
   inventoryCount,
   openFindingCount,
+  reportedFindingCount,
   scanRows,
   statusChip,
   targetTypeText,
@@ -156,10 +158,12 @@ test("an agent's open findings are those about its runtime, endpoints and the ga
   assert.equal(openFindingCount(inventory, inventory.runtimes[0]!), 2);
 });
 
-test("the inventory count uses only the reported neutral graph", () => {
+test("tab counts use the map when present and legacy root data otherwise", () => {
   assert.equal(inventoryCount(inventory), 6);
-  assert.equal(inventoryCount({
+  const legacy = {
     ...inventory,
+    graph: undefined,
+    graphStatus: { status: "notReported" },
     harnesses: [{
       harnessArn: "arn:example:harness/managed",
       harnessId: "managed",
@@ -170,8 +174,19 @@ test("the inventory count uses only the reported neutral graph", () => {
       tools: [],
       hooks: [],
     }],
-  }), 6);
-  assert.equal(inventoryCount({ ...inventory, graphStatus: { status: "notReported" } }), undefined);
+  };
+  assert.equal(inventoryCount(legacy), 4);
+  assert.equal(reportedFindingCount(legacy), 3);
+  assert.equal(reportedFindingCount({ ...legacy, findings: [] }), undefined);
+});
+
+test("missing or withheld map data has one owner-facing message", () => {
+  assert.equal(graphNotReportedText({ ...inventory, graph: undefined, graphStatus: { status: "notReported" } }), "No data");
+  assert.equal(graphNotReportedText({
+    ...inventory,
+    graph: undefined,
+    graphStatus: { status: "withheld", reason: "Internal validation detail." },
+  }), "No data");
 });
 
 test("agent instances are listed only when the neutral capability says the list is complete", () => {
@@ -224,7 +239,7 @@ test("scans are the latest report and each requested discovery, newest first, wi
   notReported.inventory.graphStatus = { status: "withheld", reason: "The graph was invalid." };
   delete notReported.inventory.graph;
   notReported.reports = [{ reportedAt: notReported.reportedAt, source: "scheduled" }];
-  assert.equal(scanRows(notReported, [])[0]?.detail, "Graph not reported");
+  assert.equal(scanRows(notReported, [])[0]?.detail, "No data");
 });
 
 test("the backend page opens on the Map tab and knows its four tabs", () => {

@@ -46,12 +46,12 @@ async function FindingSection({ session, backendId, findingIndex, report, return
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
     if (error instanceof UserApiError && error.status === 404) {
-      return unavailable(backendId, "This backend or inventory report was not found.");
+      return unavailable(backendId, "This backend or scan data was not found.");
     }
     throw error;
   }
   if (view.inventory.graphStatus?.status !== "reported" || view.inventory.graph === undefined) {
-    return unavailable(backendId, "This backend has not reported a neutral governance graph for the finding.");
+    return unavailable(backendId, "No data");
   }
   return (
     <BackendFindingDetail

@@ -82,13 +82,13 @@ function AgentTabs({ agentId, current, vouched, findingCount }: {
   agentId: string;
   current: AgentTab;
   vouched: boolean;
-  findingCount: number;
+  findingCount?: number;
 }) {
   const tabs: Array<[AgentTab, string]> = [
     ["overview", "Overview"],
     ["instances", "Instances"],
     ...(vouched ? [["envelope", "Envelope"]] as Array<[AgentTab, string]> : []),
-    ["findings", `Findings ${findingCount}`],
+    ["findings", findingCount === undefined ? "Findings" : `Findings ${findingCount}`],
     ["runs", "Runs"],
   ];
   return (
@@ -113,18 +113,18 @@ function ReachedPath({ graph, node }: { graph: GovernanceGraph; node: Governance
   const starts = graph.edges.filter((edge) => edge.relation === "starts" && edge.targetNodeId === node.id);
   return (
     <Section title="How it's reached">
-      {starts.length === 0 ? <p className="notice">No start path was reported.</p> : (
+      {starts.length === 0 ? <p className="notice">No start path available.</p> : (
         <DataTable
           label="How this agent is reached"
           stackOnPhone
           columns="minmax(0,1fr) minmax(0,1fr) minmax(0,.7fr) minmax(0,1.5fr)"
           head={["From", "To", "State", "Note"]}
-          empty="No start path was reported."
+          empty="No start path available."
           rows={starts.map((edge) => [
             <span key="from" className="text-sm font-semibold">{nodeName(graph, edge.sourceNodeId)}</span>,
             <span key="to" className="text-sm">{nodeName(graph, edge.targetNodeId)}</span>,
             <ToneChip key="state" chip={{ label: inventoryText(edge.governance.state), tone: stateTone(edge.governance.state) }} />,
-            <span key="note" className="text-sm text-muted-foreground">{edge.governance.note ?? "No note reported."}</span>,
+            <span key="note" className="text-sm text-muted-foreground">{edge.governance.note ?? "No note."}</span>,
           ])}
         />
       )}
@@ -136,7 +136,7 @@ function Controls({ nodes }: { nodes: GovernanceNode[] }) {
   const controls = nodes.filter((node) => node.role === "control");
   return (
     <Section title="Controls">
-      {controls.length === 0 ? <p className="notice">No controls were reported.</p> : (
+      {controls.length === 0 ? <p className="notice">No controls available.</p> : (
         <ul className="rows">
           {controls.map((node) => (
             <li key={node.id}>
@@ -157,7 +157,7 @@ function Dependencies({ graph }: { graph: GovernanceGraph }) {
   const dependencies = graph.edges.filter((edge) => edge.relation === "dependsOn" || edge.relation === "runsAsIdentity");
   return (
     <Section title="Depends on">
-      {dependencies.length === 0 ? <p className="notice">No dependencies were reported.</p> : (
+      {dependencies.length === 0 ? <p className="notice">No dependencies available.</p> : (
         <ul className="rows">
           {dependencies.map((edge) => (
             <li key={edge.id}>
@@ -236,27 +236,23 @@ function OverviewFindings({ findings }: { findings: NeutralFinding[] }) {
 }
 
 function Overview({ detail, graph, node }: { detail: AgentDetail; graph?: GovernanceGraph; node?: GovernanceNode }) {
+  if (graph === undefined || node === undefined) return <p className="notice">No data</p>;
   return (
     <div className="grid gap-6">
       <HighPrivilegeFinding detail={detail} />
-      <OverviewFindings findings={graph?.findings ?? []} />
-      {graph === undefined || node === undefined ? (
-        <p className="notice">The backend did not report a governance graph for this agent.</p>
-      ) : (
-        <>
-          <ReachedPath graph={graph} node={node} />
-          <div className="grid gap-6 lg:grid-cols-2">
-            <Controls nodes={graph.nodes} />
-            <Dependencies graph={graph} />
-          </div>
-          <BackendDetails node={node} backendType={graph.backend.type} />
-        </>
-      )}
+      <OverviewFindings findings={graph.findings} />
+      <ReachedPath graph={graph} node={node} />
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Controls nodes={graph.nodes} />
+        <Dependencies graph={graph} />
+      </div>
+      <BackendDetails node={node} backendType={graph.backend.type} />
     </div>
   );
 }
 
 function Instances({ graph, node, agent }: { graph?: GovernanceGraph; node?: GovernanceNode; agent: AgentReadItem }) {
+  if (graph === undefined || node === undefined) return <Section title="Instances"><p className="notice">No data</p></Section>;
   const instances = graph === undefined || node === undefined ? undefined : agentInstances(graph, node.id);
   const status = instances?.status ?? agent.instances?.status ?? "notReported";
   const note = instances?.note ?? agent.instances?.note;
@@ -289,13 +285,13 @@ function Envelope({ agent, launcher }: { agent: AgentReadItem; launcher?: AgentL
   return (
     <div className="grid gap-3">
       <h2 className="m-0 text-[15px] font-bold text-hunter">What a run may use</h2>
-      <p className="m-0 text-sm text-muted-foreground">A run may use only tools in both the agent envelope and the launcher's reported ceiling.</p>
+      <p className="m-0 text-sm text-muted-foreground">A run may use only tools in both the agent envelope and the launcher's available tools.</p>
       <DataTable
         label="Envelope"
         stackOnPhone
         columns="minmax(0,1.5fr) minmax(0,.7fr) minmax(0,.7fr) minmax(0,.7fr) minmax(0,.8fr)"
         head={["Tool", "Effect", "Envelope", "Ceiling", "Run may use"]}
-        empty="No envelope or launcher tools were reported."
+        empty="No envelope or launcher tools available."
         rows={names.map((name) => {
           const tool = ceiling.get(name);
           const inEnvelope = selected.has(name);
@@ -321,14 +317,14 @@ function Findings({ findings, detail }: { findings: NeutralFinding[]; detail: Ag
     <div className="grid gap-4">
       <HighPrivilegeFinding detail={detail} />
       {findings.length === 0 ? (
-        detail.findings?.length ? null : <p className="notice">No findings were reported.</p>
+        detail.findings?.length ? null : <p className="notice">No findings.</p>
       ) : (
         <DataTable
           label="Findings"
           stackOnPhone
           columns="minmax(0,1.5fr) minmax(0,.65fr) minmax(0,.7fr) minmax(0,1.5fr)"
           head={["Finding", "Severity", "State", "What to do"]}
-          empty="No findings were reported."
+          empty="No findings."
           rows={findings.map((finding) => [
             <span key="summary" className="grid gap-1 text-sm"><strong>{finding.summary}</strong><span className="font-mono text-xs text-muted-foreground">{finding.code}</span></span>,
             <ToneChip key="severity" chip={{ label: inventoryText(finding.severity), tone: findingTone(finding.severity) }} />,
@@ -379,9 +375,12 @@ export function AgentDetailView({ detail, launcher, runs, tab, canManage, now, a
   const node = agentNode({ ...detail, graph });
   const vouched = agent.assurance === "vouched";
   const current = tab === "envelope" && !vouched ? "overview" : tab;
-  const findingCount = (graph?.findings.length ?? 0) + (detail.findings?.length ?? 0);
+  const legacyFindingCount = detail.findings?.length ?? 0;
+  const findingCount = graph === undefined
+    ? legacyFindingCount === 0 ? undefined : legacyFindingCount
+    : graph.findings.length + legacyFindingCount;
   const instanceText = agent.instances?.status === "supported"
-    ? `${agent.instances.count ?? 0} reported`
+    ? `${agent.instances.count ?? 0} found`
     : inventoryText(agent.instances?.status ?? "notReported");
   return (
     <>
@@ -418,7 +417,9 @@ export function AgentDetailView({ detail, launcher, runs, tab, canManage, now, a
       {current === "overview" ? <Overview detail={detail} graph={graph} node={node} /> : null}
       {current === "instances" ? <Instances graph={graph} node={node} agent={agent} /> : null}
       {current === "envelope" ? <Envelope agent={agent} launcher={launcher} /> : null}
-      {current === "findings" ? <Findings findings={graph?.findings ?? []} detail={detail} /> : null}
+      {current === "findings" ? graph === undefined
+        ? <p className="notice">No data</p>
+        : <Findings findings={graph.findings} detail={detail} /> : null}
       {current === "runs" ? <Runs runs={runs} canManage={canManage} stop={actions.stop} /> : null}
       {canManage && agent.launcherArn !== undefined ? (
         <div id="test-run" className="grid gap-8 border-t border-border pt-6 lg:grid-cols-2">

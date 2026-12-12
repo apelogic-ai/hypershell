@@ -105,7 +105,7 @@ function detailValue(value: unknown): string | undefined {
 function nodeFacts(node: GovernanceNode): MapFact[] {
   return [
     { label: "Role", value: inventoryText(node.role) },
-    { label: "Native kind", value: node.nativeKind },
+    { label: "Type", value: node.nativeKind },
     ...(node.status === undefined ? [] : [{ label: "Status", value: node.status }]),
     ...(node.identity === undefined ? [] : [
       { label: "Identity", value: inventoryText(node.identity.mode) },

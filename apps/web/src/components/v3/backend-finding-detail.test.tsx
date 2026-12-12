@@ -102,7 +102,7 @@ describe("backend finding detail", () => {
   it("does not silently select a different finding after a new report", () => {
     render(<BackendFindingDetail view={view} findingIndex={0} expectedReportedAt="2026-12-12T18:00:00Z" />);
 
-    expect(screen.getByText("This finding came from an older inventory report.")).toBeInTheDocument();
+    expect(screen.getByText("This finding came from an older scan.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to current findings" })).toHaveAttribute(
       "href", "/backends/backend%20one?tab=findings",
     );
@@ -112,7 +112,7 @@ describe("backend finding detail", () => {
   it("says plainly when the selected finding is absent", () => {
     render(<BackendFindingDetail view={view} findingIndex={9} expectedReportedAt={view.reportedAt} />);
 
-    expect(screen.getByText("This finding is no longer in the current inventory report.")).toBeInTheDocument();
+    expect(screen.getByText("This finding is no longer in the current scan.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to current findings" })).toBeInTheDocument();
   });
 });

@@ -69,7 +69,7 @@ test("the backend opens on the complete neutral relationship map", async ({ page
   await support.click();
   const panel = page.getByRole("complementary", { name: "Customer support agent details" });
   await expect(panel.getByText("Role", { exact: true }).locator("+ dd")).toHaveText("Agent");
-  await expect(panel.getByText("Native kind", { exact: true }).locator("+ dd")).toHaveText("AgentCore runtime");
+  await expect(panel.getByText("Type", { exact: true }).locator("+ dd")).toHaveText("AgentCore runtime");
   await expect(panel).toContainText("The agent can be started outside an enforced entry path.");
   await expect(panel.getByRole("link", { name: "Open agent" })).toHaveAttribute(
     "href", SUPPORT_AGENT,
@@ -83,13 +83,13 @@ test("the backend opens on the complete neutral relationship map", async ({ page
   await expectReadOnly(page);
 });
 
-test("the Inventory tab lists neutral resources, capabilities and native detail", async ({ page }) => {
+test("the Inventory tab lists resources, coverage and details", async ({ page }) => {
   await page.goto(`${PRODUCTION}?tab=inventory`);
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
   await expect(tabs.getByRole("link", { name: "Inventory 24" })).toHaveAttribute("aria-current", "page");
 
   const resources = page.getByRole("table", { name: "Resources" });
-  await expect(resources.getByRole("columnheader")).toHaveText(["Resource", "Role", "Native kind", "Status", "Findings"]);
+  await expect(resources.getByRole("columnheader")).toHaveText(["Resource", "Role", "Type", "Status", "Findings"]);
   await expect(resources.getByRole("row")).toHaveCount(25);
   const rows = await Promise.all(await rowTexts(resources));
   expect(rows.find((cells) => cells[0]?.includes("Customer support agent"))?.slice(1)).toEqual([
@@ -102,14 +102,14 @@ test("the Inventory tab lists neutral resources, capabilities and native detail"
     "href", SUPPORT_AGENT,
   );
 
-  const capabilities = page.getByRole("table", { name: "Capabilities" });
-  await expect(capabilities.getByRole("row")).toHaveCount(7);
-  await expect(capabilities).toContainText("Instance inventoryNot reported");
-  await expect(capabilities).toContainText("AdmissionSupported");
+  const coverage = page.getByRole("table", { name: "Coverage" });
+  await expect(coverage.getByRole("row")).toHaveCount(7);
+  await expect(coverage).toContainText("Instance inventoryNot reported");
+  await expect(coverage).toContainText("AdmissionSupported");
 
-  const nativeDetail = page.getByRole("table", { name: "Native detail" });
-  await expect(nativeDetail).toContainText("Customer support agentExecution role ARN");
-  await expect(nativeDetail).toContainText("ticketsTool count5");
+  const details = page.getByRole("table", { name: "Details" });
+  await expect(details).toContainText("Customer support agentExecution role ARN");
+  await expect(details).toContainText("ticketsTool count5");
   for (const providerTable of ["Agents", "Inference", "Gateways", "Tool targets"]) {
     await expect(page.getByRole("table", { name: providerTable })).toHaveCount(0);
   }
@@ -130,7 +130,7 @@ test("the Governor tab lists scans and Scan now refreshes it in place", async ({
 
   const address = page.url();
   await page.getByRole("button", { name: "Scan now" }).click();
-  await expect(page.getByRole("button", { name: "Scanning…" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Scanning…" })).toHaveAttribute("data-scan", "waiting");
   await setFixture("scan=done");
   await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 15_000 });
   await expect(scans.getByRole("row")).toHaveCount(6);
@@ -141,7 +141,7 @@ test("Scan now keeps the current neutral tab and refreshes its count", async ({ 
   await page.goto(`${PRODUCTION}?tab=inventory`);
   const address = page.url();
   await page.getByRole("button", { name: "Scan now" }).click();
-  await expect(page.getByRole("button", { name: "Scanning…" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Scanning…" })).toHaveAttribute("data-scan", "waiting");
   await setFixture("scan=done&inventory=callers");
   await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 15_000 });
   await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link", { name: "Inventory 29" }))
@@ -166,9 +166,12 @@ test("a failed scan and an unreadable report remain distinct", async ({ page }) 
 test("a backend without a report says so without inventing a graph", async ({ page }) => {
   await setFixture("inventory=none");
   await page.goto(PRODUCTION);
-  await expect(page.getByText("This backend hasn't reported its inventory yet. Use Scan now to ask for it.")).toBeVisible();
+  await expect(page.getByText("No data", { exact: true })).toBeVisible();
   await expect(page.getByTestId("last-scanned")).toHaveText("Never scanned");
   await expect(page.getByTestId("backend-map-canvas")).toHaveCount(0);
+  if (screenshotDirectory !== undefined) {
+    await page.screenshot({ path: join(screenshotDirectory, "no-data-desktop.png"), fullPage: true });
+  }
 });
 
 for (const inventory of ["graph-absent", "graph-withheld"] as const) {
@@ -177,13 +180,14 @@ for (const inventory of ["graph-absent", "graph-withheld"] as const) {
     for (const tab of ["map", "inventory", "findings"] as const) {
       await page.goto(`${PRODUCTION}?tab=${tab}`);
       await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link"))
-        .toHaveText(["Map", "Inventory", "Findings", "Governor"]);
-      await expect(page.getByText(/^Graph not reported\./u)).toBeVisible();
+        .toHaveText(["Map", "Inventory 5", "Findings 4", "Governor"]);
+      await expect(page.getByText("No data", { exact: true })).toBeVisible();
       await expect(page.getByText(/No findings/u)).toHaveCount(0);
+      await expect(page.getByText(/Graph|withheld|reported graph/iu)).toHaveCount(0);
     }
     await page.goto(`${PRODUCTION}?tab=governor`);
     const scans = page.getByRole("table", { name: "Scans" });
-    await expect(scans.getByRole("row").nth(1)).toContainText("Graph not reported");
+    await expect(scans.getByRole("row").nth(1)).toContainText("No data");
   });
 }
 
@@ -256,8 +260,18 @@ test.describe("at phone width", () => {
   test("the neutral Inventory tables stay inside the phone viewport", async ({ page }) => {
     await page.goto(`${PRODUCTION}?tab=inventory`);
     await expect(page.getByRole("table", { name: "Resources" })).toBeVisible();
-    await expect(page.getByRole("table", { name: "Capabilities" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Coverage" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test("missing map data uses the same plain fallback on a phone", async ({ page }) => {
+    await setFixture("inventory=graph-withheld");
+    await page.goto(PRODUCTION);
+    await expect(page.getByText("No data", { exact: true })).toBeVisible();
+    await expect(page.getByText(/Graph|withheld|reported graph/iu)).toHaveCount(0);
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "no-data-phone.png"), fullPage: true });
+    }
   });
 
   test("the managed-harness bypass path remains legible on a phone", async ({ page }) => {

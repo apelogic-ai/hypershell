@@ -43,7 +43,7 @@ function severityChip(severity: string): Chip {
 }
 
 function pathText(paths: FleetPosture["backends"][number]["paths"], graphMessage: string | undefined): string {
-  if (paths === undefined) return graphMessage ?? "Graph not reported";
+  if (paths === undefined) return graphMessage ?? "No data";
   return `${paths.governed} governed · ${paths.gaps} gap${paths.gaps === 1 ? "" : "s"} · ${paths.unknown} unknown`;
 }
 

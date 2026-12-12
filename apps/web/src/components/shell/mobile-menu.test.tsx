@@ -91,4 +91,15 @@ describe("AppShell", () => {
     const bar = openButton().closest("header")!;
     expect(bar.className.split(" ")).toContain("min-[800px]:hidden");
   });
+
+  it("keeps desktop navigation at viewport height while only the main pane scrolls", () => {
+    const { container } = render(<AppShell app={app}><div style={{ height: 4000 }}>Long page</div></AppShell>);
+    const shell = container.firstElementChild!;
+    const aside = container.querySelector("aside")!;
+    const main = container.querySelector("main")!;
+    expect(shell.className.split(" ")).toEqual(expect.arrayContaining(["min-[800px]:h-dvh", "min-[800px]:overflow-hidden"]));
+    expect(aside.className.split(" ")).toEqual(expect.arrayContaining(["min-[800px]:sticky", "min-[800px]:top-0", "min-[800px]:h-dvh"]));
+    expect(main.className.split(" ")).toEqual(expect.arrayContaining(["min-[800px]:h-dvh", "min-[800px]:overflow-y-auto"]));
+    expect(within(aside).getByRole("link", { name: /Alex Example/u })).toBeVisible();
+  });
 });

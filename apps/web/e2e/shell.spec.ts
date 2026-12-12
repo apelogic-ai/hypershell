@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { setFixture, signIn } from "./session.ts";
@@ -9,6 +10,8 @@ test.beforeEach(async ({ context, baseURL }) => {
 });
 
 const bodyOverflow = (page: import("@playwright/test").Page) => page.evaluate(() => getComputedStyle(document.body).overflow);
+const screenshotDirectory = process.env.SHELL_SCREENSHOT_DIR;
+const PRODUCTION = "/backends/7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01";
 
 test.describe("at phone width", () => {
   test.use({ viewport: { width: 400, height: 860 } });
@@ -41,6 +44,9 @@ test.describe("at phone width", () => {
     await menu.getByRole("link", { name: "Agents" }).click();
     await expect(page).toHaveURL(/\/agents$/);
     await expect(menu).toBeHidden();
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "mobile-navigation.png"), fullPage: true });
+    }
   });
 });
 
@@ -53,5 +59,29 @@ test.describe("at desktop width", () => {
     await expect(page.locator("aside").getByRole("navigation", { name: "Govern" })).toBeVisible();
     expect((await page.locator("aside").boundingBox())!.height).toBe(900);
     await expect(page.getByRole("button", { name: "Open menu" })).toBeHidden();
+  });
+
+  test("a long main pane scrolls without moving the sidebar or user footer", async ({ page }) => {
+    await setFixture("backends=one&inventory=reported&scans=reset");
+    await page.goto(`${PRODUCTION}?tab=inventory`);
+
+    const aside = page.locator("aside");
+    const main = page.locator("main");
+    const user = aside.getByRole("link", { name: /Alex Example/u });
+    await expect(user).toBeVisible();
+    const asideBefore = await aside.boundingBox();
+    const userBefore = await user.boundingBox();
+    expect(asideBefore).toEqual({ x: 0, y: 0, width: 236, height: 900 });
+
+    await main.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(await aside.boundingBox()).toEqual(asideBefore);
+    expect(await user.boundingBox()).toEqual(userBefore);
+    await expect(user).toBeVisible();
+
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "fixed-sidebar-desktop.png") });
+    }
   });
 });

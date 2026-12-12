@@ -149,7 +149,7 @@ function backendPosture(
     ...base,
     graphMessage: read?.status === "loaded"
       ? graphNotReportedText(read.view.inventory)
-      : "Graph not reported. This Governor has not reported a neutral graph yet.",
+      : "No data",
   };
 }
 

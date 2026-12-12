@@ -22,6 +22,7 @@ import {
   backendTab,
   graphNotReportedText,
   inventoryCount,
+  reportedFindingCount,
   type BackendInventoryView,
   type BackendTab,
   type DiscoveryRequestItem,
@@ -136,7 +137,7 @@ async function TabsWithCount({ session, backendId, current }: { session: Session
       backendId={backendId}
       current={current}
       inventoryCount={view === undefined ? undefined : inventoryCount(view.inventory)}
-      findingCount={view?.inventory.graphStatus?.status === "reported" ? view.inventory.graph?.findings.length : undefined}
+      findingCount={view === undefined ? undefined : reportedFindingCount(view.inventory)}
       controls={connected === undefined ? undefined : (
         <ScanNow
           backendId={backendId}
@@ -163,7 +164,7 @@ async function InventorySection({ session, backendId, returnPath, show }: Sectio
     throw error;
   }
   if (view === undefined) {
-    return <p className="notice">This backend hasn&apos;t reported its inventory yet. Use Scan now to ask for it.</p>;
+    return <p className="notice">No data</p>;
   }
   if (view.inventory.graphStatus?.status !== "reported" || view.inventory.graph === undefined) {
     return <p className="notice">{graphNotReportedText(view.inventory)}</p>;

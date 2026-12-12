@@ -11,12 +11,14 @@ export function Wordmark() {
 // What the sidebar holds, shared by the wide-screen sidebar and the narrow-screen menu.
 export function SidebarContent({ app }: { app: AppState }) {
   return (
-    <>
-      <div className="relative pb-2.5">
-        <TenantCard tenantId={app.tenant.id} />
+    <div className="contents min-[800px]:flex min-[800px]:min-h-0 min-[800px]:flex-1 min-[800px]:flex-col">
+      <div className="min-[800px]:min-h-0 min-[800px]:flex-1 min-[800px]:overflow-y-auto">
+        <div className="relative pb-2.5">
+          <TenantCard tenantId={app.tenant.id} />
+        </div>
+        <SidebarNav />
       </div>
-      <SidebarNav />
       <UserFooter name={app.user.name} email={app.user.email} role={app.user.role} />
-    </>
+    </div>
   );
 }

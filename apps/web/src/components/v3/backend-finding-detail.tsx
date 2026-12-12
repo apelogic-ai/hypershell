@@ -91,12 +91,12 @@ export function BackendFindingDetail({ view, findingIndex, expectedReportedAt }:
   expectedReportedAt: string;
 }) {
   if (view.reportedAt !== expectedReportedAt) {
-    return <FindingUnavailable backendId={view.backendId} message="This finding came from an older inventory report." />;
+    return <FindingUnavailable backendId={view.backendId} message="This finding came from an older scan." />;
   }
   const graph = view.inventory.graphStatus?.status === "reported" ? view.inventory.graph : undefined;
   const finding = graph?.findings[findingIndex];
   if (graph === undefined || finding === undefined) {
-    return <FindingUnavailable backendId={view.backendId} message="This finding is no longer in the current inventory report." />;
+    return <FindingUnavailable backendId={view.backendId} message="This finding is no longer in the current scan." />;
   }
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
   return (
@@ -115,7 +115,7 @@ export function BackendFindingDetail({ view, findingIndex, expectedReportedAt }:
 
       <dl>
         <dt>Topic</dt><dd>{inventoryText(finding.capability)}</dd>
-        <dt>Report</dt><dd>{view.reportedAt}</dd>
+        <dt>Scanned</dt><dd>{view.reportedAt}</dd>
       </dl>
 
       <section className="flex flex-col gap-2">
@@ -128,7 +128,7 @@ export function BackendFindingDetail({ view, findingIndex, expectedReportedAt }:
       <section className="flex flex-col gap-2">
         <h2 className="m-0 text-lg font-bold text-hunter">Evidence</h2>
         {Object.keys(finding.evidence).length === 0 ? (
-          <p className="m-0 text-sm text-muted-foreground">The driver did not report additional evidence.</p>
+          <p className="m-0 text-sm text-muted-foreground">No additional evidence.</p>
         ) : (
           <div className="overflow-x-auto rounded-control border border-border bg-background">
             <table aria-label="Evidence" className="w-full min-w-[28rem] border-collapse text-left text-sm">
