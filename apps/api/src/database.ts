@@ -28,7 +28,7 @@ export type DatabaseConfiguration =
 export interface DatabaseSession {
   <T>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T>;
   json(value: unknown): SQL;
-  numeric(value: string | number): SQL;
+  numeric(value: string | number | null): SQL;
   timestamptz(value: Date | string | null): SQL;
   uuid(value: string): SQL;
 }
@@ -150,7 +150,8 @@ function session(execute: Execute): DatabaseSession {
     return await execute(sql(strings, ...values.map(parameter))) as T;
   };
   query.json = (value: unknown): SQL => sql`${JSON.stringify(value)}::jsonb`;
-  query.numeric = (value: string | number): SQL => sql`${String(value)}::numeric`;
+  query.numeric = (value: string | number | null): SQL =>
+    sql`${value === null ? null : String(value)}::numeric`;
   query.timestamptz = (value: Date | string | null): SQL =>
     sql`${value instanceof Date ? value.toISOString() : value}::timestamptz`;
   query.uuid = (value: string): SQL => sql`${value}::uuid`;

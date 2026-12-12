@@ -16,13 +16,18 @@ test.describe("at desktop width", () => {
   test("lists discovered and registered agents with assurance", async ({ page }) => {
     await page.goto("/agents");
     const main = page.locator("main");
-    await expect(main.getByRole("link", { name: "Customer support agent" })).toBeVisible();
+    const discovered = main.getByRole("link", { name: "Customer support agent" });
+    await expect(discovered).toBeVisible();
     await expect(main.getByRole("listitem").filter({ hasText: "Customer support agent" })).toContainText("Attested");
     await expect(main.getByRole("link", { name: "deployment-reviewer" })).toBeVisible();
     await expect(main.getByRole("listitem").filter({ hasText: "deployment-reviewer" })).toContainText("Vouched");
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "desktop-agents.png"), fullPage: true });
     }
+    await discovered.click();
+    await expect(page.getByRole("heading", { name: "Instances" })).toBeVisible();
+    await expect(page.getByText("Not reported. The backend does not list runtime sessions.")).toBeVisible();
+
     await page.goto("/agents/deployment-reviewer");
     await expect(page.getByRole("heading", { name: "High-privilege tools on a shared runtime" })).toBeVisible();
     if (screenshotDirectory !== undefined) {

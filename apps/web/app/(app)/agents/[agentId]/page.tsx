@@ -3,7 +3,8 @@ import { Page } from "@/components/page.tsx";
 import { DetailSkeleton } from "@/components/skeletons.tsx";
 
 import { readWebConfig } from "@/lib/config.ts";
-import { agentRows, type AgentReadItem, type AgentRuntime } from "@/lib/onboarding.ts";
+import { agentInstances, inventoryText, type GovernanceGraph } from "@/lib/backend-detail.ts";
+import { agentRows, type AgentReadItem } from "@/lib/onboarding.ts";
 import type { Session } from "@/lib/session.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
@@ -17,10 +18,18 @@ import { readAgentLaunchers } from "../launchers.ts";
 
 export const dynamic = "force-dynamic";
 
+function decodedAgentId(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 interface AgentDetail {
   agent: AgentReadItem;
-  runtimes: AgentRuntime[];
-  gateways?: Array<{ gatewayId: string; name?: string }>;
+  graph?: GovernanceGraph;
+  graphStatus?: { status: string };
   findings?: Array<{ code?: string; evidence?: unknown }>;
 }
 
@@ -51,10 +60,16 @@ async function AgentSummary({ session, agentId, returnPath }: {
     if (error instanceof UserApiError && error.status === 404) return <p className="notice">This agent was not found.</p>;
     throw error;
   }
-  const runtime = detail.runtimes[0];
   const [row] = agentRows([detail.agent]);
-  const gaps = (runtime?.governanceGaps ?? []).flatMap((gap) => gap.summary ? [gap.summary] : []);
-  const gateways = detail.gateways ?? [];
+  const graph = detail.graphStatus?.status === "reported" ? detail.graph : undefined;
+  const graphAgentId = graph?.nodes.find((node) => node.role === "agent" && (
+    node.id === detail.agent.agentId || node.nativeRef === detail.agent.agentId
+  ))?.id;
+  const gaps = graph?.findings.map((finding) => finding.summary) ?? [];
+  const reachedThrough = graph?.edges
+    .filter((edge) => edge.relation === "starts" && edge.targetNodeId === graphAgentId)
+    .flatMap((edge) => graph.nodes.find((node) => node.id === edge.sourceNodeId)?.displayName ?? []) ?? [];
+  const instances = graph === undefined || graphAgentId === undefined ? undefined : agentInstances(graph, graphAgentId);
   const highPrivilegeTools = sharedRuntimeTools(detail);
   const envelopeTools = detail.agent.tools ?? [];
   const launcher = session.role === "admin" && detail.agent.launcherArn !== undefined
@@ -66,8 +81,8 @@ async function AgentSummary({ session, agentId, returnPath }: {
         <dt>Name</dt><dd>{row!.name}</dd>
         <dt>Assurance</dt><dd>{row!.assurance}</dd>
         <dt>Agent ID</dt><dd className="break-all font-mono text-sm">{row!.id}</dd>
-        {row!.status === undefined ? null : <><dt>Status</dt><dd>{row!.status.toLowerCase()}</dd></>}
-        {runtime === undefined ? null : <><dt>Governance</dt><dd>{row!.governance}</dd></>}
+        {row!.status === undefined ? null : <><dt>Status</dt><dd>{inventoryText(row!.status)}</dd></>}
+        {detail.agent.governanceState === undefined ? null : <><dt>Governance</dt><dd>{row!.governance}</dd></>}
         {detail.agent.launcherArn === undefined ? null : <><dt>Launcher</dt><dd className="break-all font-mono text-sm">{detail.agent.launcherArn}</dd></>}
         {detail.agent.owner === undefined ? null : <><dt>Owner</dt><dd>{detail.agent.owner}</dd></>}
         {detail.agent.tools === undefined ? null : <><dt>Envelope tools</dt><dd>{envelopeTools.length === 0 ? "No tools set" : envelopeTools.join(", ")}</dd></>}
@@ -79,10 +94,32 @@ async function AgentSummary({ session, agentId, returnPath }: {
           <ul className="rows">{gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>
         </>
       )}
-      {gateways.length === 0 ? null : (
+      {reachedThrough.length === 0 ? null : (
         <>
           <h2>Reached through</h2>
-          <ul className="rows">{gateways.map((gateway) => <li key={gateway.gatewayId}>{gateway.name ?? gateway.gatewayId}</li>)}</ul>
+          <ul className="rows">{reachedThrough.map((name) => <li key={name}>{name}</li>)}</ul>
+        </>
+      )}
+      {instances === undefined ? null : (
+        <>
+          <h2>Instances</h2>
+          {instances.status === "supported" ? (
+            <>
+              <p>{instances.items.length} reported</p>
+              {instances.items.length === 0 ? null : (
+                <ul className="rows">
+                  {instances.items.map((instance) => (
+                    <li key={instance.id}>
+                      {instance.displayName}
+                      {instance.status === undefined ? null : ` · ${inventoryText(instance.status)}`}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <p>{inventoryText(instances.status)}{instances.note === undefined ? "" : `. ${instances.note}`}</p>
+          )}
         </>
       )}
       {highPrivilegeTools.length === 0 ? null : (
@@ -119,7 +156,8 @@ async function AgentSummary({ session, agentId, returnPath }: {
 }
 
 export default async function AgentPage({ params }: { params: Promise<{ agentId: string }> }) {
-  const { agentId } = await params;
+  const route = await params;
+  const agentId = decodedAgentId(route.agentId);
   const returnPath = `/agents/${encodeURIComponent(agentId)}`;
   const session = await userSession(returnPath);
   return (

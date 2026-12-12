@@ -107,11 +107,13 @@ test("agent rows show each discovered or registered agent's assurance in plain l
     { agentId: "arn:example:a1", displayName: "Support", assurance: "attested", status: "READY", governanceState: "governed", findingCount: 0 },
     { agentId: "a2", displayName: "a2", assurance: "vouched", launcherArn: "arn:example:launcher", findingCount: 1 },
     { agentId: "a3", displayName: "a3", assurance: "future-proof", status: "CREATING", governanceState: "x-new", findingCount: 0 },
+    { agentId: "a4", displayName: "Review", assurance: "notReported", governanceState: "auditOnly", findingCount: 2 },
   ]);
   assert.deepEqual(rows.map((row) => [row.id, row.name, row.assurance, row.governance, row.findingCount]), [
     ["arn:example:a1", "Support", "Attested", "Governed", 0],
     ["a2", "a2", "Vouched", "Unknown", 1],
     ["a3", "a3", "future-proof", "x-new", 0],
+    ["a4", "Review", "Not reported", "Audit only", 2],
   ]);
 });
 

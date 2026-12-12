@@ -10,7 +10,7 @@
 //                         --experimental-https` creates; the fixture waits for them
 //   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
 //   FIXTURE_STEP_MS       time per enrollment step (registered, online, discovered); default 10000
-// POST /__state?backends=empty|one|two&connections=reset|existing|pending|failed|delegated&authorization=waiting|success|different&enrollment=pending|registered|online|discovered&inventory=reported|callers|governed|harness|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
+// POST /__state?backends=empty|one|two&connections=reset|existing|pending|failed|delegated&authorization=waiting|success|different&enrollment=pending|registered|online|discovered&inventory=reported|callers|governed|harness|graph-absent|graph-withheld|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
 // sets what it returns.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -57,6 +57,291 @@ const agents = [
 ];
 // The production backend's latest inventory, as its Governor reports it. Staging has not reported one yet.
 const arn = (kind, id) => `arn:aws:bedrock-agentcore:us-east-1:000000000000:${kind}/${id}`;
+
+function governanceGraph(inventory) {
+  const capabilities = [
+    { name: "instanceInventory", status: "notReported", note: "The backend does not list runtime sessions." },
+    { name: "admission", status: "supported", note: "Start paths and their checks are reported." },
+    { name: "toolRequests", status: "supported", note: "Tool gateways and request controls are reported." },
+    { name: "networkEgress", status: "notReported", note: "General egress enforcement is not reported." },
+    { name: "identityAttribution", status: "supported", note: "Execution identities are reported when available." },
+    { name: "evidenceCollection", status: "supported", note: "All configured discovery reads completed." },
+  ];
+  const nodes = [{
+    id: "control:inventory",
+    role: "control",
+    displayName: "Inventory evidence",
+    nativeKind: "Discovery coverage",
+    control: { state: "enforced", note: "The configured discovery reads completed." },
+  }];
+  const edges = [];
+  const nativeNodeIds = new Map([["inventory", "control:inventory"]]);
+  const runtimeNodeIds = new Map();
+  const gatewayNodeIds = new Map();
+  const requestControlIds = new Map();
+
+  for (const runtime of inventory.runtimes) {
+    const agentId = `agent:runtime:${runtime.agentRuntimeId}`;
+    const callerId = `caller:runtime:${runtime.agentRuntimeId}`;
+    const controlId = `control:runtime:${runtime.agentRuntimeId}:start`;
+    const startState = runtime.governanceState === "governed" ? "enforced" : "bypass";
+    nodes.push({
+      id: agentId,
+      role: "agent",
+      displayName: runtime.agentRuntimeName,
+      nativeKind: "AgentCore runtime",
+      status: runtime.status,
+      identity: runtime.executionRoleArn === undefined
+        ? undefined
+        : { mode: "attested", note: "The runtime executes with a backend-reported identity." },
+      nativeRef: runtime.agentRuntimeArn,
+      nativeDetail: {
+        version: runtime.agentRuntimeVersion,
+        executionRoleArn: runtime.executionRoleArn,
+        modelRoute: runtime.inference?.route,
+      },
+    });
+    nodes.push({ id: callerId, role: "caller", displayName: "Runtime callers", nativeKind: "Caller set" });
+    nodes.push({
+      id: controlId,
+      role: "control",
+      displayName: "Runtime start boundary",
+      nativeKind: "Resource policy",
+      control: {
+        state: startState,
+        note: startState === "enforced"
+          ? "The runtime restricts direct starts."
+          : "The runtime permits starts outside the reported entry path.",
+      },
+    });
+    edges.push({
+      id: `edge:${callerId}:${agentId}:starts`,
+      sourceNodeId: callerId,
+      targetNodeId: agentId,
+      relation: "starts",
+      governance: { state: startState, ...(startState === "enforced" ? { checkNodeId: controlId } : {}) },
+    });
+    runtimeNodeIds.set(runtime.agentRuntimeArn, agentId);
+    nativeNodeIds.set(runtime.agentRuntimeArn, agentId);
+    for (const endpoint of runtime.inference?.endpoints ?? []) {
+      const dependencyId = `dependency:runtime:${runtime.agentRuntimeId}:model:${endpoint.variableName}`;
+      nodes.push({
+        id: dependencyId,
+        role: "dependency",
+        displayName: endpoint.host ?? endpoint.variableName,
+        nativeKind: "Model endpoint",
+        nativeDetail: { variableName: endpoint.variableName, host: endpoint.host },
+      });
+      edges.push({
+        id: `edge:${agentId}:${dependencyId}:depends`,
+        sourceNodeId: agentId,
+        targetNodeId: dependencyId,
+        relation: "dependsOn",
+        governance: { state: "notApplicable" },
+      });
+    }
+  }
+
+  for (const harness of inventory.harnesses ?? []) {
+    const agentId = `agent:harness:${harness.harnessId}`;
+    const callerId = `caller:harness:${harness.harnessId}`;
+    nodes.push({
+      id: agentId,
+      role: "agent",
+      displayName: harness.harnessName,
+      nativeKind: "Managed harness",
+      status: harness.status,
+      nativeRef: harness.harnessArn,
+      identity: harness.executionRoleArn === undefined
+        ? undefined
+        : { mode: "attested", note: "The harness executes with a backend-reported identity." },
+      nativeDetail: { version: harness.harnessVersion, executionRoleArn: harness.executionRoleArn },
+    });
+    nodes.push({ id: callerId, role: "caller", displayName: "Harness callers", nativeKind: "Caller set" });
+    edges.push({
+      id: `edge:${callerId}:${agentId}:starts`,
+      sourceNodeId: callerId,
+      targetNodeId: agentId,
+      relation: "starts",
+      governance: { state: "bypass" },
+    });
+    if (harness.model?.modelId !== undefined) {
+      const modelId = `dependency:harness:${harness.harnessId}:model`;
+      nodes.push({
+        id: modelId,
+        role: "dependency",
+        displayName: harness.model.modelId,
+        nativeKind: "Model",
+        nativeDetail: { provider: harness.model.provider },
+      });
+      edges.push({
+        id: `edge:${agentId}:${modelId}:depends`,
+        sourceNodeId: agentId,
+        targetNodeId: modelId,
+        relation: "dependsOn",
+        governance: { state: "notApplicable" },
+      });
+    }
+  }
+
+  for (const gateway of inventory.gateways) {
+    const isEntry = gateway.targets.some((target) => target.detail?.runtimeArn !== undefined);
+    const gatewayId = `gateway:${gateway.gatewayId}`;
+    const requestControlId = `control:gateway:${gateway.gatewayId}:request`;
+    const policyControlId = `control:gateway:${gateway.gatewayId}:policy`;
+    const requestState = (gateway.interceptors?.length ?? 0) > 0 ? "enforced" : "notChecked";
+    nodes.push({
+      id: gatewayId,
+      role: isEntry ? "entry" : "toolGateway",
+      displayName: gateway.name,
+      nativeKind: isEntry ? "AgentCore entry gateway" : "AgentCore tool gateway",
+      status: gateway.status,
+      nativeRef: gateway.gatewayArn,
+      nativeDetail: { authorizerType: gateway.authorizerType },
+    });
+    nodes.push({
+      id: requestControlId,
+      role: "control",
+      displayName: "Request check",
+      nativeKind: "Gateway interceptor",
+      control: {
+        state: requestState,
+        note: requestState === "enforced" ? "Requests pass through the reported check." : "No enforced request check was reported.",
+      },
+    });
+    nodes.push({
+      id: policyControlId,
+      role: "control",
+      displayName: "Gateway policy",
+      nativeKind: "Policy engine",
+      control: { state: "notApplicable", note: "No separate policy engine was reported." },
+    });
+    edges.push({
+      id: `edge:${requestControlId}:${gatewayId}:control`,
+      sourceNodeId: requestControlId,
+      targetNodeId: gatewayId,
+      relation: "controls",
+      governance: { state: requestState, ...(requestState === "enforced" ? { checkNodeId: requestControlId } : {}) },
+    });
+    edges.push({
+      id: `edge:${policyControlId}:${gatewayId}:control`,
+      sourceNodeId: policyControlId,
+      targetNodeId: gatewayId,
+      relation: "controls",
+      governance: { state: "notApplicable" },
+    });
+    gatewayNodeIds.set(gateway.gatewayArn, gatewayId);
+    requestControlIds.set(gateway.gatewayArn, requestControlId);
+    nativeNodeIds.set(gateway.gatewayArn, gatewayId);
+    if (isEntry) {
+      const callerId = `caller:gateway:${gateway.gatewayId}`;
+      nodes.push({ id: callerId, role: "caller", displayName: "Gateway callers", nativeKind: "Caller set" });
+      edges.push({
+        id: `edge:${callerId}:${gatewayId}:starts`,
+        sourceNodeId: callerId,
+        targetNodeId: gatewayId,
+        relation: "starts",
+        governance: { state: requestState, ...(requestState === "enforced" ? { checkNodeId: requestControlId } : {}) },
+      });
+    }
+    for (const target of gateway.targets) {
+      const runtimeNodeId = target.detail?.runtimeArn === undefined
+        ? undefined
+        : runtimeNodeIds.get(target.detail.runtimeArn);
+      if (runtimeNodeId !== undefined) {
+        edges.push({
+          id: `edge:${gatewayId}:${runtimeNodeId}:starts:${target.targetId}`,
+          sourceNodeId: gatewayId,
+          targetNodeId: runtimeNodeId,
+          relation: "starts",
+          governance: { state: requestState, ...(requestState === "enforced" ? { checkNodeId: requestControlId } : {}) },
+        });
+        continue;
+      }
+      const targetId = `target:${gateway.gatewayId}:${target.targetId}`;
+      nodes.push({
+        id: targetId,
+        role: "toolTarget",
+        displayName: target.name,
+        nativeKind: target.targetType ?? "Tool target",
+        status: target.status,
+        nativeDetail: { toolCount: target.toolCount },
+      });
+      edges.push({
+        id: `edge:${gatewayId}:${targetId}:targets`,
+        sourceNodeId: gatewayId,
+        targetNodeId: targetId,
+        relation: "targets",
+        governance: { state: "notApplicable" },
+      });
+    }
+  }
+
+  for (const runtime of inventory.runtimes) {
+    const agentId = runtimeNodeIds.get(runtime.agentRuntimeArn);
+    for (const gatewayArn of runtime.toolGatewayArns ?? []) {
+      const gatewayId = gatewayNodeIds.get(gatewayArn);
+      if (agentId === undefined || gatewayId === undefined) continue;
+      edges.push({
+        id: `edge:${agentId}:${gatewayId}:tools`,
+        sourceNodeId: agentId,
+        targetNodeId: gatewayId,
+        relation: "reachesToolsVia",
+        governance: { state: "notChecked" },
+      });
+    }
+  }
+
+  for (const harness of inventory.harnesses ?? []) {
+    const agentId = `agent:harness:${harness.harnessId}`;
+    for (const tool of harness.tools ?? []) {
+      const gatewayId = gatewayNodeIds.get(tool.resourceArn);
+      if (gatewayId === undefined) continue;
+      const requestControlId = requestControlIds.get(tool.resourceArn);
+      edges.push({
+        id: `edge:${agentId}:${gatewayId}:tools`,
+        sourceNodeId: agentId,
+        targetNodeId: gatewayId,
+        relation: "reachesToolsVia",
+        governance: { state: requestControlId === undefined ? "notChecked" : "enforced", ...(requestControlId === undefined ? {} : { checkNodeId: requestControlId }) },
+      });
+    }
+  }
+
+  const summaries = {
+    "runtime.resource-policy.unrestricted": "The agent can be started outside an enforced entry path.",
+    "gateway.interceptor.unapproved": "The gateway does not have an enforced request check.",
+    "gateway.authorizer.none": "The gateway does not check caller identity.",
+  };
+  const findings = inventory.findings.map((finding, index) => {
+    const gatewayNodeId = nativeNodeIds.get(finding.resourceRef);
+    const nodeId = finding.code === "gateway.interceptor.unapproved"
+      ? requestControlIds.get(finding.resourceRef) ?? gatewayNodeId
+      : gatewayNodeId;
+    return {
+      code: finding.code ?? `finding-${index + 1}`,
+      severity: finding.code === "gateway.authorizer.none" ? "high" : "medium",
+      summary: summaries[finding.code] ?? "The reported resource needs review.",
+      capability: finding.topic === "runtime" ? "admission" : "toolRequests",
+      nodeIds: nodeId === undefined ? ["control:inventory"] : [nodeId],
+      fix: "Review the reported boundary and make its check enforce decisions.",
+      evidence: finding.evidence ?? {},
+    };
+  });
+  for (const harness of inventory.harnesses ?? []) {
+    findings.push({
+      code: "start_not_governed",
+      severity: "medium",
+      summary: "Managed harness starts are not checked by an enforced entry boundary.",
+      capability: "admission",
+      nodeIds: [`agent:harness:${harness.harnessId}`, `caller:harness:${harness.harnessId}`],
+      fix: "Keep tool checks enforced and add a governed start boundary when the backend supports one.",
+      evidence: {},
+    });
+  }
+  return { backend: { type: "agentcore", name: "AgentCore" }, capabilities, nodes, edges, findings };
+}
+
 function productionInventory() {
   // As the API returns it: the Governor reports model endpoints, and the control plane sets each route.
   const role = (name) => `arn:aws:iam::000000000000:role/${name}`;
@@ -132,7 +417,7 @@ function productionInventory() {
     memory: { type: "AGENTCORE_MEMORY", memoryArn: arn("memory", "managed-triage-memory-m6") },
     hooks: [{ event: "AFTER_INVOCATION", name: "audit", targetType: "SNS", targetArn: arn("hook", "audit-topic") }],
   }] : undefined;
-  return {
+  const result = {
     backendId: production.id,
     // A requested scan that completed (scan=done) is the latest report, a moment ago.
     reportedAt: state.scanReportedAt ?? ago(5.5),
@@ -236,6 +521,16 @@ function productionInventory() {
       ],
     },
   };
+  result.inventory.graphStatus = { status: "reported" };
+  result.inventory.graph = governanceGraph(result.inventory);
+  if (state.inventory === "graph-absent" || state.inventory === "graph-withheld") {
+    delete result.inventory.graph;
+    result.inventory.graphStatus = state.inventory === "graph-withheld"
+      ? { status: "withheld", reason: "The reported graph references a resource that was not present." }
+      : { status: "notReported" };
+    result.reports = result.reports.map(({ runtimeCount: _, gatewayCount: __, findingCount: ___, ...report }) => report);
+  }
+  return result;
 }
 
 const registeredAgent = {
@@ -262,27 +557,64 @@ const registeredAgentFindings = [{
   },
 }];
 
-function relatedAgentInventory(view, runtime) {
-  const gateways = view.inventory.gateways.filter((gateway) =>
-    gateway.targets.some((target) => target.detail?.runtimeArn === runtime.agentRuntimeArn));
-  const references = new Set([runtime.agentRuntimeArn, ...gateways.map((gateway) => gateway.gatewayArn)]);
+function graphGovernanceState(graph, nodeId) {
+  const states = graph.edges
+    .filter((edge) => edge.relation === "starts" && edge.targetNodeId === nodeId)
+    .map((edge) => edge.governance.state);
+  if (states.every((state) => state === "enforced")) return states.length === 0 ? undefined : "enforced";
+  return ["bypass", "notChecked", "failsOpen", "auditOnly"]
+    .find((state) => states.includes(state)) ?? states.find((state) => state !== "enforced");
+}
+
+function discoveredAgent(node, graph) {
   return {
-    runtimes: [runtime],
-    gateways,
-    policyEngines: [],
-    workloadIdentities: [],
-    findings: view.inventory.findings.filter((finding) => references.has(finding.resourceRef)),
+    agentId: node.nativeRef ?? node.id,
+    displayName: node.displayName,
+    assurance: node.identity?.mode ?? "notReported",
+    status: node.status,
+    governanceState: graphGovernanceState(graph, node.id),
+    findingCount: relatedAgentGraph(graph, node.id).graph.findings.length,
   };
 }
 
-function discoveredAgent(runtime, view) {
+function relatedAgentGraph(graph, agentId) {
+  const nodeIds = new Set([agentId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const edge of graph.edges) {
+      if (!nodeIds.has(edge.sourceNodeId) && !nodeIds.has(edge.targetNodeId)) continue;
+      for (const relatedId of [edge.sourceNodeId, edge.targetNodeId, edge.governance.checkNodeId]) {
+        if (relatedId !== undefined && !nodeIds.has(relatedId)) {
+          nodeIds.add(relatedId);
+          changed = true;
+        }
+      }
+    }
+    for (const finding of graph.findings) {
+      if (!finding.nodeIds.some((relatedId) => nodeIds.has(relatedId))) continue;
+      for (const relatedId of finding.nodeIds) {
+        if (!nodeIds.has(relatedId)) {
+          nodeIds.add(relatedId);
+          changed = true;
+        }
+      }
+    }
+  }
   return {
-    agentId: runtime.agentRuntimeArn,
-    displayName: runtime.agentRuntimeName,
-    assurance: "attested",
-    status: runtime.status,
-    governanceState: runtime.governanceState,
-    findingCount: relatedAgentInventory(view, runtime).findings.length,
+    graphStatus: { status: "reported" },
+    graph: {
+      backend: graph.backend,
+      capabilities: graph.capabilities,
+      nodes: graph.nodes.filter((node) => nodeIds.has(node.id)),
+      edges: graph.edges.filter((edge) => nodeIds.has(edge.sourceNodeId) && nodeIds.has(edge.targetNodeId)),
+      findings: graph.findings.filter((finding) => finding.nodeIds.some((nodeId) => nodeIds.has(nodeId))),
+    },
+    runtimes: [],
+    gateways: [],
+    policyEngines: [],
+    workloadIdentities: [],
+    findings: [],
   };
 }
 const scans = [{ backendId: production.id, requestId: "disc-1f2e3d4c", status: "failed", createdAt: ago(60 * 26), failureReason: "The account's agents could not be read." }];
@@ -673,10 +1005,11 @@ async function handle(request, response) {
   }
   if (route === "GET /api/v1/agents") {
     const view = productionInventory();
+    const graph = view.inventory.graph;
     return send(200, {
       items: view.inventory.runtimes,
       agentItems: [
-        ...view.inventory.runtimes.map((runtime) => discoveredAgent(runtime, view)),
+        ...graph.nodes.filter((node) => node.role === "agent").map((node) => discoveredAgent(node, graph)),
         ...registeredAgents.values(),
       ],
     });
@@ -745,10 +1078,12 @@ async function handle(request, response) {
       });
     }
     const view = productionInventory();
-    const runtime = view.inventory.runtimes.find((item) =>
-      item.agentRuntimeArn === agentId || item.agentRuntimeId === agentId);
-    return runtime
-      ? send(200, { agent: discoveredAgent(runtime, view), ...relatedAgentInventory(view, runtime) })
+    const graph = view.inventory.graph;
+    const node = graph.nodes.find((item) => item.role === "agent" && (
+      item.id === agentId || item.nativeRef === agentId || item.nativeRef?.endsWith(`/${agentId}`)
+    ));
+    return node
+      ? send(200, { agent: discoveredAgent(node, graph), ...relatedAgentGraph(graph, node.id) })
       : send(404, { error: "not_found" });
   }
   if (route === "POST /api/v1/enrollments") {
