@@ -377,3 +377,29 @@ fn name_prefixes_are_valid_kit_prefixes_and_terraform_names() {
         assert_eq!(name_prefix(name), prefix, "{name}");
     }
 }
+
+#[test]
+fn the_saved_runtime_policy_is_the_raw_document_the_undo_restores() {
+    let detail = native_fix(
+        &finding(
+            "runtime.resource-policy.unrestricted",
+            RUNTIME_ARN,
+            json!({}),
+        ),
+        &inventory(),
+        PlaybookContext::default(),
+    )
+    .expect("playbook");
+    let before = detail.before.expect("before you start");
+    let save = format!(
+        "aws bedrock-agentcore-control get-resource-policy --region us-west-2 --resource-arn {RUNTIME_ARN} \
+         --query policy --output text > triage_runtime-policy-before.json"
+    );
+    // get-resource-policy answers {"policy": "<document>"}; only the document can be put back.
+    assert!(before.contains(&save), "{before}");
+    let undo = detail.undo.expect("undo").text;
+    assert!(
+        undo.contains("--policy file://triage_runtime-policy-before.json"),
+        "{undo}"
+    );
+}

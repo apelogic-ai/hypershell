@@ -44,6 +44,8 @@ describe("FindingFix", () => {
     expect(within(card).getByText("Changes who can start the agent.")).toBeVisible();
 
     const steps = within(card).getByRole("list", { name: "Steps" });
+    expect(steps.tagName).toBe("OL");
+    expect(steps).toHaveClass("list-decimal");
     const items = within(steps).getAllByRole("listitem");
     expect(items).toHaveLength(2);
     expect(within(items[0]!).getByText("See who can start it")).toBeVisible();

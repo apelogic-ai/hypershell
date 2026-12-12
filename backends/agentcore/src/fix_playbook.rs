@@ -258,8 +258,8 @@ fn runtime_closure_fix(
             "Lets only HyperShell's entry gateway start {name}. Anything that starts it directly today (scripts, \
              schedulers, other services) is refused afterwards and must start it through HyperShell. Save the \
              current policy first: aws bedrock-agentcore-control get-resource-policy --region {region} \
-             --resource-arn {arn} > {name}-policy-before.json (it fails with ResourceNotFoundException when there \
-             is none)."
+             --resource-arn {arn} --query policy --output text > {name}-policy-before.json (it fails with \
+             ResourceNotFoundException when there is none)."
         )),
         playbook: vec![
             step(

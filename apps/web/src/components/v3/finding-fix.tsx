@@ -54,28 +54,31 @@ function Step({ title, forms }: { title: string; forms: FixEntry[] }) {
   const id = useId();
   const shown = forms[selected] ?? forms[0]!;
   return (
-    <li className="grid gap-2">
-      <strong className="text-sm">{title}</strong>
-      <div role="tablist" aria-label={title} className="flex flex-wrap gap-1.5">
-        {forms.map((form, index) => (
-          <button
-            key={`${form.kind}-${index}`}
-            id={`${id}-tab-${index}`}
-            type="button"
-            role="tab"
-            aria-selected={index === selected}
-            aria-controls={`${id}-panel`}
-            onClick={() => setSelected(index)}
-            className={`rounded-[6px] border px-2 py-px text-xs ${
-              index === selected ? "border-border bg-mute font-semibold text-foreground" : "border-border text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {kindLabel(form.kind)}
-          </button>
-        ))}
-      </div>
-      <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-tab-${selected}`}>
-        <EntryText entry={shown} />
+    // A list item keeps display: list-item so its number shows; the grid sits inside it.
+    <li className="pl-1">
+      <div className="grid gap-2">
+        <strong className="text-sm">{title}</strong>
+        <div role="tablist" aria-label={title} className="flex flex-wrap gap-1.5">
+          {forms.map((form, index) => (
+            <button
+              key={`${form.kind}-${index}`}
+              id={`${id}-tab-${index}`}
+              type="button"
+              role="tab"
+              aria-selected={index === selected}
+              aria-controls={`${id}-panel`}
+              onClick={() => setSelected(index)}
+              className={`rounded-[6px] border px-2 py-px text-xs ${
+                index === selected ? "border-border bg-mute font-semibold text-foreground" : "border-border text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {kindLabel(form.kind)}
+            </button>
+          ))}
+        </div>
+        <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-tab-${selected}`}>
+          <EntryText entry={shown} />
+        </div>
       </div>
     </li>
   );
@@ -114,7 +117,7 @@ export function FindingFix({ finding, scan }: { finding: NeutralFinding; scan?: 
           )}
           <div className="grid gap-1">
             <Label>Steps</Label>
-            <ol aria-label="Steps" className="m-0 grid gap-3 pl-5">
+            <ol aria-label="Steps" className="m-0 grid list-decimal gap-3 pl-5 marker:text-sm marker:font-bold">
               {steps(detail).map((step, index) => <Step key={`${index}-${step.title}`} title={step.title} forms={step.forms} />)}
             </ol>
           </div>

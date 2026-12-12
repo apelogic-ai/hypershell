@@ -66,6 +66,8 @@ test.describe("at desktop width", () => {
     await expect(runtimeCard.getByText("Before you start")).toBeVisible();
     const steps = runtimeCard.getByRole("list", { name: "Steps" });
     await expect(steps.getByRole("listitem")).toHaveCount(2);
+    expect(await steps.evaluate((list) => getComputedStyle(list).listStyleType)).toBe("decimal");
+    expect(await steps.getByRole("listitem").first().evaluate((item) => getComputedStyle(item).display)).toBe("list-item");
     const close = steps.getByRole("listitem").nth(1);
     await expect(close.getByRole("tab")).toHaveText(["Terraform", "Policy", "CLI"]);
     await close.getByRole("tab", { name: "Policy" }).click();
