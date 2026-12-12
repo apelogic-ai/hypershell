@@ -123,7 +123,7 @@ describe("backend detail", () => {
     const mobile = screen.getByTestId("backend-map-mobile");
     const columns = within(mobile).getAllByRole("region");
     expect(columns.map((column) => within(column).getByRole("heading").textContent)).toEqual([
-      "Callers1", "Entry gateways1", "Agents1", "Dependencies and controls3", "Tool gateways1", "Tool targets1",
+      "Callers1", "Entry gateways1", "Agents1", "Tool gateways1", "Tool targets1",
     ]);
     expect(within(mobile).queryByText("Support agent")).toBeNull();
 
@@ -132,14 +132,12 @@ describe("backend detail", () => {
     expect(within(agent).getByText("Ready")).toBeInTheDocument();
     expect(within(agent).getByText("1 gap")).toHaveClass("bg-red-50", "text-red-700");
     expect(agent).toHaveAttribute("data-tone", "bad");
-    expect(within(mobile).getByRole("button", { name: "Dependency Admission" })).toHaveTextContent("Policy");
+    expect(within(mobile).queryByRole("button", { name: "Dependency Admission" })).toBeNull();
     const gateway = within(mobile).getByRole("button", { name: "Tool gateway Tool gateway" });
     expect(gateway).toHaveTextContent("Proxy");
-    expect(within(gateway).getByText("request")).toBeInTheDocument();
-    expect(within(gateway).getByText("HyperShell check")).toBeInTheDocument();
-    expect(within(gateway).getByText("response")).toBeInTheDocument();
-    expect(within(gateway).getByText("Your function")).toBeInTheDocument();
-    expect(gateway).toHaveAttribute("data-governance", "unchecked");
+    expect(within(gateway).getByLabelText("Request: HyperShell check")).toHaveTextContent("request✓");
+    expect(within(gateway).getByLabelText("Response: Your function")).toHaveTextContent("response◆");
+    expect(gateway).toHaveAttribute("data-governance", "audit");
     expect(agent).toHaveAttribute("data-governance", "unchecked");
     expect(screen.getByTestId("backend-map-canvas")).toBeInTheDocument();
     expect(screen.queryByTestId("backend-map-column-labels")).toBeNull();

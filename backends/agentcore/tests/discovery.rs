@@ -526,6 +526,91 @@ fn governance_graph_projects_both_gateway_slots_as_neutral_controls() {
 }
 
 #[test]
+fn governance_graph_projects_a_managed_harness_runtime_as_its_environment() {
+    let mut report = inventory(true);
+    let runtime_arn = report.runtimes[0].agent_runtime_arn.clone();
+    report.harnesses = Some(vec![
+        serde_json::from_value(serde_json::json!({
+            "harnessArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:harness/example",
+            "harnessId": "example",
+            "harnessName": "Example harness",
+            "harnessVersion": "1",
+            "status": "READY",
+            "executionRoleArn": "arn:aws:iam::123456789012:role/example-harness",
+            "environment": {
+                "type": "AGENTCORE_RUNTIME",
+                "runtimeArn": runtime_arn,
+                "runtimeId": "example",
+                "runtimeName": "example-runtime"
+            },
+            "endpoints": [],
+            "hooks": [],
+            "tools": [],
+            "versions": []
+        }))
+        .expect("managed harness"),
+    ]);
+
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .all(|node| node.id != "agent:runtime:example")
+    );
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .all(|node| node.id != "caller:runtime:example")
+    );
+    let environment = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "dependency:harness:example:environment")
+        .expect("harness environment dependency");
+    assert_eq!(environment.role, "dependency");
+    assert_eq!(environment.display_name, "example-runtime");
+    assert_eq!(environment.native_kind, "Managed runtime environment");
+    assert!(graph.edges.iter().any(|edge| {
+        edge.source_node_id == "agent:harness:example"
+            && edge.target_node_id == environment.id
+            && edge.relation == "dependsOn"
+    }));
+}
+
+#[test]
+fn governance_graph_names_caller_sets_for_the_resource_they_start() {
+    let mut report = inventory(true);
+    let runtime_arn = report.runtimes[0].agent_runtime_arn.clone();
+    link_entry_target(&mut report.gateways[0].targets[0], &runtime_arn);
+
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    assert_eq!(
+        graph
+            .nodes
+            .iter()
+            .find(|node| node.id == "caller:runtime:example")
+            .expect("runtime caller")
+            .display_name,
+        "Starts example-runtime"
+    );
+    assert_eq!(
+        graph
+            .nodes
+            .iter()
+            .find(|node| node.id == "caller:gateway:example")
+            .expect("gateway caller")
+            .display_name,
+        "Starts example-gateway"
+    );
+}
+
+#[test]
 fn an_invalid_governance_graph_is_withheld_without_changing_the_inventory() {
     let mut report = inventory(true);
     report.gateways.push(report.gateways[0].clone());

@@ -89,8 +89,11 @@ function governanceGraph(inventory) {
   const runtimeNodeIds = new Map();
   const gatewayNodeIds = new Map();
   const requestControlIds = new Map();
+  const harnessEnvironmentRuntimeArns = new Set((inventory.harnesses ?? []).flatMap((harness) =>
+    harness.environment?.runtimeArn === undefined ? [] : [harness.environment.runtimeArn]));
 
   for (const runtime of inventory.runtimes) {
+    if (harnessEnvironmentRuntimeArns.has(runtime.agentRuntimeArn)) continue;
     const agentId = `agent:runtime:${runtime.agentRuntimeId}`;
     const callerId = `caller:runtime:${runtime.agentRuntimeId}`;
     const controlId = `control:runtime:${runtime.agentRuntimeId}:start`;
@@ -111,7 +114,7 @@ function governanceGraph(inventory) {
         modelRoute: runtime.inference?.route,
       },
     });
-    nodes.push({ id: callerId, role: "caller", displayName: "Runtime callers", nativeKind: "Caller set" });
+    nodes.push({ id: callerId, role: "caller", displayName: `Starts ${runtime.agentRuntimeName}`, nativeKind: "Caller set" });
     nodes.push({
       id: controlId,
       role: "control",
@@ -167,7 +170,7 @@ function governanceGraph(inventory) {
         : { mode: "attested", note: "The harness executes with a backend-reported identity." },
       nativeDetail: { version: harness.harnessVersion, executionRoleArn: harness.executionRoleArn },
     });
-    nodes.push({ id: callerId, role: "caller", displayName: "Harness callers", nativeKind: "Caller set" });
+    nodes.push({ id: callerId, role: "caller", displayName: `Starts ${harness.harnessName}`, nativeKind: "Caller set" });
     edges.push({
       id: `edge:${callerId}:${agentId}:starts`,
       sourceNodeId: callerId,
@@ -175,6 +178,28 @@ function governanceGraph(inventory) {
       relation: "starts",
       governance: { state: "bypass" },
     });
+    if (harness.environment !== undefined) {
+      const environmentId = `dependency:harness:${harness.harnessId}:environment`;
+      const runtime = inventory.runtimes.find((candidate) => candidate.agentRuntimeArn === harness.environment.runtimeArn);
+      nodes.push({
+        id: environmentId,
+        role: "dependency",
+        displayName: harness.environment.runtimeName ?? harness.environment.runtimeId ?? "Managed runtime",
+        nativeKind: "Managed runtime environment",
+        status: runtime?.status,
+        nativeRef: harness.environment.runtimeArn,
+        nativeDetail: { type: harness.environment.type, runtimeId: harness.environment.runtimeId },
+      });
+      edges.push({
+        id: `edge:${agentId}:${environmentId}:environment`,
+        sourceNodeId: agentId,
+        targetNodeId: environmentId,
+        relation: "dependsOn",
+        governance: { state: "notApplicable" },
+      });
+      runtimeNodeIds.set(harness.environment.runtimeArn, environmentId);
+      nativeNodeIds.set(harness.environment.runtimeArn, environmentId);
+    }
     if (harness.model?.modelId !== undefined) {
       const modelId = `dependency:harness:${harness.harnessId}:model`;
       nodes.push({
@@ -268,7 +293,7 @@ function governanceGraph(inventory) {
     nativeNodeIds.set(gateway.gatewayArn, gatewayId);
     if (isEntry) {
       const callerId = `caller:gateway:${gateway.gatewayId}`;
-      nodes.push({ id: callerId, role: "caller", displayName: "Gateway callers", nativeKind: "Caller set" });
+      nodes.push({ id: callerId, role: "caller", displayName: `Starts ${gateway.name}`, nativeKind: "Caller set" });
       edges.push({
         id: `edge:${callerId}:${gatewayId}:starts`,
         sourceNodeId: callerId,

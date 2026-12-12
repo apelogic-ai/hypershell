@@ -41,14 +41,14 @@ import { ToneChip } from "./tone-chip";
 import { GovernancePlanDetails } from "./governance-plan";
 
 const elk = new ELK();
-const NODE_WIDTH = 292;
-const NODE_HEIGHT = 112;
-const COLUMN_GAP = 44;
+const NODE_WIDTH = 150;
+const NODE_HEIGHT = 88;
+const COLUMN_GAP = 24;
 const COLUMN_LEFT = 24;
 const COLUMN_TOP = 16;
-const ROW_GAP = 28;
+const ROW_GAP = 20;
 const FIT_PADDING = "3%";
-const MIN_ZOOM = 1;
+const MIN_ZOOM = 0.25;
 const FIT_MAX_ZOOM = 1.15;
 const PANEL_WIDTH = 280;
 const PANEL_GAP = 12;
@@ -104,10 +104,13 @@ function SlotMarker({ slot }: { slot: MapGatewaySlot }) {
         : "border-border bg-table-head text-muted-foreground";
   const icon = slot.label === "Free" ? "○" : slot.label === "HyperShell check" ? "✓" : slot.label === "Your function" ? "◆" : "!";
   return (
-    <span className={`flex min-w-0 items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[11px] leading-tight ${style}`}>
-      <span aria-hidden className="font-bold">{icon}</span>
+    <span
+      aria-label={`${slot.position === "request" ? "Request" : "Response"}: ${slot.label}`}
+      title={`${slot.position === "request" ? "Request" : "Response"}: ${slot.label}`}
+      className={`flex min-w-0 items-center justify-center gap-1 rounded-[5px] border px-1 py-0.5 text-[13px] leading-tight ${style}`}
+    >
       <span className="font-semibold capitalize">{slot.position}</span>
-      <span className="truncate">{slot.label}</span>
+      <span aria-hidden className="font-bold">{icon}</span>
     </span>
   );
 }
@@ -133,20 +136,20 @@ function NodeCard({ item, selected, dimmed, onFocus, showHandles = true, showChi
       data-governance={item.governance}
       onFocus={() => onFocus(item.id)}
       onBlur={() => onFocus(undefined)}
-      className={`flex h-full w-full flex-col justify-center gap-1.5 rounded-[10px] border-2 bg-card px-2.5 text-left shadow-sm transition-[opacity,box-shadow] ${GOVERNANCE_BORDER[item.governance]} ${selected ? "ring-2 ring-tangerine ring-offset-2" : ""} ${dimmed ? "opacity-30" : "opacity-100"}`}
+      className={`flex h-full w-full flex-col justify-center gap-1 rounded-[10px] border-2 bg-card px-2 py-1.5 text-left shadow-sm transition-[opacity,box-shadow] ${GOVERNANCE_BORDER[item.governance]} ${selected ? "ring-2 ring-tangerine ring-offset-2" : ""} ${dimmed ? "opacity-30" : "opacity-100"}`}
     >
-      <span className="flex w-full min-w-0 items-center gap-2">
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-border bg-table-head text-foreground"><TypeIcon kind={item.kind} /></span>
+      <span className="flex w-full min-w-0 items-center gap-1">
+        <span className="flex size-5 shrink-0 items-center justify-center rounded-[5px] border border-border bg-table-head text-foreground"><TypeIcon kind={item.kind} /></span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className={`font-mono text-[13px] font-semibold ${item.sub === "" ? "line-clamp-2 whitespace-normal leading-snug [overflow-wrap:anywhere]" : "truncate"}`}>{item.title}</span>
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="shrink-0 rounded-full border border-border bg-table-head px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground">{KINDS[item.kind]}</span>
-            {item.sub === "" ? null : <span className={`min-w-0 text-[11px] leading-tight text-muted-foreground ${item.sub.includes("\n") ? "line-clamp-2 whitespace-pre-line" : "truncate"}`}>{item.sub}</span>}
+          <span className="line-clamp-2 whitespace-normal font-mono text-[13px] font-semibold leading-tight [overflow-wrap:anywhere]">{item.title}</span>
+          <span className="flex min-w-0 items-center gap-1">
+            <span className="shrink-0 rounded-full border border-border bg-table-head px-1 py-0.5 text-[13px] leading-none text-muted-foreground">{KINDS[item.kind]}</span>
+            {item.sub === "" ? null : <span className="line-clamp-2 min-w-0 whitespace-pre-line text-[13px] leading-tight text-muted-foreground">{item.sub}</span>}
           </span>
           {showChips ? <span className="mt-1 flex flex-wrap gap-1">{item.chips.map((badge) => <ToneChip key={badge.label} chip={badge} />)}</span> : null}
         </span>
       </span>
-      {item.slots === undefined ? null : <span className="grid w-full grid-cols-1 gap-1 md:grid-cols-2">{item.slots.map((slot) => <SlotMarker key={slot.position} slot={slot} />)}</span>}
+      {item.slots === undefined ? null : <span className="grid w-full grid-cols-1 gap-0.5">{item.slots.map((slot) => <SlotMarker key={slot.position} slot={slot} />)}</span>}
       {showHandles ? <>
         <Handle type="target" position={Position.Left} className="!pointer-events-none !size-0 !border-0 !bg-transparent" />
         <Handle type="source" position={Position.Right} className="!pointer-events-none !size-0 !border-0 !bg-transparent" />
@@ -224,8 +227,10 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
       "elk.algorithm": "layered",
       "elk.direction": "RIGHT",
       "elk.partitioning.activate": "true",
-      "elk.spacing.nodeNode": "28",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "44",
+      "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
+      "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+      "elk.spacing.nodeNode": "20",
+      "elk.layered.spacing.nodeNodeBetweenLayers": "24",
       "elk.padding": `[top=${COLUMN_TOP},left=${COLUMN_LEFT},bottom=30,right=${COLUMN_LEFT}]`,
     },
     children: model.nodes.map((item) => ({
@@ -373,7 +378,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
   }, [minimumCanvasHeight]);
 
   const fitToTop = useCallback(async (next: FlowNode[]) => {
-    await fitView({ padding: FIT_PADDING, minZoom: MIN_ZOOM, maxZoom: FIT_MAX_ZOOM, duration: 0 });
+    await fitView({ padding: FIT_PADDING, maxZoom: FIT_MAX_ZOOM, duration: 0 });
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const viewport = getViewport();
     const firstX = Math.min(...next.map((node) => node.position.x));
@@ -487,7 +492,7 @@ function MobileColumn({ label, nodes, selected, active, gapsOnly, onSelect }: {
       {nodes.length === 0 ? <p className="m-0 text-xs text-muted-foreground">None reported.</p> : (
         <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
           {nodes.map((node) => (
-            <li key={node.id} className="min-h-[112px]" onClick={() => onSelect(node.id)}>
+            <li key={node.id} className="min-h-[88px]" onClick={() => onSelect(node.id)}>
               <NodeCard
                 item={node}
                 selected={selected === node.id}
