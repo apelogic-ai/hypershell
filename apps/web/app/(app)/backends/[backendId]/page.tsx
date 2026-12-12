@@ -20,6 +20,7 @@ import { ScanNow } from "@/components/v3/scan-now";
 import {
   activeScan,
   backendTab,
+  graphNotReportedText,
   inventoryCount,
   type BackendInventoryView,
   type BackendTab,
@@ -134,8 +135,8 @@ async function TabsWithCount({ session, backendId, current }: { session: Session
     <BackendTabs
       backendId={backendId}
       current={current}
-      inventoryCount={view && inventoryCount(view.inventory)}
-      findingCount={view?.inventory.findings.length}
+      inventoryCount={view === undefined ? undefined : inventoryCount(view.inventory)}
+      findingCount={view?.inventory.graphStatus?.status === "reported" ? view.inventory.graph?.findings.length : undefined}
       controls={connected === undefined ? undefined : (
         <ScanNow
           backendId={backendId}
@@ -164,9 +165,12 @@ async function InventorySection({ session, backendId, returnPath, show }: Sectio
   if (view === undefined) {
     return <p className="notice">This backend hasn&apos;t reported its inventory yet. Use Scan now to ask for it.</p>;
   }
+  if (view.inventory.graphStatus?.status !== "reported" || view.inventory.graph === undefined) {
+    return <p className="notice">{graphNotReportedText(view.inventory)}</p>;
+  }
   if (show === "map") return <BackendMap view={view} />;
   if (show === "findings") return <BackendFindings view={view} profile={backend.row.profile} />;
-  return <BackendInventoryTables view={view} backendName={backend.row.name} />;
+  return <BackendInventoryTables view={view} />;
 }
 
 async function GovernorSummary({ session, backendId, returnPath }: SectionProps) {

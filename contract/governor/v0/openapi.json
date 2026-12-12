@@ -2506,7 +2506,7 @@
             "description": "The backend's recent inventory reports, newest first, the latest included: when and how each was made and what it found. At most the newest 20 are kept.",
             "items": {
               "type": "object",
-              "required": ["reportedAt", "source", "runtimeCount", "gatewayCount", "findingCount"],
+              "required": ["reportedAt", "source"],
               "properties": {
                 "reportedAt": { "type": "string", "format": "date-time" },
                 "source": {
@@ -2519,9 +2519,9 @@
                   "minLength": 1,
                   "description": "The discovery request the report answered, when it was requested."
                 },
-                "runtimeCount": { "type": "integer", "minimum": 0 },
-                "gatewayCount": { "type": "integer", "minimum": 0 },
-                "findingCount": { "type": "integer", "minimum": 0 }
+                "runtimeCount": { "type": "integer", "minimum": 0, "description": "Agent nodes in the neutral graph. Absent when the graph was not reported." },
+                "gatewayCount": { "type": "integer", "minimum": 0, "description": "Entry and tool-gateway nodes in the neutral graph. Absent when the graph was not reported." },
+                "findingCount": { "type": "integer", "minimum": 0, "description": "Findings in the neutral graph. Absent when the graph was not reported." }
               }
             }
           },

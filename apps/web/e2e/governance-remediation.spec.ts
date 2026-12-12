@@ -45,14 +45,21 @@ test("Findings expands definitive steps using only discovered resource values", 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: join(screenshotDirectory, "phone-govern-this.png"), fullPage: true });
   }
+
+  await runtime.getByRole("link", { name: "Customer support agent" }).click();
+  await expect(page).toHaveURL(/\/agents\/arn%3Aaws%3Abedrock-agentcore/u);
+  await expect(page.getByRole("heading", { name: "What keeps it from being governed" })).toBeVisible();
+  await expect(page.getByText("The gateway does not have an enforced request check.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Instances" })).toBeVisible();
 });
 
 test("a managed harness governs its tools while starts stay ungoverned", async ({ page }) => {
   await setFixture("backends=one&inventory=harness&scans=reset");
-  await page.goto(PRODUCTION);
+  await page.goto(`${PRODUCTION}?tab=findings`);
 
-  await page.getByTestId("backend-map-canvas").getByRole("button", { name: "Agent Managed ticket triage" }).click();
-  const panel = page.getByRole("complementary", { name: "Managed ticket triage details" });
+  const findings = page.getByRole("table", { name: "Findings" });
+  const harness = findings.getByRole("row", { name: /^Managed ticket triage Managed harness/ });
+  const panel = harness.locator("+ [role='row'][data-row-kind='detail']");
   await panel.locator("summary").click();
 
   await expect(panel.getByText("What HyperShell does")).toBeVisible();

@@ -172,9 +172,9 @@ export const inventoryReports = pgTable("inventory_reports", {
   tenantId: text("tenant_id").notNull(),
   requestId: text("request_id"),
   reportedAt: timestampWithTimezone("reported_at").notNull(),
-  runtimeCount: integer("runtime_count").notNull(),
-  gatewayCount: integer("gateway_count").notNull(),
-  findingCount: integer("finding_count").notNull(),
+  runtimeCount: integer("runtime_count"),
+  gatewayCount: integer("gateway_count"),
+  findingCount: integer("finding_count"),
 }, (table) => [
   index("inventory_reports_backend_idx").on(table.backendId, table.reportedAt),
 ]);

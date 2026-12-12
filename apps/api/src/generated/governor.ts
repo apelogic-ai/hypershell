@@ -2869,9 +2869,12 @@ export interface components {
                 source: string;
                 /** @description The discovery request the report answered, when it was requested. */
                 requestId?: string;
-                runtimeCount: number;
-                gatewayCount: number;
-                findingCount: number;
+                /** @description Agent nodes in the neutral graph. Absent when the graph was not reported. */
+                runtimeCount?: number;
+                /** @description Entry and tool-gateway nodes in the neutral graph. Absent when the graph was not reported. */
+                gatewayCount?: number;
+                /** @description Findings in the neutral graph. Absent when the graph was not reported. */
+                findingCount?: number;
             }[];
             inventory: components["schemas"]["agent-inventory.schema"];
         };
