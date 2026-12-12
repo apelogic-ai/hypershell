@@ -19,15 +19,28 @@ export function CopyButton({ label, value, selectTargetId, size = "icon-xs", cla
   const { notify } = useNotifications();
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Only the latest attempt may change the state: an earlier copy that finishes late is ignored.
+  const latest = useRef(0);
 
   useEffect(() => () => {
     if (timer.current !== undefined) clearTimeout(timer.current);
   }, []);
 
+  function clearCopied() {
+    if (timer.current !== undefined) clearTimeout(timer.current);
+    timer.current = undefined;
+    setCopied(false);
+  }
+
   async function copy() {
+    // Every attempt starts unconfirmed, so a refused copy right after a good one never shows "Copied".
+    const attempt = ++latest.current;
+    clearCopied();
     try {
       await navigator.clipboard.writeText(value);
     } catch {
+      if (attempt !== latest.current) return;
+      clearCopied();
       const target = selectTargetId === undefined ? null : document.getElementById(selectTargetId);
       const selection = window.getSelection();
       if (target && selection) {
@@ -38,8 +51,8 @@ export function CopyButton({ label, value, selectTargetId, size = "icon-xs", cla
       }
       return;
     }
+    if (attempt !== latest.current) return;
     setCopied(true);
-    if (timer.current !== undefined) clearTimeout(timer.current);
     timer.current = setTimeout(() => setCopied(false), 1_500);
   }
 

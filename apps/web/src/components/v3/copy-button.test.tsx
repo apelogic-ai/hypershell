@@ -81,6 +81,54 @@ describe("CopyButton", () => {
     expect(screen.getByRole("button", { name: "Copy ID" })).toHaveAttribute("title", "Copy");
   });
 
+  it("drops Copied at once when a later copy within the 1.5 s is refused", async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn(async () => undefined);
+    useClipboard(writeText);
+    render(<NotificationsProvider><WithText value="agent-one" /></NotificationsProvider>);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy ID" }));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+
+    writeText.mockRejectedValueOnce(new Error("refused"));
+    act(() => vi.advanceTimersByTime(500));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copied" }));
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy ID" })).toHaveAttribute("title", "Copy");
+    expect(screen.getByRole("alert")).toHaveTextContent("Press Ctrl+C or ⌘C to copy.");
+    // The earlier copy's timer can't bring Copied back.
+    act(() => vi.advanceTimersByTime(2_000));
+    expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+  });
+
+  it("ignores an earlier copy that finishes after a later refused one", async () => {
+    let finishFirst: () => void = () => undefined;
+    const writeText = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { finishFirst = resolve; }))
+      .mockRejectedValueOnce(new Error("refused"));
+    useClipboard(writeText);
+    render(<NotificationsProvider><WithText value="agent-one" /></NotificationsProvider>);
+
+    const button = screen.getByRole("button", { name: "Copy ID" });
+    fireEvent.click(button);
+    await act(async () => {
+      fireEvent.click(button);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      finishFirst();
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Press Ctrl+C or ⌘C to copy.");
+  });
+
   it("says to copy by hand when there is no text to select", async () => {
     useClipboard(vi.fn(async () => { throw new Error("refused"); }));
     render(<NotificationsProvider><CopyButton label="Copy ID" value="agent-one" /></NotificationsProvider>);
