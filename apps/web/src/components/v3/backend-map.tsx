@@ -260,14 +260,27 @@ function MapLegend() {
   );
 }
 
-function ColumnLabels({ model }: { model: BackendMapModel }) {
+function ColumnLabels({ model, nodes, viewport }: {
+  model: BackendMapModel;
+  nodes: FlowNode[];
+  viewport: { x: number; zoom: number };
+}) {
   return (
-    <div style={{ gridTemplateColumns: `repeat(${model.columns.length}, minmax(0, 1fr))` }} className="grid gap-3 border-b border-good bg-map-column/95 px-4 py-2">
-      {model.columns.map((column) => (
-        <span key={column.id} className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-[.05em] text-hunter">
-          {column.label}<span className="font-mono font-normal text-muted-foreground">{column.nodeIds.length}</span>
-        </span>
-      ))}
+    <div data-testid="backend-map-column-labels" className="relative h-[33px] shrink-0 overflow-hidden border-b border-good bg-map-column/95">
+      {model.columns.map((column, index) => {
+        const columnX = nodes.find((node) => node.data.item.column === column.id)?.position.x
+          ?? COLUMN_LEFT + index * (NODE_WIDTH + COLUMN_GAP);
+        return (
+          <span
+            key={column.id}
+            data-column-id={column.id}
+            style={{ left: viewport.x + columnX * viewport.zoom, width: NODE_WIDTH * viewport.zoom }}
+            className="absolute inset-y-0 flex items-center justify-between gap-2 px-2 text-[11px] font-bold uppercase tracking-[.05em] text-hunter"
+          >
+            {column.label}<span className="font-mono font-normal text-muted-foreground">{column.nodeIds.length}</span>
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -387,7 +400,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
 
   return (
     <div ref={canvasRef} data-testid="backend-map-canvas" style={{ height: canvasHeight }} className="flex min-w-0 flex-col overflow-hidden rounded-card border border-good bg-[#f7fbf1]">
-      <ColumnLabels model={model} />
+      <ColumnLabels model={model} nodes={layout} viewport={viewport} />
       <div
         ref={flowRef}
         onPointerDown={(event) => {

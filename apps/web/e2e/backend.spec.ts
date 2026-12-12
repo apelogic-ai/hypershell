@@ -71,6 +71,14 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   ]);
   const semanticCenters = semanticNodes.map((box) => box!.x + box!.width / 2);
   expect(semanticCenters).toEqual([...semanticCenters].sort((left, right) => left - right));
+  const agentColumnOffset = async () => {
+    const [label, agent] = await Promise.all([
+      canvas.locator('[data-column-id="agents"]').boundingBox(),
+      canvas.getByRole("button", { name: "Agent Customer support agent" }).boundingBox(),
+    ]);
+    return Math.abs(label!.x - agent!.x);
+  };
+  await expect.poll(agentColumnOffset).toBeLessThanOrEqual(1);
   const canvasBox = (await canvas.boundingBox())!;
   const graphTopGap = async () => {
     const box = (await canvas.boundingBox())!;
@@ -158,6 +166,7 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await page.mouse.up();
   await expect.poll(async () => (await target.boundingBox())!.x + (await target.boundingBox())!.width)
     .toBeLessThanOrEqual(canvasBox.x + canvasBox.width);
+  await expect.poll(agentColumnOffset).toBeLessThanOrEqual(1);
   await target.click();
   const targetPanel = page.getByRole("complementary", { name: "tickets details" });
   const targetPanelPosition = page.getByTestId("backend-map-detail-position");
@@ -192,6 +201,7 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   const beforeZoom = await viewport.getAttribute("style");
   await mapControls.getByRole("button", { name: "Zoom in" }).click();
   await expect(viewport).not.toHaveAttribute("style", beforeZoom ?? "");
+  await expect.poll(agentColumnOffset).toBeLessThanOrEqual(1);
   await mapControls.getByRole("button", { name: "Reset layout" }).click();
   await expectReadOnly(page);
 });
@@ -238,7 +248,33 @@ test("a managed harness replaces its environment runtime as the agent and shows 
   await expect(panel).toContainText("AgentCore browser browser");
   await expect(panel).toContainText("AgentCore code interpreter code");
   await expect(panel).toContainText("AgentCore memory");
+  await panel.getByRole("button", { name: "Close" }).click();
+  const [pane, canvasBox, toolBox] = await Promise.all([
+    canvas.locator(".react-flow__pane").boundingBox(),
+    canvas.boundingBox(),
+    canvas.getByRole("button", { name: "Tool gateway ticket-tools" }).boundingBox(),
+  ]);
+  const toolOverhang = Math.max(0, toolBox!.x + toolBox!.width - (canvasBox!.x + canvasBox!.width - 12));
+  if (toolOverhang > 0) {
+    // The harness has enough rows that the pane's bottom is below the browser viewport.
+    // Start on the exposed right edge that is actually on screen.
+    const panY = Math.min(pane!.y + pane!.height - 80, page.viewportSize()!.height - 80);
+    await page.mouse.move(pane!.x + pane!.width - 80, panY);
+    await page.mouse.down();
+    await page.mouse.move(pane!.x + pane!.width - 80 - toolOverhang, panY, { steps: 5 });
+    await page.mouse.up();
+  }
+  for (const node of [
+    canvas.getByRole("button", { name: "Agent Managed ticket triage" }),
+    canvas.getByRole("button", { name: "Dependency example.model-large" }),
+    canvas.getByRole("button", { name: "Tool gateway ticket-tools" }),
+  ]) {
+    const box = (await node.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(canvasBox!.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(canvasBox!.x + canvasBox!.width);
+  }
   await page.screenshot({ path: "e2e/screenshots/harness-map-desktop.png", fullPage: true });
+  await canvas.getByRole("group", { name: "Map controls" }).getByRole("button", { name: "Reset layout" }).click();
 
   const gateway = canvas.getByRole("button", { name: "Entry gateway triage-entry" });
   await expect(gateway).toContainText("Request check: Your own function · custom-admission-check");
