@@ -17,8 +17,24 @@ pub struct AgentInventory {
     )]
     pub credential_providers:
         ::std::option::Option<::std::vec::Vec<AgentInventoryCredentialProvider>>,
+    #[doc = "Opaque, non-secret detail owned by the driver. Generic platform behavior must not depend on its shape. During the v0 compatibility window, a driver may also repeat fields here that older consumers still read from the inventory root."]
+    #[serde(
+        rename = "driverDetail",
+        default,
+        skip_serializing_if = "::serde_json::Map::is_empty"
+    )]
+    pub driver_detail: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     pub findings: ::std::vec::Vec<AgentInventoryFinding>,
     pub gateways: ::std::vec::Vec<AgentInventoryGateway>,
+    #[doc = "The backend-neutral governance graph. New Governors report this field; consumers treat its open role, relation, capability, and finding values as data rather than allowlists."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub graph: ::std::option::Option<AgentInventoryGovernanceGraph>,
+    #[doc = "Whether the neutral graph was reported or withheld. Its absence means the Governor did not report graph status."]
+    #[serde(
+        rename = "graphStatus",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub graph_status: ::std::option::Option<AgentInventoryGovernanceGraphStatus>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub harnesses: ::std::option::Option<::std::vec::Vec<AgentInventoryHarness>>,
     #[serde(
@@ -63,6 +79,20 @@ pub struct AgentInventoryCredentialProvider {
     pub type_: std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub vendor: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryEdgeGovernance`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryEdgeGovernance {
+    #[doc = "The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen; forbidden for notChecked, bypass, and notApplicable."]
+    #[serde(
+        rename = "checkNodeId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub check_node_id: ::std::option::Option<std::string::String>,
+    #[doc = "A plain-language explanation of the observed path state."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub note: ::std::option::Option<std::string::String>,
+    pub state: AgentInventoryGovernanceState,
 }
 #[doc = "`AgentInventoryFinding`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -224,6 +254,49 @@ pub struct AgentInventoryGatewayTargetDetail {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub stage: ::std::option::Option<std::string::String>,
 }
+#[doc = "`AgentInventoryGovernanceBackend`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceBackend {
+    #[doc = "The backend name suitable for display."]
+    pub name: std::string::String,
+    #[doc = "A stable open backend type supplied by the driver."]
+    #[serde(rename = "type")]
+    pub type_: std::string::String,
+}
+#[doc = "`AgentInventoryGovernanceCapability`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceCapability {
+    #[doc = "An open capability name. Known names include instanceInventory, admission, toolRequests, networkEgress, and identityAttribution; consumers must handle unknown values."]
+    pub name: std::string::String,
+    #[doc = "A plain-language explanation of this capability status."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub note: ::std::option::Option<std::string::String>,
+    #[doc = "Known statuses are supported, notApplicable, and notReported; consumers must handle unknown values. Supported means the graph carries the capability evidence, notApplicable means the backend has no such boundary and is never itself a gap, and notReported means the driver cannot currently provide the evidence."]
+    pub status: std::string::String,
+}
+#[doc = "`AgentInventoryGovernanceControl`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceControl {
+    #[doc = "A plain-language description of what the control checks and how it behaves."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub note: ::std::option::Option<std::string::String>,
+    pub state: AgentInventoryGovernanceState,
+}
+#[doc = "`AgentInventoryGovernanceEdge`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceEdge {
+    #[doc = "Open, non-secret relation detail."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub detail: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    pub governance: AgentInventoryEdgeGovernance,
+    pub id: std::string::String,
+    #[doc = "Known relations include starts, reachesToolsVia, dependsOn, runsAsIdentity, instanceOf, controls, and targets; consumers must handle unknown values."]
+    pub relation: std::string::String,
+    #[serde(rename = "sourceNodeId")]
+    pub source_node_id: std::string::String,
+    #[serde(rename = "targetNodeId")]
+    pub target_node_id: std::string::String,
+}
 #[doc = "`AgentInventoryGovernanceGap`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryGovernanceGap {
@@ -232,6 +305,99 @@ pub struct AgentInventoryGovernanceGap {
     pub kind: std::string::String,
     #[doc = "Plain-language explanation of what keeps the agent from its next governance state."]
     pub summary: std::string::String,
+}
+#[doc = "`AgentInventoryGovernanceGraph`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceGraph {
+    pub backend: AgentInventoryGovernanceBackend,
+    pub capabilities: ::std::vec::Vec<AgentInventoryGovernanceCapability>,
+    pub edges: ::std::vec::Vec<AgentInventoryGovernanceEdge>,
+    pub findings: ::std::vec::Vec<AgentInventoryNeutralFinding>,
+    pub nodes: ::std::vec::Vec<AgentInventoryGovernanceNode>,
+}
+#[doc = "`AgentInventoryGovernanceGraphStatus`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceGraphStatus {
+    #[doc = "A plain-language explanation when the graph is withheld."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<std::string::String>,
+    #[doc = "Known statuses are reported, withheld, and notReported; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed. NotReported means the Governor did not report a graph."]
+    pub status: std::string::String,
+    #[serde(
+        rename = "validationError",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub validation_error: ::std::option::Option<AgentInventoryGovernanceGraphValidationError>,
+}
+#[doc = "`AgentInventoryGovernanceGraphValidationError`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceGraphValidationError {
+    #[doc = "The validator error kind in plain language, such as duplicate edge ID or missing node."]
+    pub kind: std::string::String,
+    #[doc = "The non-secret node, edge, or capability identifier named by the validator."]
+    #[serde(rename = "referenceId")]
+    pub reference_id: std::string::String,
+}
+#[doc = "`AgentInventoryGovernanceIdentity`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceIdentity {
+    #[doc = "Known modes are attested and vouched; consumers must handle unknown values. Attested identity is independently evidenced by the backend. Vouched identity is declared by another attested agent or control-plane registration."]
+    pub mode: std::string::String,
+    #[doc = "A plain-language explanation of whose identity this resource uses."]
+    pub note: std::string::String,
+}
+#[doc = "`AgentInventoryGovernanceNode`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGovernanceNode {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub control: ::std::option::Option<AgentInventoryGovernanceControl>,
+    #[serde(rename = "displayName")]
+    pub display_name: std::string::String,
+    #[doc = "A stable driver-assigned identifier within this backend. It must not be a display label."]
+    pub id: std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub identity: ::std::option::Option<AgentInventoryGovernanceIdentity>,
+    #[doc = "Opaque, non-secret native fields shown only as backend detail. Generic behavior must not parse this object."]
+    #[serde(
+        rename = "nativeDetail",
+        default,
+        skip_serializing_if = "::serde_json::Map::is_empty"
+    )]
+    pub native_detail: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[doc = "The driver-supplied resource kind label suitable for display."]
+    #[serde(rename = "nativeKind")]
+    pub native_kind: std::string::String,
+    #[doc = "An optional native resource reference. Generic behavior must not parse it."]
+    #[serde(
+        rename = "nativeRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub native_ref: ::std::option::Option<std::string::String>,
+    #[doc = "Known roles are caller, entry, agent, instance, dependency, toolGateway, toolTarget, identity, and control; consumers must handle unknown values. Agent is the durable definition or launcher. Instance is one execution or sandbox and is never collapsed into its agent."]
+    pub role: std::string::String,
+    #[doc = "An open native lifecycle status; consumers must handle unknown values."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub status: ::std::option::Option<std::string::String>,
+}
+#[doc = "Known states are enforced, auditOnly, failsOpen, notChecked, bypass, and notApplicable; consumers must handle unknown values. Enforced means the named check blocks refusal, auditOnly observes but does not block, failsOpen stops enforcing when its check is unavailable, notChecked has no observed check, bypass identifies an alternate path around a check, and notApplicable means this relation has no meaningful governance boundary."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct AgentInventoryGovernanceState(pub std::string::String);
+impl ::std::ops::Deref for AgentInventoryGovernanceState {
+    type Target = std::string::String;
+    fn deref(&self) -> &std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<AgentInventoryGovernanceState> for std::string::String {
+    fn from(value: AgentInventoryGovernanceState) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<std::string::String> for AgentInventoryGovernanceState {
+    fn from(value: std::string::String) -> Self {
+        Self(value)
+    }
 }
 #[doc = "`AgentInventoryHarness`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -383,6 +549,24 @@ pub struct AgentInventoryInferenceResourceAccess {
     #[doc = "Known types include FOUNDATION_MODEL and INFERENCE_PROFILE; consumers must handle unknown types."]
     #[serde(rename = "resourceType")]
     pub resource_type: std::string::String,
+}
+#[doc = "`AgentInventoryNeutralFinding`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryNeutralFinding {
+    #[doc = "The open capability name whose supported or not-reported evidence produced this finding. A capability reported as notApplicable must not produce a finding."]
+    pub capability: std::string::String,
+    #[doc = "A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values."]
+    pub code: std::string::String,
+    #[doc = "Open, non-secret evidence. Native fields remain driver-owned data."]
+    pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[doc = "A driver-supplied plain-language action that fits this backend."]
+    pub fix: std::string::String,
+    #[doc = "Stable IDs of affected graph nodes."]
+    #[serde(rename = "nodeIds")]
+    pub node_ids: ::std::vec::Vec<std::string::String>,
+    #[doc = "Known severities are info, low, medium, high, and critical; consumers must handle unknown values."]
+    pub severity: std::string::String,
+    pub summary: std::string::String,
 }
 #[doc = "`AgentInventoryPolicyEngine`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]

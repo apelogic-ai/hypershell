@@ -3134,6 +3134,94 @@ export interface components {
             generation?: number;
             resourceVersion?: string;
         };
+        governanceGraphValidationError: {
+            /** @description The validator error kind in plain language, such as duplicate edge ID or missing node. */
+            kind: string;
+            /** @description The non-secret node, edge, or capability identifier named by the validator. */
+            referenceId: string;
+        };
+        /** @description Known states are enforced, auditOnly, failsOpen, notChecked, bypass, and notApplicable; consumers must handle unknown values. Enforced means the named check blocks refusal, auditOnly observes but does not block, failsOpen stops enforcing when its check is unavailable, notChecked has no observed check, bypass identifies an alternate path around a check, and notApplicable means this relation has no meaningful governance boundary. */
+        governanceState: string;
+        governanceIdentity: {
+            /** @description Known modes are attested and vouched; consumers must handle unknown values. Attested identity is independently evidenced by the backend. Vouched identity is declared by another attested agent or control-plane registration. */
+            mode: string;
+            /** @description A plain-language explanation of whose identity this resource uses. */
+            note: string;
+        };
+        governanceControl: {
+            state: components["schemas"]["governanceState"];
+            /** @description A plain-language description of what the control checks and how it behaves. */
+            note?: string;
+        };
+        edgeGovernance: {
+            state: components["schemas"]["governanceState"];
+            /** @description The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen; forbidden for notChecked, bypass, and notApplicable. */
+            checkNodeId?: string;
+            /** @description A plain-language explanation of the observed path state. */
+            note?: string;
+        } & (unknown & unknown);
+        governanceBackend: {
+            /** @description A stable open backend type supplied by the driver. */
+            type: string;
+            /** @description The backend name suitable for display. */
+            name: string;
+        };
+        governanceCapability: {
+            /** @description An open capability name. Known names include instanceInventory, admission, toolRequests, networkEgress, and identityAttribution; consumers must handle unknown values. */
+            name: string;
+            /** @description Known statuses are supported, notApplicable, and notReported; consumers must handle unknown values. Supported means the graph carries the capability evidence, notApplicable means the backend has no such boundary and is never itself a gap, and notReported means the driver cannot currently provide the evidence. */
+            status: string;
+            /** @description A plain-language explanation of this capability status. */
+            note?: string;
+        };
+        governanceNode: {
+            /** @description A stable driver-assigned identifier within this backend. It must not be a display label. */
+            id: string;
+            /** @description Known roles are caller, entry, agent, instance, dependency, toolGateway, toolTarget, identity, and control; consumers must handle unknown values. Agent is the durable definition or launcher. Instance is one execution or sandbox and is never collapsed into its agent. */
+            role: string;
+            displayName: string;
+            /** @description The driver-supplied resource kind label suitable for display. */
+            nativeKind: string;
+            /** @description An open native lifecycle status; consumers must handle unknown values. */
+            status?: string;
+            identity?: components["schemas"]["governanceIdentity"];
+            control?: components["schemas"]["governanceControl"];
+            /** @description An optional native resource reference. Generic behavior must not parse it. */
+            nativeRef?: string;
+            /** @description Opaque, non-secret native fields shown only as backend detail. Generic behavior must not parse this object. */
+            nativeDetail?: {
+                [key: string]: unknown;
+            };
+        } & unknown;
+        governanceEdge: {
+            id: string;
+            sourceNodeId: string;
+            targetNodeId: string;
+            /** @description Known relations include starts, reachesToolsVia, dependsOn, runsAsIdentity, instanceOf, controls, and targets; consumers must handle unknown values. */
+            relation: string;
+            governance: components["schemas"]["edgeGovernance"];
+            /** @description Open, non-secret relation detail. */
+            detail?: {
+                [key: string]: unknown;
+            };
+        };
+        neutralFinding: {
+            /** @description A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values. */
+            code: string;
+            /** @description Known severities are info, low, medium, high, and critical; consumers must handle unknown values. */
+            severity: string;
+            summary: string;
+            /** @description The open capability name whose supported or not-reported evidence produced this finding. A capability reported as notApplicable must not produce a finding. */
+            capability: string;
+            /** @description Stable IDs of affected graph nodes. */
+            nodeIds: string[];
+            /** @description A driver-supplied plain-language action that fits this backend. */
+            fix: string;
+            /** @description Open, non-secret evidence. Native fields remain driver-owned data. */
+            evidence: {
+                [key: string]: unknown;
+            };
+        };
         harnessModel: {
             /** @description Known providers include BEDROCK, OPENAI, GEMINI, LITELLM, and UNKNOWN; consumers must handle unknown values. */
             provider: string;
@@ -3244,6 +3332,20 @@ export interface components {
             resourceId: string;
             actions: string[];
         };
+        governanceGraph: {
+            backend: components["schemas"]["governanceBackend"];
+            capabilities: components["schemas"]["governanceCapability"][];
+            nodes: components["schemas"]["governanceNode"][];
+            edges: components["schemas"]["governanceEdge"][];
+            findings: components["schemas"]["neutralFinding"][];
+        };
+        governanceGraphStatus: {
+            /** @description Known statuses are reported, withheld, and notReported; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed. NotReported means the Governor did not report a graph. */
+            status: string;
+            /** @description A plain-language explanation when the graph is withheld. */
+            reason?: string;
+            validationError?: components["schemas"]["governanceGraphValidationError"];
+        };
         harness: {
             harnessArn: string;
             harnessId: string;
@@ -3313,6 +3415,14 @@ export interface components {
         };
         /** AgentInventory */
         "agent-inventory.schema": {
+            /** @description The backend-neutral governance graph. New Governors report this field; consumers treat its open role, relation, capability, and finding values as data rather than allowlists. */
+            graph?: components["schemas"]["governanceGraph"];
+            /** @description Whether the neutral graph was reported or withheld. Its absence means the Governor did not report graph status. */
+            graphStatus?: components["schemas"]["governanceGraphStatus"];
+            /** @description Opaque, non-secret detail owned by the driver. Generic platform behavior must not depend on its shape. During the v0 compatibility window, a driver may also repeat fields here that older consumers still read from the inventory root. */
+            driverDetail?: {
+                [key: string]: unknown;
+            };
             runtimes: components["schemas"]["runtime"][];
             harnesses?: components["schemas"]["harness"][];
             gateways: components["schemas"]["gateway"][];
@@ -3325,6 +3435,108 @@ export interface components {
             browsers?: components["schemas"]["agentCoreResource"][];
             findings: components["schemas"]["finding"][];
             $defs: {
+                governanceGraphValidationError: {
+                    /** @description The validator error kind in plain language, such as duplicate edge ID or missing node. */
+                    kind: string;
+                    /** @description The non-secret node, edge, or capability identifier named by the validator. */
+                    referenceId: string;
+                };
+                governanceGraphStatus: {
+                    /** @description Known statuses are reported, withheld, and notReported; consumers must handle unknown values. Reported means graph is present. Withheld means the driver built a graph but omitted it because semantic validation failed. NotReported means the Governor did not report a graph. */
+                    status: string;
+                    /** @description A plain-language explanation when the graph is withheld. */
+                    reason?: string;
+                    validationError?: components["schemas"]["governanceGraphValidationError"];
+                };
+                /** @description Known states are enforced, auditOnly, failsOpen, notChecked, bypass, and notApplicable; consumers must handle unknown values. Enforced means the named check blocks refusal, auditOnly observes but does not block, failsOpen stops enforcing when its check is unavailable, notChecked has no observed check, bypass identifies an alternate path around a check, and notApplicable means this relation has no meaningful governance boundary. */
+                governanceState: string;
+                governanceBackend: {
+                    /** @description A stable open backend type supplied by the driver. */
+                    type: string;
+                    /** @description The backend name suitable for display. */
+                    name: string;
+                };
+                governanceCapability: {
+                    /** @description An open capability name. Known names include instanceInventory, admission, toolRequests, networkEgress, and identityAttribution; consumers must handle unknown values. */
+                    name: string;
+                    /** @description Known statuses are supported, notApplicable, and notReported; consumers must handle unknown values. Supported means the graph carries the capability evidence, notApplicable means the backend has no such boundary and is never itself a gap, and notReported means the driver cannot currently provide the evidence. */
+                    status: string;
+                    /** @description A plain-language explanation of this capability status. */
+                    note?: string;
+                };
+                governanceIdentity: {
+                    /** @description Known modes are attested and vouched; consumers must handle unknown values. Attested identity is independently evidenced by the backend. Vouched identity is declared by another attested agent or control-plane registration. */
+                    mode: string;
+                    /** @description A plain-language explanation of whose identity this resource uses. */
+                    note: string;
+                };
+                governanceControl: {
+                    state: components["schemas"]["governanceState"];
+                    /** @description A plain-language description of what the control checks and how it behaves. */
+                    note?: string;
+                };
+                governanceNode: {
+                    /** @description A stable driver-assigned identifier within this backend. It must not be a display label. */
+                    id: string;
+                    /** @description Known roles are caller, entry, agent, instance, dependency, toolGateway, toolTarget, identity, and control; consumers must handle unknown values. Agent is the durable definition or launcher. Instance is one execution or sandbox and is never collapsed into its agent. */
+                    role: string;
+                    displayName: string;
+                    /** @description The driver-supplied resource kind label suitable for display. */
+                    nativeKind: string;
+                    /** @description An open native lifecycle status; consumers must handle unknown values. */
+                    status?: string;
+                    identity?: components["schemas"]["governanceIdentity"];
+                    control?: components["schemas"]["governanceControl"];
+                    /** @description An optional native resource reference. Generic behavior must not parse it. */
+                    nativeRef?: string;
+                    /** @description Opaque, non-secret native fields shown only as backend detail. Generic behavior must not parse this object. */
+                    nativeDetail?: {
+                        [key: string]: unknown;
+                    };
+                } & unknown;
+                edgeGovernance: {
+                    state: components["schemas"]["governanceState"];
+                    /** @description The control node that performs or observes this check. Required for enforced, auditOnly, and failsOpen; forbidden for notChecked, bypass, and notApplicable. */
+                    checkNodeId?: string;
+                    /** @description A plain-language explanation of the observed path state. */
+                    note?: string;
+                } & (unknown & unknown);
+                governanceEdge: {
+                    id: string;
+                    sourceNodeId: string;
+                    targetNodeId: string;
+                    /** @description Known relations include starts, reachesToolsVia, dependsOn, runsAsIdentity, instanceOf, controls, and targets; consumers must handle unknown values. */
+                    relation: string;
+                    governance: components["schemas"]["edgeGovernance"];
+                    /** @description Open, non-secret relation detail. */
+                    detail?: {
+                        [key: string]: unknown;
+                    };
+                };
+                neutralFinding: {
+                    /** @description A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values. */
+                    code: string;
+                    /** @description Known severities are info, low, medium, high, and critical; consumers must handle unknown values. */
+                    severity: string;
+                    summary: string;
+                    /** @description The open capability name whose supported or not-reported evidence produced this finding. A capability reported as notApplicable must not produce a finding. */
+                    capability: string;
+                    /** @description Stable IDs of affected graph nodes. */
+                    nodeIds: string[];
+                    /** @description A driver-supplied plain-language action that fits this backend. */
+                    fix: string;
+                    /** @description Open, non-secret evidence. Native fields remain driver-owned data. */
+                    evidence: {
+                        [key: string]: unknown;
+                    };
+                };
+                governanceGraph: {
+                    backend: components["schemas"]["governanceBackend"];
+                    capabilities: components["schemas"]["governanceCapability"][];
+                    nodes: components["schemas"]["governanceNode"][];
+                    edges: components["schemas"]["governanceEdge"][];
+                    findings: components["schemas"]["neutralFinding"][];
+                };
                 harnessModel: {
                     /** @description Known providers include BEDROCK, OPENAI, GEMINI, LITELLM, and UNKNOWN; consumers must handle unknown values. */
                     provider: string;

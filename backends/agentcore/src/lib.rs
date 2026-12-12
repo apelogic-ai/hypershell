@@ -9,6 +9,7 @@ pub mod delegated_authorization;
 pub mod discovery;
 pub mod entry;
 pub mod entry_identity;
+pub mod governance_graph;
 pub mod governor;
 pub mod grant_source;
 pub mod grant_sync;

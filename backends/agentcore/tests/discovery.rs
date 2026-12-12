@@ -17,6 +17,7 @@ use hypershell_agentcore::{
     discovery::{
         DiscoveryControl, DiscoveryFailure, DiscoveryScanner, HttpDiscoveryControl, run_discovery,
     },
+    governance_graph::attach_governance_graph,
     startup::RegistrationSecret,
 };
 use hypershell_governor_core::generated::{
@@ -429,11 +430,88 @@ fn link_entry_target(target: &mut AgentInventoryGatewayTarget, runtime_arn: &str
     );
 }
 
+#[test]
+fn governance_graph_deduplicates_a_gateway_starting_one_runtime_through_two_targets() {
+    let mut report = inventory(true);
+    let runtime_arn = report.runtimes[0].agent_runtime_arn.clone();
+    link_entry_target(&mut report.gateways[0].targets[0], &runtime_arn);
+    let mut second_target = report.gateways[0].targets[0].clone();
+    second_target.target_id = "second-target".to_owned();
+    second_target.name = "second-target".to_owned();
+    report.gateways[0].targets.push(second_target);
+
+    attach_governance_graph(&mut report);
+
+    assert_eq!(
+        serde_json::to_value(&report.graph_status).expect("serialize graph status"),
+        serde_json::json!({ "status": "reported" })
+    );
+    let graph = report.graph.expect("valid neutral governance graph");
+    assert_eq!(
+        graph
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.relation == "starts"
+                    && edge.source_node_id == "gateway:example"
+                    && edge.target_node_id == "agent:runtime:example"
+            })
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_invalid_governance_graph_is_withheld_without_changing_the_inventory() {
+    let mut report = inventory(true);
+    report.gateways.push(report.gateways[0].clone());
+    let runtimes = serde_json::to_value(&report.runtimes).expect("serialize runtimes");
+    let gateways = serde_json::to_value(&report.gateways).expect("serialize gateways");
+    let findings = serde_json::to_value(&report.findings).expect("serialize findings");
+
+    attach_governance_graph(&mut report);
+
+    assert!(report.graph.is_none());
+    assert_eq!(
+        serde_json::to_value(&report.graph_status).expect("serialize graph status"),
+        serde_json::json!({
+            "status": "withheld",
+            "reason": "The governance graph was withheld after validation found duplicate node ID: gateway:example.",
+            "validationError": {
+                "kind": "duplicate node ID",
+                "referenceId": "gateway:example"
+            }
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&report.runtimes).expect("serialize runtimes"),
+        runtimes
+    );
+    assert_eq!(
+        serde_json::to_value(&report.gateways).expect("serialize gateways"),
+        gateways
+    );
+    assert_eq!(
+        serde_json::to_value(&report.findings).expect("serialize findings"),
+        findings
+    );
+    assert_eq!(
+        report.driver_detail["agentcore"]["governanceGraph"],
+        serde_json::json!({
+            "status": "withheld",
+            "reason": "The governance graph was withheld after validation found duplicate node ID: gateway:example."
+        })
+    );
+}
+
 fn inventory(healthy: bool) -> AgentInventory {
     AgentInventory {
         browsers: Some(vec![]),
         code_interpreters: Some(vec![]),
         credential_providers: Some(vec![]),
+        driver_detail: serde_json::Map::new(),
+        graph: None,
+        graph_status: None,
         harnesses: None,
         runtimes: vec![AgentInventoryRuntime {
             agent_runtime_arn: "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example"
@@ -782,8 +860,83 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
             "{secret} must not reach the inventory"
         );
     }
+    let graph = inventory.graph.as_ref().expect("neutral governance graph");
+    assert_eq!(graph.backend.type_, "agentcore");
+    assert_eq!(graph.backend.name, "AgentCore");
+    assert!(graph.capabilities.iter().any(|capability| {
+        capability.name == "instanceInventory" && capability.status == "notReported"
+    }));
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .any(|node| { node.role == "agent" && node.display_name == "example-runtime" })
+    );
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .any(|node| { node.role == "entry" && node.display_name == "example-gateway" })
+    );
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .any(|node| { node.role == "toolGateway" && node.display_name == "tools-gateway" })
+    );
+    assert!(graph.edges.iter().all(|edge| {
+        !matches!(
+            edge.governance.state.as_str(),
+            "enforced" | "auditOnly" | "failsOpen"
+        ) || edge.governance.check_node_id.is_some()
+    }));
+    assert!(graph.edges.iter().any(|edge| {
+        edge.source_node_id == "caller:runtime:example"
+            && edge.target_node_id == "agent:runtime:example"
+            && edge.relation == "starts"
+            && edge.governance.state.as_str() == "enforced"
+            && edge.governance.check_node_id.as_deref() == Some("control:runtime:example:start")
+    }));
     assert_eq!(
-        serde_json::to_value(&inventory).expect("serialize inventory"),
+        graph
+            .findings
+            .iter()
+            .filter(|finding| {
+                finding.code == "evidence_loss_risk" && finding.capability == "evidenceCollection"
+            })
+            .count(),
+        5
+    );
+    assert!(
+        graph
+            .findings
+            .iter()
+            .filter(|finding| { finding.code == "evidence_loss_risk" })
+            .all(|finding| {
+                finding.evidence["nativeCode"]
+                    .as_str()
+                    .is_some_and(|code| code.ends_with("evidence-missing"))
+            })
+    );
+    assert_eq!(
+        inventory.driver_detail["agentcore"]["runtimes"],
+        serde_json::to_value(&inventory.runtimes).expect("serialize runtimes")
+    );
+    let mut compatibility = serde_json::to_value(&inventory).expect("serialize inventory");
+    compatibility
+        .as_object_mut()
+        .expect("inventory object")
+        .remove("graph");
+    compatibility
+        .as_object_mut()
+        .expect("inventory object")
+        .remove("graphStatus");
+    compatibility
+        .as_object_mut()
+        .expect("inventory object")
+        .remove("driverDetail");
+    assert_eq!(
+        compatibility,
         serde_json::json!({
             "browsers": [],
             "codeInterpreters": [],
@@ -1511,6 +1664,28 @@ async fn harness_inventory_paginates_and_reports_only_safe_references() {
         "UNKNOWN"
     );
     assert_eq!(future.hooks[0].event, "UNKNOWN");
+
+    let graph = inventory.graph.as_ref().expect("neutral governance graph");
+    let known_node = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "agent:harness:known")
+        .expect("known harness agent node");
+    assert_eq!(known_node.role, "agent");
+    assert_eq!(known_node.native_kind, "AgentCore harness");
+    assert_eq!(
+        known_node.identity.as_ref().expect("harness identity").mode,
+        "attested"
+    );
+    assert!(graph.findings.iter().any(|finding| {
+        finding.code == "start_not_governed"
+            && finding.capability == "admission"
+            && finding.node_ids == ["agent:harness:known"]
+    }));
+    assert_eq!(
+        inventory.driver_detail["agentcore"]["harnesses"],
+        serde_json::to_value(harnesses).expect("serialize harness detail")
+    );
 
     let serialized = serde_json::to_string(&harnesses).expect("serialize harnesses");
     for forbidden in [

@@ -5,6 +5,7 @@ mod http;
 pub mod authority;
 pub mod envelope;
 pub mod generated;
+pub mod governance_graph;
 
 use generated::{
     Backend, RegistrationRequest, RegistrationRequestCapabilities, RegistrationResponse,
