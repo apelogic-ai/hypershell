@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { useNotifications } from "@/components/notifications.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import type { AgentRemoveResult, AgentSaveResult, AgentTool } from "@/lib/agent-registration.ts";
 
@@ -22,6 +23,7 @@ export function AgentManagement({
   remove,
 }: AgentManagementProps) {
   const router = useRouter();
+  const { notify } = useNotifications();
   const [tools, setTools] = useState(selectedTools);
   const [pending, setPending] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -33,8 +35,12 @@ export function AgentManagement({
     setMessage(undefined);
     const result = await edit(agentId, tools);
     setPending(false);
-    setMessage(result.kind === "saved" ? "Envelope saved." : result.message);
-    if (result.kind === "saved") router.refresh();
+    if (result.kind === "saved") {
+      notify({ tone: "success", title: "Envelope saved." });
+      router.refresh();
+    } else {
+      setMessage(result.message);
+    }
   }
 
   async function unregister() {
