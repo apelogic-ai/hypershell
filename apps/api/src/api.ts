@@ -422,6 +422,15 @@ function portalRunApprovalState(row: PortalRunApprovalRow, now: Date): string {
   return row.hold_expires_at.getTime() <= now.getTime() ? "expired" : "held";
 }
 
+function portalRunOutputs(value: unknown): Array<{ name: string; mediaType: string }> {
+  return Array.isArray(value) ? value.flatMap((item) => {
+    const output = record(item);
+    return output !== undefined && typeof output.name === "string" && typeof output.mediaType === "string"
+      ? [{ name: output.name, mediaType: output.mediaType }]
+      : [];
+  }) : [];
+}
+
 function portalRunEvent(document: RunEvent): Record<string, unknown> {
   const projected: Record<string, unknown> = {
     eventId: document.eventId,
@@ -470,12 +479,7 @@ function portalRunEvent(document: RunEvent): Record<string, unknown> {
       ...(typeof payload.byteLength === "number" ? { byteLength: payload.byteLength } : {}),
     };
   } else if (document.eventType === "output" && Array.isArray(payload.outputs)) {
-    projected.outputs = payload.outputs.flatMap((value) => {
-      const output = record(value);
-      return output !== undefined && typeof output.name === "string" && typeof output.mediaType === "string"
-        ? [{ name: output.name, mediaType: output.mediaType }]
-        : [];
-    });
+    projected.outputs = portalRunOutputs(payload.outputs);
   }
   return projected;
 }
@@ -4153,7 +4157,7 @@ class PortalStore {
       `;
       const outputs = eventRows.flatMap(({ document }) => {
         const payload = record(document.payload);
-        return Array.isArray(payload?.outputs) ? payload.outputs : [];
+        return portalRunOutputs(payload?.outputs);
       });
       await this.audit(transaction, identity, "runs.read", runId);
       return {

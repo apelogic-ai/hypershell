@@ -61,4 +61,33 @@ describe("RunDetailView", () => {
     expect(screen.getByText("No outputs recorded.")).toBeVisible();
     expect(screen.getByText("No artifact access requests recorded.")).toBeVisible();
   });
+
+  it("shows held tool calls once in plain language and omits private output references", () => {
+    render(<RunDetailView detail={{
+      ...run,
+      result: "notExecuted",
+      admission: { decision: "held" },
+      runToken: {},
+      approvals: [],
+      outputs: [{ name: "summary", mediaType: "text/plain" }],
+      artifactAccessRequests: [],
+    }} events={[{
+      eventId: "event-held",
+      sequence: 1,
+      eventType: "toolCall",
+      occurredAt: "2026-12-12T04:00:01.000Z",
+      toolCall: {
+        toolName: "issues.read",
+        decision: { effect: "ask", reason: "This call needs approval." },
+        outcome: { status: "notExecuted" },
+      },
+    }]} />);
+
+    expect(screen.getAllByText("Needs approval")).toHaveLength(1);
+    expect(screen.queryByText("This call needs approval.")).toBeNull();
+    expect(screen.getAllByText(/Not executed/u)).toHaveLength(2);
+    expect(screen.getByText("summary")).toBeVisible();
+    expect(screen.getByText("text/plain")).toBeVisible();
+    expect(document.body.textContent).not.toContain("artifact://");
+  });
 });

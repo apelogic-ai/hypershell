@@ -22,9 +22,7 @@ export interface RunApproval {
 
 export interface RunOutput {
   name: string;
-  ref: string;
   mediaType: string;
-  digest: string;
 }
 
 export interface RunDetail extends RunSummary {

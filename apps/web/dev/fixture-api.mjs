@@ -327,9 +327,7 @@ const runDetails = new Map(runSummaries.map((run) => [run.runId, {
   approvals: run.result === "held" ? [{ state: "held", runId: run.runId }] : [],
   outputs: run.result === "done" ? [{
     name: "summary",
-    ref: "artifact://run-9f4a2c/summary",
     mediaType: "text/plain",
-    digest: `sha256:${"1".repeat(64)}`,
   }] : [],
   artifactAccessRequests: [],
 }]));

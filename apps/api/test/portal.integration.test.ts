@@ -1479,6 +1479,32 @@ test("signed-in tenant members list and read runs without exposing another tenan
       ${sql.json(stepEvent)}, ${new Date(stepEvent.occurredAt)}
     )
   `;
+  const outputEvent = {
+    apiVersion: "v0",
+    kind: "RunEvent",
+    eventId: randomUUID(),
+    sequence: 3,
+    eventType: "output",
+    runRef: { id: runId },
+    attemptId: `attempt-${runId}`,
+    occurredAt: "2026-12-12T04:00:03.000Z",
+    payload: {
+      outputs: [{
+        name: "summary",
+        ref: "artifact://private-output",
+        mediaType: "text/plain",
+        digest: `sha256:${"2".repeat(64)}`,
+      }],
+    },
+  };
+  await sql`
+    INSERT INTO run_events (
+      run_id, event_id, sequence, attempt_id, event_digest, document, occurred_at
+    ) VALUES (
+      ${runId}, ${outputEvent.eventId}, 3, ${outputEvent.attemptId}, ${Buffer.alloc(32)},
+      ${sql.json(outputEvent)}, ${new Date(outputEvent.occurredAt)}
+    )
+  `;
 
   const userId = randomUUID();
   const token = await userTokenFor(0, userId);
@@ -1527,9 +1553,13 @@ test("signed-in tenant members list and read runs without exposing another tenan
   assert.deepEqual(read.admission, { decision: "allowed" });
   assert.deepEqual(read.runToken, {});
   assert.deepEqual(read.approvals, []);
-  assert.deepEqual(read.outputs, []);
+  assert.deepEqual(read.outputs, [{ name: "summary", mediaType: "text/plain" }]);
   assert.deepEqual(read.artifactAccessRequests, []);
   assert.equal("inputs" in read, false);
+  const detailText = JSON.stringify(read);
+  for (const privateValue of ["artifact://private-output", `sha256:${"2".repeat(64)}`]) {
+    assert.equal(detailText.includes(privateValue), false, `${privateValue} is not returned in the run detail`);
+  }
 
   const events = await fetch(`${baseUrl}/api/v1/runs/${runId}/events`, { headers });
   assert.equal(events.status, 200, await events.clone().text());
@@ -1549,6 +1579,12 @@ test("signed-in tenant members list and read runs without exposing another tenan
     eventType: "step",
     occurredAt: stepEvent.occurredAt,
     step: { name: "Test run", phase: "completed" },
+  }, {
+    eventId: outputEvent.eventId,
+    sequence: 3,
+    eventType: "output",
+    occurredAt: outputEvent.occurredAt,
+    outputs: [{ name: "summary", mediaType: "text/plain" }],
   }] });
   const eventText = JSON.stringify(await (await fetch(`${baseUrl}/api/v1/runs/${runId}/events`, { headers })).json());
   for (const privateValue of ["artifact://", "policy-one", "private-audience", "private-token-id", "issuer.example.test"]) {

@@ -14,7 +14,8 @@ function display(value: string | undefined): string {
 }
 
 function title(value: string): string {
-  return value.length === 0 ? value : `${value[0]!.toUpperCase()}${value.slice(1).toLowerCase()}`;
+  const words = value.replace(/([a-z0-9])([A-Z])/gu, "$1 $2").replace(/[_-]+/gu, " ").toLowerCase();
+  return words.length === 0 ? words : `${words[0]!.toUpperCase()}${words.slice(1)}`;
 }
 
 function dateTime(value: string): string {
@@ -66,12 +67,12 @@ export function RunListView({ items, filters, nextCursor }: {
             <Link href={`/runs/${encodeURIComponent(run.runId)}`} className="truncate font-mono text-sm font-semibold" title={run.runId}>{run.runId}</Link>
             <span className="truncate text-xs text-muted-foreground" title={run.roleRef}>Role: {run.roleRef}</span>
           </span>,
-          <span key="agent" className="truncate" title={run.agentId}>{run.agentId}</span>,
-          <span key="backend" className="truncate" title={run.backendId}>{run.backendId}</span>,
-          <span key="actor" className="truncate" title={run.startedBy?.id}>{display(run.startedBy?.id)}</span>,
-          <span key="harness">{display(run.harness)}</span>,
+          <span key="agent" className="block truncate" title={run.agentId}>{run.agentId}</span>,
+          <span key="backend" className="block truncate" title={run.backendId}>{run.backendId}</span>,
+          <span key="actor" className="block truncate" title={run.startedBy?.id}>{display(run.startedBy?.id)}</span>,
+          <span key="harness" className="block truncate" title={run.harness}>{display(run.harness)}</span>,
           <span key="status">{run.status}</span>,
-          <span key="result">{display(run.result)}</span>,
+          <span key="result">{run.result === undefined ? NOT_RECORDED : title(run.result)}</span>,
           <time key="started" dateTime={run.startedAt}>{dateTime(run.startedAt)}</time>,
         ])}
       />
@@ -102,7 +103,7 @@ function toolCall(event: RunEvent): {
 function verdict(effect: string): string {
   if (effect === "allow") return "Allowed";
   if (effect === "deny") return "Refused";
-  if (effect === "ask") return "Held";
+  if (effect === "ask") return "Needs approval";
   return title(effect);
 }
 
@@ -128,7 +129,7 @@ export function RunDetailView({ detail, events }: { detail: RunDetail; events: R
         <Fact label="Role" mono>{detail.roleRef}</Fact>
         <Fact label="Started by">{display(detail.startedBy?.id)}</Fact>
         <Fact label="Status">{detail.status}</Fact>
-        <Fact label="Result">{display(detail.result)}</Fact>
+        <Fact label="Result">{detail.result === undefined ? NOT_RECORDED : title(detail.result)}</Fact>
         <Fact label="Started">{dateTime(detail.startedAt)}</Fact>
       </Facts>
       <Section id="admission" title="Admission">
@@ -153,7 +154,7 @@ export function RunDetailView({ detail, events }: { detail: RunDetail; events: R
               <li key={event.eventId}>
                 <strong>{call.toolName}</strong>
                 <span>{verdict(call.effect)}</span>
-                <span>{call.reason}</span>
+                {call.effect === "ask" ? null : <span>{call.reason}</span>}
                 <span>Outcome: {title(call.outcome)}</span>
                 <time dateTime={event.occurredAt}>{dateTime(event.occurredAt)}</time>
               </li>
@@ -171,7 +172,7 @@ export function RunDetailView({ detail, events }: { detail: RunDetail; events: R
       <Section id="outputs" title="Outputs">
         {detail.outputs.length === 0 ? <p className="notice">No outputs recorded.</p> : (
           <ul className="rows">{detail.outputs.map((output) => (
-            <li key={`${output.name}-${output.ref}`}><strong>{output.name}</strong><span>{output.mediaType}</span><span className="break-all font-mono text-sm">{output.ref}</span></li>
+            <li key={`${output.name}-${output.mediaType}`}><strong>{output.name}</strong><span>{output.mediaType}</span></li>
           ))}</ul>
         )}
       </Section>
