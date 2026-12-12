@@ -13,10 +13,15 @@ import {
   type ApiApplication,
   type BackendResource,
   hashSecret,
+  migrateDatabase,
   signAuthorityPayload,
 } from "../src/api.ts";
 import type { components } from "../src/generated/governor.ts";
-import { integrationApiDatabase, integrationDatabase as sql } from "./integration-database.ts";
+import {
+  integrationApiDatabase,
+  integrationDatabase as sql,
+  integrationDatabaseConfiguration,
+} from "./integration-database.ts";
 
 type AgentInventory = Omit<components["schemas"]["AgentInventory"], "$defs">;
 type AgentReadItem = components["schemas"]["AgentReadItem"];
@@ -1494,6 +1499,38 @@ test("recent reports keep graph counts unknown when the graph is absent or withh
     assert.equal("gatewayCount" in report, false);
     assert.equal("findingCount" in report, false);
   }
+});
+
+test("re-running migrations preserves graph counts reported after the neutral count migration", async () => {
+  const backend = await insertBackend("tenant-one");
+  const stored = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ inventory }),
+  });
+  assert.equal(stored.status, 204);
+
+  const reportCounts = async () => await sql<Array<{
+    runtime_count: number | null;
+    gateway_count: number | null;
+    finding_count: number | null;
+  }>>`
+    SELECT runtime_count, gateway_count, finding_count
+    FROM inventory_reports
+    WHERE backend_id = ${backend.backendId}
+  `;
+  const expected = [{
+    runtime_count: inventory.graph!.nodes.filter((node) => node.role === "agent").length,
+    gateway_count: inventory.graph!.nodes.filter((node) =>
+      node.role === "entry" || node.role === "toolGateway"
+    ).length,
+    finding_count: inventory.graph!.findings.length,
+  }];
+  assert.deepEqual(await reportCounts(), expected);
+
+  await migrateDatabase(integrationDatabaseConfiguration);
+
+  assert.deepEqual(await reportCounts(), expected);
 });
 
 test("signed-in tenant members list and read runs without exposing another tenant or task inputs", async () => {
