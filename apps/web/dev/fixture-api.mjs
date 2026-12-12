@@ -455,14 +455,14 @@ function productionInventory() {
   const result = {
     backendId: production.id,
     // A requested scan that completed (scan=done) is the latest report, a moment ago.
-    reportedAt: state.scanReportedAt ?? ago(5.5),
+    reportedAt: state.scanReportedAt ?? state.scheduledReportedAt,
     source: state.scanReportedAt === undefined ? "scheduled" : "requested",
     // The recent reports, newest first: the latest and two earlier scheduled scans.
     reports: [
       ...(state.scanReportedAt === undefined ? [] : [{
         reportedAt: state.scanReportedAt, source: "requested", requestId: state.scanRequestId, runtimeCount: 2, gatewayCount: 3, findingCount: 4,
       }]),
-      { reportedAt: ago(5.5), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
+      { reportedAt: state.scheduledReportedAt, source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
       { reportedAt: ago(65), source: "scheduled", runtimeCount: 2, gatewayCount: 3, findingCount: 4 },
       { reportedAt: ago(125), source: "scheduled", runtimeCount: 2, gatewayCount: 2, findingCount: 3 },
     ],
@@ -737,6 +737,7 @@ const state = {
   connectionDeletionStarted: false,
   delegatedConnection: undefined,
   authorizationOutcome: "waiting",
+  scheduledReportedAt: ago(5.5),
 };
 const codes = new Map();
 
@@ -900,6 +901,7 @@ async function handle(request, response) {
         state.scanStart = "accepted";
         state.scanReportedAt = undefined;
         state.scanRequestId = undefined;
+        state.scheduledReportedAt = ago(5.5);
       }
       // scan=<status> moves the newest requested scan on, as its Governor would; scanStart=refused makes the
       // next request to start one fail.

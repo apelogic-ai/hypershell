@@ -43,6 +43,33 @@ test("Findings shows driver-reported severity, state and remediation", async ({ 
   await expect(page.getByRole("heading", { name: "Instances" })).toBeVisible();
 });
 
+test("a finding opens its exact report with resources, evidence and driver remediation", async ({ page }) => {
+  await page.goto(`${PRODUCTION}?tab=findings`);
+  await page.getByRole("link", { name: "The gateway does not have an enforced request check." }).first().click();
+
+  await expect(page).toHaveURL(/\/backends\/7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01\/findings\/1\?report=/u);
+  await expect(page.getByRole("heading", { level: 1, name: "The gateway does not have an enforced request check." })).toBeVisible();
+  await expect(page.getByText("Medium")).toBeVisible();
+  await expect(page.getByText("Open")).toBeVisible();
+  await expect(page.getByText("gateway.interceptor.unapproved")).toBeVisible();
+  await expect(page.getByText("Tool requests")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Affected resources" })).toContainText("Request check");
+  const evidence = page.getByRole("table", { name: "Evidence" });
+  await expect(evidence).toContainText("Expected interceptor ARN");
+  await expect(evidence).toContainText("hypershell-admission:live");
+  await expect(page.getByRole("heading", { level: 2, name: "Proposed fix" })).toBeVisible();
+  await expect(page.getByText("Review the reported boundary and make its check enforce decisions.")).toBeVisible();
+  await expect(page.getByText("Enforce now")).toHaveCount(0);
+  await expect(page.getByText("Observe first")).toHaveCount(0);
+
+  if (screenshotDirectory !== undefined) {
+    await page.screenshot({ path: join(screenshotDirectory, "finding-detail-desktop.png"), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(evidence).toBeVisible();
+    await page.screenshot({ path: join(screenshotDirectory, "finding-detail-phone.png"), fullPage: true });
+  }
+});
+
 test("a managed harness reports its neutral finding without inventing a fix flow", async ({ page }) => {
   await setFixture("backends=one&inventory=harness&scans=reset");
   await page.goto(`${PRODUCTION}?tab=findings`);
