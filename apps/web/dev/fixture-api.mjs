@@ -321,6 +321,7 @@ function governanceGraph(inventory) {
     return {
       code: finding.code ?? `finding-${index + 1}`,
       severity: finding.code === "gateway.authorizer.none" ? "high" : "medium",
+      state: "open",
       summary: summaries[finding.code] ?? "The reported resource needs review.",
       capability: finding.topic === "runtime" ? "admission" : "toolRequests",
       nodeIds: nodeId === undefined ? ["control:inventory"] : [nodeId],
@@ -332,6 +333,7 @@ function governanceGraph(inventory) {
     findings.push({
       code: "start_not_governed",
       severity: "medium",
+      state: "open",
       summary: "Managed harness starts are not checked by an enforced entry boundary.",
       capability: "admission",
       nodeIds: [`agent:harness:${harness.harnessId}`, `caller:harness:${harness.harnessId}`],
