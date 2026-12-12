@@ -1,3 +1,4 @@
+use crate::fix_playbook::{PlaybookContext, harness_start_fix, native_fix};
 use aws_lc_rs::digest::{SHA256, digest};
 use hypershell_governor_core::{
     generated::{
@@ -21,7 +22,13 @@ const NETWORK_EGRESS: &str = "networkEgress";
 const TOOL_REQUESTS: &str = "toolRequests";
 
 pub fn attach_governance_graph(inventory: &mut AgentInventory) {
-    let graph = build_governance_graph(inventory);
+    attach_governance_graph_with_release(inventory, None);
+}
+
+/// Attaches the graph, with fix playbooks that reference the published modules of `release` (the Governor's
+/// own release) or a marked fill-in when it is not known.
+pub fn attach_governance_graph_with_release(inventory: &mut AgentInventory, release: Option<&str>) {
+    let graph = build_governance_graph(inventory, PlaybookContext { release });
     let validation = validate_governance_graph(&graph);
     let mut driver_detail = object(json!({
         "agentcore": {
@@ -94,7 +101,10 @@ fn validation_error_detail(error: &GovernanceGraphError) -> (&'static str, &str)
     }
 }
 
-fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanceGraph {
+fn build_governance_graph(
+    inventory: &AgentInventory,
+    context: PlaybookContext<'_>,
+) -> AgentInventoryGovernanceGraph {
     let evidence_missing = inventory
         .findings
         .iter()
@@ -762,6 +772,7 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
                 node_ids: vec![agent_id],
                 fix: "Keep tool access behind governed gateways and restrict starts when the backend supports it."
                     .to_owned(),
+                fix_detail: Some(harness_start_fix(harness, context)),
                 evidence: object(json!({ "nativeKind": "AgentCore harness" })),
             });
         }
@@ -783,6 +794,7 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
             summary: summary.to_owned(),
             node_ids: vec![node_id],
             fix: fix.to_owned(),
+            fix_detail: native_fix(finding, inventory, context),
             evidence,
         });
     }

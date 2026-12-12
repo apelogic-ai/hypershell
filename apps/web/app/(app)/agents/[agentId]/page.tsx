@@ -16,6 +16,7 @@ import type { Session } from "@/lib/session.ts";
 import { UserApiError, userApiRequest, UserSignInRequired } from "@/lib/user-api.ts";
 import { userSession } from "@/lib/user-session.ts";
 
+import { scanProgress, startScan } from "../../backends/actions.ts";
 import { stopRun } from "../../runs/actions.ts";
 import { editAgentEnvelope, startAgentTestRun, unregisterAgent } from "../actions.ts";
 import { readAgentLaunchers } from "../launchers.ts";
@@ -103,6 +104,7 @@ async function AgentSummary({ session, agentId, returnPath, tab }: {
         remove: unregisterAgent,
         start: startAgentTestRun,
         stop: stopRun,
+        scan: { start: startScan, progress: scanProgress },
       }}
     />
   );

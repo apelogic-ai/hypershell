@@ -1,6 +1,6 @@
 import { Check, Minus, X } from "lucide-react";
 import Link from "next/link";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 import type {
@@ -25,10 +25,11 @@ import { AgentManagement } from "./agent-management.tsx";
 import { AgentTestRun } from "./agent-test-run.tsx";
 import { CopyButton } from "./copy-button.tsx";
 import { DataTable } from "./data-table.tsx";
+import { FindingFix } from "./finding-fix.tsx";
 import { PageHeader } from "./page-header.tsx";
 import { RunStop, type StopRunAction } from "./run-stop.tsx";
+import { ScanNow } from "./scan-now.tsx";
 import { TabCount } from "./tab-count.tsx";
-import { ToneChip } from "./tone-chip.tsx";
 
 export type AgentTab = "overview" | "instances" | "findings" | "runs";
 
@@ -44,6 +45,7 @@ interface AgentDetailActions {
   remove(agentId: string): Promise<AgentRemoveResult>;
   start(agentId: string, input: AgentTestRunInput): Promise<AgentTestRunResult>;
   stop: StopRunAction;
+  scan?: Pick<ComponentProps<typeof ScanNow>, "start" | "progress">;
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -69,12 +71,6 @@ function nodeName(graph: GovernanceGraph, nodeId: string): string {
 
 function isPass(state: string | undefined): boolean {
   return state === "enforced" || state === "governed" || state === "supported" || state === "fixed";
-}
-
-function findingTone(severity: string): "high" | "warn" | "mute" {
-  if (severity === "critical" || severity === "high") return "high";
-  if (severity === "medium") return "warn";
-  return "mute";
 }
 
 function AgentTabs({ agentId, current, findingCount, instanceCount }: {
@@ -306,26 +302,15 @@ function SharedIdentityFinding({ detail }: { detail: AgentDetail }) {
   );
 }
 
-function Findings({ findings, detail }: { findings: NeutralFinding[]; detail: AgentDetail }) {
+function Findings({ findings, detail, scan }: { findings: NeutralFinding[]; detail: AgentDetail; scan?: ReactNode }) {
   return (
     <div className="grid gap-4">
       <SharedIdentityFinding detail={detail} />
       {findings.length === 0 ? (
         detail.findings?.length ? null : <p className="notice">No data</p>
-      ) : (
-        <DataTable
-          label="Findings"
-          stackOnPhone
-          columns="minmax(0,1.5fr) minmax(0,.65fr) minmax(0,1.5fr)"
-          head={["Finding", "Severity", "What to do"]}
-          empty="No data"
-          rows={findings.map((finding) => [
-            <strong key="summary" className="text-sm">{finding.summary}</strong>,
-            <ToneChip key="severity" chip={{ label: inventoryText(finding.severity), tone: findingTone(finding.severity) }} />,
-            <span key="fix" className="text-sm">{finding.fix}</span>,
-          ])}
-        />
-      )}
+      ) : findings.map((finding, index) => (
+        <FindingFix key={`${finding.code}-${index}`} finding={finding} scan={scan} />
+      ))}
     </div>
   );
 }
@@ -415,7 +400,15 @@ export function AgentDetailView({ detail, launcher, runs, tab, canManage, isLaun
       <AgentTabs agentId={agent.agentId} current={current} findingCount={findingCount} instanceCount={instanceCount} />
       {current === "overview" ? <Overview detail={detail} graph={graph} node={node} launcher={launcher} runs={runs} now={now} /> : null}
       {current === "instances" ? <Instances graph={graph} node={node} /> : null}
-      {current === "findings" ? <Findings findings={graph?.findings ?? []} detail={detail} /> : null}
+      {current === "findings" ? (
+        <Findings
+          findings={graph?.findings ?? []}
+          detail={detail}
+          scan={canManage && agent.backend !== undefined && actions.scan !== undefined
+            ? <ScanNow bare backendId={agent.backend.id} start={actions.scan.start} progress={actions.scan.progress} />
+            : undefined}
+        />
+      ) : null}
       {current === "runs" ? <Runs runs={runs} canManage={canManage} stop={actions.stop} now={now} /> : null}
       {canManage ? (
         <div className={`grid gap-8 border-t border-border pt-6 ${vouched ? "lg:grid-cols-2" : ""}`}>
