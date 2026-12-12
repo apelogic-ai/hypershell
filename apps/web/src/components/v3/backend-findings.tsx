@@ -22,9 +22,9 @@ function severityChip(severity: string): Chip {
   };
 }
 
-function stateChip(state: string): Chip {
+function stateChip(state: string | undefined): Chip {
   return {
-    label: inventoryText(state),
+    label: inventoryText(state ?? "unknown"),
     tone: state === "open"
       ? "warn"
       : state === "waiting" || state === "observing"

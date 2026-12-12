@@ -233,6 +233,16 @@ describe("backend detail", () => {
     expect(screen.getByText("Future state")).toHaveClass("bg-mute", "text-mute-foreground");
   });
 
+  it("renders a stored v0.1.37 neutral finding without lifecycle state as unknown", () => {
+    const legacy = structuredClone(view);
+    delete (legacy.inventory.graph!.findings[0]! as { state?: string }).state;
+
+    render(<BackendFindings view={legacy} />);
+
+    expect(screen.getByText("Tool requests are recorded but cannot be refused.")).toBeInTheDocument();
+    expect(screen.getByText("Unknown")).toHaveClass("bg-mute", "text-mute-foreground");
+  });
+
   it("lists neutral resources, capabilities and native detail without provider-specific columns", () => {
     render(<BackendInventoryTables view={view} />);
     const resources = screen.getByRole("table", { name: "Resources" });

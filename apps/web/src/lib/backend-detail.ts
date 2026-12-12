@@ -134,7 +134,7 @@ export interface GovernanceEdge {
 export interface NeutralFinding {
   code: string;
   severity: string;
-  state: string;
+  state?: string;
   summary: string;
   capability: string;
   nodeIds: string[];
