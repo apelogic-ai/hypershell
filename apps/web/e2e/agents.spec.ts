@@ -46,21 +46,48 @@ test.describe("at desktop width", () => {
     await expect(page.getByText("Release reviewer", { exact: true })).toBeVisible();
     await expect(page.getByRole("definition").filter({ hasText: "getIssue" })).toBeVisible();
 
-    await page.getByRole("checkbox", { name: "getIssue" }).uncheck();
-    await page.getByRole("checkbox", { name: "editIssue" }).check();
-    await page.getByRole("button", { name: "Save envelope" }).click();
+    const management = page.getByRole("heading", { name: "Manage agent" }).locator("..");
+    await management.getByRole("checkbox", { name: "getIssue" }).uncheck();
+    await management.getByRole("checkbox", { name: "editIssue" }).check();
+    await management.getByRole("button", { name: "Save envelope" }).click();
     await expect(page.getByText("Envelope saved.")).toBeVisible();
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "desktop-manage-agent.png"), fullPage: true });
     }
-    await page.getByRole("button", { name: "Unregister" }).click();
+    await management.getByRole("button", { name: "Unregister" }).click();
     await expect(page.getByText("Unregister this agent?")).toBeVisible();
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "desktop-unregister-agent.png"), fullPage: true });
     }
-    await page.getByRole("button", { name: "Unregister agent" }).click();
+    await management.getByRole("button", { name: "Unregister agent" }).click();
     await expect(page).toHaveURL(/\/agents$/u);
     await expect(page.getByRole("link", { name: "Release reviewer" })).not.toBeVisible();
+  });
+
+  test("starts a test run from the agent envelope", async ({ page }) => {
+    await page.goto("/agents/deployment-reviewer");
+    const form = page.getByRole("heading", { name: "Test run" }).locator("..");
+    await form.getByRole("checkbox", { name: "getIssue" }).check();
+    await form.getByLabel("Prompt").fill("Summarize the open issues.");
+    await form.getByLabel("Spend cap").fill("1.00");
+    await form.getByLabel("Currency").fill("USD");
+    await form.getByRole("button", { name: "Run" }).click();
+
+    await expect(page.getByText("Test run started.")).toBeVisible();
+    const link = page.getByRole("link", { name: "View run" });
+    await expect(link).toHaveAttribute("href", "/runs/test-run-1");
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "agent-test-run-desktop.png"), fullPage: true });
+    }
+    await link.click();
+    await expect(page).toHaveURL(/\/runs\/test-run-1$/u);
+    await expect(page.getByRole("heading", { name: "Run", exact: true })).toBeVisible();
+  });
+
+  test("hides test runs from members", async ({ context, page, baseURL }) => {
+    await signIn(context, baseURL, "member");
+    await page.goto("/agents/deployment-reviewer");
+    await expect(page.getByRole("heading", { name: "Test run" })).not.toBeVisible();
   });
 });
 
@@ -97,6 +124,26 @@ test.describe("at phone width", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "phone-register-agent.png"), fullPage: true });
+    }
+  });
+
+  test("starts a test run without cutting the phone page", async ({ page }) => {
+    await page.goto("/agents/deployment-reviewer");
+    const form = page.getByRole("heading", { name: "Test run" }).locator("..");
+    await form.getByRole("checkbox", { name: "editIssue" }).check();
+    await form.getByLabel("Prompt").fill("Check the release issue.");
+    await form.getByLabel("Spend cap").fill("2.50");
+    await form.getByLabel("Currency").fill("USD");
+    await form.getByRole("button", { name: "Run" }).click();
+
+    await expect(page.getByText("Test run started.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "View run" })).toHaveAttribute("href", "/runs/test-run-1");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+    const fontSizes = await form.locator("h2, p, legend, label, input, textarea, button").evaluateAll((elements) =>
+      elements.map((element) => Number.parseFloat(getComputedStyle(element).fontSize)));
+    expect(Math.min(...fontSizes)).toBeGreaterThanOrEqual(10.67);
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "agent-test-run-phone.png"), fullPage: true });
     }
   });
 });

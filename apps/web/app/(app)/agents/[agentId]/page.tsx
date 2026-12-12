@@ -10,8 +10,9 @@ import { userSession } from "@/lib/user-session.ts";
 import { SectionBoundary } from "@/components/section-boundary.tsx";
 import { SignInAgain } from "@/components/sections.tsx";
 import { AgentManagement } from "@/components/v3/agent-management.tsx";
+import { AgentTestRun } from "@/components/v3/agent-test-run.tsx";
 
-import { editAgentEnvelope, unregisterAgent } from "../actions.ts";
+import { editAgentEnvelope, startAgentTestRun, unregisterAgent } from "../actions.ts";
 import { readAgentLaunchers } from "../launchers.ts";
 
 export const dynamic = "force-dynamic";
@@ -96,6 +97,13 @@ async function AgentSummary({ session, agentId, returnPath }: {
           <h3>What to do</h3>
           <p>Move this agent to its own runtime so its high-privilege tools are isolated.</p>
         </>
+      )}
+      {session.role !== "admin" || detail.agent.launcherArn === undefined ? null : (
+        <AgentTestRun
+          agentId={detail.agent.agentId}
+          envelopeTools={envelopeTools}
+          start={startAgentTestRun}
+        />
       )}
       {session.role !== "admin" || detail.agent.launcherArn === undefined ? null : (
         <AgentManagement

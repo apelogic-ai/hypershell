@@ -52,6 +52,16 @@ export type AgentRemoveResult =
   | { kind: "removed" }
   | { kind: "refused"; message: string };
 
+export interface AgentTestRunInput {
+  tools: string[];
+  prompt: string;
+  spendCap: { amount: string; currency: string };
+}
+
+export type AgentTestRunResult =
+  | { kind: "started"; requestId: string }
+  | { kind: "refused"; message: string };
+
 export function agentLaunchers(
   backends: AgentBackendList,
   inventories: readonly AgentBackendInventory[],

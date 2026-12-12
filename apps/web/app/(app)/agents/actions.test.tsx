@@ -16,7 +16,7 @@ vi.mock("@/lib/user-api.ts", () => ({
   userApiRequestVoid: mocks.userApiRequestVoid,
 }));
 
-import { editAgentEnvelope, registerAgent, unregisterAgent } from "./actions.ts";
+import { editAgentEnvelope, registerAgent, startAgentTestRun, unregisterAgent } from "./actions.ts";
 
 describe("agent actions", () => {
   beforeEach(() => {
@@ -66,9 +66,39 @@ describe("agent actions", () => {
       agentId: "review-agent", displayName: "Review agent", launcherArn: "launcher", owner: "Owner", tools: [],
     })).resolves.toEqual(refused);
     await expect(editAgentEnvelope("review-agent", ["readItem"])).resolves.toEqual(refused);
+    await expect(startAgentTestRun("review-agent", {
+      tools: ["readItem"],
+      prompt: "Read the open item.",
+      spendCap: { amount: "1.00", currency: "USD" },
+    })).resolves.toEqual(refused);
     await expect(unregisterAgent("review-agent")).resolves.toEqual(refused);
     expect(mocks.userApiRequest).not.toHaveBeenCalled();
     expect(mocks.userApiRequestVoid).not.toHaveBeenCalled();
+  });
+
+  it("starts a test run with only the entered authority", async () => {
+    mocks.userApiRequest.mockResolvedValue({ requestId: "run-request-1", phase: "Pending" });
+
+    await expect(startAgentTestRun("review-agent", {
+      tools: ["readItem"],
+      prompt: "Read the open item.",
+      spendCap: { amount: "1.00", currency: "USD" },
+    })).resolves.toEqual({ kind: "started", requestId: "run-request-1" });
+
+    expect(mocks.userApiRequest).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ role: "admin" }),
+      "/api/v1/agents/review-agent/test-runs",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          tools: ["readItem"],
+          prompt: "Read the open item.",
+          spendCap: { amount: "1.00", currency: "USD" },
+        }),
+      },
+    );
   });
 
   it("replaces an envelope and unregisters the selected agent", async () => {

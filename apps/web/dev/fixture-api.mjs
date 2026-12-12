@@ -687,6 +687,37 @@ async function handle(request, response) {
     registeredAgents.set(saved.agentId, saved);
     return send(201, saved);
   }
+  const agentTestRun = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)\/test-runs$/u);
+  if (agentTestRun && request.method === "POST") {
+    const agentId = decodeURIComponent(agentTestRun[1]);
+    const requestBody = JSON.parse(await body(request) || "{}");
+    const requestId = "test-run-1";
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const startedAt = new Date().toISOString();
+    const summary = {
+      runId: requestId,
+      agentId,
+      backendId: production.id,
+      startedBy: { kind: "person", id: user.id },
+      status: "Pending",
+      startedAt,
+    };
+    runDetails.set(requestId, {
+      ...summary,
+      admission: { decision: "allowed" },
+      runToken: {
+        runId: requestId,
+        agent: agentId,
+        launcher: registeredAgents.get(agentId)?.launcherArn,
+        tools: requestBody.tools,
+        expiresAt,
+      },
+      approvals: [],
+      outputs: [],
+      artifactAccessRequests: [],
+    });
+    return send(202, { requestId, agentId, phase: "Pending", expiresAt });
+  }
   const agent = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)$/u);
   if (agent && request.method === "PATCH") {
     const agentId = decodeURIComponent(agent[1]);
