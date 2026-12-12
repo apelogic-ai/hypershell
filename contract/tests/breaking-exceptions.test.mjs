@@ -13,6 +13,7 @@ POST /api/v1/governor/runs/{run_id}/events the request property \`attemptId\` be
 POST /api/v1/governor/runs/{run_id}/events the request property \`events\` became required
 PUT /api/v1/governor/inventory added the new required request property \`inventory\`
 PUT /api/v1/governor/inventory added the new required request property \`inventory/findings/items/topic\`
+PUT /api/v1/governor/inventory added the new required request property \`inventory/graph/findings/items/state\`
 GET /api/v1/agents/{agent_id} removed the enum constraint from the \`findings/items/code\` response property for the response status \`200\`
 PUT /api/v1/governor/inventory the \`inventory/findings/items/code\` request property's minLength was set to \`1\`
 PUT /api/v1/governor/inventory the \`inventory/findings/items/code\` request property \`type\` changed from \`any\` to \`string\`
@@ -69,7 +70,7 @@ GET /api/v1/backends/{backend_id}/inventory the response property \`reports/item
 // authenticated, subject-bound, resource-versioned lifecycle before a contract release or caller exists. The next
 // two let that pre-release lifecycle add a backend-owned consent variant whose URL arrives asynchronously. The final
 // three preserve unknown report counts when a Governor does not report a neutral graph.
-test("the breaking-change exception is limited to 54 pre-release changes", async () => {
+test("the breaking-change exception is limited to 55 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",
