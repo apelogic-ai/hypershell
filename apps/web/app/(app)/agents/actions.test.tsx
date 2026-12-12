@@ -1,0 +1,96 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  currentUserSession: vi.fn(),
+  readWebConfig: vi.fn(),
+  userApiRequest: vi.fn(),
+  userApiRequestVoid: vi.fn(),
+}));
+
+vi.mock("@/lib/user-session.ts", () => ({ currentUserSession: mocks.currentUserSession }));
+vi.mock("@/lib/config.ts", () => ({ readWebConfig: mocks.readWebConfig }));
+vi.mock("@/lib/user-api.ts", () => ({
+  UserApiError: class extends Error { status = 500; },
+  UserSignInRequired: class extends Error {},
+  userApiRequest: mocks.userApiRequest,
+  userApiRequestVoid: mocks.userApiRequestVoid,
+}));
+
+import { editAgentEnvelope, registerAgent, unregisterAgent } from "./actions.ts";
+
+describe("agent actions", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.currentUserSession.mockResolvedValue({
+      userId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b",
+      tenantId: "tenant-one",
+      role: "admin",
+    });
+    mocks.userApiRequest.mockResolvedValue({ agentId: "review-agent" });
+    mocks.userApiRequestVoid.mockResolvedValue(undefined);
+  });
+
+  it("registers only the identity and selected tool envelope", async () => {
+    await expect(registerAgent({
+      agentId: "review-agent",
+      displayName: "Review agent",
+      launcherArn: "arn:example:runtime/shared",
+      owner: "Platform team",
+      tools: ["readItem", "editItem"],
+    })).resolves.toEqual({ kind: "saved", agentId: "review-agent" });
+
+    expect(mocks.userApiRequest).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ role: "admin" }),
+      "/api/v1/agents",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          agentId: "review-agent",
+          displayName: "Review agent",
+          launcherArn: "arn:example:runtime/shared",
+          owner: "Platform team",
+          tools: ["readItem", "editItem"],
+        }),
+      },
+    );
+    expect(JSON.stringify(mocks.userApiRequest.mock.calls[0])).not.toContain("prompt");
+  });
+
+  it("refuses every management action for a member before calling the API", async () => {
+    mocks.currentUserSession.mockResolvedValue({ tenantId: "tenant-one", role: "member" });
+    const refused = { kind: "refused", message: "Only the organization owner can manage agents." };
+
+    await expect(registerAgent({
+      agentId: "review-agent", displayName: "Review agent", launcherArn: "launcher", owner: "Owner", tools: [],
+    })).resolves.toEqual(refused);
+    await expect(editAgentEnvelope("review-agent", ["readItem"])).resolves.toEqual(refused);
+    await expect(unregisterAgent("review-agent")).resolves.toEqual(refused);
+    expect(mocks.userApiRequest).not.toHaveBeenCalled();
+    expect(mocks.userApiRequestVoid).not.toHaveBeenCalled();
+  });
+
+  it("replaces an envelope and unregisters the selected agent", async () => {
+    await expect(editAgentEnvelope("review-agent", ["editItem"]))
+      .resolves.toEqual({ kind: "saved", agentId: "review-agent" });
+    expect(mocks.userApiRequest).toHaveBeenCalledWith(
+      undefined,
+      expect.anything(),
+      "/api/v1/agents/review-agent",
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tools: ["editItem"] }),
+      },
+    );
+
+    await expect(unregisterAgent("review-agent")).resolves.toEqual({ kind: "removed" });
+    expect(mocks.userApiRequestVoid).toHaveBeenCalledWith(
+      undefined,
+      expect.anything(),
+      "/api/v1/agents/review-agent",
+      { method: "DELETE" },
+    );
+  });
+});
