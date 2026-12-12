@@ -2222,12 +2222,13 @@ function agentRegistrationRequest(value: unknown): RegisteredAgent {
   if (definitionHash !== undefined && !/^sha256:[0-9a-f]{64}$/u.test(definitionHash)) {
     throw new ApiError(400, "INVALID_REQUEST", "The definitionHash field must be a SHA-256 digest.");
   }
+  const agentId = requiredString(input.agentId, "agentId");
   return {
-    agentId: requiredString(input.agentId, "agentId"),
-    displayName: requiredString(input.displayName, "displayName"),
+    agentId,
+    displayName: input.displayName === undefined ? agentId : requiredString(input.displayName, "displayName"),
     launcherArn: requiredString(input.launcherArn, "launcherArn"),
     owner: requiredString(input.owner, "owner"),
-    tools: uniqueToolNames(input.tools),
+    tools: input.tools === undefined ? [] : uniqueToolNames(input.tools),
     ...(definitionHash === undefined ? {} : { definitionHash }),
   };
 }

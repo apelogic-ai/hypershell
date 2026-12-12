@@ -2133,17 +2133,21 @@
         "type": "object",
         "additionalProperties": false,
         "description": "Strict because unknown fields could submit executable agent content or change the registered identity.",
-        "required": ["agentId", "displayName", "launcherArn", "owner", "tools"],
+        "required": ["agentId", "launcherArn", "owner"],
         "properties": {
           "agentId": { "type": "string", "minLength": 1 },
-          "displayName": { "type": "string", "minLength": 1 },
+          "displayName": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The name shown to people. When omitted by an older client, it defaults to the agent ID."
+          },
           "launcherArn": { "type": "string", "minLength": 1 },
           "owner": { "type": "string", "minLength": 1 },
           "tools": {
             "type": "array",
             "uniqueItems": true,
             "items": { "type": "string", "minLength": 1 },
-            "description": "The agent envelope, using exact names from the selected backend's tool catalog."
+            "description": "The agent envelope, using exact names from the selected backend's tool catalog. When omitted by an older client, it defaults to an empty envelope."
           },
           "definitionHash": {
             "type": "string",

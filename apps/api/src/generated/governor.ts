@@ -2541,11 +2541,12 @@ export interface components {
         /** @description Strict because unknown fields could submit executable agent content or change the registered identity. */
         AgentRegistrationRequest: {
             agentId: string;
-            displayName: string;
+            /** @description The name shown to people. When omitted by an older client, it defaults to the agent ID. */
+            displayName?: string;
             launcherArn: string;
             owner: string;
-            /** @description The agent envelope, using exact names from the selected backend's tool catalog. */
-            tools: string[];
+            /** @description The agent envelope, using exact names from the selected backend's tool catalog. When omitted by an older client, it defaults to an empty envelope. */
+            tools?: string[];
             /** @description Optional SHA-256 hash of the externally held agent definition; the definition itself is never submitted. */
             definitionHash?: string;
         };
