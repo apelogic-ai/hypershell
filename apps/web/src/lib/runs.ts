@@ -41,6 +41,15 @@ export interface RunDetail extends RunSummary {
   artifactAccessRequests: Array<Record<string, unknown>>;
 }
 
+export interface TestRunRequest {
+  requestId: string;
+  agentId: string;
+  phase: string;
+  expiresAt: string;
+  runId?: string;
+  failureReason?: string;
+}
+
 export interface RunEvent {
   eventId: string;
   sequence: number;

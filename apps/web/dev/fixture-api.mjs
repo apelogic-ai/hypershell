@@ -10,7 +10,7 @@
 //                         --experimental-https` creates; the fixture waits for them
 //   FIXTURE_DELAY_MS      delay on API reads, so loading skeletons are visible; default 700
 //   FIXTURE_STEP_MS       time per enrollment step (registered, online, discovered); default 10000
-// POST /__state?backends=empty|one|two&connections=reset|existing|pending|failed|delegated&authorization=waiting|success|different&enrollment=pending|registered|online|discovered&inventory=reported|callers|governed|harness|graph-absent|graph-withheld|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted
+// POST /__state?backends=empty|one|two&connections=reset|existing|pending|failed|delegated&authorization=waiting|success|different&enrollment=pending|registered|online|discovered&inventory=reported|callers|governed|harness|graph-absent|graph-withheld|none&scans=reset&scan=running|done|failed&scanStart=refused|accepted&testRun=materialized
 // sets what it returns.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -708,6 +708,7 @@ const runDetails = new Map(runSummaries.map((run) => [run.runId, {
   }] : [],
   artifactAccessRequests: [],
 }]));
+const testRunRequests = new Map();
 const toolCallEvent = (eventId, effect, reason, status) => ({
   eventId,
   sequence: 1,
@@ -838,8 +839,35 @@ async function handle(request, response) {
       if (key === "enrollment") state.enrollmentOverride = value;
       if (key === "inventory") state.inventory = value;
       if (key === "agents" && value === "reset") {
+        for (const requestId of testRunRequests.keys()) {
+          runDetails.delete(requestId);
+          runEvents.delete(requestId);
+        }
+        testRunRequests.clear();
         registeredAgents.clear();
         registeredAgents.set(registeredAgent.agentId, structuredClone(registeredAgent));
+      }
+      if (key === "testRun" && value === "materialized") {
+        for (const request of testRunRequests.values()) {
+          const summary = {
+            runId: request.requestId,
+            agentId: request.agentId,
+            backendId: production.id,
+            startedBy: { kind: "person", id: user.id },
+            status: "Running",
+            startedAt: new Date().toISOString(),
+          };
+          runDetails.set(request.requestId, {
+            ...summary,
+            admission: { decision: "allowed" },
+            runToken: {},
+            approvals: [],
+            outputs: [],
+            artifactAccessRequests: [],
+          });
+          runEvents.set(request.requestId, []);
+          Object.assign(request, { phase: "Running", runId: request.requestId });
+        }
       }
       if (key === "connections" && value === "reset") {
         state.lastConnectionRequest = undefined;
@@ -1064,6 +1092,21 @@ async function handle(request, response) {
     const saved = { ...requestBody, assurance: "vouched", findingCount: 0 };
     registeredAgents.set(saved.agentId, saved);
     return send(201, saved);
+  }
+  const agentTestRun = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)\/test-runs$/u);
+  if (agentTestRun && request.method === "POST") {
+    const agentId = decodeURIComponent(agentTestRun[1]);
+    await body(request);
+    const requestId = "test-run-1";
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const view = { requestId, agentId, phase: "Pending", expiresAt };
+    testRunRequests.set(requestId, view);
+    return send(202, view);
+  }
+  const testRun = url.pathname.match(/^\/api\/v1\/test-runs\/([^/]+)$/u);
+  if (testRun && request.method === "GET") {
+    const view = testRunRequests.get(decodeURIComponent(testRun[1]));
+    return view === undefined ? send(404, { error: "not_found" }) : send(200, view);
   }
   const agent = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)$/u);
   if (agent && request.method === "PATCH") {
