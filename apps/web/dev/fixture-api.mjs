@@ -604,6 +604,8 @@ const registeredAgent = {
   agentId: "deployment-reviewer",
   displayName: "deployment-reviewer",
   assurance: "vouched",
+  kind: "Registered agent",
+  lastSeenAt: ago(15),
   launcherArn: arn("runtime", "shared-launcher"),
   owner: "Platform team",
   tools: ["getIssue", "editIssue"],
@@ -633,14 +635,23 @@ function graphGovernanceState(graph, nodeId) {
     .find((state) => states.includes(state)) ?? states.find((state) => state !== "enforced");
 }
 
-function discoveredAgent(node, graph) {
+function discoveredAgent(node, graph, reportedAt) {
+  const instanceCapability = graph.capabilities.find((capability) => capability.name === "instanceInventory");
   return {
     agentId: node.nativeRef ?? node.id,
     displayName: node.displayName,
     assurance: node.identity?.mode ?? "notReported",
+    backend: { id: production.id, type: graph.backend.type, name: graph.backend.name },
+    kind: node.nativeKind,
+    ...(node.identity?.note === undefined ? {} : { identityNote: node.identity.note }),
     status: node.status,
     governanceState: graphGovernanceState(graph, node.id),
+    instances: {
+      status: instanceCapability?.status ?? "notReported",
+      ...(instanceCapability?.note === undefined ? {} : { note: instanceCapability.note }),
+    },
     findingCount: relatedAgentGraph(graph, node.id).graph.findings.length,
+    lastSeenAt: reportedAt,
   };
 }
 
@@ -1146,7 +1157,7 @@ async function handle(request, response) {
     return send(200, {
       items: view.inventory.runtimes,
       agentItems: [
-        ...graph.nodes.filter((node) => node.role === "agent").map((node) => discoveredAgent(node, graph)),
+        ...graph.nodes.filter((node) => node.role === "agent").map((node) => discoveredAgent(node, graph, view.reportedAt)),
         ...registeredAgents.values(),
       ],
     });
@@ -1204,7 +1215,7 @@ async function handle(request, response) {
       item.id === agentId || item.nativeRef === agentId || item.nativeRef?.endsWith(`/${agentId}`)
     ));
     return node
-      ? send(200, { agent: discoveredAgent(node, graph), ...relatedAgentGraph(graph, node.id) })
+      ? send(200, { agent: discoveredAgent(node, graph, view.reportedAt), ...relatedAgentGraph(graph, node.id) })
       : send(404, { error: "not_found" });
   }
   if (route === "POST /api/v1/enrollments") {

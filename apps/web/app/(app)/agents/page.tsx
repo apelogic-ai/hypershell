@@ -11,6 +11,7 @@ import { userSession } from "@/lib/user-session.ts";
 import { SectionBoundary } from "@/components/section-boundary.tsx";
 import { SignInAgain } from "@/components/sections.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { AgentsList } from "@/components/v3/agents-list.tsx";
 import { PageHeader } from "@/components/v3/page-header.tsx";
 
 export const dynamic = "force-dynamic";
@@ -26,23 +27,7 @@ async function AgentList({ session }: { session: Session }) {
     throw error;
   }
   const rows = agentRows(items);
-  if (rows.length === 0) {
-    return <p className="notice">No agents found yet. Connect an account and run discovery to list its agents.</p>;
-  }
-  return (
-    <ul className="rows">
-      {rows.map((row) => (
-        <li key={row.id}>
-          <Link href={`/agents/${encodeURIComponent(row.id)}`}>{row.name}</Link>
-          <span>
-            {row.assurance}
-            {row.status ? ` · ${row.status.toLowerCase()}` : ""}
-            {` · ${row.findingCount} ${row.findingCount === 1 ? "finding" : "findings"}`}
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
+  return <AgentsList rows={rows} now={Date.now()} />;
 }
 
 export default async function AgentsPage() {

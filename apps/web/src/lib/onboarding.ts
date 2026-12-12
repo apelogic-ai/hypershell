@@ -45,8 +45,13 @@ export interface AgentReadItem {
   agentId: string;
   displayName: string;
   assurance: string;
+  backend?: { id: string; type: string; name: string };
+  kind?: string;
+  identityNote?: string;
   status?: string;
   governanceState?: string;
+  instances?: { status: string; count?: number; note?: string };
+  lastSeenAt?: string;
   launcherArn?: string;
   owner?: string;
   tools?: string[];
@@ -183,10 +188,16 @@ function heartbeatFacts(list: BackendList, backendId: string) {
 export interface AgentRow {
   id: string;
   name: string;
+  kind: string | undefined;
+  backend: AgentReadItem["backend"];
   assurance: string;
+  identityNote: string | undefined;
   status: string | undefined;
+  instances: AgentReadItem["instances"];
+  governanceState: string | undefined;
   governance: string;
   findingCount: number;
+  lastSeenAt: string | undefined;
 }
 
 export function governanceText(state: string | undefined): string {
@@ -212,9 +223,15 @@ export function agentRows(agents: AgentReadItem[]): AgentRow[] {
   return agents.map((agent) => ({
     id: agent.agentId,
     name: agent.displayName,
+    kind: agent.kind,
+    backend: agent.backend,
     assurance: assuranceText(agent.assurance),
+    identityNote: agent.identityNote,
     status: agent.status,
+    instances: agent.instances,
+    governanceState: agent.governanceState,
     governance: governanceText(agent.governanceState),
     findingCount: agent.findingCount,
+    lastSeenAt: agent.lastSeenAt,
   }));
 }

@@ -332,8 +332,13 @@ interface AgentReadItem {
   agentId: string;
   displayName: string;
   assurance: string;
+  backend?: { id: string; type: string; name: string };
+  kind?: string;
+  identityNote?: string;
   status?: string;
   governanceState?: string;
+  instances?: { status: string; count?: number; note?: string };
+  lastSeenAt?: string;
   launcherArn?: string;
   owner?: string;
   tools?: string[];
@@ -589,11 +594,36 @@ interface InventoryRow {
   reported_at: Date;
 }
 
-function registeredAgentReadItem(row: RegisteredAgentRow, findings: AgentInventory["findings"] = []): AgentReadItem {
+interface AgentGraphContext {
+  backendId: string;
+  graph: GovernanceGraph;
+  node: GovernanceNode;
+}
+
+function registeredAgentReadItem(
+  row: RegisteredAgentRow,
+  findings: AgentInventory["findings"] = [],
+  context?: AgentGraphContext,
+  lastSeenAt?: Date,
+): AgentReadItem {
+  const governanceState = context === undefined
+    ? undefined
+    : graphGovernanceState(context.graph, context.node.id);
   return {
     agentId: row.agent_id,
     displayName: row.display_name ?? row.agent_id,
     assurance: "vouched",
+    kind: "Registered agent",
+    ...(context === undefined ? {} : {
+      backend: {
+        id: context.backendId,
+        type: context.graph.backend.type,
+        name: context.graph.backend.name,
+      },
+      identityNote: `Shares the identity reported for ${context.node.displayName}.`,
+    }),
+    ...(governanceState === undefined ? {} : { governanceState }),
+    ...(lastSeenAt === undefined ? {} : { lastSeenAt: lastSeenAt.toISOString() }),
     launcherArn: row.launcher_arn,
     owner: row.owner_ref,
     tools: row.tools,
@@ -617,6 +647,24 @@ function reportedGraph(inventory: AgentInventory): GovernanceGraph | undefined {
   return inventory.graphStatus?.status === "reported" ? inventory.graph : undefined;
 }
 
+function registeredAgentGraphContext(
+  launcherArn: string,
+  rows: InventoryRow[],
+  inventories: AgentInventory[],
+): AgentGraphContext | undefined {
+  for (const [index, inventory] of inventories.entries()) {
+    const graph = reportedGraph(inventory);
+    const node = graph?.nodes.find((candidate) =>
+      candidate.role === "agent" &&
+      (candidate.nativeRef === launcherArn || candidate.id === launcherArn)
+    );
+    if (graph !== undefined && node !== undefined) {
+      return { backendId: rows[index]!.backend_id, graph, node };
+    }
+  }
+  return undefined;
+}
+
 function graphGovernanceState(graph: GovernanceGraph, nodeId: string): string | undefined {
   const states = graph.edges
     .filter((edge) => edge.relation === "starts" && edge.targetNodeId === nodeId)
@@ -629,25 +677,65 @@ function graphGovernanceState(graph: GovernanceGraph, nodeId: string): string | 
   return states.find((state) => state !== "enforced");
 }
 
-function discoveredAgentReadItem(graph: GovernanceGraph, node: GovernanceNode): AgentReadItem {
+function graphAgentInstances(
+  graph: GovernanceGraph,
+  nodeId: string,
+): NonNullable<AgentReadItem["instances"]> {
+  const capability = graph.capabilities.find(({ name }) => name === "instanceInventory");
+  if (capability?.status !== "supported") {
+    return {
+      status: capability?.status ?? "notReported",
+      ...(capability?.note === undefined ? {} : { note: capability.note }),
+    };
+  }
+  const instanceIds = new Set(graph.edges
+    .filter((edge) => edge.relation === "instanceOf" && edge.targetNodeId === nodeId)
+    .map((edge) => edge.sourceNodeId));
+  const count = graph.nodes.filter((candidate) =>
+    candidate.role === "instance" && instanceIds.has(candidate.id)
+  ).length;
+  return {
+    status: capability.status,
+    count,
+    ...(capability.note === undefined ? {} : { note: capability.note }),
+  };
+}
+
+function discoveredAgentReadItem(
+  graph: GovernanceGraph,
+  node: GovernanceNode,
+  context?: { backendId: string; reportedAt: Date },
+): AgentReadItem {
   const governanceState = graphGovernanceState(graph, node.id);
   const relatedNodeIds = relatedGraphNodeIds(graph, node.id);
   return {
     agentId: node.nativeRef ?? node.id,
     displayName: node.displayName,
     assurance: node.identity?.mode ?? "notReported",
+    ...(context === undefined ? {} : {
+      backend: { id: context.backendId, type: graph.backend.type, name: graph.backend.name },
+    }),
+    kind: node.nativeKind,
+    ...(node.identity?.note === undefined ? {} : { identityNote: node.identity.note }),
     ...(node.status === undefined ? {} : { status: node.status }),
     ...(governanceState === undefined ? {} : { governanceState }),
+    instances: graphAgentInstances(graph, node.id),
     findingCount: graph.findings.filter((finding) =>
       finding.nodeIds.some((relatedId) => relatedNodeIds.has(relatedId))).length,
+    ...(context === undefined ? {} : { lastSeenAt: context.reportedAt.toISOString() }),
   };
 }
 
-function discoveredAgentItems(inventory: AgentInventory): AgentReadItem[] {
+function discoveredAgentItems(
+  inventory: AgentInventory,
+  context?: { backendId: string; reportedAt: Date },
+): AgentReadItem[] {
   const graph = reportedGraph(inventory);
   return graph === undefined
     ? []
-    : graph.nodes.filter((node) => node.role === "agent").map((node) => discoveredAgentReadItem(graph, node));
+    : graph.nodes.filter((node) => node.role === "agent").map((node) =>
+      discoveredAgentReadItem(graph, node, context)
+    );
 }
 
 function relatedGraphNodeIds(graph: GovernanceGraph, agentId: string): Set<string> {
@@ -4411,13 +4499,29 @@ class PortalStore {
         registrations,
         new Date(),
       );
+      const latestRunRows = await transaction<Array<{ agent_id: string; last_seen_at: Date }>>`
+        SELECT run.document #>> '{spec,agentDefinitionRef,id}' AS agent_id,
+               MAX(run.created_at) AS last_seen_at
+        FROM runs AS run
+        JOIN backend_registrations AS backend USING (backend_id)
+        WHERE backend.tenant_id = ${identity.tenantId}
+          AND run.document #>> '{spec,agentDefinitionRef,id}' IS NOT NULL
+        GROUP BY run.document #>> '{spec,agentDefinitionRef,id}'
+      `;
+      const latestRuns = new Map(latestRunRows.map((row) => [row.agent_id, row.last_seen_at]));
       return {
         items: inventories.flatMap((inventory) => inventory.runtimes),
         agentItems: [
-          ...inventories.flatMap(discoveredAgentItems),
-          ...registrations.map((registration) =>
-            registeredAgentReadItem(registration, registeredFindings.get(registration.agent_id))
-          ),
+          ...inventories.flatMap((inventory, index) => discoveredAgentItems(inventory, {
+            backendId: rows[index]!.backend_id,
+            reportedAt: rows[index]!.reported_at,
+          })),
+          ...registrations.map((registration) => registeredAgentReadItem(
+            registration,
+            registeredFindings.get(registration.agent_id),
+            registeredAgentGraphContext(registration.launcher_arn, rows, inventories),
+            latestRuns.get(registration.agent_id),
+          )),
         ],
       };
     });
@@ -4663,8 +4767,11 @@ class PortalStore {
         WHERE tenant_id = ${identity.tenantId}
         ORDER BY reported_at DESC
       `;
-      for (const row of rows) {
-        const inventory = withInferenceRoutes(row.inventory, this.config.modelGateways ?? []);
+      const inventories = rows.map((row) =>
+        withInferenceRoutes(row.inventory, this.config.modelGateways ?? [])
+      );
+      for (const [index, row] of rows.entries()) {
+        const inventory = inventories[index]!;
         const graph = reportedGraph(inventory);
         const node = graph?.nodes.find((item) =>
           item.role === "agent" && (item.id === agentId || item.nativeRef === agentId));
@@ -4672,7 +4779,10 @@ class PortalStore {
         await this.audit(transaction, identity, "agents.read", agentId);
         return {
           ...relatedAgentInventory(graph, node.id),
-          agent: discoveredAgentReadItem(graph, node),
+          agent: discoveredAgentReadItem(graph, node, {
+            backendId: row.backend_id,
+            reportedAt: row.reported_at,
+          }),
         };
       }
       const registrations = await transaction<RegisteredAgentRow[]>`
@@ -4688,9 +4798,22 @@ class PortalStore {
           registrations,
           new Date(),
         )).get(registration.agent_id) ?? [];
+        const latestRuns = await transaction<Array<{ last_seen_at: Date }>>`
+          SELECT MAX(run.created_at) AS last_seen_at
+          FROM runs AS run
+          JOIN backend_registrations AS backend USING (backend_id)
+          WHERE backend.tenant_id = ${identity.tenantId}
+            AND run.document #>> '{spec,agentDefinitionRef,id}' = ${registration.agent_id}
+          HAVING COUNT(*) > 0
+        `;
         await this.audit(transaction, identity, "agents.read", agentId);
         return {
-          agent: registeredAgentReadItem(registration, findings),
+          agent: registeredAgentReadItem(
+            registration,
+            findings,
+            registeredAgentGraphContext(registration.launcher_arn, rows, inventories),
+            latestRuns[0]?.last_seen_at,
+          ),
           runtimes: [],
           gateways: [],
           policyEngines: [],

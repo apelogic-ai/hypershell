@@ -2787,8 +2787,26 @@ export interface components {
             displayName: string;
             /** @description Known values are attested for a discovered agent and vouched for a registered agent; readers must handle later values. */
             assurance: string;
+            /** @description The control-plane backend ID and the neutral backend type and name reported by its driver. */
+            backend?: {
+                id: string;
+                /** @description The open backend type reported by the driver. */
+                type: string;
+                name: string;
+            };
+            /** @description The driver-reported native kind for a discovered agent, or Registered agent for a platform registration. */
+            kind?: string;
+            identityNote?: string;
             status?: string;
             governanceState?: string;
+            /** @description The backend's neutral instance-inventory capability and count for this agent. */
+            instances?: {
+                status: string;
+                count?: number;
+                note?: string;
+            };
+            /** Format: date-time */
+            lastSeenAt?: string;
             launcherArn?: string;
             owner?: string;
             tools?: string[];
