@@ -10,9 +10,17 @@ import {
 
 export type MapColumnId = "callers" | "entry-gateways" | "agents" | "dependencies" | "tool-gateways" | "tool-targets";
 export type MapNodeKind = "caller" | "entry-gateway" | "agent" | "dependency" | "resource" | "tool-gateway" | "tool-target" | "missing-entry";
-export type MapEdgeTone = "checked" | "unchecked" | "bypass" | "neutral";
+export type MapGovernance = "enforced" | "audit" | "unchecked" | "not-applicable" | "unknown";
+export type MapSlotPosition = "request" | "response";
 
 export interface MapFact { label: string; value: string }
+export interface MapGatewaySlot {
+  position: MapSlotPosition;
+  label: "Free" | "HyperShell check" | "Your function" | "Unknown";
+  governance: MapGovernance;
+  controlId: string;
+  facts: MapFact[];
+}
 
 export interface BackendMapNode {
   id: string;
@@ -24,6 +32,8 @@ export interface BackendMapNode {
   gap: boolean;
   facts: MapFact[];
   gaps: string[];
+  governance: MapGovernance;
+  slots?: MapGatewaySlot[];
   plans?: GovernancePlan[];
   href?: string;
 }
@@ -32,9 +42,10 @@ export interface BackendMapEdge {
   id: string;
   source: string;
   target: string;
-  tone: MapEdgeTone;
+  governance: MapGovernance;
   label?: string;
   route?: "tool-path";
+  path?: "bypass";
 }
 
 export interface BackendMapColumn { id: MapColumnId; label: string; nodeIds: string[] }
@@ -112,16 +123,60 @@ function nodeFacts(node: GovernanceNode): MapFact[] {
   ];
 }
 
-function edgeTone(edge: GovernanceEdge): MapEdgeTone {
-  switch (edge.governance.state) {
-    case "enforced": return "checked";
-    case "bypass": return "bypass";
-    case "notApplicable": return "neutral";
+function governanceStyle(state: string): MapGovernance {
+  switch (state) {
+    case "enforced": return "enforced";
     case "auditOnly":
-    case "failsOpen":
-    case "notChecked": return "unchecked";
-    default: return "neutral";
+    case "failsOpen": return "audit";
+    case "notChecked":
+    case "bypass": return "unchecked";
+    case "notApplicable": return "not-applicable";
+    default: return "unknown";
   }
+}
+
+const governanceStrength: Record<MapGovernance, number> = {
+  unknown: 0,
+  unchecked: 1,
+  audit: 2,
+  enforced: 3,
+  "not-applicable": 4,
+};
+
+function weakestIncomingGovernance(nodeId: string, edges: readonly GovernanceEdge[]): MapGovernance {
+  const incoming = edges
+    .filter((edge) => edge.targetNodeId === nodeId)
+    .map((edge) => governanceStyle(edge.governance.state));
+  return incoming.reduce((weakest, candidate) =>
+    governanceStrength[candidate] < governanceStrength[weakest] ? candidate : weakest,
+  incoming[0] ?? "unknown");
+}
+
+function gatewaySlots(
+  nodeId: string,
+  nodes: readonly GovernanceNode[],
+  edges: readonly GovernanceEdge[],
+): MapGatewaySlot[] | undefined {
+  const controls = new Map(nodes.map((node) => [node.id, node]));
+  const slots = edges.flatMap((edge): MapGatewaySlot[] => {
+    if (edge.targetNodeId !== nodeId || edge.relation !== "controls") return [];
+    const position = edge.detail?.slot;
+    if (position !== "request" && position !== "response") return [];
+    const control = controls.get(edge.sourceNodeId);
+    if (control?.role !== "control") return [];
+    const governance = governanceStyle(control.control?.state ?? edge.governance.state);
+    const label = governance === "enforced"
+      ? "HyperShell check"
+      : governance === "unchecked" && control.control?.state === "bypass"
+        ? "Your function"
+        : governance === "not-applicable"
+          ? "Free"
+          : "Unknown";
+    return [{ position, label, governance, controlId: control.id, facts: nodeFacts(control) }];
+  });
+  if (slots.length === 0) return undefined;
+  return (["request", "response"] as const).flatMap((position) =>
+    slots.filter((slot) => slot.position === position).slice(0, 1));
 }
 
 function edgeLabel(edge: GovernanceEdge): string | undefined {
@@ -137,6 +192,9 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
   const nodes = graph.nodes.map((node): BackendMapNode => {
     const placement = nodePlacement(node.role);
     const findings = graph.findings.filter((finding) => finding.nodeIds.includes(node.id));
+    const slots = node.role === "entry" || node.role === "toolGateway"
+      ? gatewaySlots(node.id, graph.nodes, graph.edges)
+      : undefined;
     return {
       id: node.id,
       ...placement,
@@ -150,6 +208,8 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       gap: findings.length > 0,
       facts: nodeFacts(node),
       gaps: findings.map((finding) => finding.summary),
+      governance: weakestIncomingGovernance(node.id, graph.edges),
+      ...(slots === undefined ? {} : { slots }),
       ...(node.role === "agent" ? { href: `/agents/${encodeURIComponent(node.nativeRef ?? node.id)}` } : {}),
     };
   });
@@ -160,9 +220,10 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       id: edge.id,
       source: edge.sourceNodeId,
       target: edge.targetNodeId,
-      tone: edgeTone(edge),
+      governance: governanceStyle(edge.governance.state),
       ...(edgeLabel(edge) === undefined ? {} : { label: edgeLabel(edge) }),
       ...(edge.relation === "reachesToolsVia" ? { route: "tool-path" } : {}),
+      ...(edge.governance.state === "bypass" ? { path: "bypass" } : {}),
     }));
   const nodeById = Object.fromEntries(nodes.map((node) => [node.id, node]));
   const columns = columnDefinitions

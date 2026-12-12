@@ -45,13 +45,31 @@ const view: BackendInventoryView = {
           nativeKind: "Policy",
           control: { state: "enforced", note: "Refused starts stop here." },
         },
+        {
+          id: "control:gateway:tools:request",
+          role: "control",
+          displayName: "Request check",
+          nativeKind: "Gateway interceptor",
+          control: { state: "enforced", note: "The verified request check enforces this path." },
+        },
+        {
+          id: "control:gateway:tools:response",
+          role: "control",
+          displayName: "Response check",
+          nativeKind: "Gateway interceptor",
+          nativeRef: "arn:example:function/response-check",
+          control: { state: "bypass", note: "Another function occupies this slot." },
+        },
         { id: "gateway:tools", role: "toolGateway", displayName: "Tool gateway", nativeKind: "Proxy" },
         { id: "target:tickets", role: "toolTarget", displayName: "Tickets", nativeKind: "MCP server" },
       ],
       edges: [
         { id: "edge:caller", sourceNodeId: "caller:users", targetNodeId: "entry:main", relation: "starts", governance: { state: "enforced", checkNodeId: "control:admission" } },
         { id: "edge:start", sourceNodeId: "entry:main", targetNodeId: "agent:review", relation: "starts", governance: { state: "enforced", checkNodeId: "control:admission" } },
+        { id: "edge:direct", sourceNodeId: "caller:users", targetNodeId: "agent:review", relation: "starts", governance: { state: "bypass" } },
         { id: "edge:tools", sourceNodeId: "agent:review", targetNodeId: "gateway:tools", relation: "reachesToolsVia", governance: { state: "auditOnly", checkNodeId: "control:admission" } },
+        { id: "edge:request-control", sourceNodeId: "control:gateway:tools:request", targetNodeId: "gateway:tools", relation: "controls", governance: { state: "enforced", checkNodeId: "control:gateway:tools:request" }, detail: { slot: "request" } },
+        { id: "edge:response-control", sourceNodeId: "control:gateway:tools:response", targetNodeId: "gateway:tools", relation: "controls", governance: { state: "bypass" }, detail: { slot: "response" } },
         { id: "edge:target", sourceNodeId: "gateway:tools", targetNodeId: "target:tickets", relation: "targets", governance: { state: "notApplicable" } },
       ],
       findings: [{
@@ -104,7 +122,7 @@ describe("backend detail", () => {
     const mobile = screen.getByTestId("backend-map-mobile");
     const columns = within(mobile).getAllByRole("region");
     expect(columns.map((column) => within(column).getByRole("heading").textContent)).toEqual([
-      "Callers1", "Entry gateways1", "Agents1", "Dependencies and controls1", "Tool gateways1", "Tool targets1",
+      "Callers1", "Entry gateways1", "Agents1", "Dependencies and controls3", "Tool gateways1", "Tool targets1",
     ]);
     expect(within(mobile).queryByText("Support agent")).toBeNull();
 
@@ -114,19 +132,34 @@ describe("backend detail", () => {
     expect(within(agent).getByText("1 gap")).toHaveClass("bg-red-50", "text-red-700");
     expect(agent).toHaveAttribute("data-tone", "bad");
     expect(within(mobile).getByRole("button", { name: "Dependency Admission" })).toHaveTextContent("Policy");
-    expect(within(mobile).getByRole("button", { name: "Tool gateway Tool gateway" })).toHaveTextContent("Proxy");
+    const gateway = within(mobile).getByRole("button", { name: "Tool gateway Tool gateway" });
+    expect(gateway).toHaveTextContent("Proxy");
+    expect(within(gateway).getByText("request")).toBeInTheDocument();
+    expect(within(gateway).getByText("HyperShell check")).toBeInTheDocument();
+    expect(within(gateway).getByText("response")).toBeInTheDocument();
+    expect(within(gateway).getByText("Your function")).toBeInTheDocument();
+    expect(gateway).toHaveAttribute("data-governance", "unchecked");
+    expect(agent).toHaveAttribute("data-governance", "unchecked");
     expect(screen.getByTestId("backend-map-canvas")).toBeInTheDocument();
+    expect(screen.queryByTestId("backend-map-column-labels")).toBeNull();
+    const legend = screen.getByLabelText("Map legend");
+    for (const label of ["Caller", "Entry gateway", "Agent", "Dependency", "Tool gateway", "Tool target"]) {
+      expect(within(legend).getByText(label)).toBeInTheDocument();
+    }
+    expect(within(legend).getByText("Audit only / fails open")).toBeInTheDocument();
+    expect(within(legend).getByText("Not checked / bypass")).toBeInTheDocument();
+    expect(within(legend).queryByText("Error")).toBeNull();
   });
 
   it("filters neutral findings and shows native facts in a selected node's panel", async () => {
     const user = userEvent.setup();
     render(<BackendMap view={view} />);
     const shell = screen.getByTestId("backend-map-desktop");
-    const legend = screen.getByLabelText("Path legend");
+    const legend = screen.getByLabelText("Map legend");
     expect(within(legend).getByText("Enforced")).toBeInTheDocument();
-    expect(within(legend).getByText("Not enforced")).toBeInTheDocument();
-    expect(within(legend).getByText("Bypass")).toBeInTheDocument();
-    expect(within(legend).getByText("Descriptive")).toBeInTheDocument();
+    expect(within(legend).getByText("Audit only / fails open")).toBeInTheDocument();
+    expect(within(legend).getByText("Not checked / bypass")).toBeInTheDocument();
+    expect(within(legend).getByText("Not applicable")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Gaps only" }));
     expect(shell).toHaveAttribute("data-map-filter", "gaps");
@@ -283,7 +316,7 @@ describe("backend detail", () => {
     const resources = screen.getByRole("table", { name: "Resources" });
     expect(within(resources).getAllByRole("columnheader").map((cell) => cell.textContent))
       .toEqual(["Resource", "Role", "Native kind", "Status", "Findings"]);
-    expect(within(resources).getAllByRole("row")).toHaveLength(7);
+    expect(within(resources).getAllByRole("row")).toHaveLength(9);
     const agent = within(resources).getByRole("link", { name: "Review agent" }).closest<HTMLElement>('[role="row"]');
     expect(agent).not.toBeNull();
     expect(cells(agent!)).toEqual(["RAReview agentagent:review", "Agent", "Agent template", "Ready", "1"]);

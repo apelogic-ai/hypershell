@@ -462,6 +462,70 @@ fn governance_graph_deduplicates_a_gateway_starting_one_runtime_through_two_targ
 }
 
 #[test]
+fn governance_graph_projects_both_gateway_slots_as_neutral_controls() {
+    let mut report = inventory(true);
+    let function_arn =
+        "arn:aws:lambda:us-west-2:123456789012:function:customer-response-check:live";
+    report.gateways[0].interceptor_slots = Some(AgentInventoryGatewayInterceptorSlots {
+        request: AgentInventoryGatewayInterceptorSlot {
+            classification: "empty".to_owned(),
+            function_name: None,
+            lambda_arn: None,
+            reason: None,
+        },
+        response: AgentInventoryGatewayInterceptorSlot {
+            classification: "customer".to_owned(),
+            function_name: Some("customer-response-check".to_owned()),
+            lambda_arn: Some(function_arn.to_owned()),
+            reason: None,
+        },
+    });
+
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    let request = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "control:gateway:example:request")
+        .expect("request slot control");
+    assert_eq!(request.display_name, "Request check");
+    assert_eq!(
+        request.control.as_ref().expect("request state").state.0,
+        "notApplicable"
+    );
+    let response = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "control:gateway:example:response")
+        .expect("response slot control");
+    assert_eq!(response.display_name, "Response check");
+    assert_eq!(
+        response.control.as_ref().expect("response state").state.0,
+        "bypass"
+    );
+    assert_eq!(response.native_ref.as_deref(), Some(function_arn));
+    assert_eq!(
+        response.native_detail["functionName"],
+        "customer-response-check"
+    );
+
+    let slots = graph
+        .edges
+        .iter()
+        .filter(|edge| edge.target_node_id == "gateway:example" && edge.relation == "controls")
+        .filter_map(|edge| edge.detail.get("slot"))
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(
+        slots,
+        std::collections::HashSet::from([
+            &serde_json::Value::String("request".to_owned()),
+            &serde_json::Value::String("response".to_owned()),
+        ])
+    );
+}
+
+#[test]
 fn an_invalid_governance_graph_is_withheld_without_changing_the_inventory() {
     let mut report = inventory(true);
     report.gateways.push(report.gateways[0].clone());
