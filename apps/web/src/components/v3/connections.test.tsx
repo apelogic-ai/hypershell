@@ -1,6 +1,8 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render as renderView, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NotificationsProvider } from "@/components/notifications.tsx";
 import type { ConnectionBackend, ConnectionList, CreateConnectionInput } from "@/lib/connections.ts";
 import { Connections } from "./connections";
 
@@ -24,6 +26,8 @@ vi.mock("@/lib/connection-value.ts", () => ({
     ciphertext: "ciphertext",
   })),
 }));
+const render = (view: ReactElement) => renderView(<NotificationsProvider>{view}</NotificationsProvider>);
+const notifications = () => within(screen.getByRole("region", { name: "Notifications" }));
 const backend: ConnectionBackend = {
   id: "backend-1",
   name: "Production",
@@ -142,7 +146,7 @@ describe("Connections", () => {
     expect(createConnection.mock.calls[0]![0].mode).toBe("delegated");
     expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
     expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
-    expect(screen.queryByText(/Source code OAuth saved/u)).toBeNull();
+    expect(notifications().getByRole("status")).toHaveTextContent("Source code OAuth added.");
   });
 
   it("hides delegated setup while the feature flag is off", () => {
@@ -256,12 +260,13 @@ describe("Connections", () => {
     expect(screen.getByText(delegated.status.authorizationCallbackUrl)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Copy Source code OAuth callback URL" }));
     expect(writeText).toHaveBeenCalledWith(delegated.status.authorizationCallbackUrl);
-    expect(screen.getByText("Callback URL copied.")).toBeVisible();
+    expect(notifications().getByText("Callback URL copied.")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Disconnect Source code OAuth" }));
     expect(screen.queryByText("Disconnect Source code OAuth?")).toBeNull();
     expect(screen.getByRole("button", { name: "Cancel disconnect Source code OAuth" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Confirm disconnect Source code OAuth" }));
     await waitFor(() => expect(deleteConnection).toHaveBeenCalledWith(delegated.metadata.id));
+    expect(notifications().getByText("Deleting Source code OAuth.")).toBeVisible();
   });
 
   it("shows every delegated account to an owner with owner disconnect controls", () => {
@@ -355,7 +360,7 @@ describe("Connections", () => {
     await waitFor(() => expect(createConnection).toHaveBeenCalledTimes(1));
     expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
     expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
-    expect(screen.queryByText(/Work items added/u)).toBeNull();
+    expect(notifications().getByRole("status")).toHaveTextContent("Work items added.");
   });
 
   it("renders a Ready row as only its chip even when the backend reports a message", () => {
@@ -390,7 +395,12 @@ describe("Connections", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     expect(refresh).toHaveBeenCalledTimes(1);
 
-    rerender(<Connections backends={[recentBackend]} connections={settled} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />);
+    rerender(
+      <NotificationsProvider>
+        <Connections backends={[recentBackend]} connections={settled} createConnection={vi.fn()} deleteConnection={vi.fn()} pollMs={1_000} />
+      </NotificationsProvider>,
+    );
+    expect(notifications().getByText("Work items ready.")).toBeVisible();
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
     expect(refresh).toHaveBeenCalledTimes(1);
   });
@@ -487,7 +497,7 @@ describe("Connections", () => {
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
   });
 
-  it("confirms once and keeps a deletion refusal on the page", async () => {
+  it("confirms once and reports a deletion refusal in a persistent error toast", async () => {
     const user = userEvent.setup();
     const deleteConnection = vi.fn(async () => ({
       kind: "refused" as const,
@@ -499,7 +509,36 @@ describe("Connections", () => {
     expect(deleteConnection).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(deleteConnection).toHaveBeenCalledWith(connections.items[0]!.metadata.id));
-    expect(screen.getByText("Agents are using this connection.")).toBeVisible();
+    expect(notifications().getByRole("alert")).toHaveTextContent("Agents are using this connection.");
+  });
+
+  it("reports Pending to Failed once, but does not announce a failed row on initial load", () => {
+    const pending = {
+      ...connections,
+      items: [{ ...connections.items[0]!, status: { phase: "Provisioning", conditions: [] } }],
+    };
+    const failed = {
+      ...pending,
+      items: [{
+        ...pending.items[0]!,
+        status: { phase: "Failed", conditions: [{ message: "The backend is not allowed to set up connections." }] },
+      }],
+    };
+    const initial = render(
+      <Connections backends={[backend]} connections={failed} createConnection={vi.fn()} deleteConnection={vi.fn()} />,
+    );
+    expect(notifications().queryByRole("alert")).toBeNull();
+    initial.unmount();
+    const watched = render(
+      <Connections backends={[backend]} connections={pending} createConnection={vi.fn()} deleteConnection={vi.fn()} />,
+    );
+    watched.rerender(
+      <NotificationsProvider>
+        <Connections backends={[backend]} connections={failed} createConnection={vi.fn()} deleteConnection={vi.fn()} />
+      </NotificationsProvider>,
+    );
+    expect(notifications().getByRole("alert")).toHaveTextContent("Work items failed.");
+    expect(notifications().getByRole("alert")).toHaveTextContent("Backend lacks permission.");
   });
 
   it("keeps a plain add refusal in the generated form", async () => {

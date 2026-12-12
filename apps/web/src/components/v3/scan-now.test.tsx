@@ -1,11 +1,15 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render as renderView, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NotificationsProvider } from "@/components/notifications.tsx";
 
 import { ScanNow } from "./scan-now";
 
 const refresh = vi.fn();
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh, push, replace: push }) }));
+const render = (view: ReactNode) => renderView(view, { wrapper: NotificationsProvider });
+const notifications = () => within(screen.getByRole("region", { name: "Notifications" }));
 
 const queued = { kind: "progress", status: "pending" } as const;
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
@@ -48,7 +52,7 @@ describe("Scan now", () => {
     expect(screen.getByRole("button", { name: "Scan now" })).toBeEnabled();
     expect(screen.queryByTestId("scan-progress")).toBeNull();
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(notifications().getByText("Scan finished.")).toBeVisible();
     // Nothing ever navigates.
     expect(push).not.toHaveBeenCalled();
     await tick();
@@ -81,7 +85,8 @@ describe("Scan now", () => {
     fireEvent.click(screen.getByRole("button", { name: "Scan now" }));
     await flush();
     await tick();
-    expect(screen.getByRole("alert")).toHaveTextContent("The scan failed. The account's agents could not be read.");
+    expect(notifications().getByRole("alert")).toHaveTextContent("The scan failed. The account's agents could not be read.");
+    expect(screen.queryByText("The scan failed. The account's agents could not be read.", { selector: "p" })).toBeNull();
     expect(screen.getByRole("button", { name: "Scan now" })).toBeEnabled();
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(push).not.toHaveBeenCalled();
@@ -97,13 +102,13 @@ describe("Scan now", () => {
     for (const _attempt of [1, 2]) {
       fireEvent.click(screen.getByRole("button", { name: "Scan now" }));
       await flush();
-      expect(screen.getByRole("alert")).toHaveTextContent("The scan could not be started. Try again shortly.");
+      expect(notifications().getByRole("alert")).toHaveTextContent("The scan could not be started. Try again shortly.");
       expect(screen.getByRole("button", { name: "Scan now" })).toBeEnabled();
     }
     expect(progress).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Scan now" }));
     await flush();
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(notifications().queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "Scanning…" })).toBeDisabled();
   });
 
@@ -121,7 +126,7 @@ describe("Scan now", () => {
     for (const _read of [1, 2, 3, 4]) await tick();
     expect(screen.getByRole("button", { name: "Scanning…" })).toBeDisabled();
     await tick();
-    expect(screen.getByRole("alert")).toHaveTextContent("The scan's progress could not be read.");
+    expect(notifications().getByText(/The scan's progress could not be read/u)).toBeVisible();
     expect(screen.getByRole("button", { name: "Scan now" })).toBeEnabled();
   });
 

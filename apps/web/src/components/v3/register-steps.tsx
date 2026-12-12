@@ -4,6 +4,7 @@ import { formatDistanceStrict } from "date-fns";
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { useNotifications } from "@/components/notifications.tsx";
 import { Button } from "@/components/ui/button";
 import { shortDateTime } from "@/lib/format.ts";
 import {
@@ -92,7 +93,11 @@ export function RegisterStepTwo({ enrollment, apiUrl, governorPackage }: {
   apiUrl: string;
   governorPackage?: { version: string; sha256: string } | undefined;
 }) {
+  const { notify } = useNotifications();
   const [shown, setShown] = useState(false);
+  useEffect(() => {
+    notify({ id: `enrollment:${enrollment.enrollmentId}:created`, tone: "success", title: "Enrollment created." });
+  }, [enrollment.enrollmentId, notify]);
   const secret = { shown, onToggle: () => setShown((value) => !value) };
   const visible = shown ? enrollment.code : maskCode(enrollment.code);
   const code = (

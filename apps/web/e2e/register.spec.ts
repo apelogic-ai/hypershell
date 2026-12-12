@@ -32,16 +32,19 @@ test("a tenant owner registers their first backend and opens it", async ({ page 
   await expect(command).toContainText("--secret-string 'enr_••••••••••••••••'");
   await expect(command).not.toContainText("Zml4dHVyZS1jb2RlLW9ubHk");
   await command.getByRole("button", { name: "Copy" }).click();
-  await expect(command.getByRole("button", { name: "Copied" })).toBeVisible();
+  await expect(command.getByRole("button", { name: "Copy" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Notifications" }).getByText("Copied to clipboard.")).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("Zml4dHVyZS1jb2RlLW9ubHk");
   await command.getByRole("button", { name: "Show code" }).click();
   await expect(command).toContainText("Zml4dHVyZS1jb2RlLW9ubHk");
-  await expect(page.getByRole("status")).toHaveText("Waiting for your account to register with this code.");
+  await expect(page.getByRole("status").filter({ hasText: "Waiting for your account to register with this code." }))
+    .toHaveText("Waiting for your account to register with this code.");
 
   await setFixture("enrollment=discovered");
   await page.getByRole("button", { name: "Check now" }).click();
   const open = page.getByRole("link", { name: "Open backend" });
   await expect(open).toHaveAttribute("href", "/backends/c4d5e6f7-1a2b-4c3d-8e9f-0a1b2c3d4e5f");
+  await expect(page.getByRole("region", { name: "Notifications" }).getByText("Backend registered.")).toBeVisible();
 
   await page.getByRole("link", { name: "← Backends" }).click();
   const row = page.getByRole("row").filter({ hasText: "Staging" });

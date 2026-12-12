@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useId, useState, useTransition, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import { useNotifications } from "@/components/notifications";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -103,6 +104,7 @@ export function Connections({
   pollMs = 3_000,
 }: ConnectionsProps) {
   const router = useRouter();
+  const { notify } = useNotifications();
   const selected = selectedBackendId === undefined ? backends[0] : backends.find(({ id }) => id === selectedBackendId);
   const [, startRefresh] = useTransition();
   const hasInProgressConnection = selected !== undefined && connections.items.some(
@@ -113,13 +115,40 @@ export function Connections({
   const [authorizationMode, setAuthorizationMode] = useState<"service" | "delegated">("service");
   const [values, setValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
-  const [message, setMessage] = useState<string>();
+  const [formMessage, setFormMessage] = useState<string>();
   const [confirming, setConfirming] = useState<string>();
+  const phases = useRef(new Map(connections.items.map((connection) => [connection.metadata.id, connection.status.phase])));
   useEffect(() => {
     if (!hasInProgressConnection) return;
     const timer = setInterval(() => startRefresh(() => router.refresh()), pollMs);
     return () => clearInterval(timer);
   }, [hasInProgressConnection, pollMs, router, startRefresh]);
+  useEffect(() => {
+    const next = new Map<string, string | undefined>();
+    for (const connection of connections.items) {
+      const id = connection.metadata.id;
+      const previous = phases.current.get(id);
+      const phase = connection.status.phase;
+      next.set(id, phase);
+      if (!isPendingPhase(previous) || (phase !== "Active" && phase !== "Failed")) continue;
+      if (phase === "Active") {
+        notify({
+          id: `connection:${id}:Active`,
+          tone: "success",
+          title: `${connection.spec.displayName} ready.`,
+        });
+      } else {
+        const failure = failureReason(connection);
+        notify({
+          id: `connection:${id}:Failed`,
+          tone: "error",
+          title: `${connection.spec.displayName} failed.`,
+          ...(failure ? { detail: `${failure.label}.` } : {}),
+        });
+      }
+    }
+    phases.current = next;
+  }, [connections.items, notify]);
   if (!selected)
     return <p className="m-0 text-sm text-muted-foreground">{backends.length === 0 ? "No backends are connected." : "This backend is not connected to your organization."}</p>;
   const backend = selected;
@@ -135,7 +164,7 @@ export function Connections({
       setKind(undefined);
       setAuthorizationMode("service");
       setValues({});
-      setMessage(undefined);
+      setFormMessage(undefined);
     }
   };
 
@@ -143,7 +172,7 @@ export function Connections({
     event.preventDefault();
     if (!kind) return;
     setPending(true);
-    setMessage(undefined);
+    setFormMessage(undefined);
     try {
       const displayName = values.displayName?.trim() ?? "";
       const name = connectionName(displayName);
@@ -168,15 +197,16 @@ export function Connections({
         encryptedValue,
       });
       if (result.kind === "refused") {
-        setMessage(result.message);
+        setFormMessage(result.message);
         return;
       }
       setValues({});
       setKind(undefined);
       setPicker(false);
+      notify({ tone: "info", title: `${result.name} added.` });
       router.refresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "The account could not be added. Try again.");
+      setFormMessage(error instanceof Error ? error.message : "The account could not be added. Try again.");
     } finally {
       setPending(false);
     }
@@ -187,18 +217,19 @@ export function Connections({
     const result = await deleteConnection(connection.metadata.id);
     setPending(false);
     setConfirming(undefined);
-    setMessage(result.kind === "accepted" ? "Connection deletion started." : result.message);
+    notify(result.kind === "accepted"
+      ? { tone: "info", title: `Deleting ${connection.spec.displayName}.` }
+      : { tone: "error", title: result.message });
     router.refresh();
   }
 
   async function connect(connection: ConnectionSummary) {
     if (!delegatedConnectionsEnabled || startAuthorization === undefined) return;
     setPending(true);
-    setMessage(undefined);
     const result = await startAuthorization(connection.metadata.id);
     setPending(false);
     if (result.kind === "refused") {
-      setMessage(result.message);
+      notify({ tone: "error", title: result.message });
       return;
     }
     try {
@@ -209,16 +240,16 @@ export function Connections({
       }));
       router.push("/connections/authorize");
     } catch {
-      setMessage("That authorization request could not be opened. Try again.");
+      notify({ tone: "error", title: "That authorization request could not be opened. Try again." });
     }
   }
 
   async function copyCallback(url: string) {
     try {
       await navigator.clipboard.writeText(url);
-      setMessage("Callback URL copied.");
+      notify({ tone: "success", title: "Callback URL copied." });
     } catch {
-      setMessage("The callback URL could not be copied. Select and copy it instead.");
+      notify({ tone: "error", title: "The callback URL could not be copied. Select and copy it instead." });
     }
   }
 
@@ -297,11 +328,6 @@ export function Connections({
           </AccountsSection>
         </>
       )}
-      {message ? (
-        <p aria-live="polite" className="m-0 text-sm">
-          {message}
-        </p>
-      ) : null}
       <Dialog open={picker} onOpenChange={(open) => (open ? setPicker(true) : close())}>
         <DialogContent showCloseButton={false}>
           <DialogHeader>
@@ -384,9 +410,9 @@ export function Connections({
                   }
                 />
               ))}
-              {message ? (
+              {formMessage ? (
                 <p role="alert" className="m-0 text-sm text-destructive">
-                  {message}
+                  {formMessage}
                 </p>
               ) : null}
               <DialogFooter>

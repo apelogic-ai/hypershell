@@ -6,6 +6,7 @@ import { readWebConfig } from "@/lib/config.ts";
 import { heldRunSession, redirectForExpiredUserToken } from "@/lib/held-run-session.ts";
 import { HeldRunApiError, heldRunRequest, type HeldRunValue, type HeldRun } from "@/lib/held-runs.ts";
 import { decideHeldRun } from "../actions.ts";
+import { HeldRunDecisions } from "../held-run-decisions.tsx";
 
 export const dynamic = "force-dynamic";
 
@@ -46,11 +47,7 @@ export default async function HeldRunPage({ params }: { params: Promise<{ runId:
         ))}
       </ul>
       {run.state === "held" ? (
-        <form action={decideHeldRun} className="decisions">
-          <input type="hidden" name="runId" value={run.runId} />
-          <button type="submit" name="decision" value="approved">Approve</button>
-          <button type="submit" name="decision" value="denied">Deny</button>
-        </form>
+        <HeldRunDecisions runId={run.runId} decide={decideHeldRun} />
       ) : <p className="notice">This run is {run.state}.</p>}
       <Link href="/held-runs">Back to held runs</Link>
     </Page>

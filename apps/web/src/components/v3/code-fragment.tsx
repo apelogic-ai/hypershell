@@ -1,8 +1,8 @@
 "use client";
 
-import { Check, Copy, Eye, EyeOff } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Copy, Eye, EyeOff } from "lucide-react";
 
+import { useNotifications } from "@/components/notifications.tsx";
 import { Button } from "@/components/ui/button";
 
 const ICON_BUTTON = "text-code-foreground hover:bg-code-foreground/15 hover:text-code-foreground";
@@ -14,19 +14,16 @@ export function CodeFragment({ text, copyText = text, secret }: {
   copyText?: string;
   secret?: { shown: boolean; onToggle: () => void };
 }) {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const { notify } = useNotifications();
 
   async function copy() {
     try {
       await navigator.clipboard.writeText(copyText);
     } catch {
+      notify({ tone: "error", title: "Could not copy to clipboard." });
       return;
     }
-    setCopied(true);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), 2000);
+    notify({ tone: "success", title: "Copied to clipboard." });
   }
 
   return (
@@ -42,8 +39,8 @@ export function CodeFragment({ text, copyText = text, secret }: {
           </Button>
         ) : null}
         <Button type="button" variant="ghost" size="icon-sm" className={ICON_BUTTON}
-          aria-label={copied ? "Copied" : "Copy"} onClick={copy}>
-          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          aria-label="Copy" onClick={copy}>
+          <Copy aria-hidden="true" />
         </Button>
       </div>
     </div>
