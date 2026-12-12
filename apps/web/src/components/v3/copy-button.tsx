@@ -6,7 +6,16 @@ import { useEffect, useRef, useState } from "react";
 import { useNotifications } from "@/components/notifications.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
-export function CopyButton({ label, value, className = "" }: { label: string; value: string; className?: string }) {
+// The portal's one copy control: an icon button named for what it copies ("Copy ID"), with the tooltip "Copy".
+// After a copy it shows a check, and "Copied" as its tooltip and name, for 1.5 s. When the clipboard refuses, it
+// selects the shown text (the element `selectTargetId` names), if it was given one, so the person can copy it by hand; it never claims "Copied" then.
+export function CopyButton({ label, value, selectTargetId, size = "icon-xs", className = "" }: {
+  label: string;
+  value: string;
+  selectTargetId?: string;
+  size?: "icon-xs" | "icon-sm";
+  className?: string;
+}) {
   const { notify } = useNotifications();
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -19,7 +28,14 @@ export function CopyButton({ label, value, className = "" }: { label: string; va
     try {
       await navigator.clipboard.writeText(value);
     } catch {
-      notify({ tone: "error", title: "Could not copy." });
+      const target = selectTargetId === undefined ? null : document.getElementById(selectTargetId);
+      const selection = window.getSelection();
+      if (target && selection) {
+        selection.selectAllChildren(target);
+        notify({ tone: "error", title: "Press Ctrl+C or ⌘C to copy." });
+      } else {
+        notify({ tone: "error", title: "Could not copy. Select the text and copy it." });
+      }
       return;
     }
     setCopied(true);
@@ -32,8 +48,8 @@ export function CopyButton({ label, value, className = "" }: { label: string; va
       aria-label={copied ? "Copied" : label}
       className={`text-muted-foreground hover:text-hunter ${className}`}
       onClick={() => void copy()}
-      size="icon-xs"
-      title={copied ? "Copied" : label}
+      size={size}
+      title={copied ? "Copied" : "Copy"}
       type="button"
       variant="ghost"
     >

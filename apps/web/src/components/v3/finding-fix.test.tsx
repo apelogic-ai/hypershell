@@ -51,12 +51,12 @@ describe("FindingFix", () => {
     expect(within(items[0]!).getByText("See who can start it")).toBeVisible();
     expect(within(items[0]!).getByRole("tab", { name: "CLI" })).toHaveAttribute("aria-selected", "true");
     expect(within(items[0]!).getByText("tool list-starters --agent one")).toBeVisible();
-    expect(within(items[0]!).getByRole("button", { name: "Copy" })).toBeVisible();
+    expect(within(items[0]!).getByRole("button", { name: "Copy command" })).toBeVisible();
 
     fireEvent.click(within(items[0]!).getByRole("tab", { name: "Console" }));
     expect(within(items[0]!).getByText("Open the simulator and pick each role.")).toBeVisible();
     expect(within(items[0]!).queryByText("tool list-starters --agent one")).toBeNull();
-    expect(within(items[0]!).queryByRole("button", { name: "Copy" })).toBeNull();
+    expect(within(items[0]!).queryByRole("button", { name: "Copy command" })).toBeNull();
 
     expect(within(items[1]!).getByRole("tab", { name: "Policy" })).toBeVisible();
     expect(within(items[1]!).getByRole("tab", { name: "future-kind" })).toBeVisible();
@@ -76,7 +76,7 @@ describe("FindingFix", () => {
 
     const steps = screen.getByRole("list", { name: "Steps" });
     await act(async () => {
-      fireEvent.click(within(steps).getAllByRole("button", { name: "Copy" })[0]!);
+      fireEvent.click(within(steps).getAllByRole("button", { name: "Copy command" })[0]!);
     });
 
     expect(writeText).toHaveBeenCalledWith("tool list-starters --agent one");

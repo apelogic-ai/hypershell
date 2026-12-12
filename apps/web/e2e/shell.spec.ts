@@ -73,8 +73,12 @@ test.describe("at desktop width", () => {
     const userBefore = await user.boundingBox();
     expect(asideBefore).toEqual({ x: 0, y: 0, width: 236, height: 900 });
 
-    await main.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
-    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    // The tab's sections stream in, so wait for the last one and scroll again on each try.
+    await expect(page.getByRole("table", { name: "Details" })).toBeVisible();
+    await expect.poll(() => main.evaluate((element) => {
+      element.scrollTo({ top: element.scrollHeight });
+      return element.scrollTop;
+    })).toBeGreaterThan(0);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     expect(await aside.boundingBox()).toEqual(asideBefore);
     expect(await user.boundingBox()).toEqual(userBefore);

@@ -8,7 +8,7 @@ function Steps({ steps }: { steps: readonly GovernanceStep[] }) {
       {steps.map((step) => (
         <li key={step.instruction} className="pl-0.5 [overflow-wrap:anywhere]">
           <p className="m-0">{step.instruction}</p>
-          {step.command === undefined ? null : <div className="mt-2"><CodeFragment text={step.command.text} /></div>}
+          {step.command === undefined ? null : <div className="mt-2"><CodeFragment label="Copy command" text={step.command.text} /></div>}
         </li>
       ))}
     </ol>

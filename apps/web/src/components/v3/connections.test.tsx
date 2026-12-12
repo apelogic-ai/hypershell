@@ -260,7 +260,7 @@ describe("Connections", () => {
     expect(screen.getByText(delegated.status.authorizationCallbackUrl)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Copy Source code OAuth callback URL" }));
     expect(writeText).toHaveBeenCalledWith(delegated.status.authorizationCallbackUrl);
-    expect(notifications().getByText("Callback URL copied.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copied" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Disconnect Source code OAuth" }));
     expect(screen.queryByText("Disconnect Source code OAuth?")).toBeNull();
     expect(screen.getByRole("button", { name: "Cancel disconnect Source code OAuth" })).toBeVisible();

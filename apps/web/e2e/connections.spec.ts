@@ -341,21 +341,27 @@ for (const viewport of [
       });
       const copy = page.getByRole("button", { name: "Copy Jira OAuth app callback URL" });
       await copy.click();
+      // A copy confirms on the button, not in the notification corner.
+      await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
       const success = region.locator('[data-tone="success"]');
-      await expect(success).toContainText("Callback URL copied.");
       await page.evaluate(() => {
         Object.defineProperty(navigator, "clipboard", {
           configurable: true,
           value: { writeText: async () => { throw new Error("blocked"); } },
         });
       });
+      await expect(copy).toBeVisible();
       await copy.click();
-      const error = region.locator('[data-tone="error"]').filter({ hasText: "The callback URL could not be copied." });
+      const copyErrors = region.locator('[data-tone="error"]').filter({ hasText: "Press Ctrl+C or ⌘C to copy." });
+      const error = copyErrors.first();
       await expect(error).toBeVisible();
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toContain("/callback");
       const users = page.getByRole("region", { name: "User accounts" });
       await users.getByRole("button", { name: "Disconnect Jira OAuth app" }).click();
       await users.getByRole("button", { name: "Confirm disconnect Jira OAuth app" }).click();
       await expect(region.getByText("That connection could not be deleted. Try again.")).toBeVisible();
+      // A second refused copy fills the stack past its three visible notifications.
+      await copy.click();
       await expect(region.locator("[data-tone]")).toHaveCount(3);
       await expect(region.getByRole("button", { name: "+1 more" })).toBeVisible();
       await expect(region.getByRole("button", { name: "Clear all" })).toBeVisible();
@@ -397,9 +403,10 @@ for (const viewport of [
       await page.waitForTimeout(6_100);
       await expect(success).toHaveCount(0);
       await expect(error).toBeVisible();
+      const openCopyErrors = await copyErrors.count();
       await error.getByRole("button", { name: "Close notification" }).focus();
       await page.keyboard.press("Escape");
-      await expect(error).toHaveCount(0);
+      await expect(copyErrors).toHaveCount(openCopyErrors - 1);
     });
   });
 }
