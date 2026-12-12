@@ -61,7 +61,7 @@ const columnDefinitions: Array<{ id: MapColumnId; label: string; optional?: bool
   { id: "callers", label: "Callers", optional: true },
   { id: "entry-gateways", label: "Entry gateways" },
   { id: "agents", label: "Agents" },
-  { id: "dependencies", label: "Dependencies and controls", optional: true },
+  { id: "dependencies", label: "Dependencies", optional: true },
   { id: "tool-gateways", label: "Tool gateways" },
   { id: "tool-targets", label: "Tool targets" },
 ];
@@ -143,9 +143,13 @@ const governanceStrength: Record<MapGovernance, number> = {
   "not-applicable": 4,
 };
 
-function weakestIncomingGovernance(nodeId: string, edges: readonly GovernanceEdge[]): MapGovernance {
+function weakestIncomingGovernance(
+  nodeId: string,
+  edges: readonly GovernanceEdge[],
+  ignoreControlEdges = false,
+): MapGovernance {
   const incoming = edges
-    .filter((edge) => edge.targetNodeId === nodeId)
+    .filter((edge) => edge.targetNodeId === nodeId && (!ignoreControlEdges || edge.relation !== "controls"))
     .map((edge) => governanceStyle(edge.governance.state));
   return incoming.reduce((weakest, candidate) =>
     governanceStrength[candidate] < governanceStrength[weakest] ? candidate : weakest,
@@ -189,9 +193,12 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
   const graph = view.inventory.graphStatus?.status === "reported" ? view.inventory.graph : undefined;
   if (graph === undefined) return { columns: [], nodes: [], edges: [], nodeById: {} };
 
-  const nodes = graph.nodes.map((node): BackendMapNode => {
+  const nodes = graph.nodes.filter((node) => node.role !== "control").map((node): BackendMapNode => {
     const placement = nodePlacement(node.role);
-    const findings = graph.findings.filter((finding) => finding.nodeIds.includes(node.id));
+    const evidenceNodeIds = new Set(graph.edges.flatMap((edge) =>
+      edge.targetNodeId === node.id && edge.relation === "controls" ? [edge.sourceNodeId] : []));
+    const findings = graph.findings.filter((finding) =>
+      finding.nodeIds.includes(node.id) || finding.nodeIds.some((id) => evidenceNodeIds.has(id)));
     const slots = node.role === "entry" || node.role === "toolGateway"
       ? gatewaySlots(node.id, graph.nodes, graph.edges)
       : undefined;
@@ -208,7 +215,11 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       gap: findings.length > 0,
       facts: nodeFacts(node),
       gaps: findings.map((finding) => finding.summary),
-      governance: weakestIncomingGovernance(node.id, graph.edges),
+      governance: weakestIncomingGovernance(
+        node.id,
+        graph.edges,
+        node.role === "entry" || node.role === "toolGateway",
+      ),
       ...(slots === undefined ? {} : { slots }),
       ...(node.role === "agent" ? { href: `/agents/${encodeURIComponent(node.nativeRef ?? node.id)}` } : {}),
     };

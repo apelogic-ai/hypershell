@@ -78,7 +78,8 @@ test("a managed harness reports its neutral finding without inventing a fix flow
   const findings = page.getByRole("table", { name: "Findings" });
   const harness = findings.getByRole("row").filter({ hasText: "Managed harness starts are not checked by an enforced entry boundary." });
   await expect(harness).toContainText("Managed ticket triage");
-  await expect(harness).toContainText("Harness callers");
+  await expect(harness).toContainText("Starts Managed ticket triage");
+  await expect(harness).toContainText("Caller");
   await expect(harness).toContainText("Medium");
   await expect(harness).toContainText("Open");
   await expect(harness).toContainText("Keep tool checks enforced and add a governed start boundary when the backend supports one.");

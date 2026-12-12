@@ -177,6 +177,51 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
     ));
     native_to_node.insert("inventory".to_owned(), "control:inventory".to_owned());
 
+    let harness_environment_runtime_arns = inventory
+        .harnesses
+        .iter()
+        .flatten()
+        .filter_map(|harness| harness.environment.as_ref()?.runtime_arn.as_deref())
+        .collect::<HashSet<_>>();
+    let harness_environment_runtime_ids = inventory
+        .harnesses
+        .iter()
+        .flatten()
+        .filter_map(|harness| harness.environment.as_ref()?.runtime_id.as_deref())
+        .collect::<HashSet<_>>();
+
+    for harness in inventory.harnesses.iter().flatten() {
+        let Some(environment) = harness.environment.as_ref() else {
+            continue;
+        };
+        let dependency_id = format!("dependency:harness:{}:environment", harness.harness_id);
+        let runtime = inventory.runtimes.iter().find(|runtime| {
+            environment.runtime_arn.as_deref() == Some(runtime.agent_runtime_arn.as_str())
+                || environment.runtime_id.as_deref() == Some(runtime.agent_runtime_id.as_str())
+        });
+        graph.nodes.push(AgentInventoryGovernanceNode {
+            id: dependency_id.clone(),
+            role: "dependency".to_owned(),
+            display_name: environment
+                .runtime_name
+                .clone()
+                .or_else(|| environment.runtime_id.clone())
+                .unwrap_or_else(|| "Managed runtime".to_owned()),
+            native_kind: "Managed runtime environment".to_owned(),
+            status: runtime.map(|runtime| runtime.status.clone()),
+            identity: None,
+            control: None,
+            native_ref: environment.runtime_arn.clone(),
+            native_detail: object(json!({
+                "type": environment.type_,
+                "runtimeId": environment.runtime_id
+            })),
+        });
+        if let Some(runtime_arn) = environment.runtime_arn.as_ref() {
+            native_to_node.insert(runtime_arn.clone(), dependency_id);
+        }
+    }
+
     for workload_identity in &inventory.workload_identities {
         ensure_attested_identity(
             &mut graph,
@@ -189,6 +234,11 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
     }
 
     for runtime in &inventory.runtimes {
+        if harness_environment_runtime_arns.contains(runtime.agent_runtime_arn.as_str())
+            || harness_environment_runtime_ids.contains(runtime.agent_runtime_id.as_str())
+        {
+            continue;
+        }
         let agent_id = format!("agent:runtime:{}", runtime.agent_runtime_id);
         let caller_id = format!("caller:runtime:{}", runtime.agent_runtime_id);
         let boundary_id = format!("control:runtime:{}:start", runtime.agent_runtime_id);
@@ -218,7 +268,7 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
         graph.nodes.push(node(
             &caller_id,
             "caller",
-            "Runtime callers",
+            &format!("Starts {}", runtime.agent_runtime_name),
             "Caller set",
             None,
             None,
@@ -442,7 +492,7 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
             graph.nodes.push(node(
                 &caller_id,
                 "caller",
-                "Gateway callers",
+                &format!("Starts {}", gateway.name),
                 "Caller set",
                 None,
                 None,
@@ -568,7 +618,7 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
             graph.nodes.push(node(
                 &caller_id,
                 "caller",
-                "Harness callers",
+                &format!("Starts {}", harness.harness_name),
                 "Caller set",
                 None,
                 None,
@@ -600,6 +650,20 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
                 None,
                 "Identity attribution is data, not a governance boundary.",
             ));
+
+            if harness.environment.is_some() {
+                let dependency_id =
+                    format!("dependency:harness:{}:environment", harness.harness_id);
+                graph.edges.push(edge(
+                    format!("edge:{agent_id}:{dependency_id}:environment"),
+                    &agent_id,
+                    &dependency_id,
+                    "dependsOn",
+                    "notApplicable",
+                    None,
+                    "The harness runs in this managed environment.",
+                ));
+            }
 
             if let Some(model) = harness.model.as_ref() {
                 let dependency_id = format!("dependency:harness:{}:model", harness.harness_id);

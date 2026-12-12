@@ -37,16 +37,28 @@ function view(): BackendInventoryView {
           { id: "edge:future", sourceNodeId: "agent:review", targetNodeId: "future:one", relation: "futureRelation", governance: { state: "futureState" } },
           { id: "edge:instance", sourceNodeId: "instance:review-1", targetNodeId: "agent:review", relation: "instanceOf", governance: { state: "notApplicable" } },
         ],
-        findings: [{
-          code: "tool_policy_audit_only",
-          severity: "high",
-          state: "open",
-          summary: "Tool requests are recorded but cannot be refused.",
-          capability: "admission",
-          nodeIds: ["agent:review", "gateway:tools"],
-          fix: "Make the policy enforce decisions.",
-          evidence: {},
-        }],
+        findings: [
+          {
+            code: "tool_policy_audit_only",
+            severity: "high",
+            state: "open",
+            summary: "Tool requests are recorded but cannot be refused.",
+            capability: "admission",
+            nodeIds: ["agent:review", "gateway:tools"],
+            fix: "Make the policy enforce decisions.",
+            evidence: {},
+          },
+          {
+            code: "request_check_unverified",
+            severity: "medium",
+            state: "open",
+            summary: "The request check could not be verified.",
+            capability: "admission",
+            nodeIds: ["control:gateway:tools:request"],
+            fix: "Verify the request check.",
+            evidence: {},
+          },
+        ],
       },
       runtimes: [{ agentRuntimeArn: "legacy:runtime", agentRuntimeId: "legacy", agentRuntimeName: "Legacy-only agent" }],
       gateways: [],
@@ -56,14 +68,14 @@ function view(): BackendInventoryView {
 }
 
 describe("backend map model", () => {
-  it("projects every map node and edge from the neutral graph", () => {
+  it("projects resource nodes and edges while keeping control evidence on the resources", () => {
     const model = buildBackendMapModel(view());
 
     expect(model.columns.map(({ label, nodeIds }) => [label, nodeIds.length])).toEqual([
       ["Callers", 1],
       ["Entry gateways", 1],
       ["Agents", 1],
-      ["Dependencies and controls", 5],
+      ["Dependencies", 2],
       ["Tool gateways", 1],
       ["Tool targets", 1],
     ]);
@@ -73,8 +85,6 @@ describe("backend map model", () => {
       ["edge:start", "enforced"],
       ["edge:direct", "unchecked"],
       ["edge:tools", "audit"],
-      ["edge:request-control", "enforced"],
-      ["edge:response-control", "unchecked"],
       ["edge:target", "not-applicable"],
       ["edge:future", "unknown"],
       ["edge:instance", "not-applicable"],
@@ -84,11 +94,25 @@ describe("backend map model", () => {
     expect(model.nodeById["instance:review-1"]).toMatchObject({ kind: "dependency", column: "dependencies" });
     expect(model.nodeById["instance:review-1"]?.href).toBeUndefined();
     expect(model.nodeById["future:one"]).toMatchObject({ kind: "resource", column: "dependencies" });
+    expect(model.nodeById["control:admission"]).toBeUndefined();
+    expect(model.nodeById["control:gateway:tools:request"]).toBeUndefined();
+    expect(model.nodeById["control:gateway:tools:response"]).toBeUndefined();
     expect(model.nodeById["future:one"]?.facts).toContainEqual({ label: "Role", value: "Future role" });
     expect(model.edges.find(({ id }) => id === "edge:future")).toMatchObject({ label: "Future state" });
     expect(model.nodeById["gateway:tools"]?.slots?.map(({ facts: _, ...slot }) => slot)).toEqual([
       { position: "request", label: "HyperShell check", governance: "enforced", controlId: "control:gateway:tools:request" },
       { position: "response", label: "Your function", governance: "unchecked", controlId: "control:gateway:tools:response" },
+    ]);
+  });
+
+  it("uses the request path for a gateway state instead of its response slot", () => {
+    const model = buildBackendMapModel(view());
+
+    expect(model.nodeById["gateway:tools"]?.governance).toBe("audit");
+    expect(model.nodeById["gateway:tools"]?.gaps).toContain("The request check could not be verified.");
+    expect(model.nodeById["gateway:tools"]?.slots?.map(({ governance }) => governance)).toEqual([
+      "enforced",
+      "unchecked",
     ]);
   });
 
@@ -104,7 +128,7 @@ describe("backend map model", () => {
 
   it("finds the complete connected path", () => {
     expect(connectedNodeIds("target:tickets", buildBackendMapModel(view()).edges)).toEqual(new Set([
-      "target:tickets", "gateway:tools", "control:gateway:tools:request", "control:gateway:tools:response",
+      "target:tickets", "gateway:tools",
       "agent:review", "future:one", "instance:review-1", "entry:main", "caller:users",
     ]));
   });

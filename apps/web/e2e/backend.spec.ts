@@ -41,25 +41,37 @@ test("the backend opens on the complete neutral relationship map", async ({ page
 
   const canvas = page.getByTestId("backend-map-canvas");
   await expect(page.getByRole("application", { name: "Backend relationship map" })).toBeVisible();
-  await expect(canvas.locator(".react-flow__node")).toHaveCount(24);
-  await expect(canvas.locator(".react-flow__edge")).toHaveCount(18);
+  await expect(canvas.locator(".react-flow__node")).toHaveCount(12);
+  await expect(canvas.locator(".react-flow__edge")).toHaveCount(9);
   await expect(canvas.getByRole("button", { name: "Agent Customer support agent" })).toContainText("AgentCore runtime");
   await expect(canvas.getByRole("button", { name: "Dependency litellm.example.test" })).toContainText("Model endpoint");
+  await expect(canvas.getByRole("button", { name: /Inventory evidence|Runtime start boundary/u })).toHaveCount(0);
+  const centerY = async (locator: Locator) => {
+    const box = await locator.boundingBox();
+    expect(box).not.toBeNull();
+    return box!.y + box!.height / 2;
+  };
+  const supportEntryY = await centerY(canvas.getByRole("button", { name: "Entry gateway support-entry" }));
+  const triageEntryY = await centerY(canvas.getByRole("button", { name: "Entry gateway triage-entry" }));
+  const supportAgentY = await centerY(canvas.getByRole("button", { name: "Agent Customer support agent" }));
+  const triageAgentY = await centerY(canvas.getByRole("button", { name: "Agent Ticket triage agent" }));
+  expect(Math.abs(supportEntryY - supportAgentY) + Math.abs(triageEntryY - triageAgentY))
+    .toBeLessThanOrEqual(Math.abs(supportEntryY - triageAgentY) + Math.abs(triageEntryY - supportAgentY));
   await expect(canvas.getByRole("button", { name: "Tool target tickets" })).toContainText("OPEN_API_SCHEMA");
 
   const legend = page.getByLabel("Map legend");
-  await expect(legend).toHaveText(/Caller4.*Entry gateway2.*Agent2.*Dependency13.*Tool gateway1.*Tool target2/u);
+  await expect(legend).toHaveText(/Caller4.*Entry gateway2.*Agent2.*Dependency1.*Tool gateway1.*Tool target2/u);
   await expect(legend).toHaveText(/Enforced.*Audit only \/ fails open.*Not checked \/ bypass.*Not applicable/u);
   await expect(page.getByTestId("backend-map-column-labels")).toHaveCount(0);
   const freeEntry = canvas.getByRole("button", { name: "Entry gateway support-entry" });
-  await expect(freeEntry).toContainText("requestFree");
-  await expect(freeEntry).toContainText("responseFree");
+  await expect(freeEntry.getByLabel("Request: Free")).toHaveText("request○");
+  await expect(freeEntry.getByLabel("Response: Free")).toHaveText("response○");
   const checkedEntry = canvas.getByRole("button", { name: "Entry gateway triage-entry" });
-  await expect(checkedEntry).toContainText("requestHyperShell check");
-  await expect(checkedEntry).toContainText("responseFree");
+  await expect(checkedEntry.getByLabel("Request: HyperShell check")).toHaveText("request✓");
+  await expect(checkedEntry.getByLabel("Response: Free")).toHaveText("response○");
   const unknownGateway = canvas.getByRole("button", { name: "Tool gateway ticket-tools" });
-  await expect(unknownGateway).toContainText("requestUnknown");
-  await expect(unknownGateway).toContainText("responseUnknown");
+  await expect(unknownGateway.getByLabel("Request: Unknown")).toHaveText("request!");
+  await expect(unknownGateway.getByLabel("Response: Unknown")).toHaveText("response!");
   const controls = canvas.getByRole("group", { name: "Map controls" });
   await expect(controls.getByRole("button", { name: "Zoom out" })).toBeVisible();
   await expect(controls.getByRole("button", { name: "Zoom in" })).toBeVisible();
@@ -196,7 +208,7 @@ test("the managed-harness map keeps bypass, type and gateway-slot cues readable 
   await page.goto(PRODUCTION);
   const canvas = page.getByTestId("backend-map-canvas");
   const harness = canvas.getByRole("button", { name: "Agent Managed ticket triage" });
-  const caller = canvas.getByRole("button", { name: "Caller Harness callers" });
+  const caller = canvas.getByRole("button", { name: "Caller Starts Managed ticket triage" });
   await expect(harness).toBeVisible();
   await expect(caller).toBeVisible();
 
@@ -206,8 +218,8 @@ test("the managed-harness map keeps bypass, type and gateway-slot cues readable 
   const toolPath = canvas.locator('[data-testid="rf__edge-edge:agent:harness:managed-triage-h3:gateway:ticket-tools-m7:tools"]');
   await expect(toolPath).toBeVisible();
   const entry = canvas.getByRole("button", { name: "Entry gateway triage-entry" });
-  await expect(entry).toContainText("requestYour function");
-  await expect(entry).toContainText("responseFree");
+  await expect(entry).toContainText("request◆");
+  await expect(entry).toContainText("response○");
   await expect(entry).toHaveAttribute("data-governance", "unchecked");
   await entry.click();
   const entryPanel = page.getByRole("complementary", { name: "triage-entry details" });
@@ -224,7 +236,11 @@ test("the managed-harness map keeps bypass, type and gateway-slot cues readable 
   });
   expect(Math.min(...scaledText)).toBeGreaterThanOrEqual(10.5);
 
-  await expect(page.getByLabel("Map legend")).toContainText("Agent3");
+  if (screenshotDirectory !== undefined) {
+    await page.screenshot({ path: join(screenshotDirectory, "harness-map-desktop.png"), fullPage: true });
+  }
+
+  await expect(page.getByLabel("Map legend")).toContainText("Agent2");
   await expect(harness).toContainText("Agent");
   await canvas.getByRole("button", { name: "Zoom in" }).click();
   const pane = canvas.locator(".react-flow__pane");
@@ -235,11 +251,17 @@ test("the managed-harness map keeps bypass, type and gateway-slot cues readable 
   await page.mouse.move(box!.x + box!.width / 2 + 80, box!.y + box!.height / 2, { steps: 4 });
   await page.mouse.up();
   await expect(harness).toContainText("Agent");
-  await expect(page.getByLabel("Map legend")).toContainText("Agent3");
+  await expect(page.getByLabel("Map legend")).toContainText("Agent2");
   await canvas.getByRole("button", { name: "Reset layout" }).click();
-  if (screenshotDirectory !== undefined) {
-    await page.screenshot({ path: join(screenshotDirectory, "harness-map-desktop.png"), fullPage: true });
+  for (let step = 0; step < 12; step += 1) {
+    await canvas.getByRole("button", { name: "Zoom out" }).click();
+    await page.waitForTimeout(180);
   }
+  await expect(canvas.getByRole("group", { name: "Map controls" })).toContainText("25%");
+  if (screenshotDirectory !== undefined) {
+    await page.screenshot({ path: join(screenshotDirectory, "harness-map-desktop-zoomed-out.png"), fullPage: true });
+  }
+  await canvas.getByRole("button", { name: "Reset layout" }).click();
 });
 
 test.describe("at phone width", () => {
@@ -251,7 +273,7 @@ test.describe("at phone width", () => {
     const mobile = page.getByTestId("backend-map-mobile");
     await expect(mobile.getByRole("region", { name: "Callers" }).getByRole("button")).toHaveCount(4);
     await expect(mobile.getByRole("region", { name: "Agents" }).getByRole("button")).toHaveCount(2);
-    await expect(mobile.getByRole("region", { name: "Dependencies and controls" }).getByRole("button")).toHaveCount(13);
+    await expect(mobile.getByRole("region", { name: "Dependencies" }).getByRole("button")).toHaveCount(1);
     await mobile.getByRole("button", { name: "Agent Customer support agent" }).click();
     await expect(page.getByRole("complementary", { name: "Customer support agent details" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -278,9 +300,9 @@ test.describe("at phone width", () => {
     await setFixture("backends=one&inventory=harness&scans=reset");
     await page.goto(PRODUCTION);
     const mobile = page.getByTestId("backend-map-mobile");
-    await expect(mobile.getByRole("button", { name: "Caller Harness callers" })).toBeVisible();
+    await expect(mobile.getByRole("button", { name: "Caller Starts Managed ticket triage" })).toBeVisible();
     await expect(mobile.getByRole("button", { name: "Agent Managed ticket triage" })).toContainText("Managed harness");
-    await expect(mobile.getByRole("button", { name: "Entry gateway triage-entry" })).toContainText("requestYour function");
+    await expect(mobile.getByRole("button", { name: "Entry gateway triage-entry" })).toContainText("request◆");
     await expect(page.getByLabel("Map legend")).toContainText("Not checked / bypass");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     if (screenshotDirectory !== undefined) {
