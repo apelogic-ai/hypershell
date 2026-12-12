@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { NotificationsProvider } from "@/components/notifications.tsx";
@@ -30,7 +30,12 @@ const agent: AgentReadItem = {
 
 const graph: GovernanceGraph = {
   backend: { type: "Shared runtime", name: "Primary backend" },
-  capabilities: [{ name: "instanceInventory", status: "notReported", note: "This backend does not list runtime sessions." }],
+  capabilities: [
+    { name: "instanceInventory", status: "notReported", note: "This backend does not list runtime sessions." },
+    { name: "admission", status: "supported", note: "Start paths are reported." },
+    { name: "toolRequests", status: "supported", note: "Tool paths are reported." },
+    { name: "identityAttribution", status: "supported", note: "Identity is reported." },
+  ],
   nodes: [
     { id: "caller", role: "caller", displayName: "Portal callers", nativeKind: "Caller" },
     {
@@ -49,6 +54,14 @@ const graph: GovernanceGraph = {
       nativeKind: "Policy",
       control: { state: "auditOnly", note: "Starts are recorded." },
     },
+    { id: "tool-gateway", role: "toolGateway", displayName: "Checked tools", nativeKind: "Tool gateway" },
+    {
+      id: "tool-control",
+      role: "control",
+      displayName: "Tool check",
+      nativeKind: "Request check",
+      control: { state: "enforced", note: "Tool calls are checked." },
+    },
     { id: "identity", role: "identity", displayName: "Runtime identity", nativeKind: "Principal" },
   ],
   edges: [
@@ -65,6 +78,13 @@ const graph: GovernanceGraph = {
       targetNodeId: "identity",
       relation: "runsAsIdentity",
       governance: { state: "notApplicable" },
+    },
+    {
+      id: "tools-edge",
+      sourceNodeId: "agent",
+      targetNodeId: "tool-gateway",
+      relation: "reachesToolsVia",
+      governance: { state: "enforced", checkNodeId: "tool-control", note: "Tool calls are checked." },
     },
   ],
   findings: [{
@@ -103,11 +123,15 @@ const actions = {
   stop: vi.fn(),
 };
 
-function view(tab: "overview" | "instances" | "envelope" | "findings" | "runs", canManage = true) {
+function view(
+  tab: "overview" | "instances" | "findings" | "runs",
+  canManage = true,
+  options: { shownAgent?: AgentReadItem; shownGraph?: GovernanceGraph; isLauncher?: boolean } = {},
+) {
   return render(
     <NotificationsProvider>
       <AgentDetailView
-        detail={{ agent, graph, graphStatus: { status: "reported" }, findings: [] }}
+        detail={{ agent: options.shownAgent ?? agent, graph: options.shownGraph ?? graph, graphStatus: { status: "reported" }, findings: [] }}
         launcher={{ launcherArn: "launcher-one", name: "Review launcher", backendName: "Primary backend", tools: [
           { name: "issues.read", action: "read" },
           { name: "issues.write", action: "write" },
@@ -115,6 +139,7 @@ function view(tab: "overview" | "instances" | "envelope" | "findings" | "runs", 
         runs={[run]}
         tab={tab}
         canManage={canManage}
+        isLauncher={options.isLauncher ?? false}
         now={Date.parse("2026-12-12T12:10:00.000Z")}
         actions={actions}
       />
@@ -123,80 +148,101 @@ function view(tab: "overview" | "instances" | "envelope" | "findings" | "runs", 
 }
 
 describe("AgentDetailView", () => {
-  it("shows only No data in map-backed panels when the backend has no map", () => {
-    const missing = { agent, graphStatus: { status: "notReported" }, findings: [] };
+  it("uses the neutral empty state when the backend reports no map", () => {
     const rendered = render(
       <NotificationsProvider>
-        <AgentDetailView detail={missing} runs={[]} tab="overview" canManage={false} now={Date.parse("2026-12-12T12:10:00.000Z")} actions={actions} />
-      </NotificationsProvider>,
-    );
-    expect(screen.getByText("No data")).toBeVisible();
-    expect(screen.queryByText(/governance graph|neutral graph|graph not reported/iu)).toBeNull();
-    expect(screen.getByRole("navigation", { name: "Agent sections" })).toHaveTextContent("FindingsRuns");
-    expect(screen.queryByText("Findings 0")).toBeNull();
-
-    for (const tab of ["instances", "findings"] as const) {
-      rendered.rerender(
-        <NotificationsProvider>
-          <AgentDetailView detail={missing} runs={[]} tab={tab} canManage={false} now={Date.parse("2026-12-12T12:10:00.000Z")} actions={actions} />
-        </NotificationsProvider>,
-      );
-      expect(screen.getByText("No data")).toBeVisible();
-    }
-  });
-
-  it("shows the common header, facts and neutral overview without backend-specific parsing", () => {
-    view("overview");
-
-    expect(screen.getByRole("heading", { name: "Review agent" })).toBeVisible();
-    expect(screen.getByText("Vouched", { exact: true })).toBeVisible();
-    expect(screen.getAllByText("Audit only", { exact: true }).length).toBeGreaterThan(0);
-    expect(screen.getByText("Primary backend", { exact: true })).toBeVisible();
-    expect(screen.getByRole("navigation", { name: "Agent sections" })).toHaveTextContent("OverviewInstancesEnvelopeFindings 1Runs");
-    expect(screen.getByRole("heading", { name: "How it's reached" })).toBeVisible();
-    expect(screen.getByRole("heading", { name: "What keeps it from being governed" })).toBeVisible();
-    expect(screen.getByText("Starts are recorded but not enforced.")).toBeVisible();
-    expect(screen.getByText("Portal callers")).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Controls" })).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Depends on" })).toBeVisible();
-    expect(screen.getByText("Runtime identity")).toBeVisible();
-    fireEvent.click(screen.getByText("Backend details · Shared runtime"));
-    expect(screen.getByText("runtimeVersion")).toBeVisible();
-    expect(screen.getByText("3")).toBeVisible();
-  });
-
-  it("shows capability and envelope truth in plain language", () => {
-    const rendered = view("instances");
-    expect(screen.getByText("Not reported. This backend does not list runtime sessions.")).toBeVisible();
-
-    rendered.rerender(
-      <NotificationsProvider>
         <AgentDetailView
-          detail={{ agent, graph, graphStatus: { status: "reported" }, findings: [] }}
-          launcher={{ launcherArn: "launcher-one", name: "Review launcher", backendName: "Primary backend", tools: [
-            { name: "issues.read", action: "read" },
-            { name: "issues.write", action: "write" },
-          ] }}
-          runs={[run]}
-          tab="envelope"
-          canManage
+          detail={{ agent, graphStatus: { status: "notReported" }, findings: [] }}
+          runs={[]}
+          tab="overview"
+          canManage={false}
+          isLauncher={false}
           now={Date.parse("2026-12-12T12:10:00.000Z")}
           actions={actions}
         />
       </NotificationsProvider>,
     );
-    const envelope = screen.getByRole("table", { name: "Envelope" });
-    const rows = within(envelope).getAllByRole("row");
-    expect(rows.find((row) => row.textContent?.includes("issues.read"))!).toHaveTextContent("ReadYesYesYes");
-    expect(rows.find((row) => row.textContent?.includes("issues.write"))!).toHaveTextContent("WriteNoYesNo");
+
+    expect(screen.getAllByText("No data").length).toBeGreaterThan(0);
+    expect(screen.getByRole("navigation", { name: "Agent sections" })).toHaveTextContent("OverviewFindingsRuns");
+    expect(screen.getByRole("navigation", { name: "Agent sections" })).not.toHaveTextContent("Instances");
+
+    rendered.rerender(
+      <NotificationsProvider>
+        <AgentDetailView
+          detail={{ agent, graphStatus: { status: "notReported" }, findings: [] }}
+          runs={[]}
+          tab="findings"
+          canManage={false}
+          isLauncher={false}
+          now={Date.parse("2026-12-12T12:10:00.000Z")}
+          actions={actions}
+        />
+      </NotificationsProvider>,
+    );
+    expect(screen.getByText("No data")).toBeVisible();
+  });
+
+  it("shows label/value facts, short signals, a score, and only the approved tabs", () => {
+    view("overview");
+
+    expect(screen.getByRole("heading", { name: "Review agent" })).toBeVisible();
+    expect(screen.getByText("1 of 3 checks", { exact: true })).toBeVisible();
+    expect(screen.getByText("Primary backend", { exact: true })).toBeVisible();
+    expect(screen.getAllByText("Shared with Review launcher", { exact: true })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Copy ID" })).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "Agent sections" })).toHaveTextContent("OverviewFindings 1Runs");
+    expect(screen.getByRole("navigation", { name: "Agent sections" })).not.toHaveTextContent("Instances");
+    expect(screen.getByRole("navigation", { name: "Agent sections" })).not.toHaveTextContent("Envelope");
+
+    const signals = screen.getByRole("list", { name: "Agent checks" });
+    expect(within(signals).getByText("Admission")).toBeVisible();
+    expect(within(signals).getByText("Tools")).toBeVisible();
+    expect(within(signals).getByText("Identity")).toBeVisible();
+    expect(within(signals).getByText("Checked tools", { exact: false })).toBeVisible();
+    expect(within(signals).getByText("Last run")).toBeVisible();
+    expect(within(signals).getByRole("link", { name: "Findings" })).toHaveAttribute("href", "/agents/review-agent?tab=findings");
+    expect(within(signals).getByRole("link", { name: "Runs" })).toHaveAttribute("href", "/agents/review-agent?tab=runs");
+    expect(screen.getByText("Details")).toBeVisible();
+
+    for (const removed of ["How it's reached", "What keeps it from being governed", "Controls", "Depends on"]) {
+      expect(screen.queryByRole("heading", { name: removed })).toBeNull();
+    }
+    expect(screen.queryByText("Register agent", { exact: true })).toBeNull();
+    expect(screen.getByRole("link", { name: "Test run" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Edit tools" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Unregister" })).toBeVisible();
+  });
+
+  it("shows Instances only when the backend reports instance inventory", () => {
+    const supportedAgent = { ...agent, instances: { status: "supported", count: 1 } };
+    const supportedGraph: GovernanceGraph = {
+      ...graph,
+      capabilities: graph.capabilities.map((capability) => capability.name === "instanceInventory"
+        ? { ...capability, status: "supported", note: "One instance is reported." }
+        : capability),
+      nodes: [...graph.nodes, { id: "instance-one", role: "instance", displayName: "Instance one", nativeKind: "Session" }],
+      edges: [...graph.edges, {
+        id: "instance-edge",
+        sourceNodeId: "instance-one",
+        targetNodeId: "agent",
+        relation: "instanceOf",
+        governance: { state: "notApplicable" },
+      }],
+    };
+    view("instances", true, { shownAgent: supportedAgent, shownGraph: supportedGraph });
+
+    expect(screen.getByRole("navigation", { name: "Agent sections" })).toHaveTextContent("OverviewInstances 1Findings 1Runs");
+    expect(screen.getByRole("table", { name: "Instances" })).toHaveTextContent("Instance one");
   });
 
   it("shows findings and recent runs while keeping controls hidden from members", () => {
     const rendered = view("findings", false);
     expect(screen.getByText("Starts are recorded but not enforced.")).toBeVisible();
     expect(screen.getByText("Enforce the start boundary.")).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "Test run" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Test run" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Unregister" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Edit tools" })).toBeNull();
 
     rendered.rerender(
       <NotificationsProvider>
@@ -206,6 +252,7 @@ describe("AgentDetailView", () => {
           runs={[run]}
           tab="runs"
           canManage={false}
+          isLauncher={false}
           now={Date.parse("2026-12-12T12:10:00.000Z")}
           actions={actions}
         />
@@ -213,6 +260,34 @@ describe("AgentDetailView", () => {
     );
     expect(screen.getByRole("link", { name: "run-one" })).toHaveAttribute("href", "/runs/run-one");
     expect(screen.getByText("operator-one")).toBeVisible();
+    expect(screen.queryByText("Harness", { exact: true })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Stop run" })).toBeNull();
+  });
+
+  it("offers Add agent only on launchers and never shows the generic Register agent action", () => {
+    const runtime = { ...agent, assurance: "attested", launcherArn: undefined, tools: undefined };
+    const rendered = view("overview", true, { shownAgent: runtime, isLauncher: true });
+    expect(screen.getByRole("link", { name: "Add agent to this launcher" })).toHaveAttribute(
+      "href",
+      "/agents/register?launcher=review-agent",
+    );
+    expect(screen.queryByText("Register agent", { exact: true })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Edit tools" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Unregister" })).toBeNull();
+
+    rendered.rerender(
+      <NotificationsProvider>
+        <AgentDetailView
+          detail={{ agent: runtime, graph, graphStatus: { status: "reported" }, findings: [] }}
+          runs={[run]}
+          tab="overview"
+          canManage
+          isLauncher={false}
+          now={Date.parse("2026-12-12T12:10:00.000Z")}
+          actions={actions}
+        />
+      </NotificationsProvider>,
+    );
+    expect(screen.queryByRole("link", { name: "Add agent to this launcher" })).toBeNull();
   });
 });

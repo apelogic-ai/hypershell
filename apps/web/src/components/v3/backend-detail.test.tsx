@@ -116,6 +116,9 @@ describe("backend detail", () => {
     expect(within(tabs).getByRole("link", { name: "Inventory 3" })).toHaveAttribute("href", "/backends/b%201?tab=inventory");
     expect(within(tabs).getByRole("link", { name: "Findings 2" })).toHaveAttribute("href", "/backends/b%201?tab=findings");
     expect(within(tabs).getByRole("link", { name: "Governor" })).toHaveAttribute("aria-current", "page");
+    for (const count of within(tabs).getAllByTestId("tab-count")) {
+      expect(count).toHaveClass("rounded-full", "bg-hunter", "text-white");
+    }
   });
 
   it("shows every reported neutral role and ignores the provider compatibility arrays", () => {

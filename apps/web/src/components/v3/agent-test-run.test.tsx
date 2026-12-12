@@ -10,6 +10,17 @@ function renderTestRun(props: ComponentProps<typeof AgentTestRun>) {
 }
 
 describe("agent test run", () => {
+  it("uses plain text when the agent has no tools", () => {
+    renderTestRun({
+      agentId: "review-agent",
+      envelopeTools: [],
+      start: vi.fn(),
+    });
+
+    expect(screen.getByText("This agent has no tools.")).toBeVisible();
+    expect(screen.queryByText(/envelope/iu)).toBeNull();
+  });
+
   it("requires an envelope tool, prompt, amount, and currency before starting", async () => {
     const start = vi.fn(async () => ({ kind: "started" as const, requestId: "run-request-1", status: "Pending" as const }));
     renderTestRun({

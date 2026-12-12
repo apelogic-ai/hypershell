@@ -16,6 +16,7 @@ import { relativeAge, shortDate, shortDateTime } from "@/lib/format.ts";
 
 import { DataTable, MainCell } from "./data-table";
 import { Fact, Facts } from "./facts";
+import { TabCount } from "./tab-count";
 import { ToneChip } from "./tone-chip";
 
 export { ToneChip };
@@ -47,7 +48,7 @@ export function BackendTabs({ backendId, current, inventoryCount, findingCount, 
             }`}
           >
             {label}
-            {count === undefined ? null : <>{" "}<span className="font-mono text-xs">{count}</span></>}
+            {count === undefined ? null : <>{" "}<TabCount count={count} /></>}
           </Link>
         ))}
       </nav>
