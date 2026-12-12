@@ -445,7 +445,7 @@ function fixtureFixDetail(finding, inventory) {
       {
         kind: "terraform",
         title: close,
-        text: `module "support_closure" {\n  source = "github.com/apelogic-ai/hypershell//deploy/agentcore-runtime-closure?ref=<HyperShell release tag>"\n\n  runtime_arn            = "${runtimeArn}"\n  entry_gateway_role_arn = "<entry_gateway_role_arn from: terraform output -json runtime_closure_configuration>"\n}`,
+        text: `module "support_closure" {\n  source = "<published module source>//deploy/agentcore-runtime-closure?ref=<HyperShell release tag>"\n\n  runtime_arn            = "${runtimeArn}"\n  entry_gateway_role_arn = "<entry_gateway_role_arn from: terraform output -json runtime_closure_configuration>"\n}`,
       },
       {
         kind: "policy",
@@ -501,7 +501,7 @@ function fixtureHarnessFixDetail(harness) {
       {
         kind: "terraform",
         title: "Recommended: run it as a governed runtime behind HyperShell admission",
-        text: `module "managed_ticket_triage_runtime" {\n  source = "github.com/apelogic-ai/hypershell//deploy/kits/agentcore-agent?ref=<HyperShell release tag>"\n\n  name_prefix         = "Managed_ticket_triage"\n  container_image_uri = "<agent image URI in Amazon ECR>"\n  gateway             = null\n}`,
+        text: `module "managed_ticket_triage_runtime" {\n  source = "<published module source>//deploy/kits/agentcore-agent?ref=<HyperShell release tag>"\n\n  name_prefix         = "Managed_ticket_triage"\n  container_image_uri = "<agent image URI in Amazon ECR>"\n  gateway             = null\n}`,
       },
     ],
     verify: { kind: "note", text: `Ask a principal you didn't approve to start ${harness.harnessName}: AWS refuses it with AccessDeniedException.` },

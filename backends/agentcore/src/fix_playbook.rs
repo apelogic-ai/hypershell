@@ -10,8 +10,7 @@ use hypershell_governor_core::generated::{
 };
 use serde_json::{Value, json};
 
-/// The published Terraform modules a playbook points at, pinned to the Governor's own release.
-const MODULE_SOURCE: &str = "github.com/apelogic-ai/hypershell//deploy";
+use crate::published_modules::MODULE_SOURCE;
 const RELEASE_FILL_IN: &str = "<HyperShell release tag>";
 const ENTRY_ROLE_FILL_IN: &str =
     "<entry_gateway_role_arn from: terraform output -json runtime_closure_configuration>";

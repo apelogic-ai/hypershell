@@ -17,6 +17,7 @@ pub mod grant_sync;
 pub mod held_run;
 pub mod interceptor;
 pub mod probe;
+pub mod published_modules;
 pub mod run_status;
 pub mod run_stop;
 pub mod run_token_settings;
