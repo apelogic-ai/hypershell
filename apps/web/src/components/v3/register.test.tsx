@@ -1,9 +1,14 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render as renderView, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { NotificationsProvider } from "@/components/notifications.tsx";
 import { bootstrapSnippet, governorSecretCommand, regionOnlySnippet, secretCommand } from "@/lib/onboarding.ts";
 
 import { RegisterStepOne, RegisterStepTwo, RegistrationStatusRow } from "./register-steps";
+
+const render = (view: ReactNode) => renderView(view, { wrapper: NotificationsProvider });
+const notifications = () => within(screen.getByRole("region", { name: "Notifications" }));
 
 const enrollment = {
   enrollmentId: "enr_6d1f0b2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b",
@@ -51,6 +56,7 @@ describe("register step two", () => {
       expect(screen.queryByText(gone)).toBeNull();
     }
     expect(screen.getByText("Copy it now. It is shown only once.")).toBeInTheDocument();
+    expect(notifications().getByText("Enrollment created.")).toBeVisible();
   });
 
   it("counts down to the expiry inside the code section, with the exact UTC time on hover", async () => {
@@ -123,14 +129,22 @@ describe("register step two", () => {
     expect(writeText.mock.calls[1]![0]).toContain(enrollment.code);
   });
 
-  it("confirms a copy for about two seconds", async () => {
-    vi.useFakeTimers();
+  it("confirms a copy in the notification corner and leaves the copy button stable", async () => {
     renderStep();
     await act(async () => {
       fireEvent.click(within(fragments()[0]).getByRole("button", { name: "Copy" }));
     });
-    expect(within(fragments()[0]).getByRole("button", { name: "Copied" })).toBeInTheDocument();
-    await act(async () => { vi.advanceTimersByTime(2000); });
+    expect(notifications().getByText("Copied to clipboard.")).toBeVisible();
+    expect(within(fragments()[0]).getByRole("button", { name: "Copy" })).toBeInTheDocument();
+  });
+
+  it("says in the notification corner when copying fails", async () => {
+    writeText.mockRejectedValueOnce(new Error("clipboard unavailable"));
+    renderStep();
+    await act(async () => {
+      fireEvent.click(within(fragments()[0]).getByRole("button", { name: "Copy" }));
+    });
+    expect(notifications().getByRole("alert")).toHaveTextContent("Could not copy to clipboard.");
     expect(within(fragments()[0]).getByRole("button", { name: "Copy" })).toBeInTheDocument();
   });
 });
