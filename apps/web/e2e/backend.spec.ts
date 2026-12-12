@@ -36,7 +36,7 @@ test("the backend opens on the complete neutral relationship map", async ({ page
   await expect(metadata.getByText("Mode", { exact: true }).locator("+ dd")).toHaveText("Discovery and governance");
 
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
-  await expect(tabs.getByRole("link")).toHaveText(["Map", "Inventory 24", "Findings 4", "Governor"]);
+  await expect(tabs.getByRole("link")).toHaveText(["Map", "Inventory 24", "Findings 6", "Governor"]);
   await expect(tabs.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
 
   const canvas = page.getByTestId("backend-map-canvas");
