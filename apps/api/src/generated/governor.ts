@@ -3549,6 +3549,8 @@ export interface components {
             code: string;
             /** @description Known severities are info, low, medium, high, and critical; consumers must handle unknown values. */
             severity: string;
+            /** @description Known states are open, waiting, observing, fixed, and accepted; consumers must handle unknown values. */
+            state: string;
             summary: string;
             /** @description The open capability name whose supported or not-reported evidence produced this finding. A capability reported as notApplicable must not produce a finding. */
             capability: string;
@@ -3857,6 +3859,8 @@ export interface components {
                     code: string;
                     /** @description Known severities are info, low, medium, high, and critical; consumers must handle unknown values. */
                     severity: string;
+                    /** @description Known states are open, waiting, observing, fixed, and accepted; consumers must handle unknown values. */
+                    state: string;
                     summary: string;
                     /** @description The open capability name whose supported or not-reported evidence produced this finding. A capability reported as notApplicable must not produce a finding. */
                     capability: string;
