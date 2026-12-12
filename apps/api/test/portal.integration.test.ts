@@ -486,12 +486,12 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
   const backend = await insertAgentBackend("tenant-one", launcherArn, [
     { name: "issues.read", action: "read" },
     { name: "issues.edit", action: "write" },
-  ], backendPrincipal);
+  ], "backend-instance-one");
   const foreignBackend = await insertAgentBackend(
     "tenant-two",
     "arn:aws:bedrock-agentcore:example-region:other-example-account:runtime/shared",
     [{ name: "issues.read", action: "read" }],
-    "arn:aws:iam::other-example-account:role/backend-runner",
+    "backend-instance-two",
   );
   await sql`
     INSERT INTO registered_agents (
@@ -584,9 +584,22 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
       }),
     },
   );
+  const missingInvoker = await prepare(backend, backendPrincipal);
+  assert.equal(missingInvoker.status, 409);
+  assert.match((await missingInvoker.json() as { reason: string }).reason, /backend has not reported its invoker yet/u);
+  const heartbeat = await fetch(`${baseUrl}/api/v1/governor/heartbeat`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ invokerPrincipal: backendPrincipal }),
+  });
+  assert.equal(heartbeat.status, 200, await heartbeat.clone().text());
+  const [publishedBackend] = await sql<Array<{ backend_resource: Record<string, any> }>>`
+    SELECT backend_resource FROM backend_registrations WHERE backend_id = ${backend.backendId}
+  `;
+  assert.equal(publishedBackend?.backend_resource.spec.invokerPrincipal, backendPrincipal);
   const wrongPrincipal = await prepare(backend, "arn:aws:iam::example-account:role/other-runner");
   assert.equal(wrongPrincipal.status, 403);
-  assert.match((await wrongPrincipal.json() as { reason: string }).reason, /enrolled backend identity/u);
+  assert.match((await wrongPrincipal.json() as { reason: string }).reason, /reported invoker/u);
   assert.equal((await prepare(foreignBackend, backendPrincipal)).status, 404);
 
   const prepareId = randomUUID();

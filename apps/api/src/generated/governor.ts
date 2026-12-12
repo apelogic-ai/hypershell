@@ -3036,6 +3036,8 @@ export interface components {
             governorVersion?: string;
             /** @description The install profile the Governor runs under. Known values are discovery and governance; consumers must handle unknown values. */
             profile?: string;
+            /** @description The opaque authenticated principal this backend currently uses to start runs. A heartbeat that omits it leaves the backend with no current invoker. */
+            invokerPrincipal?: string;
             /** @description The public keys the backend can decrypt connection values with, held by the backend for as long as it publishes them. The control plane offers exactly the keys of the latest heartbeat for encrypting connection values to this backend; a heartbeat that omits the field leaves the backend with none. */
             encryptionKeys?: {
                 /** @description An opaque name for the key that carries no account, region or provider resource path. */
@@ -4228,6 +4230,8 @@ export interface components {
             metadata: components["schemas"]["metadata"];
             spec: {
                 displayName: string;
+                /** @description The opaque authenticated principal this backend currently uses to start runs. It is separate from the backend instance identity and absent until the backend reports it. */
+                invokerPrincipal?: string;
                 /** @description Public keys the browser may use to encrypt connection values for this backend. Private key material is never published. */
                 encryptionKeys?: ({
                     keyId: string;

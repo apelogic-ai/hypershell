@@ -1729,6 +1729,7 @@ function encryptionKeyList(value: unknown, field: string, strict: boolean): Encr
 export interface HeartbeatReport {
   governorVersion?: string;
   profile?: string;
+  invokerPrincipal?: string;
   encryptionKeys?: EncryptionKeys;
   connectionKinds?: ConnectionKinds;
   connectionProvisionerNetwork?: string;
@@ -1745,9 +1746,18 @@ export function heartbeatReport(body: unknown): HeartbeatReport {
     }
     return { [name]: value };
   };
+  const invokerPrincipal = input.invokerPrincipal;
+  if (
+    invokerPrincipal !== undefined &&
+    (typeof invokerPrincipal !== "string" || invokerPrincipal.length === 0 || invokerPrincipal.length > 2048 ||
+      /[\u0000-\u001f\u007f]/u.test(invokerPrincipal))
+  ) {
+    throw new ApiError(400, "INVALID_REQUEST", "The invokerPrincipal field must be plain text.");
+  }
   return {
     ...field("governorVersion"),
     ...field("profile"),
+    ...(invokerPrincipal === undefined ? {} : { invokerPrincipal }),
     ...(input.encryptionKeys === undefined ? {} : { encryptionKeys: encryptionKeyList(input.encryptionKeys, "encryptionKeys", true) }),
     ...(input.connectionKinds === undefined ? {} : { connectionKinds: connectionKindList(input.connectionKinds) }),
     ...field("connectionProvisionerNetwork"),
@@ -1758,9 +1768,9 @@ export function heartbeatReport(body: unknown): HeartbeatReport {
 // and of connection kinds and provisioner network once a Governor has sent one: what it omits is removed.
 function specWithPublication(
   spec: BackendResource["spec"],
-  report: Pick<HeartbeatReport, "encryptionKeys" | "connectionKinds" | "connectionProvisionerNetwork">,
+  report: Pick<HeartbeatReport, "invokerPrincipal" | "encryptionKeys" | "connectionKinds" | "connectionProvisionerNetwork">,
 ): BackendResource["spec"] {
-  const { encryptionKeys: _keys, ...rest } = spec;
+  const { invokerPrincipal: _invoker, encryptionKeys: _keys, ...rest } = spec;
   const {
     connectionKinds: _kinds,
     connectionProvisionerNetwork: _network,
@@ -1768,6 +1778,7 @@ function specWithPublication(
   } = spec.capabilities;
   return {
     ...rest,
+    ...(report.invokerPrincipal === undefined ? {} : { invokerPrincipal: report.invokerPrincipal }),
     capabilities: {
       ...capabilities,
       ...(report.connectionKinds === undefined ? {} : { connectionKinds: report.connectionKinds }),
@@ -2100,14 +2111,16 @@ async function registerWithCredential(
     config.supportedResourceApiVersions ?? ["v0"],
     request.supportedResourceApiVersions,
   );
-  // A registration does not speak about connection keys: what a heartbeat published stays until the next one.
+  // A registration does not speak about heartbeat publications: what the last heartbeat published stays until the next one.
   const published = current.connection_publication_at === null ? undefined : {
+    invokerPrincipal: current.backend_resource.spec.invokerPrincipal,
     encryptionKeys: current.backend_resource.spec.encryptionKeys,
     connectionKinds: current.backend_resource.spec.capabilities.connectionKinds,
     connectionProvisionerNetwork: current.backend_resource.spec.capabilities.connectionProvisionerNetwork,
   };
   const registeredSpec = backendSpec(request, current.backend_id);
   const spec = published === undefined ? registeredSpec : specWithPublication(registeredSpec, {
+    ...(published.invokerPrincipal === undefined ? {} : { invokerPrincipal: published.invokerPrincipal }),
     ...(published.encryptionKeys === undefined ? {} : { encryptionKeys: published.encryptionKeys }),
     ...(published.connectionKinds === undefined ? {} : { connectionKinds: published.connectionKinds }),
     ...(published.connectionProvisionerNetwork === undefined
@@ -2252,11 +2265,11 @@ class RegistrationStore {
             governor_profile = ${report.profile ?? null}
         WHERE backend_id = ${backend.backend_id}
       `;
-      // The same holds for connection keys, kinds, and provisioner network in the Backend document. A
-      // registration's own kinds stay until a heartbeat publishes something; an unchanged document keeps its version.
-      const publishes = report.encryptionKeys !== undefined || report.connectionKinds !== undefined ||
-        report.connectionProvisionerNetwork !== undefined;
-      if (publishes || backend.connection_publication_at !== null) {
+      // The same holds for the invoker, connection keys, kinds, and provisioner network in the Backend document.
+      // A registration's own kinds stay until a heartbeat publishes something; an unchanged document keeps its version.
+      const publishes = report.invokerPrincipal !== undefined || report.encryptionKeys !== undefined ||
+        report.connectionKinds !== undefined || report.connectionProvisionerNetwork !== undefined;
+      if (publishes || backend.connection_publication_at !== null || backend.backend_resource.spec.invokerPrincipal !== undefined) {
         const current = backend.backend_resource;
         const spec = specWithPublication(current.spec, report);
         if (canonicalJson(spec) !== canonicalJson(current.spec)) {
@@ -4238,8 +4251,12 @@ class PortalStore {
       if (status.observedGeneration !== row.resource.metadata.generation) {
         throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The observed generation is stale.");
       }
-      if (callerPrincipal !== backend.instance_id) {
-        throw new ApiError(403, "PERMISSION_DENIED", "The caller principal is not the enrolled backend identity.");
+      const invokerPrincipal = backend.backend_resource.spec.invokerPrincipal;
+      if (invokerPrincipal === undefined) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The backend has not reported its invoker yet.");
+      }
+      if (callerPrincipal !== invokerPrincipal) {
+        throw new ApiError(403, "PERMISSION_DENIED", "The caller principal is not the backend's reported invoker.");
       }
       if (row.resource.spec.flowGrantRef !== undefined) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request is already prepared.");

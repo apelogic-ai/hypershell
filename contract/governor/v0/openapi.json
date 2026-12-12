@@ -2813,6 +2813,12 @@
             "maxLength": 64,
             "description": "The install profile the Governor runs under. Known values are discovery and governance; consumers must handle unknown values."
           },
+          "invokerPrincipal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "The opaque authenticated principal this backend currently uses to start runs. A heartbeat that omits it leaves the backend with no current invoker."
+          },
           "encryptionKeys": {
             "type": "array",
             "description": "The public keys the backend can decrypt connection values with, held by the backend for as long as it publishes them. The control plane offers exactly the keys of the latest heartbeat for encrypting connection values to this backend; a heartbeat that omits the field leaves the backend with none.",

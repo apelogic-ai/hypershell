@@ -13,6 +13,12 @@
       "required": ["displayName", "capabilities"],
       "properties": {
         "displayName": { "type": "string" },
+        "invokerPrincipal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "The opaque authenticated principal this backend currently uses to start runs. It is separate from the backend instance identity and absent until the backend reports it."
+        },
         "encryptionKeys": {
           "type": "array",
           "description": "Public keys the browser may use to encrypt connection values for this backend. Private key material is never published.",
