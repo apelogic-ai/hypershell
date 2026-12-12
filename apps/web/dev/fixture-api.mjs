@@ -604,9 +604,13 @@ const registeredAgent = {
   agentId: "deployment-reviewer",
   displayName: "deployment-reviewer",
   assurance: "vouched",
+  backend: { id: production.id, type: "agentcore", name: "AgentCore" },
   kind: "Registered agent",
+  identityNote: "Shares the identity reported for Customer support agent.",
+  governanceState: "bypass",
+  instances: { status: "notReported", note: "The backend does not list runtime sessions." },
   lastSeenAt: ago(15),
-  launcherArn: arn("runtime", "shared-launcher"),
+  launcherArn: arn("runtime", "support-agent-x1y2"),
   owner: "Platform team",
   tools: ["getIssue", "editIssue"],
   definitionHash: `sha256:${"b".repeat(64)}`,
@@ -712,16 +716,17 @@ const heldRuns = new Map([["run-5c2e9a", {
 }]]);
 
 const activeRunId = "run-7d3b1e";
+const supportAgentId = arn("runtime", "support-agent-x1y2");
 const runSummaries = [{
   runId: activeRunId,
-  agentId: "support-agent-x1y2",
+  agentId: supportAgentId,
   backendId: production.id,
   roleRef: "governed-entry",
   status: "Running",
   startedAt: ago(3),
 }, {
   runId: "run-9f4a2c",
-  agentId: "support-agent-x1y2",
+  agentId: supportAgentId,
   backendId: production.id,
   roleRef: "governed-entry",
   status: "Succeeded",
@@ -737,7 +742,7 @@ const runSummaries = [{
   startedAt: ago(30),
 }, {
   runId: "run-5c2e9a",
-  agentId: "support-agent-x1y2",
+  agentId: supportAgentId,
   backendId: production.id,
   roleRef: "support-reviewer",
   status: "Pending",
@@ -1164,7 +1169,26 @@ async function handle(request, response) {
   }
   if (route === "POST /api/v1/agents") {
     const requestBody = JSON.parse(await body(request) || "{}");
-    const saved = { ...requestBody, assurance: "vouched", findingCount: 0 };
+    const view = productionInventory();
+    const graph = view.inventory.graph;
+    const launcher = graph.nodes.find((node) => node.role === "agent" && (
+      node.id === requestBody.launcherArn || node.nativeRef === requestBody.launcherArn
+    ));
+    const saved = {
+      ...requestBody,
+      assurance: "vouched",
+      kind: "Registered agent",
+      ...(launcher === undefined ? {} : {
+        backend: { id: production.id, type: graph.backend.type, name: graph.backend.name },
+        identityNote: `Shares the identity reported for ${launcher.displayName}.`,
+        governanceState: graphGovernanceState(graph, launcher.id),
+        instances: {
+          status: graph.capabilities.find(({ name }) => name === "instanceInventory")?.status ?? "notReported",
+          note: graph.capabilities.find(({ name }) => name === "instanceInventory")?.note,
+        },
+      }),
+      findingCount: 0,
+    };
     registeredAgents.set(saved.agentId, saved);
     return send(201, saved);
   }
@@ -1203,9 +1227,16 @@ async function handle(request, response) {
     const agentId = decodeURIComponent(agent[1]);
     const registration = registeredAgents.get(agentId);
     if (registration !== undefined) {
+      const view = productionInventory();
+      const graph = view.inventory.graph;
+      const launcher = graph.nodes.find((node) => node.role === "agent" && (
+        node.id === registration.launcherArn || node.nativeRef === registration.launcherArn
+      ));
       return send(200, {
+        ...(launcher === undefined
+          ? { runtimes: [], gateways: [], policyEngines: [], workloadIdentities: [], findings: [] }
+          : relatedAgentGraph(graph, launcher.id)),
         agent: registration,
-        runtimes: [], gateways: [], policyEngines: [], workloadIdentities: [],
         findings: agentId === registeredAgent.agentId ? registeredAgentFindings : [],
       });
     }

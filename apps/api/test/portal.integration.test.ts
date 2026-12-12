@@ -1321,6 +1321,7 @@ test("merges tenant discovered and registered agents with per-agent assurance", 
       kind: "Registered agent",
       identityNote: `Shares the identity reported for ${launcher.displayName}.`,
       governanceState: canonicalInventory.runtimes[0]!.governanceState,
+      instances: { status: "notReported" },
       lastSeenAt: lastSeenAt.toISOString(),
       launcherArn,
       owner: "example-team",
@@ -1332,28 +1333,29 @@ test("merges tenant discovered and registered agents with per-agent assurance", 
 
   const registered = await fetch(`${baseUrl}/api/v1/agents/registered-agent`, { headers });
   assert.equal(registered.status, 200);
-  assert.deepEqual(await registered.json(), {
-    agent: {
-      agentId: "registered-agent",
-      displayName: "Registered agent",
-      assurance: "vouched",
-      backend: { id: backend.backendId, type: "test", name: "Test backend" },
-      kind: "Registered agent",
-      identityNote: `Shares the identity reported for ${launcher.displayName}.`,
-      governanceState: canonicalInventory.runtimes[0]!.governanceState,
-      lastSeenAt: lastSeenAt.toISOString(),
-      launcherArn,
-      owner: "example-team",
-      tools: ["getIssue"],
-      definitionHash,
-      findingCount: 0,
-    },
-    runtimes: [],
-    gateways: [],
-    policyEngines: [],
-    workloadIdentities: [],
-    findings: [],
+  const registeredDetail = await registered.json() as AgentInventory & { agent: AgentReadItem };
+  assert.deepEqual(registeredDetail.agent, {
+    agentId: "registered-agent",
+    displayName: "Registered agent",
+    assurance: "vouched",
+    backend: { id: backend.backendId, type: "test", name: "Test backend" },
+    kind: "Registered agent",
+    identityNote: `Shares the identity reported for ${launcher.displayName}.`,
+    governanceState: canonicalInventory.runtimes[0]!.governanceState,
+    instances: { status: "notReported" },
+    lastSeenAt: lastSeenAt.toISOString(),
+    launcherArn,
+    owner: "example-team",
+    tools: ["getIssue"],
+    definitionHash,
+    findingCount: 0,
   });
+  assert.deepEqual(registeredDetail.runtimes, []);
+  assert.deepEqual(registeredDetail.gateways, []);
+  assert.deepEqual(registeredDetail.findings, []);
+  assert.equal(registeredDetail.graphStatus?.status, "reported");
+  assert.equal(registeredDetail.graph?.nodes.some((node) => node.id === launcher.id), true);
+  assert.equal(registeredDetail.graph?.nodes.some((node) => node.id === "disconnected-resource"), false);
 
   for (const id of ["foreign-agent", "missing-agent"]) {
     const hidden = await fetch(`${baseUrl}/api/v1/agents/${id}`, { headers });

@@ -40,17 +40,27 @@ test.describe("at desktop width", () => {
     await main.getByRole("searchbox", { name: "Search agents" }).fill("");
     await main.getByRole("combobox", { name: "Backend" }).selectOption("agentcore");
     await expect(discovered).toBeVisible();
-    await expect(registered).not.toBeVisible();
+    await expect(registered).toBeVisible();
 
     await discovered.click();
+    await expect(page.getByRole("heading", { name: "How it's reached" })).toBeVisible();
+    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Instances" }).click();
     await expect(page.getByRole("heading", { name: "Instances" })).toBeVisible();
     await expect(page.getByText("Not reported. The backend does not list runtime sessions.")).toBeVisible();
+    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Runs" }).click();
+    await expect(page.getByRole("link", { name: "run-7d3b1e" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Stop run" })).toBeVisible();
 
     await page.goto("/agents/deployment-reviewer");
     await expect(page.getByRole("heading", { name: "High-privilege tools on a shared runtime" })).toBeVisible();
     if (screenshotDirectory !== undefined) {
-      await page.screenshot({ path: join(screenshotDirectory, "desktop-agent-high-privilege.png"), fullPage: true });
+      await page.screenshot({ path: join(screenshotDirectory, "agent-page-desktop.png"), fullPage: true });
     }
+    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Envelope" }).click();
+    const envelope = page.getByRole("table", { name: "Envelope" });
+    await expect(envelope.getByRole("row").filter({ hasText: "getIssue" })).toContainText("YesYesYes");
+    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: /Findings/u }).click();
+    await expect(page.getByText("Move this agent to its own runtime", { exact: false })).toBeVisible();
   });
 
   test("registers, edits and unregisters an agent from a discovered launcher", async ({ page }) => {
@@ -67,7 +77,8 @@ test.describe("at desktop width", () => {
     await page.getByRole("button", { name: "Register agent" }).click();
     await expect(page).toHaveURL(/\/agents\/release-reviewer$/u);
     await expect(page.getByText("Release reviewer", { exact: true })).toBeVisible();
-    await expect(page.getByRole("definition").filter({ hasText: "getIssue" })).toBeVisible();
+    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Envelope" }).click();
+    await expect(page.getByRole("table", { name: "Envelope" }).getByRole("row").filter({ hasText: "getIssue" })).toContainText("Yes");
 
     const management = page.getByRole("heading", { name: "Manage agent" }).locator("..");
     await management.getByRole("checkbox", { name: "getIssue" }).uncheck();
@@ -144,17 +155,19 @@ test.describe("at phone width", () => {
     await page.goto("/agents/deployment-reviewer");
     const main = page.locator("main");
     await expect(main.getByText("Vouched", { exact: true })).toBeVisible();
-    await expect(main.locator("dd.font-mono").filter({ hasText: "deployment-reviewer" })).toBeVisible();
-    await expect(main.getByText("shared-launcher", { exact: false })).toBeVisible();
+    await expect(main.getByText("deployment-reviewer", { exact: true }).first()).toBeVisible();
+    await expect(main.getByText("support-agent-x1y2", { exact: false })).toBeVisible();
     await expect(main.getByText("Platform team", { exact: true })).toBeVisible();
     await expect(main.getByRole("heading", { name: "High-privilege tools on a shared runtime" })).toBeVisible();
     await expect(main.getByText("createDeployment", { exact: false })).toBeVisible();
     await expect(main.getByText("legacyAdminTool", { exact: false })).toBeVisible();
     await expect(main.getByText("Move this agent to its own runtime", { exact: false })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+    const fontSizes = await main.locator("h1, h2, p, dt, dd, li, label, input, textarea, button").evaluateAll((elements) =>
+      elements.map((element) => Number.parseFloat(getComputedStyle(element).fontSize)));
+    expect(Math.min(...fontSizes)).toBeGreaterThanOrEqual(10.67);
     if (screenshotDirectory !== undefined) {
-      await page.screenshot({ path: join(screenshotDirectory, "phone-agent.png"), fullPage: true });
-      await page.screenshot({ path: join(screenshotDirectory, "phone-manage-agent.png"), fullPage: true });
+      await page.screenshot({ path: join(screenshotDirectory, "agent-page-phone.png"), fullPage: true });
     }
     await main.getByRole("button", { name: "Unregister" }).click();
     await expect(main.getByText("Unregister this agent?")).toBeVisible();

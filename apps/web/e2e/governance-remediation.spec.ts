@@ -40,6 +40,7 @@ test("Findings shows driver-reported severity, state and remediation", async ({ 
   await expect(page).toHaveURL(/\/agents\/arn%3Aaws%3Abedrock-agentcore/u);
   await expect(page.getByRole("heading", { name: "What keeps it from being governed" })).toBeVisible();
   await expect(page.getByText("The gateway does not have an enforced request check.", { exact: true })).toBeVisible();
+  await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Instances" }).click();
   await expect(page.getByRole("heading", { name: "Instances" })).toBeVisible();
 });
 
