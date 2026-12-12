@@ -36,6 +36,23 @@ test("signed-in tenant members can list and read runs and their events", () => {
   assert.ok(events.responses["404"]);
 });
 
+test("privileged tenant users can request a neutral run stop without claiming revocation", () => {
+  const stop = openApi.paths["/api/v1/runs/{run_id}/stop"].post;
+  assert.deepEqual(stop.security, [{ PortalAccessToken: [] }]);
+  assert.equal(
+    stop.requestBody.content["application/json"].schema.$ref,
+    "#/components/schemas/PortalRunStopRequest",
+  );
+  assert.ok(stop.responses["204"]);
+  assert.ok(stop.responses["403"]);
+  assert.ok(stop.responses["404"]);
+
+  const request = openApi.components.schemas.PortalRunStopRequest;
+  assert.deepEqual(request.required, ["reason"]);
+  assert.equal(request.additionalProperties, false);
+  assert.equal(request.properties.reason.minLength, 1);
+});
+
 test("portal run views are evolvable projections, not task input documents", () => {
   const schemas = openApi.components.schemas;
   for (const name of ["PortalRunSummary", "PortalRunDetail", "PortalRunEventList"]) {

@@ -1187,6 +1187,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request a run stop
+         * @description Tenant owners and admins request cancellation. A successful request does not by itself confirm that the backend revoked the run's authority.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Tenant-local user identifier represented by the portal service for this call. */
+                    "X-Acting-User": components["parameters"]["ActingUser"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PortalRunStopRequest"];
+                };
+            };
+            responses: {
+                /** @description The stop request is recorded, or the run was already stopping or ended. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/governor/registration": {
         parameters: {
             query?: never;
@@ -3165,6 +3214,11 @@ export interface components {
             items: components["schemas"]["PortalRunSummary"][];
             nextCursor?: string;
         };
+        /** @description Strict because a stop request accepts only the plain reason recorded with the requesting user. */
+        PortalRunStopRequest: {
+            /** @description A plain-language reason recorded with the stop request. */
+            reason: string;
+        };
         PortalRunDetail: components["schemas"]["PortalRunSummary"] & {
             admission: {
                 /** @description Known values are allowed, refused and held; clients handle unknown values. */
@@ -4349,6 +4403,13 @@ export interface components {
                 attemptId: string;
                 /** @description Known values are Active and Cancelled; consumers must handle unknown values. */
                 desiredState: string;
+                /** @description The tenant user's request to stop this Run. Its presence does not confirm backend revocation. */
+                stopRequest?: {
+                    requestedBy: components["schemas"]["objectReference"];
+                    reason: string;
+                    /** Format: date-time */
+                    requestedAt: string;
+                };
                 principal: {
                     userRef?: components["schemas"]["objectReference"];
                     roleRef?: components["schemas"]["objectReference"];

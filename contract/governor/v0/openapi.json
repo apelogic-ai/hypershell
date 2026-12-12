@@ -754,6 +754,34 @@
         }
       }
     },
+    "/api/v1/runs/{run_id}/stop": {
+      "post": {
+        "x-hypershell-stability": "internal",
+        "summary": "Request a run stop",
+        "description": "Tenant owners and admins request cancellation. A successful request does not by itself confirm that the backend revoked the run's authority.",
+        "parameters": [
+          { "$ref": "#/components/parameters/RunId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [
+          { "PortalAccessToken": [] }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PortalRunStopRequest" }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "The stop request is recorded, or the run was already stopping or ended." },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/governor/registration": {
       "put": {
         "x-hypershell-stability": "internal",
@@ -3067,6 +3095,19 @@
             "items": { "$ref": "#/components/schemas/PortalRunSummary" }
           },
           "nextCursor": { "type": "string", "minLength": 1 }
+        }
+      },
+      "PortalRunStopRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because a stop request accepts only the plain reason recorded with the requesting user.",
+        "required": ["reason"],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A plain-language reason recorded with the stop request."
+          }
         }
       },
       "PortalRunDetail": {

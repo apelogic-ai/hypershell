@@ -509,6 +509,15 @@ function portalRunEvent(document: RunEvent): Record<string, unknown> {
   return projected;
 }
 
+function portalRunStopReason(value: unknown): string {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "The stop request must be a JSON object.");
+  }
+  exactProperties(input, ["reason"], "stop request");
+  return requiredString(input.reason, "reason");
+}
+
 interface EnrollmentStatusRow {
   token_id: string;
   expires_at: Date;
@@ -4499,6 +4508,66 @@ class PortalStore {
     });
   }
 
+  async stopRun(
+    identity: PortalIdentity & { userId: string },
+    runId: string,
+    value: unknown,
+  ): Promise<void> {
+    const reason = portalRunStopReason(value);
+    await this.sql.begin(async (transaction) => {
+      await this.requireTenantOwner(
+        transaction,
+        identity,
+        "Only a tenant owner or admin can stop runs.",
+      );
+      const rows = await transaction<PortalRunRow[]>`
+        SELECT run.run_id, run.backend_id, run.role_ref, run.document, run.created_at,
+               null::text AS latest_step_phase, null::text AS approval_state
+        FROM runs AS run
+        JOIN backend_registrations AS backend_registration
+          ON backend_registration.backend_id = run.backend_id
+        WHERE run.run_id = ${runId}
+          AND backend_registration.tenant_id = ${identity.tenantId}
+        FOR UPDATE OF run
+      `;
+      const row = rows[0];
+      if (row === undefined) {
+        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+      }
+      if (
+        row.document.spec.desiredState === "Cancelled" ||
+        ["Succeeded", "Failed", "Lost", "Cancelled"].includes(row.document.status.phase)
+      ) {
+        await this.audit(transaction, identity, "runs.stop", runId);
+        return;
+      }
+      const now = new Date().toISOString();
+      const document: RunResource = {
+        ...row.document,
+        metadata: {
+          ...row.document.metadata,
+          generation: row.document.metadata.generation + 1,
+          resourceVersion: randomUUID(),
+          updatedAt: now,
+        },
+        spec: {
+          ...row.document.spec,
+          desiredState: "Cancelled",
+          stopRequest: {
+            requestedBy: { id: identity.userId },
+            reason,
+            requestedAt: now,
+          },
+        },
+      };
+      await transaction`
+        UPDATE runs SET document = ${transaction.json(document)}
+        WHERE run_id = ${runId}
+      `;
+      await this.audit(transaction, identity, "runs.stop", runId);
+    });
+  }
+
   async readAgent(identity: PortalIdentity, agentId: string): Promise<AgentDetail> {
     return this.sql.begin(async (transaction) => {
       const rows = await transaction<InventoryRow[]>`
@@ -6901,6 +6970,17 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           ),
           { "cache-control": "no-store" },
         );
+        return;
+      }
+      const runStopMatch = url.pathname.match(/^\/api\/v1\/runs\/([^/]+)\/stop$/);
+      if (request.method === "POST" && runStopMatch !== null) {
+        await portal.stopRun(
+          await portal.authenticateUser(request),
+          decodeURIComponent(runStopMatch[1]!),
+          await readJson(request),
+        );
+        response.writeHead(204, { "cache-control": "no-store" });
+        response.end();
         return;
       }
       const runReadMatch = url.pathname.match(/^\/api\/v1\/runs\/([^/]+)$/);

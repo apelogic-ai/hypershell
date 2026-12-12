@@ -1948,3 +1948,111 @@ test("signed-in tenant members list and read runs without exposing another tenan
   });
   assert.equal(serviceOnly.status, 403);
 });
+
+test("tenant owners and admins stop only their active runs without claiming revocation", async () => {
+  const owner = randomUUID();
+  const member = randomUUID();
+  const foreignOwner = randomUUID();
+  await sql`
+    INSERT INTO end_users (user_id, tenant_id, created_at) VALUES
+      (${sql.uuid(owner)}, 'tenant-one', now()),
+      (${sql.uuid(member)}, 'tenant-one', now()),
+      (${sql.uuid(foreignOwner)}, 'tenant-two', now())
+  `;
+  await sql`
+    INSERT INTO tenant_owners (tenant_id, user_id, created_at) VALUES
+      ('tenant-one', ${sql.uuid(owner)}, now()),
+      ('tenant-two', ${sql.uuid(foreignOwner)}, now())
+  `;
+  const backend = await insertBackend("tenant-one");
+  const foreignBackend = await insertBackend("tenant-two");
+  const activeRunId = randomUUID();
+  const endedRunId = randomUUID();
+  const foreignRunId = randomUUID();
+  const runDocument = (runId: string, backendId: string, phase: "Running" | "Succeeded") => ({
+    apiVersion: "v0",
+    kind: "Run",
+    metadata: {
+      id: runId,
+      generation: 1,
+      resourceVersion: randomUUID(),
+      createdAt: "2026-12-12T10:00:00.000Z",
+      updatedAt: "2026-12-12T10:00:00.000Z",
+    },
+    spec: {
+      attemptId: `attempt-${runId}`,
+      desiredState: "Active",
+      principal: { userRef: { id: owner } },
+      policySnapshotRef: { id: "policy-one", sequence: 1 },
+      connectionRefs: [],
+      agentDefinitionRef: { id: "agent-one" },
+      backendRef: { id: backendId },
+      inputs: {},
+    },
+    status: { observedGeneration: 1, conditions: [], phase },
+  });
+  for (const [runId, backendId, phase] of [
+    [activeRunId, backend.backendId, "Running"],
+    [endedRunId, backend.backendId, "Succeeded"],
+    [foreignRunId, foreignBackend.backendId, "Running"],
+  ] as const) {
+    await sql`
+      INSERT INTO runs (
+        run_id, attempt_id, backend_id, role_ref, flow_grant_id,
+        flow_grant_digest, document, created_at
+      ) VALUES (
+        ${runId}, ${`attempt-${runId}`}, ${backendId}, 'run-operator', ${`grant-${runId}`},
+        ${`sha256:${"1".repeat(64)}`}, ${sql.json(runDocument(runId, backendId, phase))},
+        ${new Date("2026-12-12T10:00:00.000Z")}
+      )
+    `;
+  }
+  const stop = (runId: string, token: string, userId: string, reason = "No longer needed.") => fetch(
+    `${baseUrl}/api/v1/runs/${runId}/stop`,
+    {
+      method: "POST",
+      headers: { ...portalHeaders(token, userId), "content-type": "application/json" },
+      body: JSON.stringify({ reason }),
+    },
+  );
+  const ownerToken = await userTokenFor(0, owner);
+  const memberToken = await userTokenFor(0, member);
+  const foreignToken = await userTokenFor(1, foreignOwner);
+
+  assert.equal((await stop(activeRunId, memberToken, member)).status, 403);
+  assert.equal((await stop(activeRunId, foreignToken, foreignOwner)).status, 404);
+  assert.equal((await stop(activeRunId, ownerToken, owner, "")).status, 400);
+
+  const stopped = await stop(activeRunId, ownerToken, owner);
+  assert.equal(stopped.status, 204, await stopped.clone().text());
+  const [changed] = await sql<Array<{ document: Record<string, any> }>>`
+    SELECT document FROM runs WHERE run_id = ${activeRunId}
+  `;
+  assert.equal(changed!.document.metadata.generation, 2);
+  assert.notEqual(changed!.document.metadata.resourceVersion, undefined);
+  assert.equal(changed!.document.spec.desiredState, "Cancelled");
+  assert.deepEqual(changed!.document.spec.stopRequest, {
+    requestedBy: { id: owner },
+    reason: "No longer needed.",
+    requestedAt: changed!.document.metadata.updatedAt,
+  });
+  assert.deepEqual(changed!.document.status, {
+    observedGeneration: 1,
+    conditions: [],
+    phase: "Running",
+  });
+
+  assert.equal((await stop(activeRunId, ownerToken, owner, "A different reason.")).status, 204);
+  const [replayed] = await sql<Array<{ document: Record<string, any> }>>`
+    SELECT document FROM runs WHERE run_id = ${activeRunId}
+  `;
+  assert.deepEqual(replayed!.document, changed!.document);
+
+  assert.equal((await stop(endedRunId, ownerToken, owner)).status, 204);
+  const [ended] = await sql<Array<{ document: Record<string, any> }>>`
+    SELECT document FROM runs WHERE run_id = ${endedRunId}
+  `;
+  assert.equal(ended!.document.metadata.generation, 1);
+  assert.equal(ended!.document.spec.desiredState, "Active");
+  assert.equal("stopRequest" in ended!.document.spec, false);
+});

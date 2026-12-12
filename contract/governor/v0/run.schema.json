@@ -18,6 +18,16 @@
           "minLength": 1,
           "description": "Known values are Active and Cancelled; consumers must handle unknown values."
         },
+        "stopRequest": {
+          "type": "object",
+          "description": "The tenant user's request to stop this Run. Its presence does not confirm backend revocation.",
+          "required": ["requestedBy", "reason", "requestedAt"],
+          "properties": {
+            "requestedBy": { "$ref": "common.schema.json#/$defs/objectReference" },
+            "reason": { "type": "string", "minLength": 1 },
+            "requestedAt": { "type": "string", "format": "date-time" }
+          }
+        },
         "principal": {
           "type": "object",
           "properties": {
