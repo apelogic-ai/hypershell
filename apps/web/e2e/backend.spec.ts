@@ -86,11 +86,12 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await expect.poll(async () => (await canvas.boundingBox())!.height).toBeGreaterThan(canvasBox.height + 480);
   await expect.poll(graphTopGap).toBeLessThan(70);
   await page.setViewportSize(initialViewport);
-  for (const box of semanticNodes) {
-    expect(box!.height).toBeLessThan(70);
+  for (const box of semanticNodes) expect(box!.height).toBeLessThan(90);
+  for (const box of semanticNodes.slice(0, 2)) {
     expect(box!.x).toBeGreaterThanOrEqual(canvasBox.x + 12);
     expect(box!.x + box!.width).toBeLessThanOrEqual(canvasBox.x + canvasBox.width - 12);
   }
+  expect(semanticNodes.at(-1)!.x + semanticNodes.at(-1)!.width).toBeGreaterThan(canvasBox.x + canvasBox.width);
   for (const label of ["Customer support agent", "Token sign-in · 1 target · no interceptor"]) {
     const text = canvas.getByText(label, { exact: true });
     expect(await text.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
@@ -101,6 +102,21 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await expect(mapControls.getByRole("button", { name: "Zoom in" })).toBeVisible();
   await expect(mapControls.getByRole("button", { name: "Reset layout" })).toBeVisible();
   await expect(canvas.locator(".react-flow__controls")).toHaveCount(0);
+  const readableText = async () => {
+    const card = canvas.getByRole("button", { name: "Agent Customer support agent" });
+    const [title, detail, viewport] = await Promise.all([
+      card.getByText("Customer support agent", { exact: true }).evaluate((element) => parseFloat(getComputedStyle(element).fontSize)),
+      card.getByText("support-agent-x1y2", { exact: true }).evaluate((element) => parseFloat(getComputedStyle(element).fontSize)),
+      canvas.locator(".react-flow__viewport").evaluate((element) => new DOMMatrixReadOnly(getComputedStyle(element).transform).a),
+    ]);
+    return { detail: detail * viewport, title: title * viewport, zoom: viewport };
+  };
+  await expect(async () => {
+    const text = await readableText();
+    expect(text.detail).toBeGreaterThanOrEqual(11);
+    expect(text.zoom).toBeGreaterThanOrEqual(1);
+    expect(text.title).toBeGreaterThan(text.detail);
+  }).toPass();
 
   const movableAgent = canvas.getByRole("button", { name: "Agent Ticket triage agent" });
   const originalAgentBox = (await movableAgent.boundingBox())!;
@@ -128,8 +144,20 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   expect(panelBox.x).toBeGreaterThanOrEqual(selectedAgentBox.x + selectedAgentBox.width);
   expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(after.x + after.width);
   await expect(selectedAgent).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
 
   const target = canvas.getByRole("button", { name: "Tool target tickets" });
+  const targetPane = (await canvas.locator(".react-flow__pane").boundingBox())!;
+  const hiddenTargetBox = (await target.boundingBox())!;
+  const targetOverhang = hiddenTargetBox.x + hiddenTargetBox.width - (canvasBox.x + canvasBox.width - 12);
+  const panStartX = targetPane.x + targetPane.width - 80;
+  await page.mouse.move(panStartX, targetPane.y + targetPane.height - 80);
+  await page.mouse.down();
+  await page.mouse.move(panStartX - targetOverhang, targetPane.y + targetPane.height - 80, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await target.boundingBox())!.x + (await target.boundingBox())!.width)
+    .toBeLessThanOrEqual(canvasBox.x + canvasBox.width);
   await target.click();
   const targetPanel = page.getByRole("complementary", { name: "tickets details" });
   const targetPanelPosition = page.getByTestId("backend-map-detail-position");
@@ -142,6 +170,7 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   await expect(target).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await expect(targetPanel).toHaveCount(0);
+  await mapControls.getByRole("button", { name: "Reset layout" }).click();
 
   await selectedAgent.click();
   await mapControls.getByRole("button", { name: "Zoom in" }).click();
@@ -151,9 +180,9 @@ test("the backend opens on an interactive factual map", async ({ page }) => {
   const panningPanel = page.getByRole("complementary", { name: "Customer support agent details" });
   const pane = canvas.locator(".react-flow__pane");
   const paneBox = (await pane.boundingBox())!;
-  await page.mouse.move(paneBox.x + 80, paneBox.y + paneBox.height - 100);
+  await page.mouse.move(paneBox.x + paneBox.width - 80, paneBox.y + paneBox.height - 100);
   await page.mouse.down();
-  await page.mouse.move(paneBox.x + 120, paneBox.y + paneBox.height - 80, { steps: 4 });
+  await page.mouse.move(paneBox.x + paneBox.width - 120, paneBox.y + paneBox.height - 80, { steps: 4 });
   await page.mouse.up();
   await expect(panningPanel).toHaveCount(0);
   await mapControls.getByRole("button", { name: "Reset layout" }).click();
@@ -256,11 +285,10 @@ test("the map shows who can call each agent directly and which tool gateway it u
     ].map(async (node) => { const box = (await node.boundingBox())!; return box.x + box.width / 2; }));
     expect(centers).toEqual([...centers].sort((left, right) => left - right));
     const canvasBox = (await canvas.boundingBox())!;
-    for (const node of await canvas.locator(".react-flow__node").all()) {
-      const box = (await node.boundingBox())!;
-      expect(box.x).toBeGreaterThanOrEqual(canvasBox.x);
-      expect(box.x + box.width).toBeLessThanOrEqual(canvasBox.x + canvasBox.width);
-    }
+    const first = (await anyone.boundingBox())!;
+    const last = (await canvas.getByRole("button", { name: "Tool target tickets" }).boundingBox())!;
+    expect(first.x).toBeGreaterThanOrEqual(canvasBox.x);
+    expect(last.x + last.width).toBeGreaterThan(canvasBox.x + canvasBox.width);
   }).toPass({ timeout: 5000 });
   await expect(canvas.locator('.react-flow__edge path.react-flow__edge-path[style*="rgb(0, 0, 0)"]')).toHaveCount(2);
   // A direct caller's path runs through the gap above the row, never behind an entry gateway's card.
@@ -320,6 +348,27 @@ test.describe("in a tall window", () => {
     await page.getByRole("button", { name: "Reset layout" }).click();
     await expect.poll(graphTopGap).toBeLessThan(70);
     await expect.poll(graphTopGap).toBeGreaterThan(30);
+  });
+});
+
+test.describe("with the five-node governed shape", () => {
+  test.use({ viewport: { width: 2000, height: 900 } });
+
+  test("the default desktop view keeps every node readable without shrinking", async ({ page }) => {
+    await setFixture("backends=one&inventory=governed&scans=reset");
+    await page.goto(PRODUCTION);
+    const canvas = page.getByTestId("backend-map-canvas");
+    await expect(canvas.locator(".react-flow__node")).toHaveCount(5);
+    await expect(canvas.getByRole("group", { name: "Map controls" }).getByText(/%$/u)).toHaveText(/^(100|10[1-9]|11[0-5])%$/u);
+    await expect(canvas.getByRole("button", { name: "Caller approved-caller" })).toBeInViewport();
+    await expect(canvas.getByRole("button", { name: "Tool target work-items" })).not.toBeInViewport();
+    await page.screenshot({ path: "e2e/screenshots/governed-map-desktop.png", fullPage: true });
+    const pane = (await canvas.locator(".react-flow__pane").boundingBox())!;
+    await page.mouse.move(pane.x + pane.width - 80, pane.y + pane.height - 80);
+    await page.mouse.down();
+    await page.mouse.move(pane.x + 80, pane.y + pane.height - 80, { steps: 5 });
+    await page.mouse.up();
+    await expect(canvas.getByRole("button", { name: "Tool target work-items" })).toBeInViewport();
   });
 });
 
@@ -586,6 +635,16 @@ test.describe("at phone width", () => {
     await mobile.getByRole("button", { name: "Agent Customer support agent" }).click();
     await expect(page.getByRole("complementary", { name: "Customer support agent details" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test("the five-node governed shape remains readable as phone cards", async ({ page }) => {
+    await setFixture("backends=one&inventory=governed&scans=reset");
+    await page.goto(PRODUCTION);
+    const mobile = page.getByTestId("backend-map-mobile");
+    await expect(mobile.getByRole("button")).toHaveCount(5);
+    await expect(mobile.getByRole("button", { name: "Caller approved-caller" })).toBeVisible();
+    await expect(mobile.getByRole("button", { name: "Tool target work-items" })).toBeVisible();
+    await page.screenshot({ path: "e2e/screenshots/governed-map-phone.png", fullPage: true });
   });
 
   test("reported callers get their own card column at phone width", async ({ page }) => {

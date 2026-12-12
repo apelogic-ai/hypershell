@@ -41,12 +41,14 @@ import { GovernancePlanDetails } from "./governance-plan";
 
 const elk = new ELK();
 const NODE_WIDTH = 292;
-const NODE_HEIGHT = 62;
+const NODE_HEIGHT = 82;
 const COLUMN_GAP = 44;
 const COLUMN_LEFT = 24;
 const COLUMN_TOP = 16;
 const ROW_GAP = 28;
 const FIT_PADDING = "3%";
+const MIN_ZOOM = 1;
+const FIT_MAX_ZOOM = 1.15;
 const PANEL_WIDTH = 280;
 const PANEL_GAP = 12;
 const PANEL_MARGIN = 12;
@@ -106,10 +108,10 @@ function NodeCard({ item, selected, dimmed, onFocus, showHandles = true, showChi
       onBlur={() => onFocus(undefined)}
       className={`flex h-full w-full items-center gap-2 rounded-[10px] border bg-card px-2.5 text-left shadow-sm transition-[opacity,box-shadow] ${BORDERS[tone]} ${item.kind === "missing-entry" ? "border-dashed" : ""} ${selected ? "ring-2 ring-tangerine ring-offset-2" : ""} ${dimmed ? "opacity-30" : "opacity-100"}`}
     >
-      <span className={`flex size-6 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-bold ${chip}`}>{LETTERS[item.kind]}</span>
+      <span className={`flex size-6 shrink-0 items-center justify-center rounded-[6px] text-xs font-bold ${chip}`}>{LETTERS[item.kind]}</span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className={`font-mono text-[11px] font-semibold ${item.sub === "" ? "line-clamp-2 whitespace-normal leading-snug [overflow-wrap:anywhere]" : "truncate"}`}>{item.title}</span>
-        {item.sub === "" ? null : <span className={`text-[10px] leading-tight text-muted-foreground ${item.sub.includes("\n") ? "line-clamp-2 whitespace-pre-line" : "truncate"}`}>{item.sub}</span>}
+        <span className={`font-mono text-[13px] font-semibold ${item.sub === "" ? "line-clamp-3 whitespace-normal leading-snug [overflow-wrap:anywhere]" : "truncate"}`}>{item.title}</span>
+        {item.sub === "" ? null : <span className={`text-[11px] leading-tight text-muted-foreground ${item.sub.includes("\n") ? "line-clamp-2 whitespace-pre-line" : "truncate"}`}>{item.sub}</span>}
         {showChips ? <span className="mt-1 flex flex-wrap gap-1">{item.chips.map((badge) => <ToneChip key={badge.label} chip={badge} />)}</span> : null}
       </span>
       {showHandles ? <>
@@ -306,11 +308,12 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
   }, [minimumCanvasHeight]);
 
   const fitToTop = useCallback(async (next: FlowNode[]) => {
-    await fitView({ padding: FIT_PADDING, maxZoom: 1, duration: 0 });
+    await fitView({ padding: FIT_PADDING, minZoom: MIN_ZOOM, maxZoom: FIT_MAX_ZOOM, duration: 0 });
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const viewport = getViewport();
+    const firstX = Math.min(...next.map((node) => node.position.x));
     const firstY = Math.min(...next.map((node) => node.position.y));
-    await setViewport({ ...viewport, y: 14 - firstY * viewport.zoom }, { duration: 0 });
+    await setViewport({ ...viewport, x: 14 - firstX * viewport.zoom, y: 14 - firstY * viewport.zoom }, { duration: 0 });
   }, [fitView, getViewport, setViewport]);
 
   useEffect(() => {
@@ -391,7 +394,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
           onNodeMouseEnter={(_, node) => onHover(node.id)}
           onNodeMouseLeave={() => onHover(undefined)}
           onPaneClick={() => onSelect(undefined)}
-          minZoom={0.45}
+          minZoom={MIN_ZOOM}
           maxZoom={1.5}
           nodesConnectable={false}
           elementsSelectable
