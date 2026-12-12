@@ -2012,8 +2012,7 @@ impl AwsDiscoveryScanner {
         }
         inventory.findings.extend(supplemental_findings);
         sort_findings(&mut inventory.findings);
-        attach_governance_graph(&mut inventory)
-            .map_err(|_| DiscoveryScanError::during("building the governance graph"))?;
+        attach_governance_graph(&mut inventory);
         Ok(inventory)
     }
 

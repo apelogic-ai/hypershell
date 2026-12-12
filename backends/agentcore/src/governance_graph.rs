@@ -7,7 +7,7 @@ use hypershell_governor_core::{
         AgentInventoryGovernanceIdentity, AgentInventoryGovernanceNode,
         AgentInventoryNeutralFinding,
     },
-    governance_graph::{GovernanceGraphError, validate_governance_graph},
+    governance_graph::validate_governance_graph,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -19,10 +19,10 @@ const INSTANCE_INVENTORY: &str = "instanceInventory";
 const NETWORK_EGRESS: &str = "networkEgress";
 const TOOL_REQUESTS: &str = "toolRequests";
 
-pub fn attach_governance_graph(inventory: &mut AgentInventory) -> Result<(), GovernanceGraphError> {
+pub fn attach_governance_graph(inventory: &mut AgentInventory) {
     let graph = build_governance_graph(inventory);
-    validate_governance_graph(&graph)?;
-    inventory.driver_detail = object(json!({
+    let graph_is_valid = validate_governance_graph(&graph).is_ok();
+    let mut driver_detail = object(json!({
         "agentcore": {
             "browsers": &inventory.browsers,
             "codeInterpreters": &inventory.code_interpreters,
@@ -37,8 +37,23 @@ pub fn attach_governance_graph(inventory: &mut AgentInventory) -> Result<(), Gov
             "workloadIdentities": &inventory.workload_identities
         }
     }));
-    inventory.graph = Some(graph);
-    Ok(())
+    if graph_is_valid {
+        inventory.graph = Some(graph);
+    } else {
+        inventory.graph = None;
+        driver_detail
+            .get_mut("agentcore")
+            .and_then(Value::as_object_mut)
+            .expect("AgentCore driver detail is an object")
+            .insert(
+                "governanceGraph".to_owned(),
+                json!({
+                    "status": "withheld",
+                    "reason": "The governance graph did not pass semantic validation."
+                }),
+            );
+    }
+    inventory.driver_detail = driver_detail;
 }
 
 fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanceGraph {
@@ -372,6 +387,7 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
             ));
         }
 
+        let mut started_runtime_ids = HashSet::new();
         for target in &gateway.targets {
             let target_id = format!("target:{}:{}", gateway.gateway_id, target.target_id);
             let native_ref = format!("{}/target/{}", gateway.gateway_arn, target.target_id);
@@ -404,6 +420,7 @@ fn build_governance_graph(inventory: &AgentInventory) -> AgentInventoryGovernanc
                 .as_ref()
                 .and_then(|detail| detail.runtime_arn.as_ref())
                 && let Some(runtime_id) = native_to_node.get(runtime_arn)
+                && started_runtime_ids.insert(runtime_id.clone())
             {
                 let boundary_id = runtime_arn
                     .rsplit('/')

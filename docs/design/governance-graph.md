@@ -212,3 +212,5 @@ Before reporting a graph, a driver validates all of these rules:
 9. Native references and detail are non-secret and are not parsed by generic behavior.
 
 Rust drivers can call `hypershell_governor_core::governance_graph::validate_governance_graph` before reporting. The JSON Schema also enforces the structural fields and the required check reference for enforcing or observing states.
+
+A graph validation failure must not discard an otherwise successful inventory. Withhold the invalid `graph` and record a plain explanation in driver detail or the driver log so the inventory remains usable and the graph defect is diagnosable.

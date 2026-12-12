@@ -17,6 +17,7 @@ use hypershell_agentcore::{
     discovery::{
         DiscoveryControl, DiscoveryFailure, DiscoveryScanner, HttpDiscoveryControl, run_discovery,
     },
+    governance_graph::attach_governance_graph,
     startup::RegistrationSecret,
 };
 use hypershell_governor_core::generated::{
@@ -426,6 +427,65 @@ fn link_entry_target(target: &mut AgentInventoryGatewayTarget, runtime_arn: &str
             "runtimeArn": runtime_arn,
         }))
         .expect("entry target detail"),
+    );
+}
+
+#[test]
+fn governance_graph_deduplicates_a_gateway_starting_one_runtime_through_two_targets() {
+    let mut report = inventory(true);
+    let runtime_arn = report.runtimes[0].agent_runtime_arn.clone();
+    link_entry_target(&mut report.gateways[0].targets[0], &runtime_arn);
+    let mut second_target = report.gateways[0].targets[0].clone();
+    second_target.target_id = "second-target".to_owned();
+    second_target.name = "second-target".to_owned();
+    report.gateways[0].targets.push(second_target);
+
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    assert_eq!(
+        graph
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.relation == "starts"
+                    && edge.source_node_id == "gateway:example"
+                    && edge.target_node_id == "agent:runtime:example"
+            })
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_invalid_governance_graph_is_withheld_without_changing_the_inventory() {
+    let mut report = inventory(true);
+    report.gateways.push(report.gateways[0].clone());
+    let runtimes = serde_json::to_value(&report.runtimes).expect("serialize runtimes");
+    let gateways = serde_json::to_value(&report.gateways).expect("serialize gateways");
+    let findings = serde_json::to_value(&report.findings).expect("serialize findings");
+
+    attach_governance_graph(&mut report);
+
+    assert!(report.graph.is_none());
+    assert_eq!(
+        serde_json::to_value(&report.runtimes).expect("serialize runtimes"),
+        runtimes
+    );
+    assert_eq!(
+        serde_json::to_value(&report.gateways).expect("serialize gateways"),
+        gateways
+    );
+    assert_eq!(
+        serde_json::to_value(&report.findings).expect("serialize findings"),
+        findings
+    );
+    assert_eq!(
+        report.driver_detail["agentcore"]["governanceGraph"],
+        serde_json::json!({
+            "status": "withheld",
+            "reason": "The governance graph did not pass semantic validation."
+        })
     );
 }
 
