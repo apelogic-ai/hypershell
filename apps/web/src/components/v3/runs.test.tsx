@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { RunDetailView, RunListView } from "./runs";
+import { PendingTestRunView, RunDetailView, RunListView } from "./runs";
 
 const run = {
   runId: "run-one",
@@ -139,5 +139,21 @@ describe("RunDetailView", () => {
 
     rerender(<RunDetailView detail={{ ...detail, stop: { ...detail.stop, state: "revoked" } }} events={[]} />);
     expect(screen.getByText("Revoked")).toBeVisible();
+  });
+});
+
+describe("PendingTestRunView", () => {
+  it("shows the safe request status while the same-ID run is not materialized", () => {
+    render(<PendingTestRunView request={{
+      requestId: "run-request-1",
+      agentId: "agent-one",
+      phase: "Pending",
+      expiresAt: "2026-12-12T04:01:00.000Z",
+    }} />);
+
+    expect(screen.getByRole("heading", { name: "Run" })).toBeVisible();
+    expect(screen.getByText("Waiting for the backend…")).toBeVisible();
+    expect(screen.getByText("Pending")).toBeVisible();
+    expect(screen.getByText("run-request-1")).toBeVisible();
   });
 });
