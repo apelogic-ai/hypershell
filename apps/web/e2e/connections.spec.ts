@@ -1,13 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { join } from "node:path";
 
 import {
   DELEGATED_AUTHORIZATION_STORAGE_KEY,
   serializeDelegatedAuthorizationState,
 } from "../src/lib/delegated-authorization.ts";
 import { connectionRequest, setFixture, signIn } from "./session.ts";
-
-const screenshotDirectory = process.env.LANE_SCREENSHOT_DIR;
 
 const delegatedState = serializeDelegatedAuthorizationState({
   backendId: "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e01",
@@ -330,7 +327,9 @@ for (const viewport of [
     });
     test("keeps notifications fixed in the bottom-right without moving the page", async ({ page }) => {
       await setFixture("connections=delegated");
-      await page.goto("/connections");
+      await addConnection(page);
+      const region = page.getByRole("region", { name: "Notifications" });
+      await region.hover();
       const main = page.getByRole("main");
       const before = await main.boundingBox();
       expect(before).not.toBeNull();
@@ -342,7 +341,6 @@ for (const viewport of [
       });
       const copy = page.getByRole("button", { name: "Copy Jira OAuth app callback URL" });
       await copy.click();
-      const region = page.getByRole("region", { name: "Notifications" });
       const success = region.locator('[data-tone="success"]');
       await expect(success).toContainText("Callback URL copied.");
       await page.evaluate(() => {
@@ -352,9 +350,15 @@ for (const viewport of [
         });
       });
       await copy.click();
-      const error = region.locator('[data-tone="error"]');
-      await expect(error).toContainText("The callback URL could not be copied.");
-      await expect(region.locator("[data-tone]")).toHaveCount(2);
+      const error = region.locator('[data-tone="error"]').filter({ hasText: "The callback URL could not be copied." });
+      await expect(error).toBeVisible();
+      const users = page.getByRole("region", { name: "User accounts" });
+      await users.getByRole("button", { name: "Disconnect Jira OAuth app" }).click();
+      await users.getByRole("button", { name: "Confirm disconnect Jira OAuth app" }).click();
+      await expect(region.getByText("That connection could not be deleted. Try again.")).toBeVisible();
+      await expect(region.locator("[data-tone]")).toHaveCount(3);
+      await expect(region.getByRole("button", { name: "+1 more" })).toBeVisible();
+      await expect(region.getByRole("button", { name: "Clear all" })).toBeVisible();
 
       const layout = await region.evaluate((element) => {
         const box = element.getBoundingClientRect();
@@ -381,14 +385,15 @@ for (const viewport of [
       expect({ x: after!.x, y: after!.y, width: after!.width })
         .toEqual({ x: before!.x, y: before!.y, width: before!.width });
       await expectNoPageOverflow(page);
-      if (screenshotDirectory !== undefined) {
+      if (process.env.WEB_E2E_SCREENSHOTS === "1") {
         await page.screenshot({
-          path: join(screenshotDirectory, `notifications-${viewport.name}.png`),
+          path: `e2e/screenshots/notifications-${viewport.name}.png`,
           animations: "disabled",
           fullPage: true,
         });
       }
 
+      await page.mouse.move(0, 0);
       await page.waitForTimeout(6_100);
       await expect(success).toHaveCount(0);
       await expect(error).toBeVisible();

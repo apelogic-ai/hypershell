@@ -127,20 +127,21 @@ export function Connections({
     const next = new Map<string, string | undefined>();
     for (const connection of connections.items) {
       const id = connection.metadata.id;
+      const attempt = connection.metadata.generation ?? 0;
       const previous = phases.current.get(id);
       const phase = connection.status.phase;
       next.set(id, phase);
       if (!isPendingPhase(previous) || (phase !== "Active" && phase !== "Failed")) continue;
       if (phase === "Active") {
         notify({
-          id: `connection:${id}:Active`,
+          id: `connection:${id}:${attempt}:Active`,
           tone: "success",
           title: `${connection.spec.displayName} ready.`,
         });
       } else {
         const failure = failureReason(connection);
         notify({
-          id: `connection:${id}:Failed`,
+          id: `connection:${id}:${attempt}:Failed`,
           tone: "error",
           title: `${connection.spec.displayName} failed.`,
           ...(failure ? { detail: `${failure.label}.` } : {}),

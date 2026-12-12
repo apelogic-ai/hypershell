@@ -541,6 +541,43 @@ describe("Connections", () => {
     expect(notifications().getByRole("alert")).toHaveTextContent("Backend lacks permission.");
   });
 
+  it("reports a second failure after the same connection is reconfigured", async () => {
+    const user = userEvent.setup();
+    const attempt = (generation: number, phase: "Provisioning" | "Failed") => ({
+      ...connections,
+      items: [{
+        ...connections.items[0]!,
+        metadata: { ...connections.items[0]!.metadata, generation },
+        status: {
+          phase,
+          conditions: phase === "Failed" ? [{ message: `Attempt ${generation} failed.` }] : [],
+        },
+      }],
+    });
+    const watched = render(
+      <Connections backends={[backend]} connections={attempt(1, "Provisioning")} createConnection={vi.fn()} deleteConnection={vi.fn()} />,
+    );
+    watched.rerender(
+      <NotificationsProvider>
+        <Connections backends={[backend]} connections={attempt(1, "Failed")} createConnection={vi.fn()} deleteConnection={vi.fn()} />
+      </NotificationsProvider>,
+    );
+    expect(notifications().getByRole("alert")).toHaveTextContent("Work items failed.");
+    await user.click(notifications().getByRole("button", { name: "Close notification" }));
+
+    watched.rerender(
+      <NotificationsProvider>
+        <Connections backends={[backend]} connections={attempt(2, "Provisioning")} createConnection={vi.fn()} deleteConnection={vi.fn()} />
+      </NotificationsProvider>,
+    );
+    watched.rerender(
+      <NotificationsProvider>
+        <Connections backends={[backend]} connections={attempt(2, "Failed")} createConnection={vi.fn()} deleteConnection={vi.fn()} />
+      </NotificationsProvider>,
+    );
+    expect(notifications().getByRole("alert")).toHaveTextContent("Work items failed.");
+  });
+
   it("keeps a plain add refusal in the generated form", async () => {
     const user = userEvent.setup();
     render(
