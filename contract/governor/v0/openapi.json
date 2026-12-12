@@ -2224,8 +2224,35 @@
             "minLength": 1,
             "description": "Known values are attested for a discovered agent and vouched for a registered agent; readers must handle later values."
           },
+          "backend": {
+            "type": "object",
+            "description": "The control-plane backend ID and the neutral backend type and name reported by its driver.",
+            "required": ["id", "type", "name"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "type": { "type": "string", "minLength": 1, "description": "The open backend type reported by the driver." },
+              "name": { "type": "string", "minLength": 1 }
+            }
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The driver-reported native kind for a discovered agent, or Registered agent for a platform registration."
+          },
+          "identityNote": { "type": "string", "minLength": 1 },
           "status": { "type": "string", "minLength": 1 },
           "governanceState": { "type": "string", "minLength": 1 },
+          "instances": {
+            "type": "object",
+            "description": "The backend's neutral instance-inventory capability and count for this agent.",
+            "required": ["status"],
+            "properties": {
+              "status": { "type": "string", "minLength": 1 },
+              "count": { "type": "integer", "minimum": 0 },
+              "note": { "type": "string", "minLength": 1 }
+            }
+          },
+          "lastSeenAt": { "type": "string", "format": "date-time" },
           "launcherArn": { "type": "string", "minLength": 1 },
           "owner": { "type": "string", "minLength": 1 },
           "tools": {

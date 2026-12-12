@@ -13,17 +13,35 @@ test.beforeEach(async ({ context, baseURL }) => {
 test.describe("at desktop width", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
-  test("lists discovered and registered agents with assurance", async ({ page }) => {
+  test("lists and filters backend-reported agents", async ({ page }) => {
     await page.goto("/agents");
     const main = page.locator("main");
+    const table = main.getByRole("table", { name: "Agents" });
+    await expect(table.getByRole("columnheader")).toHaveText([
+      "Agent", "Backend", "Identity", "Instances", "Governance", "Findings", "Last seen",
+    ]);
     const discovered = main.getByRole("link", { name: "Customer support agent" });
     await expect(discovered).toBeVisible();
-    await expect(main.getByRole("listitem").filter({ hasText: "Customer support agent" })).toContainText("Attested");
-    await expect(main.getByRole("link", { name: "deployment-reviewer" })).toBeVisible();
-    await expect(main.getByRole("listitem").filter({ hasText: "deployment-reviewer" })).toContainText("Vouched");
+    const discoveredRow = table.getByRole("row").filter({ hasText: "Customer support agent" });
+    await expect(discoveredRow).toContainText("AgentCore runtime");
+    await expect(discoveredRow).toContainText("AgentCore");
+    await expect(discoveredRow).toContainText("agentcore");
+    await expect(discoveredRow).toContainText("Attested");
+    await expect(discoveredRow).toContainText("Not reported");
+    const registered = main.getByRole("link", { name: "deployment-reviewer" });
+    await expect(table.getByRole("row").filter({ hasText: "deployment-reviewer" })).toContainText("Vouched");
     if (screenshotDirectory !== undefined) {
-      await page.screenshot({ path: join(screenshotDirectory, "desktop-agents.png"), fullPage: true });
+      await page.screenshot({ path: join(screenshotDirectory, "agents-list-desktop.png"), fullPage: true });
     }
+
+    await main.getByRole("searchbox", { name: "Search agents" }).fill("deployment");
+    await expect(discovered).not.toBeVisible();
+    await expect(registered).toBeVisible();
+    await main.getByRole("searchbox", { name: "Search agents" }).fill("");
+    await main.getByRole("combobox", { name: "Backend" }).selectOption("agentcore");
+    await expect(discovered).toBeVisible();
+    await expect(registered).not.toBeVisible();
+
     await discovered.click();
     await expect(page.getByRole("heading", { name: "Instances" })).toBeVisible();
     await expect(page.getByText("Not reported. The backend does not list runtime sessions.")).toBeVisible();
@@ -105,6 +123,22 @@ test.describe("at desktop width", () => {
 
 test.describe("at phone width", () => {
   test.use({ viewport: { width: 400, height: 860 } });
+
+  test("stacks the agent list without cutting the page", async ({ page }) => {
+    await page.goto("/agents");
+    const main = page.locator("main");
+    const support = main.getByRole("link", { name: "Customer support agent" });
+    await expect(support).toBeVisible();
+    const supportRow = main.getByRole("table", { name: "Agents" }).getByRole("row").filter({ hasText: "Customer support agent" });
+    await expect(supportRow.getByRole("cell").last()).toHaveAttribute("data-label", "Last seen");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+    const fontSizes = await main.locator("input, select, [role=cell]").evaluateAll((elements) =>
+      elements.map((element) => Number.parseFloat(getComputedStyle(element).fontSize)));
+    expect(Math.min(...fontSizes)).toBeGreaterThanOrEqual(10.67);
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "agents-list-phone.png"), fullPage: true });
+    }
+  });
 
   test("shows a registered agent's vouch and launcher without cutting the page", async ({ page }) => {
     await page.goto("/agents/deployment-reviewer");

@@ -987,15 +987,24 @@ test("keeps backend inventory and agent reads inside the credential tenant", asy
 
   const agents = await fetch(`${baseUrl}/api/v1/agents`, { headers: portalHeaders(firstToken) });
   assert.equal(agents.status, 200);
+  const inventoryAgent = inventory.graph!.nodes.find((node) => node.role === "agent")!;
+  const inventoryReport = (await sql<Array<{ reported_at: Date }>>`
+    SELECT reported_at FROM backend_inventories WHERE backend_id = ${first.backendId}
+  `)[0]!;
   assert.deepEqual(await agents.json(), {
     items: inventory.runtimes,
     agentItems: [{
       agentId: inventory.runtimes[0]!.agentRuntimeArn,
       displayName: inventory.runtimes[0]!.agentRuntimeName,
       assurance: "attested",
+      backend: { id: first.backendId, type: "test", name: "Test backend" },
+      kind: inventoryAgent.nativeKind,
+      identityNote: inventoryAgent.identity!.note,
       status: inventory.runtimes[0]!.status,
       governanceState: inventory.runtimes[0]!.governanceState,
+      instances: { status: "notReported" },
       findingCount: inventory.findings.length,
+      lastSeenAt: inventoryReport.reported_at.toISOString(),
     }],
   });
 
@@ -1168,8 +1177,8 @@ test("lists and reads a discovered agent only from the neutral graph", async () 
   });
   assert.equal(response.status, 204);
 
-  const rows = await sql<{ inventory: AgentInventory }[]>`
-    SELECT inventory FROM backend_inventories WHERE backend_id = ${backend.backendId}
+  const rows = await sql<{ inventory: AgentInventory; reported_at: Date }[]>`
+    SELECT inventory, reported_at FROM backend_inventories WHERE backend_id = ${backend.backendId}
   `;
   assert.deepEqual(rows[0]?.inventory, canonicalInventory);
 
@@ -1183,9 +1192,14 @@ test("lists and reads a discovered agent only from the neutral graph", async () 
     agentId: harness.harnessArn,
     displayName: harness.harnessName,
     assurance: "attested",
+    backend: { id: backend.backendId, type: "test", name: "Test backend" },
+    kind: "Test harness",
+    identityNote: "Test identity evidence.",
     status: harness.status,
     governanceState: runtime.governanceState,
+    instances: { status: "notReported" },
     findingCount: canonicalInventory.findings.length,
+    lastSeenAt: rows[0]!.reported_at.toISOString(),
   }]);
 
   const detail = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(harness.harnessArn)}`, {
@@ -1197,9 +1211,14 @@ test("lists and reads a discovered agent only from the neutral graph", async () 
     agentId: harness.harnessArn,
     displayName: harness.harnessName,
     assurance: "attested",
+    backend: { id: backend.backendId, type: "test", name: "Test backend" },
+    kind: "Test harness",
+    identityNote: "Test identity evidence.",
     status: harness.status,
     governanceState: runtime.governanceState,
+    instances: { status: "notReported" },
     findingCount: canonicalInventory.graph!.findings.length,
+    lastSeenAt: rows[0]!.reported_at.toISOString(),
   });
   assert.deepEqual(projected.runtimes, []);
   assert.deepEqual(projected.gateways, []);
@@ -1235,6 +1254,7 @@ test("does not expose compatibility arrays through a neutral agent projection", 
 
 test("merges tenant discovered and registered agents with per-agent assurance", async () => {
   const backend = await insertBackend("tenant-one");
+  const foreignBackend = await insertBackend("tenant-two");
   const stored = await fetch(`${baseUrl}/api/v1/governor/inventory`, {
     method: "PUT",
     headers: { ...governorHeaders(backend), "content-type": "application/json" },
@@ -1242,14 +1262,33 @@ test("merges tenant discovered and registered agents with per-agent assurance", 
   });
   assert.equal(stored.status, 204);
 
-  const launcherArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/shared-launcher";
+  const launcher = canonicalInventory.graph!.nodes.find((node) => node.role === "agent")!;
+  const launcherArn = launcher.nativeRef!;
   const definitionHash = `sha256:${"b".repeat(64)}`;
+  const lastSeenAt = new Date("2026-12-12T12:00:00.000Z");
   await sql`
     INSERT INTO registered_agents (
       tenant_id, agent_id, display_name, launcher_arn, owner_ref, tools, definition_hash, created_at, updated_at
     ) VALUES
       ('tenant-one', 'registered-agent', 'Registered agent', ${launcherArn}, 'example-team', '["getIssue"]'::jsonb, ${definitionHash}, now(), now()),
       ('tenant-two', 'foreign-agent', 'Foreign agent', ${launcherArn}, 'other-team', '[]'::jsonb, null, now(), now())
+  `;
+  await sql`
+    INSERT INTO runs (
+      run_id, attempt_id, backend_id, role_ref, flow_grant_id,
+      flow_grant_digest, document, created_at
+    ) VALUES
+      (
+        'registered-agent-run', 'registered-agent-attempt', ${backend.backendId}, 'run-role',
+        'registered-agent-grant', ${`sha256:${"1".repeat(64)}`},
+        ${sql.json({ spec: { agentDefinitionRef: { id: "registered-agent" } } })}, ${lastSeenAt}
+      ),
+      (
+        'foreign-registered-agent-run', 'foreign-registered-agent-attempt', ${foreignBackend.backendId}, 'run-role',
+        'foreign-registered-agent-grant', ${`sha256:${"2".repeat(64)}`},
+        ${sql.json({ spec: { agentDefinitionRef: { id: "registered-agent" } } })},
+        ${new Date("2026-12-13T12:00:00.000Z")}
+      )
   `;
 
   const headers = portalHeaders(await tokenFor(0));
@@ -1264,13 +1303,25 @@ test("merges tenant discovered and registered agents with per-agent assurance", 
       agentId: canonicalInventory.harnesses![0]!.harnessArn,
       displayName: canonicalInventory.harnesses![0]!.harnessName,
       assurance: "attested",
+      backend: { id: backend.backendId, type: "test", name: "Test backend" },
+      kind: "Test harness",
+      identityNote: "Test identity evidence.",
       status: canonicalInventory.harnesses![0]!.status,
       governanceState: canonicalInventory.runtimes[0]!.governanceState,
+      instances: { status: "notReported" },
       findingCount: canonicalInventory.findings.length,
+      lastSeenAt: (await sql<Array<{ reported_at: Date }>>`
+        SELECT reported_at FROM backend_inventories WHERE backend_id = ${backend.backendId}
+      `)[0]!.reported_at.toISOString(),
     }, {
       agentId: "registered-agent",
       displayName: "Registered agent",
       assurance: "vouched",
+      backend: { id: backend.backendId, type: "test", name: "Test backend" },
+      kind: "Registered agent",
+      identityNote: `Shares the identity reported for ${launcher.displayName}.`,
+      governanceState: canonicalInventory.runtimes[0]!.governanceState,
+      lastSeenAt: lastSeenAt.toISOString(),
       launcherArn,
       owner: "example-team",
       tools: ["getIssue"],
@@ -1286,6 +1337,11 @@ test("merges tenant discovered and registered agents with per-agent assurance", 
       agentId: "registered-agent",
       displayName: "Registered agent",
       assurance: "vouched",
+      backend: { id: backend.backendId, type: "test", name: "Test backend" },
+      kind: "Registered agent",
+      identityNote: `Shares the identity reported for ${launcher.displayName}.`,
+      governanceState: canonicalInventory.runtimes[0]!.governanceState,
+      lastSeenAt: lastSeenAt.toISOString(),
       launcherArn,
       owner: "example-team",
       tools: ["getIssue"],
@@ -1737,9 +1793,14 @@ test("returns each runtime's inference route, naming a configured gateway by its
     agentId: runtime.agentRuntimeArn,
     displayName: runtime.agentRuntimeName,
     assurance: "attested",
+    backend: { id: backend.backendId, type: "test", name: "Test backend" },
+    kind: reportedInventory.graph!.nodes.find((node) => node.role === "agent")!.nativeKind,
+    identityNote: reportedInventory.graph!.nodes.find((node) => node.role === "agent")!.identity!.note,
     status: runtime.status,
     governanceState: runtime.governanceState,
+    instances: { status: "notReported" },
     findingCount: reportedInventory.graph!.findings.length,
+    lastSeenAt: backendInventory.reportedAt,
   }]);
 });
 

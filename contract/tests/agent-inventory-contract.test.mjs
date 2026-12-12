@@ -164,6 +164,13 @@ test("agent reads merge discovered and registered identities without closing fut
   assert.equal(item.additionalProperties, undefined);
   assert.match(item.properties.agentId.description, /ARN.*discovered.*registered agent ID/iu);
   assert.match(item.properties.assurance.description, /attested.*vouched/iu);
+  assert.deepEqual(item.properties.backend.required, ["id", "type", "name"]);
+  assert.equal(item.properties.backend.properties.type.description.includes("driver"), true);
+  assert.equal(item.properties.kind.description.includes("driver"), true);
+  assert.equal(item.properties.identityNote.type, "string");
+  assert.deepEqual(item.properties.instances.required, ["status"]);
+  assert.equal(item.properties.instances.properties.count.minimum, 0);
+  assert.equal(item.properties.lastSeenAt.format, "date-time");
 
   const list = openApi.components.schemas.AgentList;
   assert.equal(list.properties.items.items.$ref, "./agent-inventory.schema.json#/$defs/runtime");

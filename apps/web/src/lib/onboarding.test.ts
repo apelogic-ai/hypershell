@@ -104,16 +104,34 @@ test("backend rows are named by the registered identity, then the display name, 
 
 test("agent rows show each discovered or registered agent's assurance in plain language", () => {
   const rows = agentRows([
-    { agentId: "arn:example:a1", displayName: "Support", assurance: "attested", status: "READY", governanceState: "governed", findingCount: 0 },
+    {
+      agentId: "arn:example:a1", displayName: "Support", assurance: "attested", status: "READY",
+      backend: { id: "b1", type: "runtime", name: "Production" }, kind: "Worker", identityNote: "Identity reported.",
+      instances: { status: "supported", count: 2 }, governanceState: "governed", findingCount: 0,
+      lastSeenAt: "2026-12-12T08:00:00Z",
+    },
     { agentId: "a2", displayName: "a2", assurance: "vouched", launcherArn: "arn:example:launcher", findingCount: 1 },
     { agentId: "a3", displayName: "a3", assurance: "future-proof", status: "CREATING", governanceState: "x-new", findingCount: 0 },
     { agentId: "a4", displayName: "Review", assurance: "notReported", governanceState: "auditOnly", findingCount: 2 },
   ]);
-  assert.deepEqual(rows.map((row) => [row.id, row.name, row.assurance, row.governance, row.findingCount]), [
-    ["arn:example:a1", "Support", "Attested", "Governed", 0],
-    ["a2", "a2", "Vouched", "Unknown", 1],
-    ["a3", "a3", "future-proof", "x-new", 0],
-    ["a4", "Review", "Not reported", "Audit only", 2],
+  assert.deepEqual(rows[0], {
+    id: "arn:example:a1",
+    name: "Support",
+    kind: "Worker",
+    backend: { id: "b1", type: "runtime", name: "Production" },
+    assurance: "Attested",
+    identityNote: "Identity reported.",
+    status: "READY",
+    instances: { status: "supported", count: 2 },
+    governanceState: "governed",
+    governance: "Governed",
+    findingCount: 0,
+    lastSeenAt: "2026-12-12T08:00:00Z",
+  });
+  assert.deepEqual(rows.slice(1).map((row) => [row.id, row.assurance, row.governance, row.findingCount]), [
+    ["a2", "Vouched", "Unknown", 1],
+    ["a3", "future-proof", "x-new", 0],
+    ["a4", "Not reported", "Audit only", 2],
   ]);
 });
 
