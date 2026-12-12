@@ -4537,9 +4537,25 @@ class PortalStore {
         const payload = record(document.payload);
         return portalRunOutputs(payload?.outputs);
       });
+      const privileged = await this.isTenantOwner(transaction, identity);
+      const terminal = ["Succeeded", "Failed", "Lost", "Cancelled"].includes(row.document.status.phase);
+      const stopRequest = row.document.spec.stopRequest;
+      const revoked = row.document.status.conditions.some((condition) =>
+        condition.type === "Revoked" && condition.status === "True"
+      );
       await this.audit(transaction, identity, "runs.read", runId);
       return {
         ...portalRunSummary(row),
+        canStop: privileged && !terminal && row.document.spec.desiredState !== "Cancelled",
+        connections: row.document.spec.connectionRefs.map((connection) => ({ id: connection.id })),
+        ...(stopRequest === undefined ? {} : {
+          stop: {
+            state: revoked ? "revoked" : "stopping",
+            requestedBy: { id: stopRequest.requestedBy.id },
+            reason: stopRequest.reason,
+            requestedAt: stopRequest.requestedAt,
+          },
+        }),
         admission,
         runToken: {},
         approvals: approvalState === undefined

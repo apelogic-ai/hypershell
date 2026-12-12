@@ -1883,7 +1883,7 @@ test("signed-in tenant members list and read runs without exposing another tenan
       desiredState: "Active",
       principal: { roleRef: { id: roleRef } },
       policySnapshotRef: { id: "policy-one", sequence: 1 },
-      connectionRefs: [],
+      connectionRefs: [{ id: "connection-one" }],
       agentDefinitionRef: { id: agentId },
       backendRef: { id: backendId },
       inputs: { prompt: "must remain private" },
@@ -2036,6 +2036,9 @@ test("signed-in tenant members list and read runs without exposing another tenan
   assert.deepEqual(read.approvals, []);
   assert.deepEqual(read.outputs, [{ name: "summary", mediaType: "text/plain" }]);
   assert.deepEqual(read.artifactAccessRequests, []);
+  assert.equal(read.canStop, false);
+  assert.deepEqual(read.connections, [{ id: "connection-one" }]);
+  assert.equal(read.stop, undefined);
   assert.equal("inputs" in read, false);
   const detailText = JSON.stringify(read);
   for (const privateValue of ["artifact://private-output", `sha256:${"2".repeat(64)}`]) {
@@ -2154,6 +2157,17 @@ test("tenant owners and admins stop only their active runs without claiming revo
   const memberToken = await userTokenFor(0, member);
   const foreignToken = await userTokenFor(1, foreignOwner);
 
+  const beforeStop = await fetch(`${baseUrl}/api/v1/runs/${activeRunId}`, {
+    headers: portalHeaders(ownerToken, owner),
+  });
+  assert.equal(beforeStop.status, 200);
+  assert.equal((await beforeStop.json() as Record<string, any>).canStop, true);
+  const endedDetail = await fetch(`${baseUrl}/api/v1/runs/${endedRunId}`, {
+    headers: portalHeaders(ownerToken, owner),
+  });
+  assert.equal(endedDetail.status, 200);
+  assert.equal((await endedDetail.json() as Record<string, any>).canStop, false);
+
   assert.equal((await stop(activeRunId, memberToken, member)).status, 403);
   assert.equal((await stop(activeRunId, foreignToken, foreignOwner)).status, 404);
   assert.equal((await stop(activeRunId, ownerToken, owner, "")).status, 400);
@@ -2171,6 +2185,19 @@ test("tenant owners and admins stop only their active runs without claiming revo
     reason: "No longer needed.",
     requestedAt: changed!.document.metadata.updatedAt,
   });
+  const stoppingDetail = await fetch(`${baseUrl}/api/v1/runs/${activeRunId}`, {
+    headers: portalHeaders(ownerToken, owner),
+  });
+  assert.equal(stoppingDetail.status, 200);
+  const stoppingRead = await stoppingDetail.json() as Record<string, any>;
+  assert.equal(stoppingRead.canStop, false);
+  assert.deepEqual(stoppingRead.stop, {
+    state: "stopping",
+    requestedBy: { id: owner },
+    reason: "No longer needed.",
+    requestedAt: stoppingRead.stop.requestedAt,
+  });
+  assert.ok(Number.isFinite(Date.parse(stoppingRead.stop.requestedAt)));
   assert.deepEqual(changed!.document.status, {
     observedGeneration: 1,
     conditions: [],
@@ -2258,6 +2285,11 @@ test("tenant owners and admins stop only their active runs without claiming revo
   assert.deepEqual(confirmedRun.status, confirmedStatus);
   assert.equal(confirmedRun.metadata.generation, 2);
   assert.notEqual(confirmedRun.metadata.resourceVersion, changed!.document.metadata.resourceVersion);
+  const revokedDetail = await fetch(`${baseUrl}/api/v1/runs/${activeRunId}`, {
+    headers: portalHeaders(ownerToken, owner),
+  });
+  assert.equal(revokedDetail.status, 200);
+  assert.equal((await revokedDetail.json() as Record<string, any>).stop.state, "revoked");
   const replayedConfirmation = await updateStatus(
     backend,
     activeRunId,

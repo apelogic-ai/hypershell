@@ -3237,6 +3237,19 @@ export interface components {
             };
         };
         PortalRunDetail: components["schemas"]["PortalRunSummary"] & {
+            /** @description Whether the signed-in tenant user may request a stop for this active Run. */
+            canStop: boolean;
+            /** @description The connection references recorded on this Run. */
+            connections: components["schemas"]["objectReference"][];
+            /** @description The recorded stop request and whether backend revocation is still stopping or confirmed revoked. */
+            stop?: {
+                /** @description Known values are stopping and revoked; clients handle unknown values. */
+                state: string;
+                requestedBy: components["schemas"]["objectReference"];
+                reason: string;
+                /** Format: date-time */
+                requestedAt: string;
+            };
             admission: {
                 /** @description Known values are allowed, refused and held; clients handle unknown values. */
                 decision: string;

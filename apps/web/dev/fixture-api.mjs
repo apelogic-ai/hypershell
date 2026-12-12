@@ -678,7 +678,15 @@ const heldRuns = new Map([["run-5c2e9a", {
   state: "held",
 }]]);
 
+const activeRunId = "run-7d3b1e";
 const runSummaries = [{
+  runId: activeRunId,
+  agentId: "support-agent-x1y2",
+  backendId: production.id,
+  roleRef: "governed-entry",
+  status: "Running",
+  startedAt: ago(3),
+}, {
   runId: "run-9f4a2c",
   agentId: "support-agent-x1y2",
   backendId: production.id,
@@ -697,6 +705,8 @@ const runSummaries = [{
 }];
 const runDetails = new Map(runSummaries.map((run) => [run.runId, {
   ...run,
+  canStop: run.runId === activeRunId,
+  connections: run.runId === activeRunId ? [{ id: boundConnectionId }] : [],
   admission: run.result === "held"
     ? { decision: "held", reason: "This run is waiting for approval." }
     : { decision: "allowed" },
@@ -708,6 +718,11 @@ const runDetails = new Map(runSummaries.map((run) => [run.runId, {
   }] : [],
   artifactAccessRequests: [],
 }]));
+function resetActiveRun() {
+  const run = runDetails.get(activeRunId);
+  Object.assign(run, { canStop: true, status: "Running" });
+  delete run.stop;
+}
 const toolCallEvent = (eventId, effect, reason, status) => ({
   eventId,
   sequence: 1,
@@ -840,6 +855,17 @@ async function handle(request, response) {
       if (key === "agents" && value === "reset") {
         registeredAgents.clear();
         registeredAgents.set(registeredAgent.agentId, structuredClone(registeredAgent));
+      }
+      if (key === "runs" && value === "reset") resetActiveRun();
+      if (key === "runs" && value === "revoked") {
+        const run = runDetails.get(activeRunId);
+        run.canStop = false;
+        run.stop = {
+          state: "revoked",
+          requestedBy: { id: user.id },
+          reason: "No longer needed.",
+          requestedAt: ago(0),
+        };
       }
       if (key === "connections" && value === "reset") {
         state.lastConnectionRequest = undefined;
@@ -1133,6 +1159,23 @@ async function handle(request, response) {
     return recordedRun[2]
       ? send(200, { items: runEvents.get(runId) ?? [] })
       : send(200, run);
+  }
+  const stopRun = url.pathname.match(/^\/api\/v1\/runs\/([^/]+)\/stop$/u);
+  if (stopRun && request.method === "POST") {
+    const runId = decodeURIComponent(stopRun[1]);
+    const run = runDetails.get(runId);
+    if (run === undefined) return send(404, { error: "not_found" });
+    const reason = JSON.parse(await body(request) || "{}").reason?.trim();
+    if (!reason) return send(400, { error: "invalid_request" });
+    run.canStop = false;
+    run.stop = {
+      state: "stopping",
+      requestedBy: { id: user.id },
+      reason,
+      requestedAt: ago(0),
+    };
+    response.writeHead(204, { "cache-control": "no-store" });
+    return response.end();
   }
   if (route === "GET /api/v1/held-runs") return send(200, { items: [...heldRuns.values()].filter((run) => run.state === "held") });
   const held = url.pathname.match(/^\/api\/v1\/held-runs\/([^/]+)(\/decision)?$/u);

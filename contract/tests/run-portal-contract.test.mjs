@@ -88,6 +88,19 @@ test("portal run views are evolvable projections, not task input documents", () 
   }
 });
 
+test("a run detail projects stop permission, linked connections, and confirmed state", () => {
+  const detail = openApi.components.schemas.PortalRunDetail.allOf[1];
+  assert.ok(detail.required.includes("canStop"));
+  assert.ok(detail.required.includes("connections"));
+  assert.equal(detail.properties.canStop.type, "boolean");
+  assert.equal(detail.properties.connections.type, "array");
+  assert.deepEqual(
+    detail.properties.stop.required,
+    ["state", "requestedBy", "reason", "requestedAt"],
+  );
+  assert.match(detail.properties.stop.properties.state.description, /stopping.*revoked/iu);
+});
+
 test("a backend-created test run derives its evidence identity from the stored request", () => {
   const operation = openApi.paths["/api/v1/governor/runs/{run_id}"].put;
   assert.deepEqual(
