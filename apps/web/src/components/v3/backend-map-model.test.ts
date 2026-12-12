@@ -20,6 +20,8 @@ function view(): BackendInventoryView {
           { id: "agent:review", role: "agent", displayName: "Review agent", nativeKind: "Agent template", status: "ready", nativeRef: "arn:example:agent/review", nativeDetail: { version: "4", replicas: 2 } },
           { id: "instance:review-1", role: "instance", displayName: "Review run 1", nativeKind: "Sandbox", status: "running" },
           { id: "control:admission", role: "control", displayName: "Admission", nativeKind: "Policy", control: { state: "enforced", note: "Refused starts stop here." } },
+          { id: "control:gateway:tools:request", role: "control", displayName: "Request check", nativeKind: "Gateway interceptor", control: { state: "enforced", note: "The verified request check enforces this path." } },
+          { id: "control:gateway:tools:response", role: "control", displayName: "Response check", nativeKind: "Gateway interceptor", control: { state: "bypass", note: "Another function occupies this slot." }, nativeRef: "arn:example:function/response" },
           { id: "gateway:tools", role: "toolGateway", displayName: "Tool gateway", nativeKind: "Proxy" },
           { id: "target:tickets", role: "toolTarget", displayName: "Tickets", nativeKind: "MCP server" },
           { id: "future:one", role: "futureRole", displayName: "Future resource", nativeKind: "Future kind" },
@@ -27,7 +29,10 @@ function view(): BackendInventoryView {
         edges: [
           { id: "edge:caller", sourceNodeId: "caller:users", targetNodeId: "entry:main", relation: "starts", governance: { state: "enforced", checkNodeId: "control:admission" } },
           { id: "edge:start", sourceNodeId: "entry:main", targetNodeId: "agent:review", relation: "starts", governance: { state: "enforced", checkNodeId: "control:admission" } },
+          { id: "edge:direct", sourceNodeId: "caller:users", targetNodeId: "agent:review", relation: "starts", governance: { state: "bypass" } },
           { id: "edge:tools", sourceNodeId: "agent:review", targetNodeId: "gateway:tools", relation: "reachesToolsVia", governance: { state: "auditOnly", checkNodeId: "control:admission" } },
+          { id: "edge:request-control", sourceNodeId: "control:gateway:tools:request", targetNodeId: "gateway:tools", relation: "controls", governance: { state: "enforced", checkNodeId: "control:gateway:tools:request" }, detail: { slot: "request" } },
+          { id: "edge:response-control", sourceNodeId: "control:gateway:tools:response", targetNodeId: "gateway:tools", relation: "controls", governance: { state: "bypass" }, detail: { slot: "response" } },
           { id: "edge:target", sourceNodeId: "gateway:tools", targetNodeId: "target:tickets", relation: "targets", governance: { state: "notApplicable" } },
           { id: "edge:future", sourceNodeId: "agent:review", targetNodeId: "future:one", relation: "futureRelation", governance: { state: "futureState" } },
           { id: "edge:instance", sourceNodeId: "instance:review-1", targetNodeId: "agent:review", relation: "instanceOf", governance: { state: "notApplicable" } },
@@ -57,24 +62,33 @@ describe("backend map model", () => {
       ["Callers", 1],
       ["Entry gateways", 1],
       ["Agents", 1],
-      ["Dependencies and controls", 3],
+      ["Dependencies and controls", 5],
       ["Tool gateways", 1],
       ["Tool targets", 1],
     ]);
     expect(model.nodes.map((node) => node.title)).not.toContain("Legacy-only agent");
-    expect(model.edges.map(({ id, tone }) => [id, tone])).toEqual([
-      ["edge:caller", "checked"],
-      ["edge:start", "checked"],
-      ["edge:tools", "unchecked"],
-      ["edge:target", "neutral"],
-      ["edge:future", "neutral"],
-      ["edge:instance", "neutral"],
+    expect(model.edges.map(({ id, governance }) => [id, governance])).toEqual([
+      ["edge:caller", "enforced"],
+      ["edge:start", "enforced"],
+      ["edge:direct", "unchecked"],
+      ["edge:tools", "audit"],
+      ["edge:request-control", "enforced"],
+      ["edge:response-control", "unchecked"],
+      ["edge:target", "not-applicable"],
+      ["edge:future", "unknown"],
+      ["edge:instance", "not-applicable"],
     ]);
+    expect(model.nodeById["agent:review"]?.governance).toBe("unchecked");
+    expect(model.nodeById["entry:main"]?.governance).toBe("enforced");
     expect(model.nodeById["instance:review-1"]).toMatchObject({ kind: "dependency", column: "dependencies" });
     expect(model.nodeById["instance:review-1"]?.href).toBeUndefined();
     expect(model.nodeById["future:one"]).toMatchObject({ kind: "resource", column: "dependencies" });
     expect(model.nodeById["future:one"]?.facts).toContainEqual({ label: "Role", value: "Future role" });
     expect(model.edges.find(({ id }) => id === "edge:future")).toMatchObject({ label: "Future state" });
+    expect(model.nodeById["gateway:tools"]?.slots?.map(({ facts: _, ...slot }) => slot)).toEqual([
+      { position: "request", label: "HyperShell check", governance: "enforced", controlId: "control:gateway:tools:request" },
+      { position: "response", label: "Your function", governance: "unchecked", controlId: "control:gateway:tools:response" },
+    ]);
   });
 
   it("shows neutral findings and safe native detail on their affected nodes", () => {
@@ -89,7 +103,8 @@ describe("backend map model", () => {
 
   it("finds the complete connected path", () => {
     expect(connectedNodeIds("target:tickets", buildBackendMapModel(view()).edges)).toEqual(new Set([
-      "target:tickets", "gateway:tools", "agent:review", "future:one", "instance:review-1", "entry:main", "caller:users",
+      "target:tickets", "gateway:tools", "control:gateway:tools:request", "control:gateway:tools:response",
+      "agent:review", "future:one", "instance:review-1", "entry:main", "caller:users",
     ]));
   });
 
@@ -98,5 +113,23 @@ describe("backend map model", () => {
     delete legacy.inventory.graph;
     legacy.inventory.graphStatus = { status: "notReported" };
     expect(buildBackendMapModel(legacy)).toEqual({ columns: [], nodes: [], edges: [], nodeById: {} });
+  });
+
+  it("does not derive gateway slots from provider compatibility arrays", () => {
+    const report = view();
+    report.inventory.graph!.nodes = report.inventory.graph!.nodes.filter((node) => !node.id.includes("control:gateway"));
+    report.inventory.graph!.edges = report.inventory.graph!.edges.filter((edge) => edge.detail?.slot === undefined);
+    report.inventory.gateways = [{
+      gatewayArn: "arn:example:gateway/tools",
+      gatewayId: "tools",
+      name: "Tool gateway",
+      targets: [],
+      interceptorSlots: {
+        request: { classification: "hypershell" },
+        response: { classification: "customer", functionName: "private-detail" },
+      },
+    }];
+
+    expect(buildBackendMapModel(report).nodeById["gateway:tools"]?.slots).toBeUndefined();
   });
 });

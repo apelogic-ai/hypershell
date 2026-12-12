@@ -33,7 +33,8 @@ import {
   type BackendMapModel,
   type BackendMapNode,
   type MapColumnId,
-  type MapEdgeTone,
+  type MapGatewaySlot,
+  type MapGovernance,
   type MapNodeKind,
 } from "./backend-map-model";
 import { ToneChip } from "./tone-chip";
@@ -41,7 +42,7 @@ import { GovernancePlanDetails } from "./governance-plan";
 
 const elk = new ELK();
 const NODE_WIDTH = 292;
-const NODE_HEIGHT = 82;
+const NODE_HEIGHT = 112;
 const COLUMN_GAP = 44;
 const COLUMN_LEFT = 24;
 const COLUMN_TOP = 16;
@@ -59,17 +60,6 @@ interface PanelPosition {
 }
 // Columns are placed in the model's order; the Callers column is present only when a report names direct callers.
 const columnIndex = (model: BackendMapModel, column: MapColumnId) => model.columns.findIndex((candidate) => candidate.id === column);
-const BORDERS = { bad: "border-foreground", warn: "border-tangerine", plain: "border-good" } as const;
-const LETTERS: Record<MapNodeKind, string> = {
-  caller: "C",
-  "entry-gateway": "E",
-  agent: "A",
-  dependency: "D",
-  resource: "?",
-  "tool-gateway": "G",
-  "tool-target": "T",
-  "missing-entry": "!",
-};
 const KINDS: Record<MapNodeKind, string> = {
   caller: "Caller",
   "entry-gateway": "Entry gateway",
@@ -80,6 +70,47 @@ const KINDS: Record<MapNodeKind, string> = {
   "tool-target": "Tool target",
   "missing-entry": "Missing entry gateway",
 };
+const GOVERNANCE_BORDER: Record<MapGovernance, string> = {
+  enforced: "border-hunter border-solid",
+  audit: "border-tangerine border-solid",
+  unchecked: "border-tangerine border-dashed",
+  "not-applicable": "border-muted-foreground border-dotted",
+  unknown: "border-border border-solid",
+};
+
+function TypeIcon({ kind }: { kind: MapNodeKind }) {
+  const content = (() => {
+    switch (kind) {
+      case "caller": return <><circle cx="8" cy="6" r="2.5" /><path d="M3.5 14c.7-3 2.3-4.5 4.5-4.5s3.8 1.5 4.5 4.5" /></>;
+      case "entry-gateway": return <><rect x="2.5" y="3" width="8" height="10" rx="1.5" /><path d="m8 8 5.5 0m-2-2 2 2-2 2" /></>;
+      case "agent": return <><rect x="2.5" y="2.5" width="11" height="11" rx="2" /><circle cx="6" cy="7" r="1" /><circle cx="10" cy="7" r="1" /><path d="M6 10h4" /></>;
+      case "dependency": return <><path d="m8 2.5 5.5 5.5L8 13.5 2.5 8z" /><path d="M5.2 8h5.6" /></>;
+      case "tool-gateway": return <><path d="M2.5 4.5h4v7h-4zM9.5 2.5h4v4h-4zM9.5 9.5h4v4h-4zM6.5 8h3" /></>;
+      case "tool-target": return <><circle cx="8" cy="8" r="5.5" /><circle cx="8" cy="8" r="2" /></>;
+      case "missing-entry": return <><path d="M8 2.5 14 13H2z" /><path d="M8 6v3M8 11h.01" /></>;
+      default: return <><circle cx="8" cy="8" r="5.5" /><path d="M6.5 6.5a1.7 1.7 0 1 1 2.3 1.6c-.8.3-.8.8-.8 1.4M8 11.5h.01" /></>;
+    }
+  })();
+  return <svg aria-hidden viewBox="0 0 16 16" className="size-4 fill-none stroke-current stroke-[1.4]">{content}</svg>;
+}
+
+function SlotMarker({ slot }: { slot: MapGatewaySlot }) {
+  const style = slot.governance === "enforced"
+    ? "border-hunter bg-good text-hunter"
+    : slot.governance === "unchecked"
+      ? "border-tangerine bg-warn text-foreground"
+      : slot.governance === "not-applicable"
+        ? "border-muted-foreground bg-card text-muted-foreground"
+        : "border-border bg-table-head text-muted-foreground";
+  const icon = slot.label === "Free" ? "○" : slot.label === "HyperShell check" ? "✓" : slot.label === "Your function" ? "◆" : "!";
+  return (
+    <span className={`flex min-w-0 items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[11px] leading-tight ${style}`}>
+      <span aria-hidden className="font-bold">{icon}</span>
+      <span className="font-semibold capitalize">{slot.position}</span>
+      <span className="truncate">{slot.label}</span>
+    </span>
+  );
+}
 
 interface MapNodeData extends Record<string, unknown> {
   item: BackendMapNode;
@@ -92,13 +123,6 @@ type FlowNode = Node<MapNodeData, "map">;
 
 function NodeCard({ item, selected, dimmed, onFocus, showHandles = true, showChips = false }: MapNodeData & { showHandles?: boolean; showChips?: boolean }) {
   const tone = cardTone(item.chips);
-  const chip = item.kind === "agent"
-    ? "bg-hunter text-white"
-    : item.kind === "tool-target" || item.kind === "dependency"
-      ? "border border-muted-foreground bg-white text-foreground"
-      : item.kind === "missing-entry" || item.kind === "caller"
-        ? "bg-foreground text-background"
-        : "bg-olive text-foreground";
   return (
     <button
       type="button"
@@ -106,16 +130,23 @@ function NodeCard({ item, selected, dimmed, onFocus, showHandles = true, showChi
       aria-pressed={selected}
       data-dimmed={String(dimmed)}
       data-tone={tone}
+      data-governance={item.governance}
       onFocus={() => onFocus(item.id)}
       onBlur={() => onFocus(undefined)}
-      className={`flex h-full w-full items-center gap-2 rounded-[10px] border bg-card px-2.5 text-left shadow-sm transition-[opacity,box-shadow] ${BORDERS[tone]} ${item.kind === "missing-entry" ? "border-dashed" : ""} ${selected ? "ring-2 ring-tangerine ring-offset-2" : ""} ${dimmed ? "opacity-30" : "opacity-100"}`}
+      className={`flex h-full w-full flex-col justify-center gap-1.5 rounded-[10px] border-2 bg-card px-2.5 text-left shadow-sm transition-[opacity,box-shadow] ${GOVERNANCE_BORDER[item.governance]} ${selected ? "ring-2 ring-tangerine ring-offset-2" : ""} ${dimmed ? "opacity-30" : "opacity-100"}`}
     >
-      <span className={`flex size-6 shrink-0 items-center justify-center rounded-[6px] text-xs font-bold ${chip}`}>{LETTERS[item.kind]}</span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className={`font-mono text-[13px] font-semibold ${item.sub === "" ? "line-clamp-3 whitespace-normal leading-snug [overflow-wrap:anywhere]" : "truncate"}`}>{item.title}</span>
-        {item.sub === "" ? null : <span className={`text-[11px] leading-tight text-muted-foreground ${item.sub.includes("\n") ? "line-clamp-2 whitespace-pre-line" : "truncate"}`}>{item.sub}</span>}
-        {showChips ? <span className="mt-1 flex flex-wrap gap-1">{item.chips.map((badge) => <ToneChip key={badge.label} chip={badge} />)}</span> : null}
+      <span className="flex w-full min-w-0 items-center gap-2">
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-border bg-table-head text-foreground"><TypeIcon kind={item.kind} /></span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className={`font-mono text-[13px] font-semibold ${item.sub === "" ? "line-clamp-2 whitespace-normal leading-snug [overflow-wrap:anywhere]" : "truncate"}`}>{item.title}</span>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 rounded-full border border-border bg-table-head px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground">{KINDS[item.kind]}</span>
+            {item.sub === "" ? null : <span className={`min-w-0 text-[11px] leading-tight text-muted-foreground ${item.sub.includes("\n") ? "line-clamp-2 whitespace-pre-line" : "truncate"}`}>{item.sub}</span>}
+          </span>
+          {showChips ? <span className="mt-1 flex flex-wrap gap-1">{item.chips.map((badge) => <ToneChip key={badge.label} chip={badge} />)}</span> : null}
+        </span>
       </span>
+      {item.slots === undefined ? null : <span className="grid w-full grid-cols-1 gap-1 md:grid-cols-2">{item.slots.map((slot) => <SlotMarker key={slot.position} slot={slot} />)}</span>}
       {showHandles ? <>
         <Handle type="target" position={Position.Left} className="!pointer-events-none !size-0 !border-0 !bg-transparent" />
         <Handle type="source" position={Position.Right} className="!pointer-events-none !size-0 !border-0 !bg-transparent" />
@@ -231,59 +262,60 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
 }
 
 function flowEdges(edges: readonly BackendMapEdge[], active: ReadonlySet<string> | undefined, gapsOnly: boolean): Edge[] {
-  const colors: Record<MapEdgeTone, string> = { checked: "#495f41", unchecked: "#ed8332", bypass: "#000000", neutral: "#829078" };
+  const colors: Record<MapGovernance, string> = {
+    enforced: "#495f41",
+    audit: "#c26206",
+    unchecked: "#c26206",
+    "not-applicable": "#9a9a9a",
+    unknown: "#6b7280",
+  };
   return edges.map((edge) => {
-    const { route, ...relationship } = edge;
+    const { route, path, ...relationship } = edge;
     const emphasized = active === undefined || (active.has(edge.source) && active.has(edge.target));
-    const dimmed = !emphasized || (gapsOnly && (edge.tone === "checked" || edge.tone === "neutral"));
-    const dashed = edge.tone === "unchecked" || edge.tone === "bypass";
+    const dimmed = !emphasized || (gapsOnly && (edge.governance === "enforced" || edge.governance === "not-applicable"));
+    const dashed = edge.governance === "unchecked";
+    const dotted = edge.governance === "not-applicable";
     return {
       ...relationship,
-      ...(edge.tone === "bypass" ? { type: "bypass" } : route === undefined ? {} : { type: route }),
-      className: dashed ? "map-edge-animated" : "",
-      markerEnd: { type: MarkerType.ArrowClosed, color: colors[edge.tone], width: 16, height: 16 },
+      ...(path === "bypass" ? { type: "bypass" } : route === undefined ? {} : { type: route }),
+      className: `map-edge-${edge.governance}${dashed ? " map-edge-animated" : ""}`,
+      markerEnd: { type: MarkerType.ArrowClosed, color: colors[edge.governance], width: 16, height: 16 },
       style: {
-        stroke: colors[edge.tone],
+        stroke: colors[edge.governance],
         strokeWidth: emphasized ? 2.5 : 2,
-        strokeDasharray: dashed ? "8 6" : undefined,
+        strokeDasharray: dashed ? "8 6" : dotted ? "2 6" : undefined,
         opacity: dimmed ? 0.12 : 1,
       },
     };
   });
 }
 
-function MapLegend() {
-  return (
-    <div aria-label="Path legend" className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
-      <span className="flex items-center gap-1.5"><span className="h-0 w-8 border-t-2 border-hunter" />Enforced</span>
-      <span className="flex items-center gap-1.5"><span className="map-legend-dash h-0 w-8 border-t-2 border-dashed border-tangerine" />Not enforced</span>
-      <span className="flex items-center gap-1.5"><span className="map-legend-dash h-0 w-8 border-t-2 border-dashed border-foreground" />Bypass</span>
-      <span className="flex items-center gap-1.5"><span className="h-0 w-8 border-t-2 border-muted-foreground" />Descriptive</span>
-    </div>
-  );
-}
+const LEGEND_KINDS: Array<{ kind: MapNodeKind; label: string; count: (model: BackendMapModel) => number }> = [
+  { kind: "caller", label: "Caller", count: (model) => model.nodes.filter((node) => node.kind === "caller").length },
+  { kind: "entry-gateway", label: "Entry gateway", count: (model) => model.nodes.filter((node) => node.kind === "entry-gateway").length },
+  { kind: "agent", label: "Agent", count: (model) => model.nodes.filter((node) => node.kind === "agent").length },
+  { kind: "dependency", label: "Dependency", count: (model) => model.nodes.filter((node) => node.kind === "dependency" || node.kind === "resource").length },
+  { kind: "tool-gateway", label: "Tool gateway", count: (model) => model.nodes.filter((node) => node.kind === "tool-gateway").length },
+  { kind: "tool-target", label: "Tool target", count: (model) => model.nodes.filter((node) => node.kind === "tool-target").length },
+];
 
-function ColumnLabels({ model, nodes, viewport }: {
-  model: BackendMapModel;
-  nodes: FlowNode[];
-  viewport: { x: number; zoom: number };
-}) {
+function MapLegend({ model }: { model: BackendMapModel }) {
   return (
-    <div data-testid="backend-map-column-labels" className="relative h-[33px] shrink-0 overflow-hidden border-b border-good bg-map-column/95">
-      {model.columns.map((column, index) => {
-        const columnX = nodes.find((node) => node.data.item.column === column.id)?.position.x
-          ?? COLUMN_LEFT + index * (NODE_WIDTH + COLUMN_GAP);
-        return (
-          <span
-            key={column.id}
-            data-column-id={column.id}
-            style={{ left: viewport.x + columnX * viewport.zoom, width: NODE_WIDTH * viewport.zoom }}
-            className="absolute inset-y-0 flex items-center justify-between gap-2 px-2 text-[11px] font-bold uppercase tracking-[.05em] text-hunter"
-          >
-            {column.label}<span className="font-mono font-normal text-muted-foreground">{column.nodeIds.length}</span>
+    <div aria-label="Map legend" className="flex flex-1 flex-wrap justify-end gap-x-4 gap-y-2 text-[11px] text-muted-foreground">
+      <span className="flex flex-wrap gap-x-3 gap-y-1.5" aria-label="Resource types">
+        {LEGEND_KINDS.map(({ kind, label, count }) => (
+          <span key={kind} className="flex items-center gap-1">
+            <span className="flex size-5 items-center justify-center rounded-[5px] border border-border bg-table-head text-foreground"><TypeIcon kind={kind} /></span>
+            <span>{label}</span><span className="font-mono">{count(model)}</span>
           </span>
-        );
-      })}
+        ))}
+      </span>
+      <span className="flex flex-wrap gap-x-3 gap-y-1.5" aria-label="Governance states">
+        <span className="flex items-center gap-1.5"><span className="h-0 w-6 border-t-2 border-hunter" />Enforced</span>
+        <span className="flex items-center gap-1.5"><span className="h-0 w-6 border-t-2 border-tangerine" />Audit only / fails open</span>
+        <span className="flex items-center gap-1.5"><span className="map-legend-dash h-0 w-6 border-t-2 border-dashed border-tangerine" />Not checked / bypass</span>
+        <span className="flex items-center gap-1.5"><span className="h-0 w-6 border-t-2 border-dotted border-muted-foreground" />Not applicable</span>
+      </span>
     </div>
   );
 }
@@ -403,7 +435,6 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
 
   return (
     <div ref={canvasRef} data-testid="backend-map-canvas" style={{ height: canvasHeight }} className="flex min-w-0 flex-col overflow-hidden rounded-card border border-good bg-[#f7fbf1]">
-      <ColumnLabels model={model} nodes={layout} viewport={viewport} />
       <div
         ref={flowRef}
         onPointerDown={(event) => {
@@ -456,7 +487,7 @@ function MobileColumn({ label, nodes, selected, active, gapsOnly, onSelect }: {
       {nodes.length === 0 ? <p className="m-0 text-xs text-muted-foreground">None reported.</p> : (
         <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
           {nodes.map((node) => (
-            <li key={node.id} className="min-h-[78px]" onClick={() => onSelect(node.id)}>
+            <li key={node.id} className="min-h-[112px]" onClick={() => onSelect(node.id)}>
               <NodeCard
                 item={node}
                 selected={selected === node.id}
@@ -492,6 +523,23 @@ function DetailPanel({ backendId, node, onClose }: { backendId: string; node: Ba
           </div>
         ))}
       </dl>
+      {node.slots === undefined ? null : (
+        <div className="flex flex-col gap-2">
+          <h4 className="m-0 text-xs font-bold text-hunter">Gateway slots</h4>
+          {node.slots.map((slot) => (
+            <details key={slot.position} className="rounded-control border border-row-line p-2 text-xs">
+              <summary className="cursor-pointer"><SlotMarker slot={slot} /></summary>
+              <dl className="m-0 mt-2 !block">
+                {slot.facts.map((fact) => (
+                  <div key={fact.label} className="flex justify-between gap-3 border-t border-row-line py-1.5 first:border-t-0">
+                    <dt className="text-muted-foreground">{fact.label}</dt><dd className="m-0 text-right [overflow-wrap:anywhere]">{fact.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          ))}
+        </div>
+      )}
       <div className="flex flex-col gap-2">
         <h4 className="m-0 text-xs font-bold text-hunter">Gaps</h4>
         {node.gaps.length === 0
@@ -590,7 +638,7 @@ export function BackendMap({ view }: { view: BackendInventoryView }) {
             </button>
           ))}
         </div>
-        <MapLegend />
+        <MapLegend model={model} />
       </div>
       <div
         data-testid="backend-map-desktop"
