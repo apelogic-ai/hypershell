@@ -96,8 +96,9 @@ async function insertAgentBackend(
   tenantId: string,
   launcherArn: string,
   tools: Array<{ name: string; action: "read" | "write" | "delete" }>,
-): Promise<void> {
-  const backend = await insertBackend(tenantId);
+  instanceId?: string,
+): Promise<{ backendId: string; credential: string; sessionId: string }> {
+  const backend = await insertBackend(tenantId, instanceId);
   const resource = backendResource(backend.backendId);
   resource.spec.capabilities.connectionKinds = [{ kind: "example", tools }];
   await sql`
@@ -116,6 +117,7 @@ async function insertAgentBackend(
     INSERT INTO backend_inventories (backend_id, tenant_id, request_id, inventory, reported_at)
     VALUES (${backend.backendId}, ${tenantId}, null, ${sql.json(discovered)}, now())
   `;
+  return backend;
 }
 
 async function accessToken(clientId: string, secret: string): Promise<Response> {
@@ -252,7 +254,7 @@ before(async () => {
 
 beforeEach(async () => {
   await sql`
-    TRUNCATE held_run_decisions, held_runs, tenant_owners, end_user_identities, end_users, portal_read_audit, inventory_reports, agent_connections, registered_agents, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
+    TRUNCATE run_request_status_updates, run_requests, held_run_decisions, held_runs, tenant_owners, end_user_identities, end_users, portal_read_audit, inventory_reports, agent_connections, registered_agents, connection_status_updates, connection_authorization_requests, connections, backend_inventories, discovery_status_updates,
              discovery_requests, run_event_batches, run_events, run_admission_attempts,
              runs, authority_status_updates, authority_admission_attempts,
              authority_resources, governor_registration_attempts, governor_credentials,
@@ -462,6 +464,185 @@ test("tenant owners register, edit and unregister a catalog-scoped agent envelop
       definition_hash: otherTenant.definitionHash,
     },
   ]);
+});
+
+test("an owner creates an exact-tool RunRequest and the enrolled backend prepares its short-lived grant", async () => {
+  const owner = randomUUID();
+  const member = randomUUID();
+  const foreignOwner = randomUUID();
+  await sql`
+    INSERT INTO end_users (user_id, tenant_id, created_at) VALUES
+      (${sql.uuid(owner)}, 'tenant-one', now()),
+      (${sql.uuid(member)}, 'tenant-one', now()),
+      (${sql.uuid(foreignOwner)}, 'tenant-two', now())
+  `;
+  await sql`
+    INSERT INTO tenant_owners (tenant_id, user_id, created_at) VALUES
+      ('tenant-one', ${sql.uuid(owner)}, now()),
+      ('tenant-two', ${sql.uuid(foreignOwner)}, now())
+  `;
+  const launcherArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/shared";
+  const backendPrincipal = "arn:aws:iam::example-account:role/backend-runner";
+  const backend = await insertAgentBackend("tenant-one", launcherArn, [
+    { name: "issues.read", action: "read" },
+    { name: "issues.edit", action: "write" },
+  ], backendPrincipal);
+  const foreignBackend = await insertAgentBackend(
+    "tenant-two",
+    "arn:aws:bedrock-agentcore:example-region:other-example-account:runtime/shared",
+    [{ name: "issues.read", action: "read" }],
+    "arn:aws:iam::other-example-account:role/backend-runner",
+  );
+  await sql`
+    INSERT INTO registered_agents (
+      tenant_id, agent_id, display_name, launcher_arn, owner_ref, tools, created_at, updated_at
+    ) VALUES
+      ('tenant-one', 'review-agent', 'Review agent', ${launcherArn}, 'platform-team',
+       ${sql.json(["issues.read", "issues.delete"])}, now(), now()),
+      ('tenant-two', 'review-agent', 'Other review agent',
+       'arn:aws:bedrock-agentcore:example-region:other-example-account:runtime/shared',
+       'other-team', ${sql.json(["issues.read"])}, now(), now())
+  `;
+  const ownerToken = await userTokenFor(0, owner);
+  const memberToken = await userTokenFor(0, member);
+  const foreignToken = await userTokenFor(1, foreignOwner);
+  const create = (token: string, body: unknown) => fetch(
+    `${baseUrl}/api/v1/agents/review-agent/test-runs`,
+    {
+      method: "POST",
+      headers: {
+        ...portalHeaders(token, decodeJwt(token).user_id as string),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    },
+  );
+  const input = {
+    tools: ["issues.read"],
+    prompt: "Summarize the open items.",
+    spendCap: { amount: "1.00", currency: "USD" },
+  };
+
+  assert.equal((await create(memberToken, input)).status, 403);
+  assert.equal((await create(foreignToken, { ...input, tools: ["issues.edit"] })).status, 400);
+  for (const invalid of [
+    { ...input, tools: [] },
+    { ...input, tools: ["issues.edit"] },
+    { ...input, tools: ["issues.delete"] },
+    { tools: input.tools, prompt: input.prompt },
+  ]) {
+    const refused = await create(ownerToken, invalid);
+    assert.equal(refused.status, 400, await refused.clone().text());
+  }
+
+  const accepted = await create(ownerToken, input);
+  assert.equal(accepted.status, 202, await accepted.clone().text());
+  const view = await accepted.json() as Record<string, any>;
+  assert.equal(view.phase, "Pending");
+  assert.equal("prompt" in view, false);
+  assert.equal(JSON.stringify(view).includes(input.prompt), false);
+  const requestId = view.requestId as string;
+
+  const listed = await fetch(`${baseUrl}/api/v1/governor/resources?limit=100`, {
+    headers: governorHeaders(backend),
+  });
+  assert.equal(listed.status, 200, await listed.clone().text());
+  const resources = await listed.json() as { items: Array<Record<string, any>> };
+  const request = resources.items.find((item) => item.kind === "RunRequest");
+  assert.ok(request);
+  assert.equal(request.metadata.id, requestId);
+  assert.deepEqual(request.spec, {
+    backendRef: { id: backend.backendId },
+    agentRef: { id: "review-agent" },
+    launcherRef: { id: launcherArn },
+    principal: { userRef: { id: owner } },
+    tools: ["issues.read"],
+    prompt: input.prompt,
+    spendCap: input.spendCap,
+    notAfter: request.spec.notAfter,
+  });
+  assert.ok(Date.parse(request.spec.notAfter) > Date.now());
+  assert.equal((await sql<Array<{ count: string }>>`
+    SELECT count(*)::text AS count FROM authority_resources WHERE kind = 'FlowGrant'
+  `)[0]?.count, "0");
+
+  const prepare = (target: typeof backend, principal: string, updateId = randomUUID()) => fetch(
+    `${baseUrl}/api/v1/governor/resources/RunRequest/${requestId}/status`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(target), "content-type": "application/json", "x-request-id": updateId },
+      body: JSON.stringify({
+        updateId,
+        resourceVersion: request.metadata.resourceVersion,
+        status: {
+          observedGeneration: 1,
+          conditions: [],
+          phase: "Prepared",
+          callerPrincipal: principal,
+          harnessId: "review-harness",
+        },
+      }),
+    },
+  );
+  const wrongPrincipal = await prepare(backend, "arn:aws:iam::example-account:role/other-runner");
+  assert.equal(wrongPrincipal.status, 403);
+  assert.match((await wrongPrincipal.json() as { reason: string }).reason, /enrolled backend identity/u);
+  assert.equal((await prepare(foreignBackend, backendPrincipal)).status, 404);
+
+  const prepareId = randomUUID();
+  const prepared = await prepare(backend, backendPrincipal, prepareId);
+  assert.equal(prepared.status, 200, await prepared.clone().text());
+  const preparedRequest = await prepared.json() as Record<string, any>;
+  assert.equal(preparedRequest.status.phase, "Prepared");
+  assert.equal(preparedRequest.spec.prompt, input.prompt);
+  assert.ok(preparedRequest.spec.flowGrantRef);
+  const replay = await prepare(backend, backendPrincipal, prepareId);
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.deepEqual(await replay.json(), preparedRequest);
+  const changedReplay = await prepare(
+    backend,
+    "arn:aws:iam::example-account:role/other-runner",
+    prepareId,
+  );
+  assert.equal(changedReplay.status, 409);
+  assert.match((await changedReplay.json() as { reason: string }).reason, /already used/u);
+  const [grant] = await sql<Array<{ document: Record<string, any> }>>`
+    SELECT document FROM authority_resources
+    WHERE kind = 'FlowGrant' AND resource_id = ${preparedRequest.spec.flowGrantRef.id}
+  `;
+  assert.ok(grant);
+  const signed = grant.document.spec.signed;
+  assert.deepEqual(signed.principal, {
+    userRef: { id: owner },
+    agentRef: { id: "review-agent" },
+    launcherRef: { id: launcherArn },
+    allowedHarnesses: ["review-harness"],
+    callerPrincipals: [backendPrincipal],
+  });
+  assert.deepEqual(signed.toolsByStep, { [requestId]: ["issues.read"] });
+  assert.deepEqual(signed.launcherToolsByStep, { [requestId]: ["issues.read"] });
+  assert.deepEqual(signed.spendCap, input.spendCap);
+  assert.equal(signed.notAfter, request.spec.notAfter);
+
+  const read = await fetch(`${baseUrl}/api/v1/test-runs/${requestId}`, {
+    headers: portalHeaders(ownerToken, owner),
+  });
+  assert.equal(read.status, 200);
+  const readView = await read.json() as Record<string, unknown>;
+  assert.equal(readView.phase, "Prepared");
+  assert.equal(JSON.stringify(readView).includes(input.prompt), false);
+  assert.equal((await fetch(`${baseUrl}/api/v1/test-runs/${requestId}`, {
+    headers: portalHeaders(foreignToken, foreignOwner),
+  })).status, 404);
+
+  await sql`
+    UPDATE run_requests
+    SET resource = jsonb_set(resource, '{spec,notAfter}', to_jsonb('2020-01-01T00:00:00Z'::text))
+    WHERE request_id = ${requestId}
+  `;
+  const expired = await prepare(backend, backendPrincipal);
+  assert.equal(expired.status, 409);
+  assert.match((await expired.json() as { reason: string }).reason, /expired/u);
 });
 
 after(async () => {

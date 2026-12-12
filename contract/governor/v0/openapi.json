@@ -358,6 +358,60 @@
         }
       }
     },
+    "/api/v1/agents/{agent_id}/test-runs": {
+      "post": {
+        "x-hypershell-stability": "internal",
+        "summary": "Request a governed test run",
+        "description": "Lets a signed-in tenant owner request a run for a registered agent. The complete tool set must be inside both the current launcher catalog and agent envelope. The prompt is user content and is never logged or copied to events or errors.",
+        "parameters": [
+          { "$ref": "#/components/parameters/AgentId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [{ "PortalAccessToken": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TestRunCreateRequest" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The request is waiting for its authenticated backend.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TestRunView" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/test-runs/{request_id}": {
+      "get": {
+        "x-hypershell-stability": "internal",
+        "summary": "Read a governed test run request",
+        "description": "Returns the tenant-scoped status without returning the prompt or signed FlowGrant.",
+        "parameters": [
+          { "$ref": "#/components/parameters/RequestId" },
+          { "$ref": "#/components/parameters/ActingUser" }
+        ],
+        "security": [{ "PortalAccessToken": [] }],
+        "responses": {
+          "200": {
+            "description": "The request status is returned.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TestRunView" }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/agents/{agent_id}/connections": {
       "get": {
         "x-hypershell-stability": "internal",
@@ -976,7 +1030,7 @@
       "put": {
         "x-hypershell-stability": "internal",
         "summary": "Replace a resource's observed status",
-        "description": "Accepts an idempotent status update for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AuthorizationRequest, AgentDefinition, Backend, DiscoveryRequest, and Run. Authority resources use it to report Applied acceptance or rejection. Connection producers use ConnectionStatusUpdate; a terminal Connection update removes its submitted ciphertext. A vault backend uses AuthorizationRequestStatusUpdate to publish only its consent URL and opaque session reference.",
+        "description": "Accepts an idempotent status update for PolicySnapshot, FlowGrant, BudgetLease, ApprovalRecord, Connection, AuthorizationRequest, AgentDefinition, Backend, DiscoveryRequest, RunRequest, and Run. Authority resources use it to report Applied acceptance or rejection. Connection producers use ConnectionStatusUpdate; a terminal Connection update removes its submitted ciphertext. A vault backend uses AuthorizationRequestStatusUpdate to publish only its consent URL and opaque session reference. A RunRequest preparation binds the enrolled backend caller and one harness before the control plane issues its FlowGrant.",
         "parameters": [
           { "$ref": "#/components/parameters/XRequestId" },
           { "$ref": "#/components/parameters/Kind" },
@@ -997,7 +1051,8 @@
                 "anyOf": [
                   { "$ref": "#/components/schemas/StatusUpdate" },
                   { "$ref": "#/components/schemas/ConnectionStatusUpdate" },
-                  { "$ref": "#/components/schemas/AuthorizationRequestStatusUpdate" }
+                  { "$ref": "#/components/schemas/AuthorizationRequestStatusUpdate" },
+                  { "$ref": "#/components/schemas/RunRequestStatusUpdate" }
                 ]
               }
             }
@@ -1899,6 +1954,7 @@
       "AgentInventory": { "$ref": "./agent-inventory.schema.json" },
       "ApprovalRecord": { "$ref": "./approval-record.schema.json" },
       "AuthorizationRequest": { "$ref": "./authorization-request.schema.json" },
+      "RunRequest": { "$ref": "./run-request.schema.json" },
       "Backend": { "$ref": "./backend.schema.json" },
       "BudgetLease": { "$ref": "./budget-lease.schema.json" },
       "Connection": { "$ref": "./connection.schema.json" },
@@ -2264,6 +2320,36 @@
             "uniqueItems": true,
             "items": { "type": "string", "minLength": 1 }
           }
+        }
+      },
+      "TestRunCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because unknown fields could change the requested task or authority. The prompt is user content and is never logged or copied to events or errors.",
+        "required": ["tools", "prompt", "spendCap"],
+        "properties": {
+          "tools": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "prompt": { "type": "string", "minLength": 1 },
+          "spendCap": { "$ref": "#/components/schemas/Money" }
+        }
+      },
+      "TestRunView": {
+        "type": "object",
+        "description": "The safe portal view. It never includes the prompt or signed FlowGrant.",
+        "required": ["requestId", "agentId", "phase", "expiresAt"],
+        "properties": {
+          "requestId": { "type": "string", "minLength": 1 },
+          "agentId": { "type": "string", "minLength": 1 },
+          "phase": { "type": "string", "minLength": 1 },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "runId": { "type": "string", "minLength": 1 },
+          "resultText": { "type": "string" },
+          "failureReason": { "type": "string", "minLength": 1 }
         }
       },
       "EnrollmentCreated": {
@@ -3205,6 +3291,32 @@
               "phase": { "const": "AwaitingConfirmation" },
               "authorizationUrl": { "type": "string", "format": "uri" },
               "sessionUri": { "type": "string", "minLength": 1, "maxLength": 2048 }
+            }
+          }
+        }
+      },
+      "RunRequestStatusUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because only the authenticated backend's non-sensitive preparation observation may be accepted. Prompt and result content are forbidden here.",
+        "required": ["updateId", "resourceVersion", "status"],
+        "properties": {
+          "updateId": { "type": "string", "minLength": 1 },
+          "resourceVersion": { "type": "string", "minLength": 1 },
+          "status": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Strict because preparation may report only the backend's exact caller principal and harness identity.",
+            "required": ["observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId"],
+            "properties": {
+              "observedGeneration": { "type": "integer", "minimum": 0 },
+              "conditions": {
+                "type": "array",
+                "items": { "$ref": "./common.schema.json#/$defs/condition" }
+              },
+              "phase": { "const": "Prepared" },
+              "callerPrincipal": { "type": "string", "minLength": 1 },
+              "harnessId": { "type": "string", "minLength": 1 }
             }
           }
         }

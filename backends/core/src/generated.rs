@@ -2087,6 +2087,12 @@ pub struct FlowGrantSignedPrincipal {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub launcher_ref: ::std::option::Option<StrictObjectReference>,
+    #[doc = "The signed-in person who requested this task. It is separate from the backend transport caller."]
+    #[serde(
+        rename = "userRef",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub user_ref: ::std::option::Option<StrictObjectReference>,
 }
 #[doc = "`FlowGrantSpec`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
