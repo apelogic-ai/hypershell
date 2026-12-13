@@ -51,6 +51,9 @@ const ROW_GAP = 20;
 const FIT_PADDING = "3%";
 const MIN_ZOOM = 0.25;
 const FIT_MAX_ZOOM = 1.15;
+// The default view never shrinks the map below 100% to fit it in: a wide or tall map pans instead, so its text stays
+// readable however many resources it shows. Manual zoom can still go down to MIN_ZOOM.
+const FIT_MIN_ZOOM = 1;
 const PANEL_WIDTH = 280;
 const PANEL_GAP = 12;
 const PANEL_MARGIN = 12;
@@ -361,7 +364,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
   }, [minimumCanvasHeight]);
 
   const fitToTop = useCallback(async (next: FlowNode[]) => {
-    await fitView({ padding: FIT_PADDING, maxZoom: FIT_MAX_ZOOM, duration: 0 });
+    await fitView({ padding: FIT_PADDING, minZoom: FIT_MIN_ZOOM, maxZoom: FIT_MAX_ZOOM, duration: 0 });
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const viewport = getViewport();
     const firstX = Math.min(...next.map((node) => node.position.x));

@@ -715,6 +715,142 @@ fn evidence_gaps_keep_only_the_one_line_fix() {
 }
 
 #[test]
+fn governance_graph_shows_referenced_memory_built_in_tools_and_credential_providers_only() {
+    let mut report = inventory(true);
+    let resource = |kind: &str, id: &str, name: &str| -> serde_json::Value {
+        serde_json::json!({
+            "resourceArn": format!("arn:aws:bedrock-agentcore:us-west-2:123456789012:{kind}/{id}"),
+            "resourceId": id,
+            "name": name,
+            "status": "READY"
+        })
+    };
+    report.memories = Some(
+        serde_json::from_value(serde_json::json!([
+            resource("memory", "notes-m1", "Triage notes"),
+            resource("memory", "unused-m2", "Unused memory"),
+        ]))
+        .expect("memories"),
+    );
+    report.browsers = Some(
+        serde_json::from_value(serde_json::json!([resource(
+            "browser",
+            "web-b1",
+            "Research browser"
+        ),]))
+        .expect("browsers"),
+    );
+    report.code_interpreters = Some(
+        serde_json::from_value(serde_json::json!([resource(
+            "code-interpreter",
+            "unused-c1",
+            "Unused interpreter"
+        ),]))
+        .expect("code interpreters"),
+    );
+    let target_ref = format!("{}/target/example-target", report.gateways[0].gateway_arn);
+    report.credential_providers = Some(serde_json::from_value(serde_json::json!([
+        {
+            "credentialProviderArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:token-vault/default/oauth2credentialprovider/tickets",
+            "name": "tickets-oauth",
+            "type": "OAUTH2",
+            "vendor": "CustomOauth2",
+            "targetRefs": [target_ref]
+        },
+        {
+            "credentialProviderArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:token-vault/default/apikeycredentialprovider/unused",
+            "name": "unused-key",
+            "type": "API_KEY",
+            "targetRefs": []
+        }
+    ])).expect("credential providers"));
+    report.runtimes[0].endpoints = serde_json::from_value(serde_json::json!([
+        {
+            "agentRuntimeEndpointArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/example/runtime-endpoint/DEFAULT",
+            "id": "DEFAULT", "name": "DEFAULT", "status": "READY", "liveVersion": "3"
+        }
+    ])).expect("endpoints");
+    report.harnesses = Some(vec![
+        serde_json::from_value(serde_json::json!({
+            "harnessArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:harness/example",
+            "harnessId": "example",
+            "harnessName": "Example harness",
+            "status": "READY",
+            "executionRoleArn": "arn:aws:iam::123456789012:role/example-harness",
+            "memory": {
+                "type": "AGENTCORE_MEMORY",
+                "memoryArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:memory/notes-m1"
+            },
+            "endpoints": [],
+            "hooks": [],
+            "tools": [{
+                "type": "AGENTCORE_BROWSER",
+                "resourceArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:browser/web-b1"
+            }],
+            "versions": []
+        }))
+        .expect("managed harness"),
+    ]);
+
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    let named = |name: &str| graph.nodes.iter().find(|node| node.display_name == name);
+    let memory = named("Triage notes").expect("referenced memory node");
+    assert_eq!(
+        (memory.role.as_str(), memory.native_kind.as_str()),
+        ("dependency", "Memory")
+    );
+    assert_eq!(memory.status.as_deref(), Some("READY"));
+    let browser = named("Research browser").expect("referenced browser node");
+    assert_eq!(browser.native_kind, "Browser");
+    let provider = named("tickets-oauth").expect("referenced credential provider node");
+    assert_eq!(provider.native_kind, "OAuth credential provider");
+    for (source, target) in [
+        ("agent:harness:example", memory.id.as_str()),
+        ("agent:harness:example", browser.id.as_str()),
+    ] {
+        assert!(
+            graph.edges.iter().any(|edge| edge.source_node_id == source
+                && edge.target_node_id == target
+                && edge.relation == "dependsOn"),
+            "{source} -> {target}"
+        );
+    }
+    let target_node = graph
+        .nodes
+        .iter()
+        .find(|node| node.role == "toolTarget")
+        .expect("tool target");
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|edge| edge.source_node_id == target_node.id
+                && edge.target_node_id == provider.id
+                && edge.relation == "dependsOn")
+    );
+    // Nothing references these, so they stay off the map.
+    for unused in ["Unused memory", "Unused interpreter", "unused-key"] {
+        assert!(named(unused).is_none(), "{unused} is not drawn");
+    }
+    // No credential or content values: a provider node carries only its type and vendor.
+    assert_eq!(
+        serde_json::to_value(&provider.native_detail).expect("detail"),
+        serde_json::json!({ "vendor": "CustomOauth2" })
+    );
+    let runtime = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "agent:runtime:example")
+        .expect("runtime node");
+    assert_eq!(
+        runtime.native_detail["endpoints"],
+        serde_json::json!(["DEFAULT (version 3)"])
+    );
+}
+
+#[test]
 fn governance_graph_names_caller_sets_for_the_resource_they_start() {
     let mut report = inventory(true);
     let runtime_arn = report.runtimes[0].agent_runtime_arn.clone();
