@@ -6642,6 +6642,8 @@ class RunStore {
     }
     return this.sql.begin(async (transaction) => {
       const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      // One report per run ID at a time, so identical first deliveries replay instead of racing to insert.
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`run-admission:${runId}`}, 0))`;
       const grants = await transaction<AuthorityRow[]>`
         SELECT kind, resource_id, backend_id, resource_version, signed_digest,
                signing_key_id, signing_public_key, document
@@ -6671,21 +6673,34 @@ class RunStore {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The report's grant is not usable for a Run.");
       }
       const reportedPhase = admittedRunPhase(report.state);
+      // A test run or a CI run owns its ID whether or not its Run exists yet: an entry report never takes it.
+      const otherOrigin = await transaction<Array<{ found: boolean }>>`
+        SELECT EXISTS (SELECT 1 FROM run_requests WHERE request_id = ${runId})
+            OR EXISTS (SELECT 1 FROM run_admission_attempts WHERE run_id = ${runId}) AS found
+      `;
+      if (otherOrigin[0]?.found === true) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The Run was not admitted by this backend's entry.");
+      }
+      // An expired grant admits nothing new. A run it admitted while active may still be reported finished, so the
+      // Run can end; it can never be kept or put back in Pending or Running.
+      const grantActive = flowGrantIsActive(grant, new Date());
       const existing = await transaction<Array<RunRow & { flow_grant_digest: string }>>`
         SELECT run_id, attempt_id, backend_id, role_ref, flow_grant_digest, document
         FROM runs WHERE run_id = ${runId} FOR UPDATE
       `;
       const current = existing[0];
+      if (current === undefined && !grantActive) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The report's grant is no longer active.");
+      }
       if (current !== undefined) {
         if (current.backend_id !== backend.backend_id) {
           throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested Run was not found.");
         }
-        const otherOrigin = await transaction<Array<{ found: boolean }>>`
-          SELECT EXISTS (SELECT 1 FROM run_requests WHERE request_id = ${runId})
-              OR EXISTS (SELECT 1 FROM run_admission_attempts WHERE run_id = ${runId}) AS found
-        `;
-        if (otherOrigin[0]?.found === true || current.flow_grant_digest !== report.grantDigest) {
+        if (current.flow_grant_digest !== report.grantDigest) {
           throw new ApiError(409, "RESOURCE_CONFLICT", "The Run was not admitted by this backend's entry.");
+        }
+        if (!grantActive && reportedPhase !== undefined && (runPhaseRank[reportedPhase] ?? 0) < 2) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The report's grant is no longer active.");
         }
         const phase = current.document.status.phase;
         if (reportedPhase === undefined || reportedPhase === phase) {

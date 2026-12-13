@@ -346,3 +346,48 @@ test("a report needs the Governor session", async () => {
   });
   assert.equal(response.status, 401);
 });
+
+test("an expired grant cannot create a Run, and can only finish one it already admitted", async () => {
+  const expired = await admitFlowGrant({ notAfter: new Date(Date.now() + 2_000).toISOString() });
+  const runId = randomUUID();
+  const created = await putReport(runId, report({ grantDigest: authorityDigest(expired.spec.signed) }));
+  assert.equal(created.status, 201, await created.clone().text());
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+
+  const late = await putReport(randomUUID(), report({ grantDigest: authorityDigest(expired.spec.signed) }));
+  assert.equal(late.status, 409);
+  assert.equal((await sql<Array<{ count: string }>>`SELECT count(*)::text AS count FROM runs`)[0]?.count, "1");
+  // A run outlives its grant only to finish: the grant can no longer keep it Running.
+  const held = await putReport(runId, report({ grantDigest: authorityDigest(expired.spec.signed), state: "held" }));
+  assert.equal(held.status, 409);
+  const finished = await putReport(runId, report({ grantDigest: authorityDigest(expired.spec.signed), state: "completed" }));
+  assert.equal(finished.status, 200, await finished.clone().text());
+  assert.equal((await storedRun(runId))?.status.phase, "Succeeded");
+});
+
+test("a report cannot take the ID of a test run whose Run is not materialized yet", async () => {
+  const requestId = randomUUID();
+  const resource = { kind: "RunRequest", metadata: { id: requestId }, spec: {}, status: { phase: "Running" } };
+  await sql`
+    INSERT INTO run_requests (request_id, tenant_id, backend_id, agent_id, resource_version, resource, created_at, updated_at)
+    VALUES (${requestId}, 'tenant-1', ${backends.first.id}, 'agent-1', 'version-1', ${sql.json(resource)}, now(), now())
+  `;
+  const taken = await putReport(requestId, report());
+  assert.equal(taken.status, 409);
+  assert.equal(await storedRun(requestId), undefined);
+  const [{ stored }] = await sql<Array<{ stored: Record<string, unknown> }>>`
+    SELECT resource AS stored FROM run_requests WHERE request_id = ${requestId}
+  `;
+  assert.deepEqual(stored, resource);
+});
+
+test("identical first deliveries at the same time all succeed and return the same Run", async () => {
+  for (let round = 0; round < 5; round += 1) {
+    const runId = randomUUID();
+    const responses = await Promise.all(Array.from({ length: 8 }, () => putReport(runId, report())));
+    const statuses = responses.map((response) => response.status).sort();
+    assert.deepEqual(statuses, [200, 200, 200, 200, 200, 200, 200, 201], `round ${round}`);
+    const runs = await Promise.all(responses.map((response) => response.json()));
+    for (const run of runs) assert.deepEqual(run, runs[0]);
+  }
+});
