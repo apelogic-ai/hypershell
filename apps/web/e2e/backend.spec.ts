@@ -24,6 +24,36 @@ async function expectReadOnly(page: Page) {
   }
 }
 
+// One smooth edge style: every drawn connector is a move plus cubic curves, never a straight run, a step or a
+// corner, and no edge uses a step or straight type.
+async function expectSmoothEdges(canvas: import("@playwright/test").Locator) {
+  const edges = await canvas.locator(".react-flow__edge").evaluateAll((items) => items.map((item) => ({
+    className: item.getAttribute("class") ?? "",
+    path: item.querySelector("path.react-flow__edge-path")?.getAttribute("d") ?? "",
+  })));
+  expect(edges.length).toBeGreaterThan(0);
+  for (const { className, path } of edges) {
+    expect(className).not.toMatch(/react-flow__edge-(smoothstep|step|straight)\b/u);
+    expect(path).toMatch(/^M[^A-Za-z]+(?:C[^A-Za-z]+)+$/u);
+  }
+  // The lane-routed paths (a direct start, a tool path) exist to clear cards: no point along them lies inside one.
+  const crossings = await canvas.evaluate((element) => {
+    const cards = [...element.querySelectorAll<HTMLElement>(".react-flow__node")].map((node) => node.getBoundingClientRect());
+    return [...element.querySelectorAll<SVGPathElement>(".react-flow__edge-bypass path.react-flow__edge-path, .react-flow__edge-tool-path path.react-flow__edge-path")]
+      .flatMap((path) => {
+        const matrix = path.getScreenCTM();
+        if (matrix === null) return [];
+        const length = path.getTotalLength();
+        return Array.from({ length: 101 }, (_, step) => path.getPointAtLength((length * step) / 100))
+          .map((point) => new DOMPoint(point.x, point.y).matrixTransform(matrix))
+          .filter((point) => cards.some((card) =>
+            point.x > card.left + 2 && point.x < card.right - 2 && point.y > card.top + 2 && point.y < card.bottom - 2))
+          .map((point) => `${Math.round(point.x)},${Math.round(point.y)}`);
+      });
+  });
+  expect(crossings).toEqual([]);
+}
+
 test("the backend opens on the complete neutral relationship map", async ({ page }) => {
   await page.goto(PRODUCTION);
 
@@ -76,6 +106,7 @@ test("the backend opens on the complete neutral relationship map", async ({ page
   await expect(controls.getByRole("button", { name: "Zoom out" })).toBeVisible();
   await expect(controls.getByRole("button", { name: "Zoom in" })).toBeVisible();
   await expect(controls.getByRole("button", { name: "Reset layout" })).toBeVisible();
+  await expectSmoothEdges(canvas);
 
   const support = canvas.getByRole("button", { name: "Agent Customer support agent" });
   await support.click();
@@ -221,6 +252,7 @@ test("the managed-harness map keeps bypass, type and gateway-slot cues readable 
   const bypass = canvas.locator('[data-testid="rf__edge-edge:caller:harness:managed-triage-h3:agent:harness:managed-triage-h3:starts"]');
   await expect(bypass).toHaveClass(/map-edge-animated/u);
   await expect(bypass.locator("path.react-flow__edge-path")).toHaveCSS("stroke-dasharray", "8px, 6px");
+  await expectSmoothEdges(canvas);
   const toolPath = canvas.locator('[data-testid="rf__edge-edge:agent:harness:managed-triage-h3:gateway:ticket-tools-m7:tools"]');
   await expect(toolPath).toBeVisible();
   const entry = canvas.getByRole("button", { name: "Entry gateway triage-entry" });
