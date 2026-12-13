@@ -71,7 +71,7 @@ test("browser encryption refuses unsupported keys and oversized plaintext", asyn
   const vector = JSON.parse(await readFile(new URL("suite-a-parameters.json", vectorDirectory), "utf8"));
   const common = {
     backendId: "backend-1",
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name: "work-items",
     mode: "service",
     parameters: { cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },

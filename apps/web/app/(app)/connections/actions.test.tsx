@@ -42,10 +42,10 @@ describe("connection actions", () => {
   it("refuses delegated OAuth app setup while the feature flag is off", async () => {
     const result = await createConnection({
       backendId: "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5c",
-      connectionKind: "jira",
+      connectionKind: "tracker",
       mode: "delegated",
-      name: "jira-oauth",
-      displayName: "Jira OAuth",
+      name: "tracker-oauth",
+      displayName: "Tracker OAuth",
       parameters: {},
       encryptedValue: {
         format: "encrypted",
@@ -65,10 +65,10 @@ describe("connection actions", () => {
     mocks.readWebConfig.mockReturnValue({ delegatedConnectionTenants: ["tenant-two"] });
     const result = await createConnection({
       backendId: "4f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5c",
-      connectionKind: "jira",
+      connectionKind: "tracker",
       mode: "delegated",
-      name: "jira-oauth",
-      displayName: "Jira OAuth",
+      name: "tracker-oauth",
+      displayName: "Tracker OAuth",
       parameters: {},
       encryptedValue: {
         format: "encrypted", version: 2, issuedAt: 1_796_817_600,
