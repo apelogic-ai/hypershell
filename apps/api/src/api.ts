@@ -2499,6 +2499,10 @@ function agentEnvelopeUpdate(value: unknown): AgentEnvelopeUpdate {
   return { tools: uniqueToolNames(input.tools) };
 }
 
+// Runtime governance states whose start path goes through a governed entry (the contract's known states above
+// "ungoverned"; an unknown state is not trusted).
+const GOVERNED_ENTRY_STATES: ReadonlySet<string> = new Set(["closed", "governed-tools", "governed"]);
+
 function testRunCreateRequest(value: unknown): TestRunCreateInput {
   const input = record(value);
   if (input === undefined) {
@@ -2990,6 +2994,34 @@ class PortalStore {
       }
     }
     return catalog;
+  }
+
+  // A discovered runtime can be test-run as itself only when its backend reports that its starts go through a
+  // governed entry: the runtime's governance state is one whose entry gaps are closed.
+  private async requireGovernedDirectRuntime(
+    transaction: TransactionSql,
+    tenantId: string,
+    runtimeArn: string,
+  ): Promise<void> {
+    const rows = await transaction<Array<{ governance_state: string | null }>>`
+      SELECT runtime ->> 'governanceState' AS governance_state
+      FROM backend_registrations AS backend
+      JOIN backend_inventories AS inventory USING (backend_id)
+      CROSS JOIN LATERAL jsonb_array_elements(inventory.inventory -> 'runtimes') AS runtime
+      WHERE backend.tenant_id = ${tenantId}
+        AND inventory.tenant_id = ${tenantId}
+        AND runtime ->> 'agentRuntimeArn' = ${runtimeArn}
+    `;
+    if (rows.length === 0) {
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+    }
+    if (!rows.every((row) => GOVERNED_ENTRY_STATES.has(row.governance_state ?? ""))) {
+      throw new ApiError(
+        409,
+        "RESOURCE_CONFLICT",
+        "This agent isn't behind a governed entry, so HyperShell can't start a test run for it.",
+      );
+    }
   }
 
   private async validateAgentTools(
@@ -4157,17 +4189,22 @@ class PortalStore {
         WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId}
       `;
       const registration = registrations[0];
+      // A registered agent runs on its launcher within its envelope. A discovered runtime that is not registered
+      // runs as itself (agent and launcher are the same runtime), within its backend's catalog, and only when its
+      // backend reports that its starts go through a governed entry.
+      const launcherArn = registration?.launcher_arn ?? agentId;
       if (registration === undefined) {
-        throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
-      }
-      const envelope = new Set(registration.tools);
-      if (input.tools.some((tool) => !envelope.has(tool))) {
-        throw new ApiError(400, "INVALID_REQUEST", "Choose tools from this agent's envelope.");
+        await this.requireGovernedDirectRuntime(transaction, identity.tenantId, agentId);
+      } else {
+        const envelope = new Set(registration.tools);
+        if (input.tools.some((tool) => !envelope.has(tool))) {
+          throw new ApiError(400, "INVALID_REQUEST", "Choose tools from this agent's envelope.");
+        }
       }
       await this.validateAgentTools(
         transaction,
         identity.tenantId,
-        registration.launcher_arn,
+        launcherArn,
         input.tools,
       );
       const backends = await transaction<Array<{ backend_id: string }>>`
@@ -4178,7 +4215,7 @@ class PortalStore {
           AND inventory.tenant_id = ${identity.tenantId}
           AND EXISTS (
             SELECT 1 FROM jsonb_array_elements(inventory.inventory -> 'runtimes') AS runtime
-            WHERE runtime ->> 'agentRuntimeArn' = ${registration.launcher_arn}
+            WHERE runtime ->> 'agentRuntimeArn' = ${launcherArn}
           )
         ORDER BY backend.backend_id
       `;
@@ -4204,8 +4241,8 @@ class PortalStore {
         },
         spec: {
           backendRef: { id: backends[0]!.backend_id },
-          agentRef: { id: registration.agent_id },
-          launcherRef: { id: registration.launcher_arn },
+          agentRef: { id: registration?.agent_id ?? agentId },
+          launcherRef: { id: launcherArn },
           principal: { userRef: { id: identity.userId } },
           tools: input.tools,
           prompt: input.prompt,
@@ -4218,7 +4255,7 @@ class PortalStore {
         INSERT INTO run_requests (
           request_id, tenant_id, backend_id, agent_id, resource_version, resource, created_at, updated_at
         ) VALUES (
-          ${requestId}, ${identity.tenantId}, ${backends[0]!.backend_id}, ${registration.agent_id},
+          ${requestId}, ${identity.tenantId}, ${backends[0]!.backend_id}, ${registration?.agent_id ?? agentId},
           ${resourceVersion}, ${transaction.json(resource)}, ${now}, ${now}
         )
       `;
@@ -4279,7 +4316,7 @@ class PortalStore {
       throw new ApiError(400, "INVALID_REQUEST", "Test run status conditions must be empty.");
     }
     const callerPrincipal = requiredString(status.callerPrincipal, "callerPrincipal");
-    const harnessId = requiredString(status.harnessId, "harnessId");
+    const harnessId = status.harnessId === undefined ? undefined : requiredString(status.harnessId, "harnessId");
     const runRef = phase === "Succeeded" ? record(status.runRef) : undefined;
     if (phase === "Succeeded") {
       if (runRef === undefined) {
@@ -4293,7 +4330,7 @@ class PortalStore {
       conditions: [],
       phase,
       callerPrincipal,
-      harnessId,
+      ...(harnessId === undefined ? {} : { harnessId }),
       ...(phase === "Succeeded"
         ? {
           runRef: { id: completedRunId! },
@@ -4334,6 +4371,14 @@ class PortalStore {
       }
       if (status.observedGeneration !== row.resource.metadata.generation) {
         throw new ApiError(409, "RESOURCE_VERSION_CONFLICT", "The observed generation is stale.");
+      }
+      // A runtime run as itself names no harness; a registered agent's run names the harness on its launcher.
+      const directRuntime = row.resource.spec.agentRef.id === row.resource.spec.launcherRef.id;
+      if (directRuntime && harnessId !== undefined) {
+        throw new ApiError(400, "INVALID_REQUEST", "A runtime run as itself names no harness.");
+      }
+      if (!directRuntime && harnessId === undefined) {
+        throw new ApiError(400, "INVALID_REQUEST", "The harnessId field is required.");
       }
       const invokerPrincipal = backend.backend_resource.spec.invokerPrincipal;
       if (invokerPrincipal === undefined) {
@@ -4393,15 +4438,23 @@ class PortalStore {
         grantId,
         backendRef: { id: backend.backend_id },
         workflowDigest: authorityDigest({ requestId }),
-        principal: {
-          userRef: row.resource.spec.principal.userRef,
-          agentRef: row.resource.spec.agentRef,
-          launcherRef: row.resource.spec.launcherRef,
-          allowedHarnesses: [harnessId],
-          callerPrincipals: [callerPrincipal],
-        },
+        // The direct-runtime shape admission checks for a runtime started as itself: no launcher, no harness, and
+        // no launcher tool ceiling; the launcher shape otherwise, exactly as before.
+        principal: directRuntime
+          ? {
+            userRef: row.resource.spec.principal.userRef,
+            agentRef: row.resource.spec.agentRef,
+            callerPrincipals: [callerPrincipal],
+          }
+          : {
+            userRef: row.resource.spec.principal.userRef,
+            agentRef: row.resource.spec.agentRef,
+            launcherRef: row.resource.spec.launcherRef,
+            allowedHarnesses: [harnessId!],
+            callerPrincipals: [callerPrincipal],
+          },
         toolsByStep: { [requestId]: row.resource.spec.tools },
-        launcherToolsByStep: { [requestId]: row.resource.spec.tools },
+        launcherToolsByStep: directRuntime ? {} : { [requestId]: row.resource.spec.tools },
         loopBounds: {},
         spendCap: row.resource.spec.spendCap,
         policySequence: row.resource.metadata.generation,

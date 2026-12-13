@@ -5110,7 +5110,7 @@ export interface components {
             phase: string;
             /** @description The exact invoker principal the authenticated backend reported and will use to call the entry gateway. */
             callerPrincipal?: string;
-            /** @description The opaque harness ID the backend will bind into the run token. */
+            /** @description The opaque harness ID the backend will bind into the run token. Absent when the request starts a runtime as itself (agentRef equals launcherRef), which has no harness. */
             harnessId?: string;
             runRef?: components["schemas"]["objectReference"];
             /** @description A plain, non-sensitive reason. It never includes the prompt or provider details. */
@@ -5159,7 +5159,7 @@ export interface components {
                     phase: string;
                     /** @description The exact invoker principal the authenticated backend reported and will use to call the entry gateway. */
                     callerPrincipal?: string;
-                    /** @description The opaque harness ID the backend will bind into the run token. */
+                    /** @description The opaque harness ID the backend will bind into the run token. Absent when the request starts a runtime as itself (agentRef equals launcherRef), which has no harness. */
                     harnessId?: string;
                     runRef?: components["schemas"]["objectReference"];
                     /** @description A plain, non-sensitive reason. It never includes the prompt or provider details. */

@@ -91,7 +91,7 @@
         "harnessId": {
           "type": "string",
           "minLength": 1,
-          "description": "The opaque harness ID the backend will bind into the run token."
+          "description": "The opaque harness ID the backend will bind into the run token. Absent when the request starts a runtime as itself (agentRef equals launcherRef), which has no harness."
         },
         "runRef": { "$ref": "common.schema.json#/$defs/objectReference" },
         "failureReason": {

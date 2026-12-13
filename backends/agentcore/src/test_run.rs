@@ -8,6 +8,7 @@ use std::{error::Error, fmt, fmt::Write as _, future::Future};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunTarget {
+    /// The managed harness behind a launcher; empty for a runtime run as itself.
     pub harness_id: String,
     pub invocation_path: String,
 }
@@ -31,7 +32,7 @@ pub trait TestRunControl: Send + Sync {
         registration: &RegistrationSecret,
         request: &RunRequest,
         caller_principal: &str,
-        harness_id: &str,
+        harness_id: Option<&str>,
     ) -> impl Future<Output = Result<RunRequest, Self::Error>> + Send;
 
     /// Atomically changes Prepared to Running. A concurrent or replayed claim returns None.
@@ -59,15 +60,19 @@ pub trait TestRunControl: Send + Sync {
 pub trait TestRunInvoker: Send + Sync {
     type Error: Error + Send + Sync + 'static;
 
+    /// The entry target for the launcher, and its harness when `with_harness` (a registered agent's run).
     fn target(
         &self,
         launcher_id: &str,
+        with_harness: bool,
     ) -> impl Future<Output = Result<RunTarget, Self::Error>> + Send;
 
+    /// Starts the run through the entry. A registered agent's run names its agent (and the target's harness); a
+    /// runtime run as itself names neither, so the entry admits it against a direct-runtime grant.
     fn invoke(
         &self,
         target: &RunTarget,
-        agent_id: &str,
+        agent_id: Option<&str>,
         prompt: &str,
     ) -> impl Future<Output = Result<EntryRunResult, Self::Error>> + Send;
 }
@@ -93,14 +98,16 @@ where
         if request.spec.backend_ref.id != registration.backend_id {
             return Err(TestRunReconcileError::authority());
         }
+        // A discovered runtime run as itself names the same runtime as agent and launcher and has no harness.
+        let direct = request.spec.agent_ref.id == request.spec.launcher_ref.id;
         match request.status.phase.as_str() {
             "Pending" => {
                 require_fresh(&request)?;
                 let target = invoker
-                    .target(&request.spec.launcher_ref.id)
+                    .target(&request.spec.launcher_ref.id, !direct)
                     .await
                     .map_err(|_| TestRunReconcileError::catalog())?;
-                if target.harness_id.is_empty() || target.invocation_path.is_empty() {
+                if target.invocation_path.is_empty() || target.harness_id.is_empty() != direct {
                     return Err(TestRunReconcileError::catalog());
                 }
                 control
@@ -108,7 +115,7 @@ where
                         registration,
                         &request,
                         invoker_principal,
-                        &target.harness_id,
+                        (!direct).then_some(target.harness_id.as_str()),
                     )
                     .await
                     .map_err(|_| TestRunReconcileError::control())?;
@@ -121,10 +128,13 @@ where
                     return Err(TestRunReconcileError::authority());
                 }
                 let target = invoker
-                    .target(&request.spec.launcher_ref.id)
+                    .target(&request.spec.launcher_ref.id, !direct)
                     .await
                     .map_err(|_| TestRunReconcileError::catalog())?;
-                if request.status.harness_id.as_deref() != Some(target.harness_id.as_str()) {
+                let expected_harness = (!direct).then_some(target.harness_id.as_str());
+                if request.status.harness_id.as_deref() != expected_harness
+                    || target.harness_id.is_empty() != direct
+                {
                     return Err(TestRunReconcileError::authority());
                 }
                 let Some(claimed) = control
@@ -135,7 +145,11 @@ where
                     continue;
                 };
                 let result = invoker
-                    .invoke(&target, &claimed.spec.agent_ref.id, &claimed.spec.prompt)
+                    .invoke(
+                        &target,
+                        (!direct).then_some(claimed.spec.agent_ref.id.as_str()),
+                        &claimed.spec.prompt,
+                    )
                     .await
                     .map_err(|_| TestRunReconcileError::invocation())?;
                 control
@@ -354,12 +368,12 @@ impl TestRunControl for HttpTestRunControl {
         registration: &RegistrationSecret,
         request: &RunRequest,
         caller: &str,
-        harness: &str,
+        harness: Option<&str>,
     ) -> impl Future<Output = Result<RunRequest, Self::Error>> + Send {
-        let status = serde_json::json!({
+        let status = without_absent_harness(serde_json::json!({
             "observedGeneration": request.metadata.generation.get(), "conditions": [], "phase": "Prepared",
             "callerPrincipal": caller, "harnessId": harness,
-        });
+        }));
         let update_id = format!(
             "{}-{}-prepared",
             request.metadata.id, request.metadata.resource_version
@@ -376,10 +390,10 @@ impl TestRunControl for HttpTestRunControl {
         registration: &RegistrationSecret,
         request: &RunRequest,
     ) -> impl Future<Output = Result<Option<RunRequest>, Self::Error>> + Send {
-        let status = serde_json::json!({
+        let status = without_absent_harness(serde_json::json!({
             "observedGeneration": request.metadata.generation.get(), "conditions": [], "phase": "Running",
             "callerPrincipal": request.status.caller_principal, "harnessId": request.status.harness_id,
-        });
+        }));
         async move {
             self.update(
                 registration,
@@ -397,11 +411,11 @@ impl TestRunControl for HttpTestRunControl {
         request: &RunRequest,
         _result: &EntryRunResult,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        let status = serde_json::json!({
+        let status = without_absent_harness(serde_json::json!({
             "observedGeneration": request.metadata.generation.get(), "conditions": [], "phase": "Succeeded",
             "callerPrincipal": request.status.caller_principal, "harnessId": request.status.harness_id,
             "runRef": { "id": request.metadata.id },
-        });
+        }));
         let update_id = format!(
             "{}-{}-succeeded",
             request.metadata.id, request.metadata.resource_version
@@ -456,6 +470,16 @@ impl TestRunControl for HttpTestRunControl {
             Err(HttpTestRunError)
         }
     }
+}
+
+// A runtime run as itself has no harness, and the status leaves the field out rather than sending null.
+fn without_absent_harness(mut status: Value) -> Value {
+    if let Some(fields) = status.as_object_mut()
+        && fields.get("harnessId").is_some_and(Value::is_null)
+    {
+        fields.remove("harnessId");
+    }
+    status
 }
 
 fn normalized_event_batch(
@@ -654,9 +678,16 @@ impl TestRunInvoker for AwsTestRunInvoker {
     fn target(
         &self,
         launcher_id: &str,
+        with_harness: bool,
     ) -> impl Future<Output = Result<RunTarget, Self::Error>> + Send {
         let launcher_id = launcher_id.to_owned();
         async move {
+            if !with_harness {
+                return Ok(RunTarget {
+                    harness_id: String::new(),
+                    invocation_path: self.matching_target(&launcher_id).await?,
+                });
+            }
             let (invocation_path, harness_id) = tokio::try_join!(
                 self.matching_target(&launcher_id),
                 self.matching_harness(&launcher_id)
@@ -671,11 +702,11 @@ impl TestRunInvoker for AwsTestRunInvoker {
     fn invoke(
         &self,
         target: &RunTarget,
-        agent_id: &str,
+        agent_id: Option<&str>,
         prompt: &str,
     ) -> impl Future<Output = Result<EntryRunResult, Self::Error>> + Send {
         let target = target.clone();
-        let agent_id = agent_id.to_owned();
+        let agent_id = agent_id.map(str::to_owned);
         let prompt = prompt.to_owned();
         async move {
             use aws_credential_types::provider::ProvideCredentials;
@@ -697,17 +728,25 @@ impl TestRunInvoker for AwsTestRunInvoker {
             );
             let body = serde_json::to_vec(&serde_json::json!({ "prompt": prompt }))
                 .map_err(|_| AwsTestRunError)?;
-            let mut request = http::Request::builder()
+            let mut builder = http::Request::builder()
                 .method("POST")
                 .uri(&url)
                 .header("accept", "application/json")
                 .header("content-type", "application/json")
                 .header("x-hypershell-entry", &self.gateway_arn)
-                .header("x-hypershell-aws-identity", identity_url)
-                .header("x-hypershell-agent-id", agent_id)
-                .header("x-hypershell-harness-id", &target.harness_id)
-                .body(body)
-                .map_err(|_| AwsTestRunError)?;
+                .header("x-hypershell-aws-identity", identity_url);
+            // A registered agent's run names its agent and harness; a runtime run as itself sends neither, so the
+            // entry admits it against the direct-runtime grant. A half-named launcher subject is never sent.
+            match agent_id {
+                Some(agent_id) if !target.harness_id.is_empty() => {
+                    builder = builder
+                        .header("x-hypershell-agent-id", agent_id)
+                        .header("x-hypershell-harness-id", &target.harness_id);
+                }
+                None if target.harness_id.is_empty() => {}
+                _ => return Err(AwsTestRunError),
+            }
+            let mut request = builder.body(body).map_err(|_| AwsTestRunError)?;
             sign_request(
                 &mut request,
                 &credentials,

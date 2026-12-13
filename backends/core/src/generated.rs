@@ -3107,7 +3107,7 @@ pub struct RunRequestStatus {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub failure_reason: ::std::option::Option<std::string::String>,
-    #[doc = "The opaque harness ID the backend will bind into the run token."]
+    #[doc = "The opaque harness ID the backend will bind into the run token. Absent when the request starts a runtime as itself (agentRef equals launcherRef), which has no harness."]
     #[serde(
         rename = "harnessId",
         skip_serializing_if = "::std::option::Option::is_none"
