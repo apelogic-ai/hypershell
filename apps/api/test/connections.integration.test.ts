@@ -177,7 +177,7 @@ async function insertBackend(tenantId: string, agentIds: string[]): Promise<stri
 
 async function insertProvisioningBackend(
   tenantId: string,
-  connectionKinds: unknown[] = [{ kind: "jira", modes: ["service"], secretFields: ["client_id", "client_secret"] }],
+  connectionKinds: unknown[] = [{ kind: "tracker", modes: ["service"], secretFields: ["client_id", "client_secret"] }],
 ): Promise<{
   backendId: string;
   credential: string;
@@ -308,22 +308,22 @@ test("the tenant owner creates named connections, several per system, each unver
   const { owner } = await tenantPeople(tenants.one);
   const backendId = await insertBackend(tenants.one, []);
 
-  const triage = await create(owner.token, { backendId, connectionKind: "jira", name: "triage", authorization: { mode: "service" } });
+  const triage = await create(owner.token, { backendId, connectionKind: "tracker", name: "triage", authorization: { mode: "service" } });
   assert.equal(triage.spec.name, "triage");
-  assert.equal(triage.spec.connectionKind, "jira");
+  assert.equal(triage.spec.connectionKind, "tracker");
   assert.deepEqual(triage.spec.backendRef, { id: backendId });
   assert.deepEqual(triage.spec.authorization, { mode: "service" });
   assert.equal(triage.status.phase, "Unverified");
   assert.equal(triage.spec.credentialRef, undefined, "no credential yet; the backend sets it");
 
-  await create(owner.token, { backendId, connectionKind: "jira", name: "release", authorization: { mode: "service" } });
-  await create(owner.token, { backendId, connectionKind: "slack", name: "triage", authorization: { mode: "service" } });
+  await create(owner.token, { backendId, connectionKind: "tracker", name: "release", authorization: { mode: "service" } });
+  await create(owner.token, { backendId, connectionKind: "chat", name: "triage", authorization: { mode: "service" } });
   const duplicate = await call(owner.token, "POST", "/api/v1/connections",
-    { backendId, connectionKind: "jira", name: "triage", authorization: { mode: "service" } });
+    { backendId, connectionKind: "tracker", name: "triage", authorization: { mode: "service" } });
   assert.equal(duplicate.status, 409, "a name is unique per tenant and system");
 
   const delegated = await create(owner.token, {
-    backendId, connectionKind: "github", name: "mine", authorization: { mode: "delegated", subjectRef: owner.userId },
+    backendId, connectionKind: "forge", name: "mine", authorization: { mode: "delegated", subjectRef: owner.userId },
   });
   assert.equal(delegated.spec.authorization.subjectRef, owner.userId);
 
@@ -332,7 +332,7 @@ test("the tenant owner creates named connections, several per system, each unver
   assert.deepEqual(await read.json(), triage);
   const list = await call(owner.token, "GET", "/api/v1/connections");
   const names = ((await list.json()) as { items: Connection[] }).items.map((item) => `${item.spec.connectionKind}/${item.spec.name}`).sort();
-  assert.deepEqual(names, ["github/mine", "jira/release", "jira/triage", "slack/triage"]);
+  assert.deepEqual(names, ["chat/triage", "forge/mine", "tracker/release", "tracker/triage"]);
 });
 
 test("creating a connection refuses a credential value, wrong authorization, bad slugs and a foreign backend, storing nothing", async () => {
@@ -340,7 +340,7 @@ test("creating a connection refuses a credential value, wrong authorization, bad
   const { owner: otherOwner } = await tenantPeople(tenants.one);
   const backendId = await insertBackend(tenants.two, []);
   const foreignBackend = await insertBackend(tenants.one, []);
-  const body = { backendId, connectionKind: "jira", name: "triage", authorization: { mode: "service" } };
+  const body = { backendId, connectionKind: "tracker", name: "triage", authorization: { mode: "service" } };
   const before = await storedConnections(tenants.two);
 
   for (const field of ["secret", "apiToken", "value", "credentialRef"]) {
@@ -355,9 +355,9 @@ test("creating a connection refuses a credential value, wrong authorization, bad
     [{ ...body, authorization: { mode: "service", token: "x" } }, 400],
     [{ ...body, name: "Not A Slug" }, 400],
     [{ ...body, name: "" }, 400],
-    [{ ...body, connectionKind: "Jira" }, 400],
-    [{ ...body, connectionKind: "jira cloud" }, 400],
-    [{ ...body, connectionKind: "jira-" }, 400],
+    [{ ...body, connectionKind: "Tracker" }, 400],
+    [{ ...body, connectionKind: "tracker cloud" }, 400],
+    [{ ...body, connectionKind: "tracker-" }, 400],
     [{ ...body, connectionKind: "" }, 400],
     [{ ...body, encryptedValue: envelope("unknown-key") }, 400],
     [{ ...body, encryptedValue: { ...envelope("key"), plaintext: "x" } }, 400],
@@ -383,7 +383,7 @@ test("encrypted connection material is private to its backend and cleared after 
   const encryptedValue = envelope("provisioning-key");
   const connection = await create(owner.token, {
     backendId: backend.backendId,
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name: `provision-${run}`,
     authorization: { mode: "service" },
     encryptedValue,
@@ -486,7 +486,7 @@ test("a submitted value is stored only as a well-formed version 2 envelope for a
   let sequence = 0;
   const submit = (encryptedValue: unknown) => call(owner.token, "POST", "/api/v1/connections", {
     backendId: backend.backendId,
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name: `envelope-${run}-${sequence += 1}`,
     authorization: { mode: "service" },
     encryptedValue,
@@ -554,7 +554,7 @@ test("a submitted value is stored only as a well-formed version 2 envelope for a
   // A value is accepted only against the exact declaration for its system and mode. Two modes of one system
   // may deliberately have different fields and parameters.
   const { owner: subject } = await tenantPeople(tenants.one);
-  const withMode = (authorization: unknown, connectionKind = "jira", parameters?: Record<string, string>) => call(owner.token, "POST", "/api/v1/connections", {
+  const withMode = (authorization: unknown, connectionKind = "tracker", parameters?: Record<string, string>) => call(owner.token, "POST", "/api/v1/connections", {
     backendId: backend.backendId,
     connectionKind,
     name: `mode-${run}-${sequence += 1}`,
@@ -564,9 +564,9 @@ test("a submitted value is stored only as a well-formed version 2 envelope for a
   });
   const declaresDelegated = structuredClone(rows[0]!.backend_resource);
   declaresDelegated.spec.capabilities.connectionKinds = [
-    { kind: "jira", modes: ["service"], secretFields: ["clientId", "clientSecret"] },
+    { kind: "tracker", modes: ["service"], secretFields: ["clientId", "clientSecret"] },
     {
-      kind: "jira",
+      kind: "tracker",
       modes: ["delegated"],
       secretFields: ["clientSecret"],
       parameters: [{ name: "clientId", format: "text" }],
@@ -578,18 +578,18 @@ test("a submitted value is stored only as a well-formed version 2 envelope for a
     },
   ];
   await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(declaresDelegated)} WHERE backend_id = ${backend.backendId}`;
-  assert.equal((await withMode({ mode: "delegated", subjectRef: subject.userId }, "jira", { clientId: "client-1" })).status, 201,
+  assert.equal((await withMode({ mode: "delegated", subjectRef: subject.userId }, "tracker", { clientId: "client-1" })).status, 201,
     "a delegated value uses the delegated declaration rather than the first declaration of its system");
   assert.equal((await withMode({ mode: "delegated", subjectRef: subject.userId })).status, 400,
     "delegated parameters are checked against the delegated declaration");
-  assert.equal((await withMode({ mode: "service" }, "jira", { clientId: "client-1" })).status, 400,
+  assert.equal((await withMode({ mode: "service" }, "tracker", { clientId: "client-1" })).status, 400,
     "service parameters are checked against the service declaration");
   const declaresOtherMode = structuredClone(rows[0]!.backend_resource);
-  declaresOtherMode.spec.capabilities.connectionKinds = [{ kind: "jira", modes: ["service"] }];
+  declaresOtherMode.spec.capabilities.connectionKinds = [{ kind: "tracker", modes: ["service"] }];
   await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(declaresOtherMode)} WHERE backend_id = ${backend.backendId}`;
   assert.equal((await withMode({ mode: "delegated", subjectRef: subject.userId })).status, 400,
     "a service declaration for the system does not accept a delegated value");
-  declaresOtherMode.spec.capabilities.connectionKinds = [{ kind: "jira", modes: ["delegated"] }];
+  declaresOtherMode.spec.capabilities.connectionKinds = [{ kind: "tracker", modes: ["delegated"] }];
   await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(declaresOtherMode)} WHERE backend_id = ${backend.backendId}`;
   assert.equal((await withMode({ mode: "service" })).status, 400, "the backend does not declare the service mode for this system");
   await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(rows[0]!.backend_resource)} WHERE backend_id = ${backend.backendId}`;
@@ -610,16 +610,16 @@ test("a connection carries exactly the parameters its backend declares for the s
   `;
   const declares = structuredClone(rows[0]!.backend_resource);
   declares.spec.capabilities.connectionKinds = [{
-    kind: "jira",
+    kind: "tracker",
     modes: ["service"],
     secretFields: ["clientId", "clientSecret"],
-    parameters: [{ name: "siteId", description: "The Jira site.", format: "uuid" }, { name: "label", format: "a-later-format" }],
+    parameters: [{ name: "siteId", description: "The system's site.", format: "uuid" }, { name: "label", format: "a-later-format" }],
   }];
   await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(declares)} WHERE backend_id = ${backend.backendId}`;
   let sequence = 0;
   const submit = (parameters: unknown, extra: Record<string, unknown> = {}) => call(owner.token, "POST", "/api/v1/connections", {
     backendId: backend.backendId,
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name: `parameters-${run}-${sequence += 1}`,
     authorization: { mode: "service" },
     ...(parameters === undefined ? {} : { parameters }),
@@ -665,7 +665,7 @@ test("a connection carries exactly the parameters its backend declares for the s
   // name the request must send itself: it is not "found" on an object that does not have it.
   for (const inherited of ["constructor", "toString", "valueOf", "hasOwnProperty"]) {
     const inheritedName = structuredClone(rows[0]!.backend_resource);
-    inheritedName.spec.capabilities.connectionKinds = [{ kind: "jira", modes: ["service"], parameters: [{ name: inherited }] }];
+    inheritedName.spec.capabilities.connectionKinds = [{ kind: "tracker", modes: ["service"], parameters: [{ name: inherited }] }];
     await sql`UPDATE backend_registrations SET backend_resource = ${sql.json(inheritedName)} WHERE backend_id = ${backend.backendId}`;
     const before = await stored();
     assert.equal((await submit({ other: "x" })).status, 400, `${inherited} was not sent`);
@@ -691,7 +691,7 @@ test("new connection submissions refuse an encryption key removed by backend rot
   const backend = await insertProvisioningBackend(tenants.one);
   const request = (name: string, keyId: string) => ({
     backendId: backend.backendId,
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name,
     authorization: { mode: "service" },
     encryptedValue: envelope(keyId),
@@ -733,7 +733,7 @@ test("an agent uses exactly the connections bound to it: no default, never anoth
   const { owner, member } = await tenantPeople(tenants.one);
   const backendId = await insertBackend(tenants.one, [`triage-agent-${run}`, `release-agent-${run}`, `idle-agent-${run}`]);
   const otherBackend = await insertBackend(tenants.one, [`elsewhere-agent-${run}`]);
-  const service = (name: string) => ({ backendId, connectionKind: "jira", name, authorization: { mode: "service" } });
+  const service = (name: string) => ({ backendId, connectionKind: "tracker", name, authorization: { mode: "service" } });
   const a = await create(owner.token, service(`a-${run}`));
   const b = await create(owner.token, service(`b-${run}`));
 
@@ -775,8 +775,8 @@ test("an agent uses exactly the connections bound to it: no default, never anoth
 test("a revoked connection is never used, and can't be bound", async () => {
   const { owner } = await tenantPeople(tenants.one);
   const backendId = await insertBackend(tenants.one, [`revoked-agent-${run}`]);
-  const connection = await create(owner.token, { backendId, connectionKind: "jira", name: `revoked-${run}`, authorization: { mode: "service" } });
-  const bound = await create(owner.token, { backendId, connectionKind: "jira", name: `revoked-bound-${run}`, authorization: { mode: "service" } });
+  const connection = await create(owner.token, { backendId, connectionKind: "tracker", name: `revoked-${run}`, authorization: { mode: "service" } });
+  const bound = await create(owner.token, { backendId, connectionKind: "tracker", name: `revoked-bound-${run}`, authorization: { mode: "service" } });
   await sql`
     UPDATE connections SET document = jsonb_set(document, '{status,phase}', '"Active"')
     WHERE connection_id = ${bound.metadata.id}
@@ -799,7 +799,7 @@ test("the owner requests idempotent deletion only for an unbound connection of t
   const backendId = await insertBackend(tenants.one, [`delete-agent-${run}`]);
   const bound = await create(owner.token, {
     backendId,
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name: `delete-bound-${run}`,
     authorization: { mode: "service" },
   });
@@ -827,7 +827,7 @@ test("the owner requests idempotent deletion only for an unbound connection of t
   const foreignBackendId = await insertBackend(tenants.two, []);
   const foreign = await create(otherOwner.token, {
     backendId: foreignBackendId,
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name: `delete-foreign-${run}`,
     authorization: { mode: "service" },
   });
@@ -837,7 +837,7 @@ test("the owner requests idempotent deletion only for an unbound connection of t
   const encrypted = envelope("provisioning-key");
   const connection = await create(owner.token, {
     backendId: backend.backendId,
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name: `delete-${run}`,
     authorization: { mode: "service" },
     encryptedValue: encrypted,
@@ -867,19 +867,19 @@ test("a delegated subject disconnects their own account while only the owner dis
   const { owner, member } = await tenantPeople(tenants.one);
   const otherMember = await signIn(tenants.one);
   const backend = await insertProvisioningBackend(tenants.one, [{
-    kind: "jira",
+    kind: "tracker",
     modes: ["delegated"],
     secretFields: ["clientId", "clientSecret"],
-    delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user", "offline_access"] },
+    delegatedAuthorization: { owner: "backend", scopes: ["read:work", "read:user", "offline_access"] },
   }]);
   const make = (name: string, subjectRef: string) => create(owner.token, {
     backendId: backend.backendId,
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name,
     authorization: {
       mode: "delegated",
       subjectRef,
-      requestedScopes: ["read:jira-work", "read:jira-user", "offline_access"],
+      requestedScopes: ["read:work", "read:user", "offline_access"],
     },
     encryptedValue: envelope("provisioning-key"),
   });
@@ -919,29 +919,29 @@ test("a delegated subject disconnects their own account while only the owner dis
 test("fresh encrypted app credentials recover only the same failed delegated slot", async () => {
   const { owner, member } = await tenantPeople(tenants.one);
   const backend = await insertProvisioningBackend(tenants.one, [{
-    kind: "jira",
+    kind: "tracker",
     modes: ["delegated"],
     secretFields: ["clientId", "clientSecret"],
     parameters: [{ name: "cloudId", format: "uuid" }],
-    delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user", "offline_access"] },
+    delegatedAuthorization: { owner: "backend", scopes: ["read:work", "read:user", "offline_access"] },
   }]);
   const otherBackend = await insertProvisioningBackend(tenants.one, [{
-    kind: "jira",
+    kind: "tracker",
     modes: ["delegated"],
     secretFields: ["clientId", "clientSecret"],
     parameters: [{ name: "cloudId", format: "uuid" }],
-    delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user", "offline_access"] },
+    delegatedAuthorization: { owner: "backend", scopes: ["read:work", "read:user", "offline_access"] },
   }]);
   const body = {
     backendId: backend.backendId,
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name: `recover-delegated-${run}`,
-    displayName: "Jira OAuth",
+    displayName: "Tracker OAuth",
     parameters: { cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
     authorization: {
       mode: "delegated",
       subjectRef: owner.userId,
-      requestedScopes: ["read:jira-work", "read:jira-user", "offline_access"],
+      requestedScopes: ["read:work", "read:user", "offline_access"],
     },
     encryptedValue: envelope("provisioning-key"),
   };
@@ -997,7 +997,7 @@ test("fresh encrypted app credentials recover only the same failed delegated slo
 test("the named user starts one PKCE authorization and its backend resolves only encrypted code material", async () => {
   const { owner, member } = await tenantPeople(tenants.one);
   const backend = await insertProvisioningBackend(tenants.one, [{
-    kind: "jira",
+    kind: "tracker",
     modes: ["delegated"],
     secretFields: ["client_secret"],
     parameters: [{ name: "clientId", format: "text" }],
@@ -1010,7 +1010,7 @@ test("the named user starts one PKCE authorization and its backend resolves only
   }]);
   const connection = await create(owner.token, {
     backendId: backend.backendId,
-    connectionKind: "jira",
+    connectionKind: "tracker",
     name: `delegated-${run}`,
     parameters: { clientId: "customer-client" },
     authorization: {
@@ -1682,9 +1682,9 @@ test("another tenant's connections and agents are not found", async () => {
   const { owner: otherOwner } = await tenantPeople(tenants.two);
   const backendId = await insertBackend(tenants.one, [`own-agent-${run}`]);
   const otherBackend = await insertBackend(tenants.two, [`their-agent-${run}`]);
-  const mine = await create(owner.token, { backendId, connectionKind: "jira", name: `mine-${run}`, authorization: { mode: "service" } });
+  const mine = await create(owner.token, { backendId, connectionKind: "tracker", name: `mine-${run}`, authorization: { mode: "service" } });
   const theirs = await create(otherOwner.token, {
-    backendId: otherBackend, connectionKind: "jira", name: `theirs-${run}`, authorization: { mode: "service" },
+    backendId: otherBackend, connectionKind: "tracker", name: `theirs-${run}`, authorization: { mode: "service" },
   });
 
   assert.equal((await call(owner.token, "GET", `/api/v1/connections/${theirs.metadata.id}`)).status, 404);

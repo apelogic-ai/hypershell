@@ -4,7 +4,6 @@
     ".dockerignore": 1,
     "apps/api/test/bun-version.unit.test.ts": 1,
     "apps/api/test/ci-config.unit.test.ts": 1,
-    "apps/api/test/connections.integration.test.ts": 2,
     "apps/web/src/fonts/LICENSE-plus-jakarta-sans.txt": 2,
     "apps/web/src/lib/onboarding.ts": 1,
     "backends/agentcore/Cargo.toml": 2,
@@ -22,13 +21,6 @@
     "docs/design/governor-protocol.md": 1
   },
   "jira": {
-    "apps/api/test/connections.integration.test.ts": 51,
-    "apps/api/test/registration.integration.test.ts": 14,
-    "apps/api/test/registration.unit.test.ts": 2,
-    "apps/web/app/(app)/connections/actions.test.tsx": 6,
-    "apps/web/src/components/v3/backend-finding-detail.test.tsx": 4,
-    "apps/web/src/components/v3/delegated-authorization.test.tsx": 2,
-    "apps/web/src/lib/connection-value.test.ts": 1,
     "contract/governor/v0/connection.schema.json": 1,
     "contract/governor/v0/openapi.json": 1,
     "contract/tests/connection-contract.test.mjs": 10,
@@ -37,7 +29,6 @@
     "docs/design/backend-contract.md": 2
   },
   "slack": {
-    "apps/api/test/connections.integration.test.ts": 2,
     "backends/agentcore/tests/connection_provisioning.rs": 2,
     "contract/governor/v0/connection.schema.json": 1,
     "contract/governor/v0/openapi.json": 1

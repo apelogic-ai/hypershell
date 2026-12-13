@@ -645,7 +645,7 @@ const publishedKey = (keyId: string, jwk: Record<string, unknown> = connectionKe
   suites: ["RSA-OAEP-256+A256GCM"],
   publicKeyJwk: { kty: jwk.kty, n: jwk.n, e: jwk.e },
 });
-const jiraKind = { kind: "jira", modes: ["service"], secretFields: ["clientId", "clientSecret"] };
+const trackerKind = { kind: "tracker", modes: ["service"], secretFields: ["clientId", "clientSecret"] };
 
 test("a heartbeat publishes the backend's invoker, connection keys and kinds, and omission removes them", async () => {
   const { credential, response } = await registerBackend();
@@ -656,13 +656,13 @@ test("a heartbeat publishes the backend's invoker, connection keys and kinds, an
   const published = await heartbeat(credential, response, {}, JSON.stringify({
     invokerPrincipal: "invoker-one",
     encryptionKeys: [publishedKey(keyId)],
-    connectionKinds: [jiraKind],
+    connectionKinds: [trackerKind],
   }));
   assert.equal(published.status, 200);
   const first = await backend();
   assert.equal(first.spec.invokerPrincipal, "invoker-one");
   assert.deepEqual(first.spec.encryptionKeys, [publishedKey(keyId)]);
-  assert.deepEqual(first.spec.capabilities.connectionKinds, [jiraKind]);
+  assert.deepEqual(first.spec.capabilities.connectionKinds, [trackerKind]);
   assert.equal(first.metadata.generation, registered.metadata.generation + 1);
   assert.equal(first.status.observedGeneration, first.metadata.generation);
   assert.notEqual(first.metadata.resourceVersion, registered.metadata.resourceVersion);
@@ -673,7 +673,7 @@ test("a heartbeat publishes the backend's invoker, connection keys and kinds, an
   assert.equal((await heartbeat(credential, response, {}, JSON.stringify({
     invokerPrincipal: "invoker-one",
     encryptionKeys: [publishedKey(keyId)],
-    connectionKinds: [jiraKind],
+    connectionKinds: [trackerKind],
   }))).status, 200);
   assert.deepEqual((await backend()).metadata, first.metadata);
 
@@ -683,7 +683,7 @@ test("a heartbeat publishes the backend's invoker, connection keys and kinds, an
   const reRegistered = (await again.json()) as RegistrationResponse;
   assert.equal(reRegistered.backend?.spec.invokerPrincipal, "invoker-one");
   assert.deepEqual(reRegistered.backend?.spec.encryptionKeys, [publishedKey(keyId)]);
-  assert.deepEqual(reRegistered.backend?.spec.capabilities.connectionKinds, [jiraKind]);
+  assert.deepEqual(reRegistered.backend?.spec.capabilities.connectionKinds, [trackerKind]);
 
   // The report is what this heartbeat said: one that omits them leaves the backend with neither.
   assert.equal((await heartbeat(credential, reRegistered)).status, 200);
@@ -723,12 +723,12 @@ test("a heartbeat declares a system's non-secret parameters by name and format, 
   const keyId = "0b9c1f6e-7a2d-4c35-9e8f-1a2b3c4d5e6f";
   const publish = (parameters: unknown) => heartbeat(credential, response, {}, JSON.stringify({
     encryptionKeys: [publishedKey(keyId)],
-    connectionKinds: [{ ...jiraKind, parameters }],
+    connectionKinds: [{ ...trackerKind, parameters }],
   }));
-  const parameters = [{ name: "siteId", description: "The Jira site.", format: "uuid" }, { name: "label" }];
+  const parameters = [{ name: "siteId", description: "The system's site.", format: "uuid" }, { name: "label" }];
   assert.equal((await publish(parameters)).status, 200);
   const backend = (await (await readBackend(credential, response)).json()) as BackendResource;
-  assert.deepEqual(backend.spec.capabilities.connectionKinds, [{ ...jiraKind, parameters }]);
+  assert.deepEqual(backend.spec.capabilities.connectionKinds, [{ ...trackerKind, parameters }]);
 
   for (const [what, bad] of [
     ["not a list", { siteId: "uuid" }],
@@ -742,13 +742,13 @@ test("a heartbeat declares a system's non-secret parameters by name and format, 
     assert.equal((await publish(bad)).status, 400, what);
   }
   const unchanged = (await (await readBackend(credential, response)).json()) as BackendResource;
-  assert.deepEqual(unchanged.spec.capabilities.connectionKinds, [{ ...jiraKind, parameters }]);
+  assert.deepEqual(unchanged.spec.capabilities.connectionKinds, [{ ...trackerKind, parameters }]);
 });
 
 test("a heartbeat declares each recipe tool's effect and refuses ambiguous classifications", async () => {
   const { credential, response } = await registerBackend();
   const publish = (tools: unknown) => heartbeat(credential, response, {}, JSON.stringify({
-    connectionKinds: [{ ...jiraKind, tools }],
+    connectionKinds: [{ ...trackerKind, tools }],
   }));
   const tools = [
     { name: "searchIssues", action: "read" },
@@ -757,7 +757,7 @@ test("a heartbeat declares each recipe tool's effect and refuses ambiguous class
   ];
   assert.equal((await publish(tools)).status, 200);
   const backend = (await (await readBackend(credential, response)).json()) as BackendResource;
-  assert.deepEqual(backend.spec.capabilities.connectionKinds, [{ ...jiraKind, tools }]);
+  assert.deepEqual(backend.spec.capabilities.connectionKinds, [{ ...trackerKind, tools }]);
 
   for (const [what, malformed] of [
     ["not a list", { name: "searchIssues", action: "read" }],
@@ -811,7 +811,7 @@ test("refuses a heartbeat whose published keys are not opaque-named public keys 
     assert.equal(result.status, 400, JSON.stringify(encryptionKeys).slice(0, 80));
     assert.doesNotMatch(await result.text(), /AQAB|"n"/u, "the refusal echoes no key material");
   }
-  for (const connectionKinds of ["jira", [{ modes: ["service"] }], [{ kind: "jira", modes: ["service", "service"] }]]) {
+  for (const connectionKinds of ["tracker", [{ modes: ["service"] }], [{ kind: "tracker", modes: ["service", "service"] }]]) {
     assert.equal((await heartbeat(credential, response, {}, JSON.stringify({ connectionKinds }))).status, 400);
   }
   // A key for an algorithm this control plane does not know is neither stored nor a reason to refuse the

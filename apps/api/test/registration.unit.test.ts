@@ -34,7 +34,7 @@ const request: RegistrationRequest = {
       kind: "runtime-gateway",
       spendLevel: "observed",
     },
-    connectionKinds: [{ kind: "jira", modes: ["service"], secretFields: ["client_id", "client_secret"] }],
+    connectionKinds: [{ kind: "tracker", modes: ["service"], secretFields: ["client_id", "client_secret"] }],
   },
   backendEncryptionKeys: [{
     keyId: "provisioning-key", algorithm: "RSA-OAEP-256", publicKeyJwk: publicKeyJwk as Record<string, never>,
@@ -110,7 +110,7 @@ test("buildBackendResource keeps only a fixed HTTPS delegated authorization decl
   const capabilities = {
     ...request.capabilities,
     connectionKinds: [{
-      kind: "jira",
+      kind: "tracker",
       modes: ["delegated"],
       parameters: [{ name: "clientId" }],
       delegatedAuthorization: delegated,

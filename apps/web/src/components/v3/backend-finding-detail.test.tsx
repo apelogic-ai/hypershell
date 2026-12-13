@@ -42,7 +42,7 @@ const view: BackendInventoryView = {
           policyMode: "LOG_ONLY",
           attempts: 3,
           checked: true,
-          affectedTools: ["jira.search", "jira.edit"],
+          affectedTools: ["tracker.search", "tracker.edit"],
           detail: { source: "driver" },
         },
       }],
@@ -89,7 +89,7 @@ describe("backend finding detail", () => {
     expect(within(evidence).getByText("LOG_ONLY")).toBeInTheDocument();
     expect(within(evidence).getByText("3")).toBeInTheDocument();
     expect(within(evidence).getByText("Yes")).toBeInTheDocument();
-    expect(within(evidence).getByText("jira.search, jira.edit")).toBeInTheDocument();
+    expect(within(evidence).getByText("tracker.search, tracker.edit")).toBeInTheDocument();
     expect(within(evidence).getByText('{"source":"driver"}')).toBeInTheDocument();
 
     expect(screen.getByRole("heading", { level: 2, name: "Proposed fix" })).toBeInTheDocument();
