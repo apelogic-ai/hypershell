@@ -51,7 +51,7 @@ impl TestRunControl for MemoryControl {
         _: &RegistrationSecret,
         request: &RunRequest,
         caller: &str,
-        harness: &str,
+        harness: Option<&str>,
     ) -> impl Future<Output = Result<RunRequest, Self::Error>> + Send {
         self.updates.lock().unwrap().push("Prepared".into());
         let mut next = request.clone();
@@ -117,19 +117,25 @@ impl TestRunControl for MemoryControl {
 struct FixedInvoker {
     target: RunTarget,
     calls: Arc<Mutex<Vec<Value>>>,
+    lookups: Arc<Mutex<Vec<bool>>>,
 }
 
 impl TestRunInvoker for FixedInvoker {
     type Error = Infallible;
 
-    fn target(&self, _: &str) -> impl Future<Output = Result<RunTarget, Self::Error>> + Send {
+    fn target(
+        &self,
+        _: &str,
+        with_harness: bool,
+    ) -> impl Future<Output = Result<RunTarget, Self::Error>> + Send {
+        self.lookups.lock().unwrap().push(with_harness);
         ready(Ok(self.target.clone()))
     }
 
     fn invoke(
         &self,
         target: &RunTarget,
-        agent_id: &str,
+        agent_id: Option<&str>,
         prompt: &str,
     ) -> impl Future<Output = Result<EntryRunResult, Self::Error>> + Send {
         self.calls.lock().unwrap().push(json!({
@@ -179,7 +185,95 @@ fn invoker() -> FixedInvoker {
             invocation_path: "/target/invocations".into(),
         },
         calls: Arc::new(Mutex::new(Vec::new())),
+        lookups: Arc::new(Mutex::new(Vec::new())),
     }
+}
+
+const RUNTIME: &str = "arn:example:runtime/governed";
+
+// A discovered runtime run as itself: the agent and the launcher are the same runtime, and it has no harness.
+fn direct_request(phase: &str) -> RunRequest {
+    let mut value = request(phase, "2099-01-01T00:00:00Z");
+    value.spec.agent_ref = serde_json::from_value(json!({ "id": RUNTIME })).unwrap();
+    value.spec.launcher_ref = serde_json::from_value(json!({ "id": RUNTIME })).unwrap();
+    value.status.harness_id = None;
+    value
+}
+
+fn direct_invoker() -> FixedInvoker {
+    FixedInvoker {
+        target: RunTarget {
+            harness_id: String::new(),
+            invocation_path: "/governed/invocations".into(),
+        },
+        ..invoker()
+    }
+}
+
+#[tokio::test]
+async fn a_runtime_run_as_itself_is_prepared_without_a_harness_and_invoked_without_launcher_headers()
+ {
+    let control = MemoryControl::new(direct_request("Pending"));
+    let invoker = direct_invoker();
+    let invoker_principal = "arn:aws:iam::123456789012:role/invoker";
+    reconcile_test_runs(&registration(), invoker_principal, &control, &invoker)
+        .await
+        .unwrap();
+    assert_eq!(
+        *invoker.lookups.lock().unwrap(),
+        [false],
+        "no harness lookup"
+    );
+    let prepared = control.requests.lock().unwrap()[0].clone();
+    assert_eq!(prepared.status.phase, "Prepared");
+    assert_eq!(prepared.status.harness_id, None);
+
+    reconcile_test_runs(&registration(), invoker_principal, &control, &invoker)
+        .await
+        .unwrap();
+    assert_eq!(
+        *invoker.calls.lock().unwrap(),
+        [
+            json!({ "path": "/governed/invocations", "agent": null, "harness": "", "prompt": "private prompt" })
+        ]
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_runtime_run_that_names_a_harness_or_a_launcher_run_without_one() {
+    let invoker_principal = "arn:aws:iam::123456789012:role/invoker";
+    // A runtime run as itself whose status names a harness.
+    let mut named = direct_request("Prepared");
+    named.status.harness_id = Some("harness-one".into());
+    let control = MemoryControl::new(named);
+    let invoker = direct_invoker();
+    assert!(
+        reconcile_test_runs(&registration(), invoker_principal, &control, &invoker)
+            .await
+            .is_err()
+    );
+    assert!(invoker.calls.lock().unwrap().is_empty());
+
+    // A registered agent's launcher run whose launcher reports no harness.
+    let control = MemoryControl::new(request("Pending", "2099-01-01T00:00:00Z"));
+    let invoker = direct_invoker();
+    assert!(
+        reconcile_test_runs(&registration(), invoker_principal, &control, &invoker)
+            .await
+            .is_err()
+    );
+    assert_eq!(*invoker.lookups.lock().unwrap(), [true]);
+    assert!(control.updates.lock().unwrap().is_empty());
+
+    // A runtime run as itself whose lookup still reports a harness.
+    let control = MemoryControl::new(direct_request("Pending"));
+    let with_harness = self::invoker();
+    assert!(
+        reconcile_test_runs(&registration(), invoker_principal, &control, &with_harness)
+            .await
+            .is_err()
+    );
+    assert!(control.updates.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -279,6 +373,58 @@ async fn capture_events(
 ) -> Json<Value> {
     calls.lock().unwrap().push(("events".into(), headers, body));
     Json(json!({ "acceptedEventIds": ["event-one"] }))
+}
+
+type StatusCalls = Arc<Mutex<Vec<Value>>>;
+
+async fn capture_status(State(calls): State<StatusCalls>, Json(body): Json<Value>) -> Json<Value> {
+    calls.lock().unwrap().push(body["status"].clone());
+    Json(serde_json::to_value(direct_request("Prepared")).unwrap())
+}
+
+#[tokio::test]
+async fn a_runtime_run_as_itself_sends_status_updates_without_a_harness_field() {
+    let calls: StatusCalls = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route(
+            "/api/v1/governor/resources/RunRequest/{id}/status",
+            put(capture_status),
+        )
+        .with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let control = HttpTestRunControl::new(format!("http://{address}"));
+
+    control
+        .prepare(
+            &registration(),
+            &direct_request("Pending"),
+            "arn:aws:iam::123456789012:role/invoker",
+            None,
+        )
+        .await
+        .unwrap();
+    control
+        .claim(&registration(), &direct_request("Prepared"))
+        .await
+        .unwrap();
+    control
+        .prepare(
+            &registration(),
+            &request("Pending", "2099-01-01T00:00:00Z"),
+            "arn:aws:iam::123456789012:role/invoker",
+            Some("harness-one"),
+        )
+        .await
+        .unwrap();
+    server.abort();
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].get("harnessId").is_none(), "{}", calls[0]);
+    assert!(calls[1].get("harnessId").is_none(), "{}", calls[1]);
+    assert_eq!(calls[2]["harnessId"], "harness-one");
 }
 
 #[tokio::test]

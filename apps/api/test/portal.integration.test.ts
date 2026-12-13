@@ -541,6 +541,122 @@ test("tenant owners register, edit and unregister a catalog-scoped agent envelop
   ]);
 });
 
+test("an owner test-runs a discovered runtime behind a governed entry with a direct-runtime grant", async () => {
+  const owner = randomUUID();
+  const member = randomUUID();
+  const foreignOwner = randomUUID();
+  await sql`
+    INSERT INTO end_users (user_id, tenant_id, created_at) VALUES
+      (${sql.uuid(owner)}, 'tenant-one', now()),
+      (${sql.uuid(member)}, 'tenant-one', now()),
+      (${sql.uuid(foreignOwner)}, 'tenant-two', now())
+  `;
+  await sql`
+    INSERT INTO tenant_owners (tenant_id, user_id, created_at) VALUES
+      ('tenant-one', ${sql.uuid(owner)}, now()),
+      ('tenant-two', ${sql.uuid(foreignOwner)}, now())
+  `;
+  const runtimeArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/governed";
+  const openArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/open";
+  const backendPrincipal = "arn:aws:iam::example-account:role/backend-runner";
+  const backend = await insertAgentBackend("tenant-one", runtimeArn, [
+    { name: "issues.read", action: "read" },
+  ], "direct-backend-instance");
+  const [stored] = await sql<Array<{ inventory: AgentInventory }>>`
+    SELECT inventory FROM backend_inventories WHERE backend_id = ${backend.backendId}
+  `;
+  const inventory = structuredClone(stored!.inventory);
+  inventory.runtimes = [
+    { ...inventory.runtimes[0]!, governanceState: "governed" },
+    { ...inventory.runtimes[0]!, agentRuntimeArn: openArn, agentRuntimeId: "open", governanceState: "ungoverned" },
+  ];
+  await sql`UPDATE backend_inventories SET inventory = ${sql.json(inventory)} WHERE backend_id = ${backend.backendId}`;
+  const ownerToken = await userTokenFor(0, owner);
+  const memberToken = await userTokenFor(0, member);
+  const foreignToken = await userTokenFor(1, foreignOwner);
+  const create = (token: string, agentId: string, body: unknown) => fetch(
+    `${baseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/test-runs`,
+    {
+      method: "POST",
+      headers: { ...portalHeaders(token, decodeJwt(token).user_id as string), "content-type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
+  const input = { tools: ["issues.read"], prompt: "Summarize the open items.", spendCap: { amount: "1.00", currency: "USD" } };
+
+  // Refused: a member, another tenant, an unknown runtime, a runtime not behind a governed entry, a tool outside the catalog.
+  assert.equal((await create(memberToken, runtimeArn, input)).status, 403);
+  assert.equal((await create(foreignToken, runtimeArn, input)).status, 404);
+  assert.equal((await create(ownerToken, `${runtimeArn}-missing`, input)).status, 404);
+  const ungoverned = await create(ownerToken, openArn, input);
+  assert.equal(ungoverned.status, 409, await ungoverned.clone().text());
+  assert.match((await ungoverned.json() as { reason: string }).reason, /governed entry/u);
+  assert.equal((await create(ownerToken, runtimeArn, { ...input, tools: ["issues.delete"] })).status, 400);
+
+  const accepted = await create(ownerToken, runtimeArn, input);
+  assert.equal(accepted.status, 202, await accepted.clone().text());
+  const requestId = (await accepted.json() as { requestId: string }).requestId;
+  const [row] = await sql<Array<{ resource: Record<string, any> }>>`
+    SELECT resource FROM run_requests WHERE request_id = ${requestId}
+  `;
+  assert.deepEqual(row!.resource.spec.agentRef, { id: runtimeArn });
+  assert.deepEqual(row!.resource.spec.launcherRef, { id: runtimeArn });
+  const heartbeat = await fetch(`${baseUrl}/api/v1/governor/heartbeat`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ invokerPrincipal: backendPrincipal }),
+  });
+  assert.equal(heartbeat.status, 200, await heartbeat.clone().text());
+
+  const prepare = (status: Record<string, unknown>) => fetch(
+    `${baseUrl}/api/v1/governor/resources/RunRequest/${requestId}/status`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json", "x-request-id": randomUUID() },
+      body: JSON.stringify({
+        updateId: randomUUID(),
+        resourceVersion: row!.resource.metadata.resourceVersion,
+        status: { observedGeneration: 1, conditions: [], phase: "Prepared", callerPrincipal: backendPrincipal, ...status },
+      }),
+    },
+  );
+  // A direct runtime run names no harness.
+  assert.equal((await prepare({ harnessId: "some-harness" })).status, 400);
+  const prepared = await prepare({});
+  assert.equal(prepared.status, 200, await prepared.clone().text());
+  const preparedRequest = await prepared.json() as Record<string, any>;
+  assert.equal(preparedRequest.status.phase, "Prepared");
+  assert.equal("harnessId" in preparedRequest.status, false);
+  const [grant] = await sql<Array<{ document: Record<string, any> }>>`
+    SELECT document FROM authority_resources
+    WHERE kind = 'FlowGrant' AND resource_id = ${preparedRequest.spec.flowGrantRef.id}
+  `;
+  const signed = grant!.document.spec.signed;
+  assert.deepEqual(signed.principal, {
+    userRef: { id: owner },
+    agentRef: { id: runtimeArn },
+    callerPrincipals: [backendPrincipal],
+  });
+  assert.deepEqual(signed.toolsByStep, { [requestId]: ["issues.read"] });
+  assert.deepEqual(signed.launcherToolsByStep, {});
+
+  const claimed = await fetch(`${baseUrl}/api/v1/governor/resources/RunRequest/${requestId}/status`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json", "x-request-id": randomUUID() },
+    body: JSON.stringify({
+      updateId: randomUUID(),
+      resourceVersion: preparedRequest.metadata.resourceVersion,
+      status: {
+        observedGeneration: preparedRequest.metadata.generation,
+        conditions: [],
+        phase: "Running",
+        callerPrincipal: backendPrincipal,
+      },
+    }),
+  });
+  assert.equal(claimed.status, 200, await claimed.clone().text());
+});
+
 test("an owner creates an exact-tool RunRequest and the enrolled backend prepares its short-lived grant", async () => {
   const owner = randomUUID();
   const member = randomUUID();
@@ -676,6 +792,17 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
   assert.equal(wrongPrincipal.status, 403);
   assert.match((await wrongPrincipal.json() as { reason: string }).reason, /reported invoker/u);
   assert.equal((await prepare(foreignBackend, backendPrincipal)).status, 404);
+
+  const withoutHarness = await fetch(`${baseUrl}/api/v1/governor/resources/RunRequest/${requestId}/status`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json", "x-request-id": randomUUID() },
+    body: JSON.stringify({
+      updateId: randomUUID(),
+      resourceVersion: request.metadata.resourceVersion,
+      status: { observedGeneration: 1, conditions: [], phase: "Prepared", callerPrincipal: backendPrincipal },
+    }),
+  });
+  assert.equal(withoutHarness.status, 400, "a launcher run still names its harness");
 
   const prepareId = randomUUID();
   const prepared = await prepare(backend, backendPrincipal, prepareId);
