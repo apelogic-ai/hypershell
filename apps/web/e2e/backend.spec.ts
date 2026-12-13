@@ -91,6 +91,12 @@ test("the backend opens on the complete neutral relationship map", async ({ page
 
   await page.getByRole("button", { name: "Gaps only" }).click();
   await expect(support).toHaveAttribute("data-dimmed", "false");
+  // A gateway whose request slot isn't HyperShell's check stays lit; one with the check dims when nothing else is wrong.
+  await expect(unknownGateway).toHaveAttribute("data-dimmed", "false");
+  await expect(canvas.getByRole("button", { name: "Entry gateway triage-entry" })).toHaveAttribute("data-dimmed", "true");
+  if (screenshotDirectory !== undefined) {
+    await page.screenshot({ path: join(screenshotDirectory, "map-gaps-only-desktop.png"), fullPage: true });
+  }
   await expect(canvas.getByRole("button", { name: "Agent Ticket triage agent" })).toHaveAttribute("data-dimmed", "true");
   await expectReadOnly(page);
 });
@@ -220,6 +226,11 @@ test("the managed-harness map keeps bypass, type and gateway-slot cues readable 
   const entry = canvas.getByRole("button", { name: "Entry gateway triage-entry" });
   await expect(entry).toContainText("request◆");
   await expect(entry).toContainText("response○");
+  await expect(entry.getByLabel("Request: Your function")).toHaveAttribute(
+    "title",
+    "Request: Your function\ncustom-admission-check\narn:aws:lambda:us-east-1:000000000000:function:custom-admission-check:live",
+  );
+  await expect(entry.getByLabel("Response: Free")).toHaveAttribute("title", "Response: Free");
   await expect(entry).toHaveAttribute("data-governance", "unchecked");
   await entry.click();
   const entryPanel = page.getByRole("complementary", { name: "triage-entry details" });
@@ -307,6 +318,11 @@ test.describe("at phone width", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "harness-map-phone.png"), fullPage: true });
+    }
+    await page.getByRole("button", { name: "Gaps only" }).click();
+    await expect(mobile.getByRole("button", { name: "Entry gateway triage-entry" })).toHaveAttribute("data-dimmed", "false");
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, "map-gaps-only-phone.png"), fullPage: true });
     }
   });
 });

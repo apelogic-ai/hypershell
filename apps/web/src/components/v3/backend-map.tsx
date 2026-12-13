@@ -103,10 +103,13 @@ function SlotMarker({ slot }: { slot: MapGatewaySlot }) {
         ? "border-muted-foreground bg-card text-muted-foreground"
         : "border-border bg-table-head text-muted-foreground";
   const icon = slot.label === "Free" ? "○" : slot.label === "HyperShell check" ? "✓" : slot.label === "Your function" ? "◆" : "!";
+  const name = `${slot.position === "request" ? "Request" : "Response"}: ${slot.label}`;
+  // Hover adds what occupies the slot (its function name and reference), when the backend reported them.
+  const title = [name, slot.functionName, slot.ref].filter((line) => line !== undefined).join("\n");
   return (
     <span
-      aria-label={`${slot.position === "request" ? "Request" : "Response"}: ${slot.label}`}
-      title={`${slot.position === "request" ? "Request" : "Response"}: ${slot.label}`}
+      aria-label={name}
+      title={title}
       className={`flex min-w-0 items-center justify-center gap-1 rounded-[5px] border px-1 py-0.5 text-[13px] leading-tight ${style}`}
     >
       <span className="font-semibold capitalize">{slot.position}</span>

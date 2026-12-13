@@ -20,6 +20,9 @@ export interface MapGatewaySlot {
   governance: MapGovernance;
   controlId: string;
   facts: MapFact[];
+  // What occupies the slot, as the backend reported it.
+  functionName?: string;
+  ref?: string;
 }
 
 export interface BackendMapNode {
@@ -176,7 +179,16 @@ function gatewaySlots(
         : governance === "not-applicable"
           ? "Free"
           : "Unknown";
-    return [{ position, label, governance, controlId: control.id, facts: nodeFacts(control) }];
+    const functionName = control.nativeDetail?.functionName;
+    return [{
+      position,
+      label,
+      governance,
+      controlId: control.id,
+      facts: nodeFacts(control),
+      ...(typeof functionName === "string" && functionName !== "" ? { functionName } : {}),
+      ...(control.nativeRef === undefined ? {} : { ref: control.nativeRef }),
+    }];
   });
   if (slots.length === 0) return undefined;
   return (["request", "response"] as const).flatMap((position) =>
@@ -212,7 +224,8 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
         ...(node.control === undefined ? [] : [governanceChip(node.control.state)]),
         ...(findings.length === 0 ? [] : [{ label: `${findings.length} gap${findings.length === 1 ? "" : "s"}`, tone: "high" } as Chip]),
       ],
-      gap: findings.length > 0,
+      // A gateway whose request slot isn't HyperShell's check leaves its path unchecked, finding or not.
+      gap: findings.length > 0 || (slots?.some((slot) => slot.position === "request" && slot.governance !== "enforced") ?? false),
       facts: nodeFacts(node),
       gaps: findings.map((finding) => finding.summary),
       governance: weakestIncomingGovernance(

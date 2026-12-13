@@ -101,7 +101,7 @@ describe("backend map model", () => {
     expect(model.edges.find(({ id }) => id === "edge:future")).toMatchObject({ label: "Future state" });
     expect(model.nodeById["gateway:tools"]?.slots?.map(({ facts: _, ...slot }) => slot)).toEqual([
       { position: "request", label: "HyperShell check", governance: "enforced", controlId: "control:gateway:tools:request" },
-      { position: "response", label: "Your function", governance: "unchecked", controlId: "control:gateway:tools:response" },
+      { position: "response", label: "Your function", governance: "unchecked", controlId: "control:gateway:tools:response", ref: "arn:example:function/response" },
     ]);
   });
 
@@ -114,6 +114,42 @@ describe("backend map model", () => {
       "enforced",
       "unchecked",
     ]);
+  });
+
+  it("marks a gateway as a gap when its request slot is not a HyperShell check, even with no finding", () => {
+    const withSlots = (requestState: string, responseState: string) => {
+      const shown = view();
+      const graph = shown.inventory.graph!;
+      graph.findings = [];
+      graph.nodes = graph.nodes.map((node) => node.id === "control:gateway:tools:request"
+        ? { ...node, control: { state: requestState } }
+        : node.id === "control:gateway:tools:response" ? { ...node, control: { state: responseState } } : node);
+      graph.edges = graph.edges.map((edge) => edge.id === "edge:request-control"
+        ? { id: edge.id, sourceNodeId: edge.sourceNodeId, targetNodeId: edge.targetNodeId, relation: edge.relation, governance: { state: requestState }, detail: edge.detail }
+        : edge);
+      return buildBackendMapModel(shown).nodeById["gateway:tools"]!;
+    };
+
+    for (const [requestState, label] of [["notApplicable", "Free"], ["bypass", "Your function"], ["futureState", "Unknown"]]) {
+      const gateway = withSlots(requestState!, "notApplicable");
+      expect(gateway.slots?.[0]?.label).toBe(label);
+      expect(gateway.gap, `${label} request slot`).toBe(true);
+    }
+    // Refused: a checked request path is not a gap, and the response slot alone never makes one.
+    expect(withSlots("enforced", "notApplicable").gap).toBe(false);
+    expect(withSlots("enforced", "bypass").gap).toBe(false);
+  });
+
+  it("gives each slot the function name and reference the backend reported", () => {
+    const shown = view();
+    shown.inventory.graph!.nodes = shown.inventory.graph!.nodes.map((node) => node.id === "control:gateway:tools:response"
+      ? { ...node, nativeDetail: { functionName: "response-hook" } }
+      : node);
+    const [request, response] = buildBackendMapModel(shown).nodeById["gateway:tools"]!.slots!;
+
+    expect(response).toMatchObject({ functionName: "response-hook", ref: "arn:example:function/response" });
+    expect(request?.functionName).toBeUndefined();
+    expect(request?.ref).toBeUndefined();
   });
 
   it("shows neutral findings and safe native detail on their affected nodes", () => {
