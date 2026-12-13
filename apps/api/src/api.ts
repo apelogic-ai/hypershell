@@ -442,6 +442,15 @@ function portalRunResult(row: PortalRunRow): string | undefined {
   return undefined;
 }
 
+// A Run created from a test-run request is recorded only after its call returned, so it is finished, whatever phase
+// an older record still shows. Its ID is the request's, not the run ID the backend's authority holds.
+async function fromTestRunRequest(transaction: TransactionSql, runId: string): Promise<boolean> {
+  const rows = await transaction<Array<{ found: boolean }>>`
+    SELECT EXISTS (SELECT 1 FROM run_requests WHERE request_id = ${runId}) AS found
+  `;
+  return rows[0]?.found === true;
+}
+
 function portalRunSummary(row: PortalRunRow): PortalRunSummary {
   const result = portalRunResult(row);
   const principal = row.document.spec.principal;
@@ -4399,11 +4408,22 @@ class PortalStore {
           if (completedRunId !== requestId) {
             throw new ApiError(409, "RUN_IDENTITY_CONFLICT", "The completed Run does not match the test run request.");
           }
-          const completedRuns = await transaction<Array<{ backend_id: string }>>`
-            SELECT backend_id FROM runs WHERE run_id = ${requestId}
+          const completedRuns = await transaction<Array<{ backend_id: string; document: RunResource }>>`
+            SELECT backend_id, document FROM runs WHERE run_id = ${requestId} FOR UPDATE
           `;
-          if (completedRuns[0]?.backend_id !== backend.backend_id) {
+          const completedRun = completedRuns[0];
+          if (completedRun?.backend_id !== backend.backend_id) {
             throw new ApiError(409, "RESOURCE_CONFLICT", "The completed Run has not been materialized.");
+          }
+          // A test run's call has returned by the time its request completes, so its Run is finished too.
+          if (completedRun.document.status.phase === "Running") {
+            const finishedAt = new Date().toISOString();
+            const finished: RunResource = {
+              ...completedRun.document,
+              metadata: { ...completedRun.document.metadata, resourceVersion: randomUUID(), updatedAt: finishedAt },
+              status: { ...completedRun.document.status, phase: "Succeeded", finishedAt },
+            };
+            await transaction`UPDATE runs SET document = ${transaction.json(finished)} WHERE run_id = ${requestId}`;
           }
         }
         const nextVersion = randomUUID();
@@ -4680,7 +4700,8 @@ class PortalStore {
         return portalRunOutputs(payload?.outputs);
       });
       const privileged = await this.isTenantOwner(transaction, identity);
-      const terminal = ["Succeeded", "Failed", "Lost", "Cancelled"].includes(row.document.status.phase);
+      const terminal = ["Succeeded", "Failed", "Lost", "Cancelled"].includes(row.document.status.phase) ||
+        await fromTestRunRequest(transaction, runId);
       const stopRequest = row.document.spec.stopRequest;
       const revoked = row.document.status.conditions.some((condition) =>
         condition.type === "Revoked" && condition.status === "True"
@@ -4761,7 +4782,8 @@ class PortalStore {
       }
       if (
         row.document.spec.desiredState === "Cancelled" ||
-        ["Succeeded", "Failed", "Lost", "Cancelled"].includes(row.document.status.phase)
+        ["Succeeded", "Failed", "Lost", "Cancelled"].includes(row.document.status.phase) ||
+        await fromTestRunRequest(transaction, runId)
       ) {
         await this.audit(transaction, identity, "runs.stop", runId);
         return;

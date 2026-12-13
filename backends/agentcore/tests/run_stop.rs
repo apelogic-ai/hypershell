@@ -54,13 +54,14 @@ impl RunStopControl for MemoryControl {
 struct MemoryCanceller {
     calls: Arc<Mutex<Vec<String>>>,
     fails: bool,
+    fails_for: Option<String>,
 }
 
 impl RunCanceller for MemoryCanceller {
     fn cancel(&self, run_id: &str) -> impl Future<Output = Result<(), RunStopError>> + Send {
         let calls = Arc::clone(&self.calls);
         let run_id = run_id.to_owned();
-        let fails = self.fails;
+        let fails = self.fails || self.fails_for.as_deref() == Some(run_id.as_str());
         async move {
             calls.lock().expect("calls lock").push(run_id);
             if fails { Err(RunStopError) } else { Ok(()) }
@@ -98,8 +99,10 @@ async fn reports_revoked_only_after_the_backend_confirms_cancellation() {
     );
 }
 
+// A cancellation the backend refuses leaves that run Stopping: revocation is never reported for it. It must not
+// stop the renewal either, or every later step on the backend would stall behind one run it cannot cancel.
 #[tokio::test]
-async fn a_failed_cancellation_never_reports_revocation() {
+async fn a_failed_cancellation_never_reports_revocation_and_does_not_block_the_renewal() {
     let control = MemoryControl::default();
     control.pending.lock().expect("pending lock").push(stop());
     let canceller = MemoryCanceller {
@@ -107,15 +110,48 @@ async fn a_failed_cancellation_never_reports_revocation() {
         ..Default::default()
     };
 
-    assert!(
-        reconcile_run_stops(
-            &registration(),
-            "2026-12-12T10:01:00Z",
-            &control,
-            &canceller,
-        )
-        .await
-        .is_err()
-    );
+    reconcile_run_stops(
+        &registration(),
+        "2026-12-12T10:01:00Z",
+        &control,
+        &canceller,
+    )
+    .await
+    .expect("a refused cancellation does not fail the renewal");
+    assert_eq!(*canceller.calls.lock().expect("calls lock"), ["run-one"]);
     assert!(control.confirmed.lock().expect("confirmed lock").is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_cancellation_does_not_hold_back_the_next_stop() {
+    let control = MemoryControl::default();
+    control.pending.lock().expect("pending lock").extend([
+        stop(),
+        RunStop {
+            run_id: "run-two".into(),
+            ..stop()
+        },
+    ]);
+    let canceller = MemoryCanceller {
+        fails_for: Some("run-one".into()),
+        ..Default::default()
+    };
+
+    reconcile_run_stops(
+        &registration(),
+        "2026-12-12T10:01:00Z",
+        &control,
+        &canceller,
+    )
+    .await
+    .expect("reconciliation");
+
+    assert_eq!(
+        *canceller.calls.lock().expect("calls lock"),
+        ["run-one", "run-two"]
+    );
+    assert_eq!(
+        *control.confirmed.lock().expect("confirmed lock"),
+        [("run-two".into(), "2026-12-12T10:01:00Z".into())],
+    );
 }
