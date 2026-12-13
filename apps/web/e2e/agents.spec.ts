@@ -72,7 +72,7 @@ test.describe("at desktop width", () => {
     await expect(close.getByRole("tab")).toHaveText(["Terraform", "Policy", "CLI"]);
     await close.getByRole("tab", { name: "Policy" }).click();
     await expect(close).toContainText("bedrock-agentcore:InvokeAgentRuntime*");
-    await close.getByRole("button", { name: "Copy" }).click();
+    await close.getByRole("button", { name: "Copy policy" }).click();
     await expect(close.getByRole("button", { name: "Copied" })).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("\"Effect\": \"Deny\"");
     await expect(runtimeCard.getByText("Check")).toBeVisible();

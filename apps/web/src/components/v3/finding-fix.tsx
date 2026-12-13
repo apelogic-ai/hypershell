@@ -4,7 +4,7 @@ import { useId, useState, type ReactNode } from "react";
 
 import { inventoryText, type FixDetail, type FixEntry, type NeutralFinding } from "@/lib/backend-detail.ts";
 
-import { CopyButton } from "./copy-button.tsx";
+import { CodeFragment } from "./code-fragment.tsx";
 import { ToneChip } from "./tone-chip.tsx";
 
 const KIND_LABELS: Record<string, string> = {
@@ -32,20 +32,15 @@ function Label({ children }: { children: ReactNode }) {
   return <div className="text-xs font-semibold tracking-[.06em] text-sidebar-heading uppercase">{children}</div>;
 }
 
+const COPY_LABELS: Record<string, string> = {
+  cli: "Copy command",
+  terraform: "Copy Terraform",
+  policy: "Copy policy",
+};
+
 function EntryText({ entry }: { entry: FixEntry }) {
   if (PROSE_KINDS.has(entry.kind)) return <p className="m-0 text-sm">{entry.text}</p>;
-  return (
-    <div className="relative rounded-card bg-code">
-      <pre className="m-0 overflow-x-auto px-3 py-2.5 pr-10 font-mono text-xs leading-[1.6] whitespace-pre-wrap text-code-foreground [overflow-wrap:anywhere]">
-        {entry.text}
-      </pre>
-      <CopyButton
-        label="Copy"
-        value={entry.text}
-        className="absolute top-1.5 right-1.5 text-code-foreground hover:bg-code-foreground/15 hover:text-code-foreground"
-      />
-    </div>
-  );
+  return <CodeFragment label={COPY_LABELS[entry.kind] ?? "Copy text"} text={entry.text} />;
 }
 
 // One numbered step: its title, then a tab per form (CLI, Terraform, Policy, Console) when there is more than one.

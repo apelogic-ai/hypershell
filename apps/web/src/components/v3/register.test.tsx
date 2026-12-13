@@ -90,9 +90,8 @@ describe("register step two", () => {
       expect(screen.getByRole("heading", { name })).toBeInTheDocument();
     }
     expect(fragments()).toHaveLength(3);
-    for (const fragment of fragments()) {
-      expect(within(fragment).getByRole("button", { name: "Copy" })).toBeInTheDocument();
-    }
+    expect(fragments().map((fragment) => within(fragment).getByRole("button", { name: /^Copy / }).getAttribute("aria-label")))
+      .toEqual(["Copy code", "Copy command", "Copy Terraform"]);
     expect(fragments()[1]).toHaveTextContent("aws secretsmanager create-secret");
     expect(fragments()[2]).toHaveTextContent("registration = {");
     expect(screen.getByText(/Apply the HyperShell AgentCore module/)).toBeInTheDocument();
@@ -122,30 +121,33 @@ describe("register step two", () => {
     const expected = [enrollment.code, secretCommand(enrollment.code), bootstrapSnippet("https://api.example.test")];
     for (const [index, text] of expected.entries()) {
       await act(async () => {
-        fireEvent.click(within(fragments()[index]!).getByRole("button", { name: "Copy" }));
+        fireEvent.click(within(fragments()[index]!).getByRole("button", { name: /^Copy / }));
       });
       expect(writeText).toHaveBeenLastCalledWith(text);
     }
     expect(writeText.mock.calls[1]![0]).toContain(enrollment.code);
   });
 
-  it("confirms a copy in the notification corner and leaves the copy button stable", async () => {
+  it("confirms a copy on the button itself, without a notification", async () => {
     renderStep();
     await act(async () => {
-      fireEvent.click(within(fragments()[0]).getByRole("button", { name: "Copy" }));
+      fireEvent.click(within(fragments()[0]).getByRole("button", { name: "Copy code" }));
     });
-    expect(notifications().getByText("Copied to clipboard.")).toBeVisible();
-    expect(within(fragments()[0]).getByRole("button", { name: "Copy" })).toBeInTheDocument();
+    expect(within(fragments()[0]).getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(notifications().queryByText(/copied/iu)).toBeNull();
   });
 
   it("says in the notification corner when copying fails", async () => {
     writeText.mockRejectedValueOnce(new Error("clipboard unavailable"));
     renderStep();
     await act(async () => {
-      fireEvent.click(within(fragments()[0]).getByRole("button", { name: "Copy" }));
+      fireEvent.click(within(fragments()[0]).getByRole("button", { name: "Copy code" }));
     });
-    expect(notifications().getByRole("alert")).toHaveTextContent("Could not copy to clipboard.");
-    expect(within(fragments()[0]).getByRole("button", { name: "Copy" })).toBeInTheDocument();
+    expect(notifications().getByRole("alert")).toHaveTextContent("Could not copy. Select the text and copy it.");
+    expect(within(fragments()[0]).getByRole("button", { name: "Copy code" })).toBeInTheDocument();
+    expect(within(fragments()[0]).queryByRole("button", { name: "Copied" })).toBeNull();
+    // The code is hidden, so the masked text is never selected as if it were the code.
+    expect(window.getSelection()?.toString()).toBe("");
   });
 });
 
@@ -186,7 +188,7 @@ describe("register step two with a published Governor package", () => {
     ];
     for (const [offset, text] of expected.entries()) {
       await act(async () => {
-        fireEvent.click(within(fragments()[offset + 1]!).getByRole("button", { name: "Copy" }));
+        fireEvent.click(within(fragments()[offset + 1]!).getByRole("button", { name: /^Copy / }));
       });
       expect(writeText).toHaveBeenLastCalledWith(text);
     }

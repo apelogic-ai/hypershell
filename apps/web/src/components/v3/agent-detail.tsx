@@ -351,8 +351,8 @@ function Metadata({ detail, launcher, now }: { detail: AgentDetail; launcher?: A
       <dt className="font-semibold">Last seen</dt><dd className="m-0">{agent.lastSeenAt === undefined ? "Never seen" : relativeAge(agent.lastSeenAt, now)}</dd>
       <dt className="font-semibold">ID</dt>
       <dd className="m-0 flex min-w-0 items-center gap-1">
-        <span className="min-w-0 break-all font-mono text-[13px]">{agent.agentId}</span>
-        <CopyButton label="Copy ID" value={agent.agentId} />
+        <span id="agent-id-value" className="min-w-0 break-all font-mono text-[13px]">{agent.agentId}</span>
+        <CopyButton label="Copy ID" value={agent.agentId} selectTargetId="agent-id-value" />
       </dd>
     </dl>
   );
