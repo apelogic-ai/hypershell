@@ -61,6 +61,7 @@ GET /api/v1/backends/{backend_id}/inventory the response property \`reports/item
 GET /api/v1/backends/{backend_id}/inventory the response property \`reports/items/gatewayCount\` became optional for the status \`200\`
 GET /api/v1/backends/{backend_id}/inventory the response property \`reports/items/runtimeCount\` became optional for the status \`200\`
 GET /api/v1/runs the response property \`items/items/roleRef\` became optional for the status \`200\`
+PUT /api/v1/governor/resources/{kind}/{resource_id}/status removed \`subschema #1, subschema #2, subschema #3\` from the \`anyOf[#/components/schemas/RunRequestStatusUpdate]/status\` request property \`oneOf\` list
 `;
 
 // The last four entries open a published connection key's algorithm and public key in the Backend document, so a
@@ -71,8 +72,10 @@ GET /api/v1/runs the response property \`items/items/roleRef\` became optional f
 // authenticated, subject-bound, resource-versioned lifecycle before a contract release or caller exists. The next
 // two let that pre-release lifecycle add a backend-owned consent variant whose URL arrives asynchronously. The final
 // three preserve unknown report counts when a Governor does not report a neutral graph. The last one lets a
-// person-started run omit the service role that it does not have.
-test("the breaking-change exception is limited to 56 pre-release changes", async () => {
+// person-started run omit the service role that it does not have. The newest makes harnessId optional in the internal
+// Governor test-run status route, a relaxation: a runtime run as itself has no harness. oasdiff reports the
+// changed oneOf variants as removed.
+test("the breaking-change exception is limited to 57 pre-release changes", async () => {
   const actual = await readFile(
     new URL("../governor/v0/breaking-exceptions.txt", import.meta.url),
     "utf8",

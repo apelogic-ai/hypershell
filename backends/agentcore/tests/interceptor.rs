@@ -199,6 +199,27 @@ async fn refuses_a_tool_not_in_the_held_list() {
 }
 
 #[tokio::test]
+async fn refuses_every_tool_for_a_run_granted_no_tools() {
+    let (public_key, token) = token_fixture();
+    let mut held = stored(GRANT_DIGEST);
+    held.allowed_tools = Vec::new();
+    let interceptor = interceptor(public_key, MemoryStore(Some(held)));
+
+    for tool in ["allowed-tool", "other-tool", ""] {
+        let output = interceptor
+            .handle(call_event(&token, tool))
+            .await
+            .expect("refusal is a gateway response");
+
+        assert_eq!(
+            output.pointer("/mcp/transformedGatewayResponse/body/error/message"),
+            Some(&json!("This tool call is not authorized.")),
+            "{tool}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn allows_tools_list_for_a_held_run() {
     let (public_key, token) = token_fixture();
     let interceptor = interceptor(public_key, MemoryStore(Some(stored(GRANT_DIGEST))));

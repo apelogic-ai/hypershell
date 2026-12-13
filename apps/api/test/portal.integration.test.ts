@@ -657,6 +657,78 @@ test("an owner test-runs a discovered runtime behind a governed entry with a dir
   assert.equal(claimed.status, 200, await claimed.clone().text());
 });
 
+test("an owner starts a prompt-only test run whose grant allows no tool", async () => {
+  const owner = randomUUID();
+  await sql`INSERT INTO end_users (user_id, tenant_id, created_at) VALUES (${sql.uuid(owner)}, 'tenant-one', now())`;
+  await sql`INSERT INTO tenant_owners (tenant_id, user_id, created_at) VALUES ('tenant-one', ${sql.uuid(owner)}, now())`;
+  const launcherArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/prompt-only";
+  const backendPrincipal = "arn:aws:iam::example-account:role/backend-runner";
+  const backend = await insertAgentBackend("tenant-one", launcherArn, [
+    { name: "issues.read", action: "read" },
+  ], "prompt-only-instance");
+  await sql`
+    INSERT INTO registered_agents (
+      tenant_id, agent_id, display_name, launcher_arn, owner_ref, tools, created_at, updated_at
+    ) VALUES ('tenant-one', 'prompt-agent', 'Prompt agent', ${launcherArn}, 'platform-team',
+      ${sql.json(["issues.read"])}, now(), now())
+  `;
+  const ownerToken = await userTokenFor(0, owner);
+  const create = (body: unknown) => fetch(`${baseUrl}/api/v1/agents/prompt-agent/test-runs`, {
+    method: "POST",
+    headers: { ...portalHeaders(ownerToken, owner), "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const input = { tools: [], prompt: "Say hello.", spendCap: { amount: "1.00", currency: "USD" } };
+
+  // Still refused: a tool outside the envelope, a repeated tool, and an empty prompt.
+  for (const invalid of [
+    { ...input, tools: ["issues.delete"] },
+    { ...input, tools: ["issues.read", "issues.read"] },
+    { ...input, prompt: "" },
+  ]) {
+    assert.equal((await create(invalid)).status, 400, JSON.stringify(invalid));
+  }
+  const accepted = await create(input);
+  assert.equal(accepted.status, 202, await accepted.clone().text());
+  const requestId = (await accepted.json() as { requestId: string }).requestId;
+  const [row] = await sql<Array<{ resource: Record<string, any> }>>`
+    SELECT resource FROM run_requests WHERE request_id = ${requestId}
+  `;
+  assert.deepEqual(row!.resource.spec.tools, []);
+
+  const heartbeat = await fetch(`${baseUrl}/api/v1/governor/heartbeat`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ invokerPrincipal: backendPrincipal }),
+  });
+  assert.equal(heartbeat.status, 200, await heartbeat.clone().text());
+  const updateId = randomUUID();
+  const prepared = await fetch(`${baseUrl}/api/v1/governor/resources/RunRequest/${requestId}/status`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json", "x-request-id": updateId },
+    body: JSON.stringify({
+      updateId,
+      resourceVersion: row!.resource.metadata.resourceVersion,
+      status: {
+        observedGeneration: 1,
+        conditions: [],
+        phase: "Prepared",
+        callerPrincipal: backendPrincipal,
+        harnessId: "prompt-harness",
+      },
+    }),
+  });
+  assert.equal(prepared.status, 200, await prepared.clone().text());
+  const preparedRequest = await prepared.json() as Record<string, any>;
+  const [grant] = await sql<Array<{ document: Record<string, any> }>>`
+    SELECT document FROM authority_resources
+    WHERE kind = 'FlowGrant' AND resource_id = ${preparedRequest.spec.flowGrantRef.id}
+  `;
+  // The grant allows no tool, so admission gives the run token an empty tool list and every call is refused.
+  assert.deepEqual(grant!.document.spec.signed.toolsByStep, { [requestId]: [] });
+  assert.deepEqual(grant!.document.spec.signed.launcherToolsByStep, { [requestId]: [] });
+});
+
 test("an owner creates an exact-tool RunRequest and the enrolled backend prepares its short-lived grant", async () => {
   const owner = randomUUID();
   const member = randomUUID();
@@ -717,7 +789,7 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
   assert.equal((await create(memberToken, input)).status, 403);
   assert.equal((await create(foreignToken, { ...input, tools: ["issues.edit"] })).status, 400);
   for (const invalid of [
-    { ...input, tools: [] },
+    { ...input, tools: ["issues.read", "issues.read"] },
     { ...input, tools: ["issues.edit"] },
     { ...input, tools: ["issues.delete"] },
     { tools: input.tools, prompt: input.prompt },

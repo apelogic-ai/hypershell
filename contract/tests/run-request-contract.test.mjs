@@ -45,7 +45,9 @@ test("a test run is a backend-polled RunRequest and the portal never returns its
   assert.equal(input.additionalProperties, false);
   assert.deepEqual(input.required.sort(), ["prompt", "spendCap", "tools"]);
   assert.equal(input.properties.prompt.minLength, 1);
-  assert.equal(input.properties.tools.minItems, 1);
+  // An empty tool list starts a prompt-only run, in which every tool call is refused.
+  assert.equal(input.properties.tools.minItems, 0);
+  assert.match(input.properties.tools.description, /every tool call is refused/u);
   assert.equal(input.properties.tools.uniqueItems, true);
   assert.equal(input.properties.spendCap.$ref, "#/components/schemas/Money");
 
@@ -79,7 +81,9 @@ test("RunRequest binds the signed-in person, exact tools, prompt, budget and exp
     status: { observedGeneration: 0, conditions: [], phase: "Pending" },
   };
   assert.equal(validate(request), true, JSON.stringify(validate.errors));
-  assert.equal(validate({ ...request, spec: { ...request.spec, tools: [] } }), false);
+  assert.equal(validate({ ...request, spec: { ...request.spec, tools: [] } }), true, "a prompt-only run");
+  assert.equal(validate({ ...request, spec: { ...request.spec, tools: [""] } }), false);
+  assert.equal(validate({ ...request, spec: { ...request.spec, tools: ["issues.read", "issues.read"] } }), false);
   assert.equal(validate({ ...request, spec: { ...request.spec, prompt: "" } }), false);
   const withoutBudget = structuredClone(request);
   delete withoutBudget.spec.spendCap;
@@ -96,6 +100,11 @@ test("the backend status separates preparation, atomic claim, and completion", (
   for (const status of [prepared, running, succeeded]) {
     assert.equal(status.additionalProperties, false);
     assert.equal(status.properties.prompt, undefined);
+    // A runtime run as itself has no harness, so the backend leaves harnessId out. The update doesn't carry the
+    // run's shape, so the schema can't require harnessId for a launcher run; the API refuses a launcher run's
+    // update without one (apps/api portal integration tests).
+    assert.equal(status.required.includes("harnessId"), false);
+    assert.ok(status.properties.harnessId);
   }
   assert.equal(prepared.properties.phase.const, "Prepared");
   assert.equal(prepared.properties.resultText, undefined);
