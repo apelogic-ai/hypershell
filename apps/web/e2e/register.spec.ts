@@ -31,9 +31,9 @@ test("a tenant owner registers their first backend and opens it", async ({ page 
   await expect(command).toContainText("--name hypershell/governor-credential");
   await expect(command).toContainText("--secret-string 'enr_••••••••••••••••'");
   await expect(command).not.toContainText("Zml4dHVyZS1jb2RlLW9ubHk");
-  await command.getByRole("button", { name: "Copy" }).click();
-  await expect(command.getByRole("button", { name: "Copy" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Notifications" }).getByText("Copied to clipboard.")).toBeVisible();
+  await command.getByRole("button", { name: "Copy command" }).click();
+  await expect(command.getByRole("button", { name: "Copied" })).toBeVisible();
+  await expect(command.getByRole("button", { name: "Copy command" })).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("Zml4dHVyZS1jb2RlLW9ubHk");
   await command.getByRole("button", { name: "Show code" }).click();
   await expect(command).toContainText("Zml4dHVyZS1jb2RlLW9ubHk");

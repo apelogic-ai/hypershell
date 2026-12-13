@@ -18,6 +18,7 @@ import {
   type ConnectionSummary,
   type CreateConnectionInput,
 } from "@/lib/connections.ts";
+import { CopyButton } from "./copy-button.tsx";
 import styles from "./connections.module.css";
 
 export type CreateConnectionResult = { kind: "created"; name: string; phase?: string } | { kind: "refused"; message: string };
@@ -245,15 +246,6 @@ export function Connections({
     }
   }
 
-  async function copyCallback(url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
-      notify({ tone: "success", title: "Callback URL copied." });
-    } catch {
-      notify({ tone: "error", title: "The callback URL could not be copied. Select and copy it instead." });
-    }
-  }
-
   return (
     <div className="grid w-full min-w-0 gap-6">
       <label className="grid max-w-sm gap-1.5 text-sm font-semibold">
@@ -284,7 +276,6 @@ export function Connections({
                 confirming={confirming}
                 pending={pending}
                 onConnect={(connection) => void connect(connection)}
-                onCopyCallback={(url) => void copyCallback(url)}
                 onCancel={() => setConfirming(undefined)}
                 onConfirm={setConfirming}
                 onRemove={(connection) => void remove(connection)}
@@ -541,7 +532,6 @@ function UserAccountsTable({
   confirming,
   pending,
   onConnect,
-  onCopyCallback,
   onCancel,
   onConfirm,
   onRemove,
@@ -556,7 +546,6 @@ function UserAccountsTable({
   confirming?: string;
   pending: boolean;
   onConnect(connection: ConnectionSummary): void;
-  onCopyCallback(url: string): void;
   onCancel(): void;
   onConfirm(id: string): void;
   onRemove(connection: ConnectionSummary): void;
@@ -614,13 +603,15 @@ function UserAccountsTable({
               </td>
               <td data-label="OAuth callback">
                 {connection?.status.authorizationCallbackUrl ? (
-                  <span className="grid max-w-md gap-1">
-                    <code className="break-all text-xs">{connection.status.authorizationCallbackUrl}</code>
-                    <Button
-                      aria-label={`Copy ${account} callback URL`}
-                      variant="outline"
-                      onClick={() => onCopyCallback(connection.status.authorizationCallbackUrl!)}
-                    >Copy</Button>
+                  <span className="flex max-w-md min-w-0 items-start gap-1">
+                    <code id={`callback-${connection.metadata.id}`} className="min-w-0 break-all text-xs">
+                      {connection.status.authorizationCallbackUrl}
+                    </code>
+                    <CopyButton
+                      label={`Copy ${account} callback URL`}
+                      value={connection.status.authorizationCallbackUrl}
+                      selectTargetId={`callback-${connection.metadata.id}`}
+                    />
                   </span>
                 ) : <span className="text-xs text-muted-foreground">-</span>}
               </td>

@@ -105,7 +105,7 @@ export function RegisterStepTwo({ enrollment, apiUrl, governorPackage }: {
       <StepHeading>Your code</StepHeading>
       <StepText>Copy it now. It is shown only once.</StepText>
       <CodeExpiry expiresAt={enrollment.expiresAt} />
-      <CodeFragment text={visible} copyText={enrollment.code} secret={secret} />
+      <CodeFragment label="Copy code" text={visible} copyText={enrollment.code} secret={secret} />
     </>
   );
   // With a published Governor release configured, the install is one ready Terraform root: the AWS region is the
@@ -118,7 +118,7 @@ export function RegisterStepTwo({ enrollment, apiUrl, governorPackage }: {
 
         <StepHeading>1. Store the code in your AWS account</StepHeading>
         <StepText>Create the secret HyperShell reads, in the AWS region where you will install it:</StepText>
-        <CodeFragment text={governorSecretCommand(visible)} copyText={governorSecretCommand(enrollment.code)} secret={secret} />
+        <CodeFragment label="Copy command" text={governorSecretCommand(visible)} copyText={governorSecretCommand(enrollment.code)} secret={secret} />
 
         <StepHeading>2. Install HyperShell</StepHeading>
         <StepText>
@@ -126,8 +126,8 @@ export function RegisterStepTwo({ enrollment, apiUrl, governorPackage }: {
           registers this account with the code, replaces the code with the account&apos;s own credential, and installs
           the HyperShell Governor. It reads your agents and changes nothing in them.
         </StepText>
-        <CodeFragment text={install} />
-        <CodeFragment text={"terraform init\nterraform apply"} />
+        <CodeFragment label="Copy Terraform" text={install} />
+        <CodeFragment label="Copy commands" text={"terraform init\nterraform apply"} />
       </div>
     );
   }
@@ -137,14 +137,14 @@ export function RegisterStepTwo({ enrollment, apiUrl, governorPackage }: {
 
       <StepHeading>1. Store the code in your AWS account</StepHeading>
       <StepText>Create a secret with the code, in the region where you will install HyperShell:</StepText>
-      <CodeFragment text={secretCommand(visible)} copyText={secretCommand(enrollment.code)} secret={secret} />
+      <CodeFragment label="Copy command" text={secretCommand(visible)} copyText={secretCommand(enrollment.code)} secret={secret} />
 
       <StepHeading>2. Register the account</StepHeading>
       <StepText>
         Apply the HyperShell registration module (<code>deploy/agentcore-bootstrap</code>) with these values. It reads
         the code from the secret, registers once, and replaces the code with the account&apos;s own credential.
       </StepText>
-      <CodeFragment text={bootstrapSnippet(apiUrl)} />
+      <CodeFragment label="Copy Terraform" text={bootstrapSnippet(apiUrl)} />
 
       <StepHeading>3. Install HyperShell</StepHeading>
       <StepText>
