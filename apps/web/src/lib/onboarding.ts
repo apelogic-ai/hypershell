@@ -1,6 +1,8 @@
 // Display logic for connecting an account, backends and agents. The API shapes here are
 // open: fields and values the API adds later are ignored or shown as they are.
 
+import { governorModuleSource } from "./release-source.ts";
+
 export interface EnrollmentCreated {
   enrollmentId: string;
   code: string;
@@ -128,7 +130,7 @@ export function regionOnlySnippet(apiUrl: string, governorPackage: { version: st
     "}",
     "",
     "module \"hypershell\" {",
-    `  source         = "github.com/apelogic-ai/hypershell//deploy/agentcore?ref=${governorPackage.version}"`,
+    `  source         = "${governorModuleSource}?ref=${governorPackage.version}"`,
     "  aws_region     = local.aws_region",
     "  discovery_only = true",
     "",

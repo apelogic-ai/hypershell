@@ -259,6 +259,6 @@ interactive environment selection, longer-lived prewarming, and provider
 versions with different image limits. None is required for the first slice.
 
 This direction follows the public prior art in
-[repo-defined development environments](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents/issues/387):
+repo-defined development environments (`aws-samples/sample-autonomous-cloud-coding-agents`, issue 387):
 resolve to a digest, build ahead of tasks, record the resolved image, and avoid
 slow, non-deterministic per-run installation.

@@ -2282,7 +2282,7 @@ run "gives_the_connection_key_to_the_provisioner_alone" {
         "HYPERSHELL_GOVERNOR_MODE",
       ]) &&
       aws_lambda_function.connection_provisioner[0].environment[0].variables["HYPERSHELL_GOVERNOR_MODE"] == "provision" &&
-      aws_lambda_function.connection_provisioner[0].environment[0].variables["HYPERSHELL_CONNECTION_RECIPES"] == "jira" &&
+      aws_lambda_function.connection_provisioner[0].environment[0].variables["HYPERSHELL_CONNECTION_RECIPES"] == local.connection_recipes &&
       aws_lambda_function.connection_provisioner[0].environment[0].variables["HYPERSHELL_CONNECTION_NAME_PREFIX"] == var.name_prefix &&
       aws_lambda_function.connection_provisioner[0].role == aws_iam_role.execution["connection_provisioner"].arn &&
       aws_lambda_function.connection_provisioner[0].filename == var.governor_artifact.filename &&
@@ -2493,7 +2493,7 @@ run "schedules_lease_renewal" {
   assert {
     condition = (
       length(aws_lambda_function.governor_renewal.environment[0].variables) == 23 &&
-      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_RECIPES"] == "jira" &&
+      aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_RECIPES"] == local.connection_recipes &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_FUNCTION"] == "${var.name_prefix}-connection-provisioner" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_CONNECTION_PROVISIONER_NETWORK"] == "open" &&
       aws_lambda_function.governor_renewal.environment[0].variables["HYPERSHELL_GOVERNOR_PROFILE"] == "governance" &&
