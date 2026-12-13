@@ -1,55 +1,93 @@
 {
-  "description": "Discovery decision for every list and get operation of the pinned AgentCore control SDK. read: the Governor's discovery role is granted it and discovery uses it. skip: not read, with why. pending owner: a new read-only action that waits for the owner's decision (HSV3-49 slices B and C). backends/agentcore/tests/discovery_coverage.rs checks this table against the SDK and deploy/agentcore/discovery-read-actions.json.",
+  "description": "Discovery decision for every list and get operation of the pinned AgentCore control SDK. read: the Governor's discovery role is granted it and discovery uses it. skip: not read, with why. pending owner: a new read-only action that waits for the owner's decision in later discovery slices. backends/agentcore/tests/discovery_coverage.rs checks this table against the SDK and deploy/agentcore/discovery-read-actions.json.",
   "families": [
     {
       "family": "Runtimes and their endpoints",
       "decision": "read",
-      "operations": ["list_agent_runtimes", "get_agent_runtime", "list_agent_runtime_endpoints", "get_resource_policy"]
+      "operations": [
+        "list_agent_runtimes",
+        "get_agent_runtime",
+        "list_agent_runtime_endpoints",
+        "get_resource_policy"
+      ]
     },
     {
       "family": "Runtime endpoint detail",
       "decision": "skip",
       "why": "The endpoint list already reports each endpoint's name, status and live and target versions.",
-      "operations": ["get_agent_runtime_endpoint"]
+      "operations": [
+        "get_agent_runtime_endpoint"
+      ]
     },
     {
       "family": "Runtime versions",
       "decision": "pending owner",
       "why": "Version history adds little: endpoint facts already show the version each endpoint serves. Recommended cut.",
-      "operations": ["list_agent_runtime_versions", "list_agent_runtime_versions_by_capacity_provider"]
+      "operations": [
+        "list_agent_runtime_versions",
+        "list_agent_runtime_versions_by_capacity_provider"
+      ]
     },
     {
       "family": "Gateways and targets",
       "decision": "read",
-      "operations": ["list_gateways", "get_gateway", "list_gateway_targets", "get_gateway_target"]
+      "operations": [
+        "list_gateways",
+        "get_gateway",
+        "list_gateway_targets",
+        "get_gateway_target"
+      ]
     },
     {
       "family": "Gateway rules and rate limits",
       "decision": "pending owner",
       "why": "Who may call which gateway paths, and request, token and connection limits: a real access-control boundary. Recommended keep.",
-      "operations": ["list_gateway_rules", "get_gateway_rule", "list_gateway_rate_limits", "get_gateway_rate_limit"]
+      "operations": [
+        "list_gateway_rules",
+        "list_gateway_rate_limits"
+      ]
+    },
+    {
+      "family": "Gateway rule and rate limit detail",
+      "decision": "skip",
+      "why": "The list reads already return each rule's principals, paths and actions and each limit's entries; the detail adds nothing the map would show.",
+      "operations": [
+        "get_gateway_rule",
+        "get_gateway_rate_limit"
+      ]
     },
     {
       "family": "Harnesses",
       "decision": "read",
-      "operations": ["list_harnesses", "get_harness", "list_harness_endpoints", "list_harness_versions"]
+      "operations": [
+        "list_harnesses",
+        "get_harness",
+        "list_harness_endpoints",
+        "list_harness_versions"
+      ]
     },
     {
       "family": "Harness endpoint detail",
       "decision": "skip",
       "why": "The endpoint list already reports each endpoint's name, status and live and target versions.",
-      "operations": ["get_harness_endpoint"]
+      "operations": [
+        "get_harness_endpoint"
+      ]
     },
     {
       "family": "Workload identities",
       "decision": "read",
-      "operations": ["list_workload_identities"]
+      "operations": [
+        "list_workload_identities"
+      ]
     },
     {
       "family": "Workload identity detail",
       "decision": "skip",
       "why": "The detail adds only created and updated times to the name and ARN the list already reports.",
-      "operations": ["get_workload_identity"]
+      "operations": [
+        "get_workload_identity"
+      ]
     },
     {
       "family": "Credential providers",
@@ -74,24 +112,37 @@
       "family": "Token vault",
       "decision": "pending owner",
       "why": "Returns only the vault ID and KMS configuration. Recommended cut until a customer asks about vault encryption.",
-      "operations": ["get_token_vault"]
+      "operations": [
+        "get_token_vault"
+      ]
     },
     {
       "family": "Consent portals",
       "decision": "pending owner",
       "why": "Matters only to installs that use AgentCore consent portals; HyperShell runs its own consent. Recommended cut.",
-      "operations": ["list_consent_portals", "get_consent_portal"]
+      "operations": [
+        "list_consent_portals",
+        "get_consent_portal"
+      ]
     },
     {
       "family": "Payment managers and connectors",
       "decision": "pending owner",
       "why": "Matters only to installs that use AgentCore payments, and none does today. Recommended cut.",
-      "operations": ["list_payment_managers", "get_payment_manager", "list_payment_connectors", "get_payment_connector"]
+      "operations": [
+        "list_payment_managers",
+        "get_payment_manager",
+        "list_payment_connectors",
+        "get_payment_connector"
+      ]
     },
     {
       "family": "Policy engines and policies",
       "decision": "read",
-      "operations": ["list_policy_engines", "list_policies"]
+      "operations": [
+        "list_policy_engines",
+        "list_policies"
+      ]
     },
     {
       "family": "Policy and engine detail and summaries",
@@ -121,42 +172,68 @@
     {
       "family": "Memory",
       "decision": "read",
-      "operations": ["list_memories"]
+      "operations": [
+        "list_memories"
+      ]
     },
     {
       "family": "Memory detail",
       "decision": "pending owner",
       "why": "Returns strategy prompts as content, which HyperShell would read only to drop; it would add just strategy types. Recommended cut.",
-      "operations": ["get_memory"]
+      "operations": [
+        "get_memory"
+      ]
     },
     {
       "family": "Browsers and code interpreters",
       "decision": "read",
-      "operations": ["list_browsers", "list_code_interpreters"]
+      "operations": [
+        "list_browsers",
+        "list_code_interpreters"
+      ]
     },
     {
       "family": "Browser and code interpreter detail",
       "decision": "skip",
       "why": "The lists report name, ARN and status, which is what the map shows.",
-      "operations": ["get_browser", "get_code_interpreter"]
+      "operations": [
+        "get_browser",
+        "get_code_interpreter"
+      ]
     },
     {
       "family": "Browser profiles",
       "decision": "pending owner",
       "why": "Shows whether a browser keeps saved, possibly signed-in sessions. Optional.",
-      "operations": ["list_browser_profiles", "get_browser_profile"]
+      "operations": [
+        "list_browser_profiles"
+      ]
+    },
+    {
+      "family": "Browser profile detail",
+      "decision": "skip",
+      "why": "The list read already returns each profile's name, status and when a session was last saved.",
+      "operations": [
+        "get_browser_profile"
+      ]
     },
     {
       "family": "Capacity providers",
       "decision": "pending owner",
       "why": "Name and status only, with no runtime link in the list. Recommended cut.",
-      "operations": ["list_capacity_providers", "get_capacity_provider"]
+      "operations": [
+        "list_capacity_providers",
+        "get_capacity_provider"
+      ]
     },
     {
       "family": "Agent insight stores",
       "decision": "skip",
       "why": "Stores agent insights for analysis; it has no invocation or authorization role.",
-      "operations": ["list_agent_insight_stores", "get_agent_insight_store"]
+      "operations": [
+        "list_agent_insight_stores",
+        "get_agent_insight_store"
+      ]
     },
     {
       "family": "Configuration bundles",
@@ -173,7 +250,12 @@
       "family": "Registries",
       "decision": "skip",
       "why": "Catalog metadata that doesn't show a runtime or harness invocation relationship.",
-      "operations": ["list_registries", "get_registry", "list_registry_records", "get_registry_record"]
+      "operations": [
+        "list_registries",
+        "get_registry",
+        "list_registry_records",
+        "get_registry_record"
+      ]
     },
     {
       "family": "Datasets and evaluation",
@@ -194,7 +276,9 @@
       "family": "Tags",
       "decision": "skip",
       "why": "Metadata only.",
-      "operations": ["list_tags_for_resource"]
+      "operations": [
+        "list_tags_for_resource"
+      ]
     }
   ]
 }
