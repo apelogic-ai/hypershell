@@ -39,6 +39,10 @@ const systems = Object.keys(baseline);
 const systemOwnedPaths = {
   github: [
     ".github",
+    // Tests of the CI configuration in .github.
+    "apps/api/test/bun-version.unit.test.ts",
+    "apps/api/test/ci-config.unit.test.ts",
+    "contract/tests/breaking-exceptions.test.mjs",
     "apps/api/src/systems/github",
     // The adapter registry: the one shared file that names the adapters it wires in.
     "apps/api/src/systems/registry.ts",
@@ -49,6 +53,9 @@ const systemOwnedPaths = {
     "backends/agentcore/tests/exit_workflow.rs",
     "deploy/agentcore/scripts/fetch-governor-package.sh",
     "deploy/agentcore/scripts/release-governor-package.sh",
+    // Tests of the two release-download scripts above.
+    "deploy/agentcore/tests/test_fetch_governor_package.py",
+    "deploy/agentcore/tests/test_release_governor_package.py",
   ],
   jira: [
     "apps/web/dev/fixture-api.mjs",
@@ -71,6 +78,18 @@ const generatedPaths = new Set([
   "backends/core/src/generated.rs",
   "bun.lock",
 ]);
+
+// Exact files that name a system only as a reference, not an integration, each with its reason.
+const referencePaths = new Map([
+  [".dockerignore", "keeps the CI configuration directory out of container images"],
+  ["apps/web/src/fonts/LICENSE-plus-jakarta-sans.txt", "a third-party licence text"],
+  ["apps/web/src/lib/release-source.ts", "the address of this repository's published Terraform module"],
+  ["backends/agentcore/Cargo.toml", "a dependency's source repository address"],
+]);
+
+function isReferencePath(path) {
+  return referencePaths.has(path);
+}
 
 function generatedOrGuardPath(path) {
   return guardPaths.has(path) || generatedPaths.has(path);
@@ -119,7 +138,7 @@ function repositoryFiles() {
 function scanSharedCode(files = repositoryFiles()) {
   const counts = emptyBaseline();
   for (const path of files) {
-    if (generatedOrGuardPath(path)) continue;
+    if (generatedOrGuardPath(path) || isReferencePath(path)) continue;
     const absolutePath = join(repository, path);
     if (!existsSync(absolutePath) || !lstatSync(absolutePath).isFile()) continue;
     const content = readFileSync(absolutePath);
@@ -178,6 +197,16 @@ test("only exact generated artifacts are exempt", () => {
   assert.equal(generatedOrGuardPath("backends/core/src/generated.rs"), true);
   assert.equal(generatedOrGuardPath("apps/api/src/generated/jira.ts"), false);
   assert.equal(generatedOrGuardPath("contract/governor/v0/openapi.json"), false);
+});
+
+test("only exact files that name a system as a reference, not an integration, are exempt, each with a reason", () => {
+  for (const [path, reason] of referencePaths) {
+    assert.ok(existsSync(join(repository, path)), `${path} does not exist`);
+    assert.match(reason, /\S{3,}/u, `${path} has no reason`);
+  }
+  assert.equal(isReferencePath("apps/web/src/lib/onboarding.ts"), false);
+  assert.equal(isReferencePath("backends/agentcore/src/Cargo.toml"), false);
+  assert.equal(isReferencePath("apps/web/src/fonts"), false);
 });
 
 test("shared paths and names are counted outside exact system-owned paths", () => {

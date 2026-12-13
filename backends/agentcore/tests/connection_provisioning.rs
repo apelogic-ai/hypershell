@@ -1273,7 +1273,7 @@ async fn each_kind_of_failure_ends_as_a_retry_or_a_fixed_plain_reason() {
 async fn nothing_is_opened_or_made_for_a_connection_the_recipe_does_not_fit() {
     // No recipe for the system, or for the mode: the key service is not asked and nothing is made.
     for connection in [
-        json!({ "connectionKind": "slack", "name": "main", "mode": "service", "parameters": { "cloudId": CLOUD_ID } }),
+        json!({ "connectionKind": "chat", "name": "main", "mode": "service", "parameters": { "cloudId": CLOUD_ID } }),
         json!({ "connectionKind": "jira", "name": "main", "mode": "unknown", "parameters": { "cloudId": CLOUD_ID } }),
     ] {
         let example = jira_request(&json!({ "clientId": "a", "clientSecret": "b" }), connection);
@@ -1297,7 +1297,7 @@ async fn nothing_is_opened_or_made_for_a_connection_the_recipe_does_not_fit() {
         configured_recipes(Some("jira")),
         [JIRA_SERVICE, JIRA_DELEGATED]
     );
-    assert_eq!(configured_recipes(Some("slack, github")), []);
+    assert_eq!(configured_recipes(Some("chat, forge")), []);
 
     // The site is checked by the recipe itself, before any key is asked for: missing, extra, or not a UUID.
     for parameters in [

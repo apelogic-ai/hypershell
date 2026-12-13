@@ -1,29 +1,10 @@
 {
   "confluence": {},
   "github": {
-    ".dockerignore": 1,
-    "apps/api/test/bun-version.unit.test.ts": 1,
-    "apps/api/test/ci-config.unit.test.ts": 1,
-    "apps/web/src/fonts/LICENSE-plus-jakarta-sans.txt": 2,
-    "apps/web/src/lib/onboarding.ts": 1,
-    "backends/agentcore/Cargo.toml": 2,
-    "backends/agentcore/tests/connection_provisioning.rs": 1,
-    "contract/tests/breaking-exceptions.test.mjs": 1,
-    "deploy/agentcore/tests/test_fetch_governor_package.py": 1,
-    "deploy/agentcore/tests/test_release_governor_package.py": 11,
     "deploy/api/main.tf": 2,
     "deploy/api/tests/api.tftest.hcl": 2,
-    "deploy/api/variables.tf": 4,
-    "docs/design/agent-environments.md": 1,
-    "docs/design/backend-contract.md": 1,
-    "docs/design/governor-protocol.md": 1
+    "deploy/api/variables.tf": 4
   },
-  "jira": {
-    "deploy/agentcore/tests/agentcore.tftest.hcl": 2,
-    "deploy/live-proof/README.md": 1,
-    "docs/design/backend-contract.md": 2
-  },
-  "slack": {
-    "backends/agentcore/tests/connection_provisioning.rs": 2
-  }
+  "jira": {},
+  "slack": {}
 }
