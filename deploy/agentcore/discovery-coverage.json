@@ -21,8 +21,8 @@
     },
     {
       "family": "Runtime versions",
-      "decision": "pending owner",
-      "why": "Version history adds little: endpoint facts already show the version each endpoint serves. Recommended cut.",
+      "decision": "skip",
+      "why": "Version history adds little: endpoint facts already show the version each endpoint serves.",
       "operations": [
         "list_agent_runtime_versions",
         "list_agent_runtime_versions_by_capacity_provider"
@@ -40,8 +40,7 @@
     },
     {
       "family": "Gateway rules and rate limits",
-      "decision": "pending owner",
-      "why": "Who may call which gateway paths, and request, token and connection limits: a real access-control boundary. Recommended keep.",
+      "decision": "read",
       "operations": [
         "list_gateway_rules",
         "list_gateway_rate_limits"
@@ -110,16 +109,16 @@
     },
     {
       "family": "Token vault",
-      "decision": "pending owner",
-      "why": "Returns only the vault ID and KMS configuration. Recommended cut until a customer asks about vault encryption.",
+      "decision": "skip",
+      "why": "Returns only the vault ID and KMS configuration; not read until a customer asks about vault encryption.",
       "operations": [
         "get_token_vault"
       ]
     },
     {
       "family": "Consent portals",
-      "decision": "pending owner",
-      "why": "Matters only to installs that use AgentCore consent portals; HyperShell runs its own consent. Recommended cut.",
+      "decision": "skip",
+      "why": "Matters only to installs that use AgentCore consent portals; HyperShell runs its own consent.",
       "operations": [
         "list_consent_portals",
         "get_consent_portal"
@@ -127,8 +126,8 @@
     },
     {
       "family": "Payment managers and connectors",
-      "decision": "pending owner",
-      "why": "Matters only to installs that use AgentCore payments, and none does today. Recommended cut.",
+      "decision": "skip",
+      "why": "Matters only to installs that use AgentCore payments, and none does today.",
       "operations": [
         "list_payment_managers",
         "get_payment_manager",
@@ -178,8 +177,8 @@
     },
     {
       "family": "Memory detail",
-      "decision": "pending owner",
-      "why": "Returns strategy prompts as content, which HyperShell would read only to drop; it would add just strategy types. Recommended cut.",
+      "decision": "skip",
+      "why": "Returns strategy prompts as content, which HyperShell would read only to drop; it would add just strategy types.",
       "operations": [
         "get_memory"
       ]
@@ -203,8 +202,8 @@
     },
     {
       "family": "Browser profiles",
-      "decision": "pending owner",
-      "why": "Shows whether a browser keeps saved, possibly signed-in sessions. Optional.",
+      "decision": "skip",
+      "why": "Would show whether a browser keeps saved, possibly signed-in sessions; not read in this release.",
       "operations": [
         "list_browser_profiles"
       ]
@@ -219,8 +218,8 @@
     },
     {
       "family": "Capacity providers",
-      "decision": "pending owner",
-      "why": "Name and status only, with no runtime link in the list. Recommended cut.",
+      "decision": "skip",
+      "why": "Name and status only, with no runtime link in the list.",
       "operations": [
         "list_capacity_providers",
         "get_capacity_provider"

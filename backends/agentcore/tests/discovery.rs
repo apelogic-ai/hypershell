@@ -526,6 +526,130 @@ fn governance_graph_projects_both_gateway_slots_as_neutral_controls() {
 }
 
 #[test]
+fn governance_graph_shows_gateway_rules_rate_limits_and_policies_as_facts() {
+    let mut report = inventory(true);
+    let gateway_arn = report.gateways[0].gateway_arn.clone();
+    let policy_engine_arn = report.gateways[0]
+        .policy_engine
+        .as_ref()
+        .expect("policy engine")
+        .arn
+        .clone();
+    report.gateways[0].routing_rules = serde_json::from_value(serde_json::json!([
+        {
+            "priority": 10,
+            "status": "ACTIVE",
+            "system": false,
+            "principals": [{ "pattern": "arn:aws:iam::123456789012:role/support-*", "operator": "StringLike" }],
+            "paths": [],
+            "actions": [{ "kind": "routeToTarget", "targets": ["example-target", "example-target-next"] }]
+        },
+        {
+            "priority": 20,
+            "status": "CREATING",
+            "system": true,
+            "principals": [],
+            "paths": ["/tickets/*"],
+            "models": ["example-model"],
+            "actions": [{ "kind": "configurationOverride" }]
+        },
+        {
+            "priority": 30,
+            "principals": [],
+            "paths": [],
+            "actions": [{ "kind": "routeToTarget", "targets": ["example-target"] }]
+        }
+    ]))
+    .expect("routing rules");
+    report.gateways[0].rate_limits = serde_json::from_value(serde_json::json!([{
+        "status": "ACTIVE",
+        "dimensionKeys": ["toolName"],
+        "limits": [
+            { "metric": "requests", "rate": 100.0, "period": "minute" },
+            { "metric": "tokens", "rate": 0.5, "period": "second" }
+        ]
+    }]))
+    .expect("rate limits");
+    report.policy_engines = serde_json::from_value(serde_json::json!([{
+        "policyEngineArn": policy_engine_arn,
+        "policyEngineId": "example",
+        "name": "example-engine",
+        "status": "ACTIVE",
+        "policies": [
+            { "name": "example-policy", "status": "ACTIVE", "enforcementMode": "ACTIVE" },
+            { "name": "draft-policy", "enforcementMode": "LOG_ONLY" }
+        ]
+    }]))
+    .expect("policy engines");
+    report.findings = serde_json::from_value(serde_json::json!([{
+        "topic": "tools",
+        "code": "gateway.rate-limits.none",
+        "resourceRef": gateway_arn,
+        "evidence": { "rateLimits": 0 }
+    }]))
+    .expect("findings");
+
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    let gateway = graph
+        .nodes
+        .iter()
+        .find(|node| node.native_ref.as_deref() == Some(gateway_arn.as_str()))
+        .expect("gateway node");
+    assert_eq!(
+        gateway.native_detail["routingRules"],
+        serde_json::json!([
+            "Priority 10: callers arn:aws:iam::123456789012:role/support-* (StringLike) go to example-target or example-target-next",
+            "Priority 20 (CREATING, built in): paths /tickets/* and models example-model get a configuration override",
+            "Priority 30: all requests go to example-target"
+        ])
+    );
+    assert_eq!(
+        gateway.native_detail["rateLimits"],
+        serde_json::json!(["100 requests per minute and 0.5 tokens per second for each toolName"])
+    );
+    let policy = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "control:gateway:example:policy")
+        .expect("policy control");
+    assert_eq!(
+        policy.native_detail["policies"],
+        serde_json::json!(["example-policy (ACTIVE)", "draft-policy (LOG_ONLY)"])
+    );
+    let finding = graph
+        .findings
+        .iter()
+        .find(|finding| finding.code == "rate_limit_missing")
+        .expect("rate limit gap");
+    assert_eq!(finding.severity, "info");
+    assert_eq!(finding.capability, "toolRequests");
+    assert_eq!(finding.node_ids, ["gateway:example"]);
+}
+
+#[test]
+fn governance_graph_omits_gateway_rule_and_rate_limit_facts_when_none_are_reported() {
+    let mut report = inventory(true);
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    let gateway = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "gateway:example")
+        .expect("gateway node");
+    assert!(!gateway.native_detail.contains_key("routingRules"));
+    assert!(!gateway.native_detail.contains_key("rateLimits"));
+    assert!(
+        graph
+            .findings
+            .iter()
+            .all(|finding| finding.code != "rate_limit_missing")
+    );
+}
+
+#[test]
 fn governance_graph_projects_a_managed_harness_runtime_as_its_environment() {
     let mut report = inventory(true);
     let runtime_arn = report.runtimes[0].agent_runtime_arn.clone();
@@ -984,6 +1108,8 @@ fn inventory(healthy: bool) -> AgentInventory {
                 mode: "ENFORCE".to_owned(),
             }),
             workload_identity_arn: None,
+            routing_rules: Vec::new(),
+            rate_limits: Vec::new(),
         }],
         inference_access: Some(vec![]),
         memories: Some(vec![]),
@@ -1063,6 +1189,17 @@ fn base_scan_events(
             target_response,
         ),
     ]);
+    let gateway_reads = |gateway: &str, rules: &str, limits: &str| {
+        [
+            event("GET", &format!("/gateways/{gateway}/rules"), "", rules),
+            event(
+                "GET",
+                &format!("/gateways/{gateway}/rate-limits"),
+                "",
+                limits,
+            ),
+        ]
+    };
     match gateway_policy {
         GatewayPolicyReplay::None => {}
         GatewayPolicyReplay::Found => events.push(event(
@@ -1076,6 +1213,11 @@ fn base_scan_events(
             "https://control.invalid/resourcepolicy/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3A123456789012%3Agateway%2Fexample",
         )),
     }
+    events.extend(gateway_reads(
+        "example",
+        fixture("gateway-rules.json"),
+        fixture("gateway-rate-limits.json"),
+    ));
     events.extend([
         event("GET", "/gateways/tools", "", fixture("gateway-tools.json")),
         event(
@@ -1084,6 +1226,13 @@ fn base_scan_events(
             "",
             fixture("targets-empty.json"),
         ),
+    ]);
+    events.extend(gateway_reads(
+        "tools",
+        fixture("gateway-rules-empty.json"),
+        fixture("gateway-rate-limits-empty.json"),
+    ));
+    events.extend([
         event(
             "GET",
             "/policy-engines",
@@ -1445,7 +1594,38 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
                     "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
                     "mode": "ENFORCE"
                 },
-                "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/gateway"
+                "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/gateway",
+                // Priority order; no descriptions, bundle references, split metadata or weights.
+                "routingRules": [{
+                    "priority": 10,
+                    "status": "ACTIVE",
+                    "system": true,
+                    "principals": [{
+                        "pattern": "arn:aws:iam::123456789012:role/support-*",
+                        "operator": "StringLike"
+                    }],
+                    "paths": [],
+                    "actions": [{
+                        "kind": "routeToTarget",
+                        "targets": ["example-target", "example-target-next"]
+                    }]
+                }, {
+                    "priority": 20,
+                    "status": "ACTIVE",
+                    "system": false,
+                    "principals": [],
+                    "paths": ["/tickets/*"],
+                    "actions": [{ "kind": "configurationOverride" }]
+                }],
+                // Rates only: the dimension values (a tool name, a caller) are not reported.
+                "rateLimits": [{
+                    "status": "ACTIVE",
+                    "dimensionKeys": ["toolName", "$.context.iam.principal"],
+                    "limits": [
+                        { "metric": "requests", "rate": 100.0, "period": "minute" },
+                        { "metric": "tokens", "rate": 50000.0, "period": "minute" }
+                    ]
+                }]
             }, {
                 "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/tools",
                 "gatewayId": "tools",
@@ -1474,7 +1654,8 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
                 "policyEngineArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:policy-engine/example",
                 "policyEngineId": "example",
                 "name": "example-policy-engine",
-                "status": "ACTIVE"
+                "status": "ACTIVE",
+                "policies": [{ "name": "example-policy", "status": "ACTIVE", "enforcementMode": "ACTIVE" }]
             }],
             "workloadIdentities": [{
                 "workloadIdentityArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/example",
@@ -1483,6 +1664,12 @@ async fn sdk_scan_paginates_wire_shapes_and_records_optional_read_refusals() {
             "inferenceAccess": [],
             "memories": [],
             "findings": [{
+                // The tools gateway was read and has no rate limit: an informational gap.
+                "topic": "tools",
+                "code": "gateway.rate-limits.none",
+                "resourceRef": "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/tools",
+                "evidence": { "rateLimits": 0 }
+            }, {
                 "topic": "tools",
                 "code": "inventory.evidence-missing",
                 "resourceRef": "arn:aws:iam::123456789012:role/example-runtime",
@@ -1858,6 +2045,24 @@ async fn scan_with_target_and_bedrock_catalog_events(
     gateway_policy: GatewayPolicyReplay,
     bedrock_events: Vec<ReplayEvent>,
 ) -> AgentInventory {
+    scan_with_control_events(
+        control_scan_events(
+            targets_response,
+            target_response,
+            harness_events,
+            gateway_policy,
+        ),
+        bedrock_events,
+    )
+    .await
+}
+
+fn control_scan_events(
+    targets_response: &str,
+    target_response: &str,
+    harness_events: Vec<ReplayEvent>,
+    gateway_policy: GatewayPolicyReplay,
+) -> Vec<ReplayEvent> {
     let mut events = base_scan_events(
         targets_response,
         target_response,
@@ -1886,6 +2091,13 @@ async fn scan_with_target_and_bedrock_catalog_events(
             fixture("workload-identities-2.json"),
         ),
     ]);
+    events
+}
+
+async fn scan_with_control_events(
+    events: Vec<ReplayEvent>,
+    bedrock_events: Vec<ReplayEvent>,
+) -> AgentInventory {
     let control_http = StaticReplayClient::new(events);
     let control_client = ControlClient::from_conf(
         aws_sdk_bedrockagentcorecontrol::Config::builder()
@@ -1943,6 +2155,83 @@ async fn scan_with_bedrock_catalog_events(bedrock_events: Vec<ReplayEvent>) -> A
         bedrock_events,
     )
     .await
+}
+
+#[tokio::test]
+async fn denied_gateway_rule_and_rate_limit_reads_report_missing_evidence_and_scan_survives() {
+    let events = control_scan_events(
+        fixture("targets-1.json"),
+        fixture("target.json"),
+        empty_harness_events(),
+        GatewayPolicyReplay::Found,
+    )
+    .into_iter()
+    .map(|event| {
+        let uri = event.request().uri().to_string();
+        if uri.ends_with("/rules") || uri.ends_with("/rate-limits") {
+            service_error_event("GET", &uri)
+        } else {
+            event
+        }
+    })
+    .collect();
+    let inventory = scan_with_control_events(
+        events,
+        vec![service_error_event(
+            "GET",
+            "https://bedrock.invalid/foundation-models",
+        )],
+    )
+    .await;
+
+    for gateway in &inventory.gateways {
+        assert!(gateway.routing_rules.is_empty());
+        assert!(gateway.rate_limits.is_empty());
+    }
+    // A denied read is not evidence that a gateway has no rate limit.
+    assert!(
+        !inventory
+            .findings
+            .iter()
+            .any(|finding| finding.code == "gateway.rate-limits.none")
+    );
+    let missing = inventory
+        .findings
+        .iter()
+        .find(|finding| {
+            finding.code == "inventory.evidence-missing"
+                && finding.evidence["readFamily"] == "gateway routing and rate limits"
+        })
+        .expect("missing gateway rule evidence");
+    assert_eq!(
+        missing.evidence["actions"],
+        serde_json::json!([
+            "bedrock-agentcore:ListGatewayRateLimits",
+            "bedrock-agentcore:ListGatewayRules"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn gateway_rules_and_rate_limits_never_report_dimension_values_or_descriptions() {
+    let inventory = scan_with_bedrock_catalog_events(vec![service_error_event(
+        "GET",
+        "https://bedrock.invalid/foundation-models",
+    )])
+    .await;
+    let serialized = serde_json::to_string(&inventory).expect("inventory json");
+
+    assert!(!inventory.gateways[0].rate_limits.is_empty());
+    assert!(!inventory.gateways[0].routing_rules.is_empty());
+    for private in [
+        "Private rule description",
+        "Private limit description",
+        "issues.read",
+        "private-caller",
+        "private-value",
+    ] {
+        assert!(!serialized.contains(private), "{private} leaked");
+    }
 }
 
 #[tokio::test]
@@ -2610,6 +2899,12 @@ fn scanner_and_deployment_policy_share_the_exact_read_action_set() {
 fn fixture(name: &str) -> &'static str {
     match name {
         "runtimes-1.json" => include_str!("fixtures/discovery/runtimes-1.json"),
+        "gateway-rules.json" => include_str!("fixtures/discovery/gateway-rules.json"),
+        "gateway-rules-empty.json" => include_str!("fixtures/discovery/gateway-rules-empty.json"),
+        "gateway-rate-limits.json" => include_str!("fixtures/discovery/gateway-rate-limits.json"),
+        "gateway-rate-limits-empty.json" => {
+            include_str!("fixtures/discovery/gateway-rate-limits-empty.json")
+        }
         "runtimes-2.json" => include_str!("fixtures/discovery/runtimes-2.json"),
         "runtime.json" => include_str!("fixtures/discovery/runtime.json"),
         "endpoints-1.json" => include_str!("fixtures/discovery/endpoints-1.json"),

@@ -9,6 +9,8 @@
   "bedrock-agentcore:ListApiKeyCredentialProviders",
   "bedrock-agentcore:ListBrowsers",
   "bedrock-agentcore:ListCodeInterpreters",
+  "bedrock-agentcore:ListGatewayRateLimits",
+  "bedrock-agentcore:ListGatewayRules",
   "bedrock-agentcore:ListGatewayTargets",
   "bedrock-agentcore:ListGateways",
   "bedrock-agentcore:ListHarnessEndpoints",

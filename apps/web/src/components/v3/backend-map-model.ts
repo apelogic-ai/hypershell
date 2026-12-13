@@ -224,6 +224,8 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       edge.targetNodeId === node.id && edge.relation === "controls" ? [edge.sourceNodeId] : []));
     const findings = graph.findings.filter((finding) =>
       finding.nodeIds.includes(node.id) || finding.nodeIds.some((id) => evidenceNodeIds.has(id)));
+    // An informational finding is listed, but does not mark the node as a gap.
+    const gapCount = findings.filter((finding) => finding.severity !== "info").length;
     const slots = node.role === "entry" || node.role === "toolGateway"
       ? gatewaySlots(node.id, graph.nodes, graph.edges)
       : undefined;
@@ -235,10 +237,10 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       chips: [
         ...(node.status === undefined ? [] : [statusChip(node.status)]),
         ...(node.control === undefined ? [] : [governanceChip(node.control.state)]),
-        ...(findings.length === 0 ? [] : [{ label: `${findings.length} gap${findings.length === 1 ? "" : "s"}`, tone: "high" } as Chip]),
+        ...(gapCount === 0 ? [] : [{ label: `${gapCount} gap${gapCount === 1 ? "" : "s"}`, tone: "high" } as Chip]),
       ],
       // A gateway whose request slot isn't HyperShell's check leaves its path unchecked, finding or not.
-      gap: findings.length > 0 || (slots?.some((slot) => slot.position === "request" && slot.governance !== "enforced") ?? false),
+      gap: gapCount > 0 || (slots?.some((slot) => slot.position === "request" && slot.governance !== "enforced") ?? false),
       facts: nodeFacts(node),
       gaps: findings.map((finding) => finding.summary),
       governance: weakestIncomingGovernance(

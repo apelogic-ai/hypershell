@@ -285,7 +285,7 @@
         "code": {
           "type": "string",
           "minLength": 1,
-          "description": "A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values."
+          "description": "A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, rate_limit_missing, and governance_gap; consumers must handle unknown values."
         },
         "severity": {
           "type": "string",
@@ -860,7 +860,17 @@
         },
         "interceptorSlots": { "$ref": "#/$defs/gatewayInterceptorSlots" },
         "policyEngine": { "$ref": "#/$defs/gatewayPolicyEngine" },
-        "workloadIdentityArn": { "type": "string", "minLength": 1 }
+        "workloadIdentityArn": { "type": "string", "minLength": 1 },
+        "routingRules": {
+          "type": "array",
+          "description": "The gateway's routing rules in priority order. Absent or empty when it has none or the backend could not read them; an inventory.evidence-missing finding names an unread read. A routing rule steers matching callers, paths or models to a target or configuration; it does not allow or deny calls.",
+          "items": { "$ref": "#/$defs/gatewayRoutingRule" }
+        },
+        "rateLimits": {
+          "type": "array",
+          "description": "The gateway's rate limits. Absent or empty when none is set or the backend could not read them; an inventory.evidence-missing finding names an unread read. Dimension values are never reported.",
+          "items": { "$ref": "#/$defs/gatewayRateLimit" }
+        }
       }
     },
     "policyEngine": {
@@ -870,7 +880,102 @@
         "policyEngineArn": { "type": "string", "minLength": 1 },
         "policyEngineId": { "type": "string", "minLength": 1 },
         "name": { "type": "string", "minLength": 1 },
-        "status": { "type": "string", "minLength": 1 }
+        "status": { "type": "string", "minLength": 1 },
+        "policies": {
+          "type": "array",
+          "description": "The engine's policies: name, status, and enforcement mode only, never the policy text.",
+          "items": { "$ref": "#/$defs/policyEngineMember" }
+        }
+      }
+    },
+    "policyEngineMember": {
+      "type": "object",
+      "required": ["name", "enforcementMode"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 },
+        "enforcementMode": { "type": "string", "minLength": 1 }
+      }
+    },
+    "gatewayRoutingRule": {
+      "type": "object",
+      "required": ["priority", "principals", "paths", "actions"],
+      "properties": {
+        "priority": { "type": "integer", "minimum": 1 },
+        "status": { "type": "string", "minLength": 1 },
+        "system": { "type": "boolean", "description": "Whether the backend manages this rule itself." },
+        "principals": {
+          "type": "array",
+          "description": "Caller identity patterns the rule matches; empty matches every caller.",
+          "items": {
+            "type": "object",
+            "required": ["pattern"],
+            "properties": {
+              "pattern": { "type": "string", "minLength": 1 },
+              "operator": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "paths": {
+          "type": "array",
+          "description": "Request path patterns the rule matches; empty matches every path.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "models": {
+          "type": "array",
+          "description": "Model patterns the rule matches; empty matches every model.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/gatewayRoutingAction" }
+        }
+      }
+    },
+    "gatewayRoutingAction": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known kinds are routeToTarget and configurationOverride; consumers must handle unknown values."
+        },
+        "targets": {
+          "type": "array",
+          "description": "Target names the action routes to: one for a static route, several for a weighted split.",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "gatewayRateLimit": {
+      "type": "object",
+      "required": ["dimensionKeys", "limits"],
+      "properties": {
+        "status": { "type": "string", "minLength": 1 },
+        "dimensionKeys": {
+          "type": "array",
+          "description": "The names a limit is counted by, such as a tool or a caller. Their values are not reported.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "limits": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/gatewayRateLimitValue" }
+        }
+      }
+    },
+    "gatewayRateLimitValue": {
+      "type": "object",
+      "required": ["metric", "rate", "period"],
+      "properties": {
+        "metric": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Known metrics are requests, tokens, and connections; consumers must handle unknown values."
+        },
+        "rate": { "type": "number", "minimum": 0 },
+        "period": { "type": "string", "minLength": 1 }
       }
     },
     "workloadIdentity": {

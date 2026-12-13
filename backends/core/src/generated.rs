@@ -183,6 +183,20 @@ pub struct AgentInventoryGateway {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub policy_engine: ::std::option::Option<AgentInventoryGatewayPolicyEngine>,
+    #[doc = "The gateway's rate limits. Absent or empty when none is set or the backend could not read them; an inventory.evidence-missing finding names an unread read. Dimension values are never reported."]
+    #[serde(
+        rename = "rateLimits",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub rate_limits: ::std::vec::Vec<AgentInventoryGatewayRateLimit>,
+    #[doc = "The gateway's routing rules in priority order. Absent or empty when it has none or the backend could not read them; an inventory.evidence-missing finding names an unread read. A routing rule steers matching callers, paths or models to a target or configuration; it does not allow or deny calls."]
+    #[serde(
+        rename = "routingRules",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub routing_rules: ::std::vec::Vec<AgentInventoryGatewayRoutingRule>,
     pub status: std::string::String,
     pub targets: ::std::vec::Vec<AgentInventoryGatewayTarget>,
     #[serde(
@@ -244,6 +258,58 @@ pub struct AgentInventoryGatewayInterceptorSlots {
 pub struct AgentInventoryGatewayPolicyEngine {
     pub arn: std::string::String,
     pub mode: std::string::String,
+}
+#[doc = "`AgentInventoryGatewayRateLimit`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayRateLimit {
+    #[doc = "The names a limit is counted by, such as a tool or a caller. Their values are not reported."]
+    #[serde(rename = "dimensionKeys")]
+    pub dimension_keys: ::std::vec::Vec<std::string::String>,
+    pub limits: ::std::vec::Vec<AgentInventoryGatewayRateLimitValue>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub status: ::std::option::Option<std::string::String>,
+}
+#[doc = "`AgentInventoryGatewayRateLimitValue`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayRateLimitValue {
+    #[doc = "Known metrics are requests, tokens, and connections; consumers must handle unknown values."]
+    pub metric: std::string::String,
+    pub period: std::string::String,
+    pub rate: f64,
+}
+#[doc = "`AgentInventoryGatewayRoutingAction`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayRoutingAction {
+    #[doc = "Known kinds are routeToTarget and configurationOverride; consumers must handle unknown values."]
+    pub kind: std::string::String,
+    #[doc = "Target names the action routes to: one for a static route, several for a weighted split."]
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub targets: ::std::vec::Vec<std::string::String>,
+}
+#[doc = "`AgentInventoryGatewayRoutingRule`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayRoutingRule {
+    pub actions: ::std::vec::Vec<AgentInventoryGatewayRoutingAction>,
+    #[doc = "Model patterns the rule matches; empty matches every model."]
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub models: ::std::vec::Vec<std::string::String>,
+    #[doc = "Request path patterns the rule matches; empty matches every path."]
+    pub paths: ::std::vec::Vec<std::string::String>,
+    #[doc = "Caller identity patterns the rule matches; empty matches every caller."]
+    pub principals: ::std::vec::Vec<AgentInventoryGatewayRoutingRulePrincipalsItem>,
+    pub priority: ::std::num::NonZeroU64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub status: ::std::option::Option<std::string::String>,
+    #[doc = "Whether the backend manages this rule itself."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub system: ::std::option::Option<bool>,
+}
+#[doc = "`AgentInventoryGatewayRoutingRulePrincipalsItem`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryGatewayRoutingRulePrincipalsItem {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub operator: ::std::option::Option<std::string::String>,
+    pub pattern: std::string::String,
 }
 #[doc = "`AgentInventoryGatewayTarget`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -610,7 +676,7 @@ pub struct AgentInventoryInferenceResourceAccess {
 pub struct AgentInventoryNeutralFinding {
     #[doc = "The open capability name whose supported or not-reported evidence produced this finding. A capability reported as notApplicable must not produce a finding."]
     pub capability: std::string::String,
-    #[doc = "A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values."]
+    #[doc = "A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, rate_limit_missing, and governance_gap; consumers must handle unknown values."]
     pub code: std::string::String,
     #[doc = "Open, non-secret evidence. Native fields remain driver-owned data."]
     pub evidence: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -634,11 +700,23 @@ pub struct AgentInventoryNeutralFinding {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AgentInventoryPolicyEngine {
     pub name: std::string::String,
+    #[doc = "The engine's policies: name, status, and enforcement mode only, never the policy text."]
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub policies: ::std::vec::Vec<AgentInventoryPolicyEngineMember>,
     #[serde(rename = "policyEngineArn")]
     pub policy_engine_arn: std::string::String,
     #[serde(rename = "policyEngineId")]
     pub policy_engine_id: std::string::String,
     pub status: std::string::String,
+}
+#[doc = "`AgentInventoryPolicyEngineMember`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct AgentInventoryPolicyEngineMember {
+    #[serde(rename = "enforcementMode")]
+    pub enforcement_mode: std::string::String,
+    pub name: std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub status: ::std::option::Option<std::string::String>,
 }
 #[doc = "`AgentInventoryResourcePolicySummary`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
