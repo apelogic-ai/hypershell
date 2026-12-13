@@ -39,10 +39,10 @@
         },
         "tools": {
           "type": "array",
-          "minItems": 1,
+          "minItems": 0,
           "uniqueItems": true,
           "items": { "type": "string", "minLength": 1 },
-          "description": "The complete requested tool set. It is refused rather than trimmed when any tool is outside the launcher ceiling or agent envelope."
+          "description": "The complete requested tool set. It is refused rather than trimmed when any tool is outside the launcher ceiling or agent envelope. An empty set is a prompt-only run: every tool call is refused."
         },
         "prompt": {
           "type": "string",

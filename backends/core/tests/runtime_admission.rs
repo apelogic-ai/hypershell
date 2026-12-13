@@ -254,6 +254,70 @@ fn launcher_run_explains_an_empty_tool_overlap() {
 }
 
 #[test]
+fn launcher_run_admits_a_prompt_only_grant_with_no_tools() {
+    let fixture = Fixture::new();
+    let grant = fixture.launcher_grant(
+        "grant-prompt-only",
+        AGENT_ID,
+        json!([HARNESS_ID]),
+        json!({ "step-example": [] }),
+        json!({ "step-example": [] }),
+    );
+
+    let admitted = fixture
+        .verifier
+        .admit_launcher_run(&[grant], RUNTIME_ARN, ROLE_ARN, AGENT_ID, HARNESS_ID)
+        .expect("a run granted no tools is admitted");
+
+    assert!(admitted.allowed_tools().is_empty());
+}
+
+#[test]
+fn launcher_run_still_refuses_tools_the_launcher_does_not_share() {
+    // The agent asked for tools; none of them are on the launcher. This is not a prompt-only run.
+    let fixture = Fixture::new();
+    for launcher_tools in [
+        json!({ "step-example": [] }),
+        json!({ "step-example": ["launcher-only"] }),
+    ] {
+        let grant = fixture.launcher_grant(
+            "grant-no-shared-tools",
+            AGENT_ID,
+            json!([HARNESS_ID]),
+            json!({ "step-example": ["agent-only"] }),
+            launcher_tools,
+        );
+
+        let error = fixture
+            .verifier
+            .admit_launcher_run(&[grant], RUNTIME_ARN, ROLE_ARN, AGENT_ID, HARNESS_ID)
+            .expect_err("requested tools with no overlap are refused");
+
+        assert!(error.is_empty_tool_intersection());
+    }
+}
+
+#[test]
+fn direct_run_admits_a_prompt_only_grant_with_no_tools() {
+    let fixture = Fixture::new();
+    let grant = fixture.grant_with_tools(
+        "grant-direct-prompt-only",
+        1,
+        RUNTIME_ARN,
+        Some(json!([ROLE_ARN])),
+        "2099-01-01T00:00:00Z",
+        json!({ "step-example": [] }),
+    );
+
+    let admitted = fixture
+        .verifier
+        .admit_runtime_run(&[grant], RUNTIME_ARN, ROLE_ARN)
+        .expect("a direct run granted no tools is admitted");
+
+    assert!(admitted.allowed_tools().is_empty());
+}
+
+#[test]
 fn launcher_run_refuses_an_unregistered_agent_or_disallowed_harness() {
     let fixture = Fixture::new();
     for (agent_id, harness_id) in [

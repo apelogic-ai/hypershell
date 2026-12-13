@@ -191,8 +191,10 @@ where
             if !runtime_and_caller_match(resource, runtime_arn, caller_role) {
                 return None;
             }
+            let allowed_tools = one_allowed_tool_list(resource)?;
             Some(RunGrantMatch {
-                allowed_tools: one_allowed_tool_list(resource)?,
+                requested_no_tools: allowed_tools.is_empty(),
+                allowed_tools,
                 agent_id: None,
                 harness_id: None,
             })
@@ -258,7 +260,12 @@ where
                 AuthorityError::binding()
             });
         };
-        if matched.agent_id.is_some() && matched.allowed_tools.is_empty() {
+        // A launcher run whose requested tools share nothing with the launcher is refused; a run granted no tools
+        // at all is admitted, and its run token allows no tool call.
+        if matched.agent_id.is_some()
+            && matched.allowed_tools.is_empty()
+            && !matched.requested_no_tools
+        {
             return Err(AuthorityError::empty_tool_intersection());
         }
         Ok(AdmittedRuntimeAuthority {
@@ -439,6 +446,8 @@ struct RunGrantMatch {
     allowed_tools: Vec<String>,
     agent_id: Option<String>,
     harness_id: Option<String>,
+    /// The grant asked for no tools at all (a prompt-only run), as opposed to tools the launcher doesn't share.
+    requested_no_tools: bool,
 }
 
 fn launcher_grant_match(
@@ -466,6 +475,7 @@ fn launcher_grant_match(
         return None;
     }
     let agent_tools = one_allowed_tool_list(grant)?;
+    let requested_no_tools = agent_tools.is_empty();
     let launcher_tools = one_tool_list(&grant.spec.signed.launcher_tools_by_step)?;
     let launcher_tools = launcher_tools.iter().collect::<HashSet<_>>();
     let allowed_tools = agent_tools
@@ -474,6 +484,7 @@ fn launcher_grant_match(
         .collect();
     Some(RunGrantMatch {
         allowed_tools,
+        requested_no_tools,
         agent_id: Some(agent_id.to_owned()),
         harness_id: Some(harness_id.to_owned()),
     })

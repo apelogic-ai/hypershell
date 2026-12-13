@@ -3071,7 +3071,7 @@ pub struct RunRequestSpec {
     pub prompt: std::string::String,
     #[serde(rename = "spendCap")]
     pub spend_cap: Money,
-    #[doc = "The complete requested tool set. It is refused rather than trimmed when any tool is outside the launcher ceiling or agent envelope."]
+    #[doc = "The complete requested tool set. It is refused rather than trimmed when any tool is outside the launcher ceiling or agent envelope. An empty set is a prompt-only run: every tool call is refused."]
     pub tools: ::std::vec::Vec<std::string::String>,
 }
 #[doc = "Strict because only the short-lived grant identity added after authenticated backend preparation may be returned."]

@@ -2388,8 +2388,9 @@
         "properties": {
           "tools": {
             "type": "array",
-            "minItems": 1,
+            "minItems": 0,
             "uniqueItems": true,
+            "description": "The exact tools the run may call. An empty list starts a prompt-only run: every tool call is refused.",
             "items": { "type": "string", "minLength": 1 }
           },
           "prompt": { "type": "string", "minLength": 1 },
@@ -3431,39 +3432,51 @@
                 "type": "object",
                 "additionalProperties": false,
           "description": "Strict because a prepared test run may report only the caller and harness chosen by the backend.",
-                "required": ["observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId"],
+                "required": ["observedGeneration", "conditions", "phase", "callerPrincipal"],
                 "properties": {
                   "observedGeneration": { "type": "integer", "minimum": 0 },
                   "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
                   "phase": { "const": "Prepared" },
                   "callerPrincipal": { "type": "string", "minLength": 1 },
-                  "harnessId": { "type": "string", "minLength": 1 }
+                  "harnessId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The launcher's harness. Absent when the request starts a runtime as itself."
+                  }
                 }
               },
               {
                 "type": "object",
                 "additionalProperties": false,
           "description": "Strict because a running test run may preserve only its admitted caller and harness.",
-                "required": ["observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId"],
+                "required": ["observedGeneration", "conditions", "phase", "callerPrincipal"],
                 "properties": {
                   "observedGeneration": { "type": "integer", "minimum": 0 },
                   "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
                   "phase": { "const": "Running" },
                   "callerPrincipal": { "type": "string", "minLength": 1 },
-                  "harnessId": { "type": "string", "minLength": 1 }
+                  "harnessId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The launcher's harness. Absent when the request starts a runtime as itself."
+                  }
                 }
               },
               {
                 "type": "object",
                 "additionalProperties": false,
           "description": "Strict because a completed test run may add only its link to the existing Run evidence.",
-                "required": ["observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId", "runRef"],
+                "required": ["observedGeneration", "conditions", "phase", "callerPrincipal", "runRef"],
                 "properties": {
                   "observedGeneration": { "type": "integer", "minimum": 0 },
                   "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
                   "phase": { "const": "Succeeded" },
                   "callerPrincipal": { "type": "string", "minLength": 1 },
-                  "harnessId": { "type": "string", "minLength": 1 },
+                  "harnessId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The launcher's harness. Absent when the request starts a runtime as itself."
+                  },
                   "runRef": { "$ref": "./common.schema.json#/$defs/strictObjectReference" }
                 }
               }

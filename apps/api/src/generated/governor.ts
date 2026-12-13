@@ -2848,6 +2848,7 @@ export interface components {
         };
         /** @description Strict because unknown fields could change the requested task or authority. The prompt is user content and is never logged or copied to events or errors. */
         TestRunCreateRequest: {
+            /** @description The exact tools the run may call. An empty list starts a prompt-only run: every tool call is refused. */
             tools: string[];
             prompt: string;
             spendCap: components["schemas"]["money"];
@@ -3391,21 +3392,24 @@ export interface components {
                 /** @constant */
                 phase: "Prepared";
                 callerPrincipal: string;
-                harnessId: string;
+                /** @description The launcher's harness. Absent when the request starts a runtime as itself. */
+                harnessId?: string;
             } | {
                 observedGeneration: number;
                 conditions: components["schemas"]["condition"][];
                 /** @constant */
                 phase: "Running";
                 callerPrincipal: string;
-                harnessId: string;
+                /** @description The launcher's harness. Absent when the request starts a runtime as itself. */
+                harnessId?: string;
             } | {
                 observedGeneration: number;
                 conditions: components["schemas"]["condition"][];
                 /** @constant */
                 phase: "Succeeded";
                 callerPrincipal: string;
-                harnessId: string;
+                /** @description The launcher's harness. Absent when the request starts a runtime as itself. */
+                harnessId?: string;
                 runRef: components["schemas"]["strictObjectReference"];
             };
         };
@@ -5135,7 +5139,7 @@ export interface components {
                 principal: {
                     userRef: components["schemas"]["strictObjectReference"];
                 };
-                /** @description The complete requested tool set. It is refused rather than trimmed when any tool is outside the launcher ceiling or agent envelope. */
+                /** @description The complete requested tool set. It is refused rather than trimmed when any tool is outside the launcher ceiling or agent envelope. An empty set is a prompt-only run: every tool call is refused. */
                 tools: string[];
                 /** @description User content delivered only to the selected backend and runtime. It is never copied to status, events, errors, or logs. */
                 prompt: string;

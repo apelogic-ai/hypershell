@@ -2509,10 +2509,8 @@ function testRunCreateRequest(value: unknown): TestRunCreateInput {
     throw new ApiError(400, "INVALID_REQUEST", "The test run request must be a JSON object.");
   }
   exactProperties(input, ["tools", "prompt", "spendCap"], "test run request");
+  // No tools is a prompt-only run: the grant allows no tool, so every tool call is refused.
   const tools = uniqueToolNames(input.tools);
-  if (tools.length === 0) {
-    throw new ApiError(400, "INVALID_REQUEST", "Choose at least one tool shared by the launcher and agent.");
-  }
   const prompt = requiredString(input.prompt, "prompt");
   if (prompt.trim().length === 0) {
     throw new ApiError(400, "INVALID_REQUEST", "Enter a prompt.");
