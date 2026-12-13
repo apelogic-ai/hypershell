@@ -2,12 +2,13 @@ use crate::fix_playbook::{PlaybookContext, harness_start_fix, native_fix};
 use aws_lc_rs::digest::{SHA256, digest};
 use hypershell_governor_core::{
     generated::{
-        AgentInventory, AgentInventoryEdgeGovernance, AgentInventoryGatewayInterceptorSlot,
-        AgentInventoryGovernanceBackend, AgentInventoryGovernanceCapability,
-        AgentInventoryGovernanceControl, AgentInventoryGovernanceEdge,
-        AgentInventoryGovernanceGraph, AgentInventoryGovernanceGraphStatus,
-        AgentInventoryGovernanceGraphValidationError, AgentInventoryGovernanceIdentity,
-        AgentInventoryGovernanceNode, AgentInventoryNeutralFinding,
+        AgentInventory, AgentInventoryAgentCoreResource, AgentInventoryEdgeGovernance,
+        AgentInventoryGatewayInterceptorSlot, AgentInventoryGovernanceBackend,
+        AgentInventoryGovernanceCapability, AgentInventoryGovernanceControl,
+        AgentInventoryGovernanceEdge, AgentInventoryGovernanceGraph,
+        AgentInventoryGovernanceGraphStatus, AgentInventoryGovernanceGraphValidationError,
+        AgentInventoryGovernanceIdentity, AgentInventoryGovernanceNode,
+        AgentInventoryNeutralFinding, AgentInventoryRuntime,
     },
     governance_graph::{GovernanceGraphError, validate_governance_graph},
 };
@@ -271,7 +272,8 @@ fn build_governance_graph(
             native_detail: object(json!({
                 "version": runtime.agent_runtime_version,
                 "authorizerType": runtime.authorizer_type,
-                "networkMode": runtime.network.as_ref().map(|network| &network.mode)
+                "networkMode": runtime.network.as_ref().map(|network| &network.mode),
+                "endpoints": runtime_endpoint_facts(runtime)
             })),
         });
         native_to_node.insert(runtime.agent_runtime_arn.clone(), agent_id.clone());
@@ -699,6 +701,21 @@ fn build_governance_graph(
                 ));
             }
 
+            if let Some(memory_arn) = harness
+                .memory
+                .as_ref()
+                .and_then(|memory| memory.memory_arn.as_deref())
+            {
+                let memory_id = referenced_resource_node(
+                    &mut graph,
+                    &mut native_to_node,
+                    memory_arn,
+                    "Memory",
+                    inventory.memories.as_deref(),
+                );
+                depend_once(&mut graph, &agent_id, &memory_id);
+            }
+
             let mut tool_key_occurrences = HashMap::new();
             for tool in &harness.tools {
                 let tool_key_base = stable_tool_id_component(
@@ -737,6 +754,22 @@ fn build_governance_graph(
                         check_for_state(state, control_id),
                         note,
                     ));
+                    continue;
+                }
+                if let Some((resource_arn, kind, resources)) =
+                    tool.resource_arn.as_deref().and_then(|arn| {
+                        built_in_tool(inventory, arn)
+                            .map(|(kind, resources)| (arn, kind, resources))
+                    })
+                {
+                    let tool_node = referenced_resource_node(
+                        &mut graph,
+                        &mut native_to_node,
+                        resource_arn,
+                        kind,
+                        Some(resources),
+                    );
+                    depend_once(&mut graph, &agent_id, &tool_node);
                     continue;
                 }
                 let dependency_id =
@@ -778,6 +811,42 @@ fn build_governance_graph(
         }
     }
 
+    // A credential provider is drawn only when a tool target on the map uses it; its secret material is never read.
+    for provider in inventory.credential_providers.iter().flatten() {
+        let targets = provider
+            .target_refs
+            .iter()
+            .filter_map(|target_ref| native_to_node.get(target_ref).cloned())
+            .collect::<Vec<_>>();
+        if targets.is_empty() {
+            continue;
+        }
+        let provider_id = format!(
+            "dependency:credential:{}",
+            stable_id_component(&[Some(provider.credential_provider_arn.as_str())])
+        );
+        if !native_to_node.contains_key(&provider.credential_provider_arn) {
+            graph.nodes.push(AgentInventoryGovernanceNode {
+                id: provider_id.clone(),
+                role: "dependency".to_owned(),
+                display_name: provider.name.clone(),
+                native_kind: credential_provider_kind(&provider.type_).to_owned(),
+                status: None,
+                identity: None,
+                control: None,
+                native_ref: Some(provider.credential_provider_arn.clone()),
+                native_detail: object(json!({ "vendor": provider.vendor })),
+            });
+            native_to_node.insert(
+                provider.credential_provider_arn.clone(),
+                provider_id.clone(),
+            );
+        }
+        for target in targets {
+            depend_once(&mut graph, &target, &provider_id);
+        }
+    }
+
     for finding in &inventory.findings {
         let (code, capability, severity, summary, fix) = neutral_finding(finding.code.as_str());
         let node_id = native_to_node
@@ -800,6 +869,101 @@ fn build_governance_graph(
     }
 
     graph
+}
+
+// The runtime's endpoints and the version each serves, as short facts on the runtime node.
+fn runtime_endpoint_facts(runtime: &AgentInventoryRuntime) -> Vec<String> {
+    runtime
+        .endpoints
+        .iter()
+        .map(|endpoint| match endpoint.live_version.as_deref() {
+            Some(version) => format!("{} (version {version})", endpoint.name),
+            None => endpoint.name.clone(),
+        })
+        .collect()
+}
+
+fn built_in_tool<'a>(
+    inventory: &'a AgentInventory,
+    resource_arn: &str,
+) -> Option<(&'static str, &'a [AgentInventoryAgentCoreResource])> {
+    [
+        ("Browser", inventory.browsers.as_deref()),
+        ("Code interpreter", inventory.code_interpreters.as_deref()),
+    ]
+    .into_iter()
+    .find_map(|(kind, resources)| {
+        let resources = resources?;
+        resources
+            .iter()
+            .any(|resource| resource.resource_arn == resource_arn)
+            .then_some((kind, resources))
+    })
+}
+
+// One dependency node per referenced resource, shared by everything that references it, named and given a status
+// from the discovered resource when the backend listed it.
+fn referenced_resource_node(
+    graph: &mut AgentInventoryGovernanceGraph,
+    native_to_node: &mut HashMap<String, String>,
+    resource_arn: &str,
+    kind: &str,
+    resources: Option<&[AgentInventoryAgentCoreResource]>,
+) -> String {
+    if let Some(id) = native_to_node.get(resource_arn) {
+        return id.clone();
+    }
+    let id = format!(
+        "dependency:resource:{}",
+        stable_id_component(&[Some(resource_arn)])
+    );
+    let resource = resources
+        .into_iter()
+        .flatten()
+        .find(|resource| resource.resource_arn == resource_arn);
+    let display_name = resource
+        .and_then(|resource| resource.name.clone())
+        .or_else(|| resource.map(|resource| resource.resource_id.clone()))
+        .or_else(|| resource_arn.rsplit('/').next().map(ToOwned::to_owned))
+        .unwrap_or_else(|| resource_arn.to_owned());
+    graph.nodes.push(AgentInventoryGovernanceNode {
+        id: id.clone(),
+        role: "dependency".to_owned(),
+        display_name,
+        native_kind: kind.to_owned(),
+        status: resource.map(|resource| resource.status.clone()),
+        identity: None,
+        control: None,
+        native_ref: Some(resource_arn.to_owned()),
+        native_detail: Map::new(),
+    });
+    native_to_node.insert(resource_arn.to_owned(), id.clone());
+    id
+}
+
+fn depend_once(graph: &mut AgentInventoryGovernanceGraph, source_id: &str, target_id: &str) {
+    let edge_id = format!("edge:{source_id}:{target_id}:depends");
+    if graph.edges.iter().any(|edge| edge.id == edge_id) {
+        return;
+    }
+    graph.edges.push(edge(
+        edge_id,
+        source_id,
+        target_id,
+        "dependsOn",
+        "notApplicable",
+        None,
+        "Dependency linkage is data, not a governance boundary.",
+    ));
+}
+
+const fn credential_provider_kind(type_: &str) -> &'static str {
+    match type_.as_bytes() {
+        b"OAUTH2" => "OAuth credential provider",
+        b"API_KEY" => "API key credential provider",
+        b"PAYMENT" => "Payment credential provider",
+        _ => "Credential provider",
+    }
 }
 
 fn capability(name: &str, status: &str, note: &str) -> AgentInventoryGovernanceCapability {

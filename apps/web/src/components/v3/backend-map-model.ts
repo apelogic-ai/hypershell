@@ -4,11 +4,13 @@ import {
   type BackendInventoryView,
   type Chip,
   type GovernanceEdge,
+  type GovernanceGraph,
   type GovernanceNode,
   type GovernancePlan,
 } from "@/lib/backend-detail.ts";
 
-export type MapColumnId = "callers" | "entry-gateways" | "agents" | "dependencies" | "tool-gateways" | "tool-targets";
+export type MapColumnId =
+  | "callers" | "entry-gateways" | "agents" | "dependencies" | "tool-gateways" | "tool-targets" | "target-dependencies";
 export type MapNodeKind = "caller" | "entry-gateway" | "agent" | "dependency" | "resource" | "tool-gateway" | "tool-target" | "missing-entry";
 export type MapGovernance = "enforced" | "audit" | "unchecked" | "not-applicable" | "unknown";
 export type MapSlotPosition = "request" | "response";
@@ -67,7 +69,17 @@ const columnDefinitions: Array<{ id: MapColumnId; label: string; optional?: bool
   { id: "dependencies", label: "Dependencies", optional: true },
   { id: "tool-gateways", label: "Tool gateways" },
   { id: "tool-targets", label: "Tool targets" },
+  { id: "target-dependencies", label: "Used by tool targets", optional: true },
 ];
+
+// A dependency that only tool targets use sits after them, so its edges read left to right instead of running back
+// across the map.
+function targetOnlyDependency(node: GovernanceNode, graph: GovernanceGraph): boolean {
+  if (node.role !== "dependency") return false;
+  const roles = new Map(graph.nodes.map((candidate) => [candidate.id, candidate.role]));
+  const sources = graph.edges.filter((edge) => edge.targetNodeId === node.id).map((edge) => roles.get(edge.sourceNodeId));
+  return sources.length > 0 && sources.every((role) => role === "toolTarget");
+}
 
 function nodePlacement(role: string): { column: MapColumnId; kind: MapNodeKind } {
   switch (role) {
@@ -206,7 +218,8 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
   if (graph === undefined) return { columns: [], nodes: [], edges: [], nodeById: {} };
 
   const nodes = graph.nodes.filter((node) => node.role !== "control").map((node): BackendMapNode => {
-    const placement = nodePlacement(node.role);
+    const placement = targetOnlyDependency(node, graph) ? { column: "target-dependencies" as const, kind: "dependency" as const }
+      : nodePlacement(node.role);
     const evidenceNodeIds = new Set(graph.edges.flatMap((edge) =>
       edge.targetNodeId === node.id && edge.relation === "controls" ? [edge.sourceNodeId] : []));
     const findings = graph.findings.filter((finding) =>
