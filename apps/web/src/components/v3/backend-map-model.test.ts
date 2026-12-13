@@ -140,6 +140,26 @@ describe("backend map model", () => {
     expect(withSlots("enforced", "bypass").gap).toBe(false);
   });
 
+  it("lists an informational finding without marking its node as a gap", () => {
+    const shown = view();
+    const graph = shown.inventory.graph!;
+    graph.findings = [{
+      code: "rate_limit_missing",
+      severity: "info",
+      state: "open",
+      summary: "The gateway sets no rate limit.",
+      capability: "toolRequests",
+      nodeIds: ["agent:review"],
+      fix: "Set rate limits.",
+      evidence: {},
+    }];
+    const agent = buildBackendMapModel(shown).nodeById["agent:review"]!;
+
+    expect(agent.gaps).toEqual(["The gateway sets no rate limit."]);
+    expect(agent.gap).toBe(false);
+    expect(agent.chips.some((chip) => chip.label.endsWith("gap"))).toBe(false);
+  });
+
   it("gives each slot the function name and reference the backend reported", () => {
     const shown = view();
     shown.inventory.graph!.nodes = shown.inventory.graph!.nodes.map((node) => node.id === "control:gateway:tools:response"

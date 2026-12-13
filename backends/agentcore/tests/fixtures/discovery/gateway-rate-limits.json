@@ -1,0 +1,20 @@
+{
+  "rateLimits": [
+    {
+      "rateLimitId": "limit-example",
+      "gatewayIdentifier": "example",
+      "description": "Private limit description that is not reported.",
+      "dimensionKeys": ["toolName", "$.context.iam.principal"],
+      "entries": [
+        {
+          "dimensions": { "toolName": "issues.read", "$.context.iam.principal": "arn:aws:iam::123456789012:role/private-caller" },
+          "requests": [{ "rate": 100, "period": "minute" }],
+          "tokens": [{ "rate": 50000, "period": "minute" }]
+        }
+      ],
+      "status": "ACTIVE",
+      "createdAt": "2026-11-30T11:00:00Z",
+      "updatedAt": "2026-11-30T12:00:00Z"
+    }
+  ]
+}

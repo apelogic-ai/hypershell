@@ -23,17 +23,19 @@ use hypershell_governor_core::generated::{
     AgentInventoryFinding, AgentInventoryGateway, AgentInventoryGatewayCaller,
     AgentInventoryGatewayCallers, AgentInventoryGatewayInterceptor,
     AgentInventoryGatewayInterceptorSlot, AgentInventoryGatewayInterceptorSlots,
-    AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayTarget,
-    AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap, AgentInventoryHarness,
-    AgentInventoryHarnessEndpoint, AgentInventoryHarnessEnvironment, AgentInventoryHarnessHook,
-    AgentInventoryHarnessMemory, AgentInventoryHarnessModel, AgentInventoryHarnessTool,
-    AgentInventoryHarnessVersion, AgentInventoryInferenceResourceAccess,
-    AgentInventoryPolicyEngine, AgentInventoryResourcePolicySummary,
-    AgentInventoryRoleInferenceAccess, AgentInventoryRuntime, AgentInventoryRuntimeCaller,
-    AgentInventoryRuntimeCallers, AgentInventoryRuntimeEndpoint, AgentInventoryRuntimeInference,
-    AgentInventoryRuntimeInferenceEndpoint, AgentInventoryRuntimeNetwork,
-    AgentInventoryWorkloadIdentity, DiscoveryRequest, DiscoveryRequestPhase, InventoryReport,
-    ResourceList, StatusUpdate, StatusUpdateStatus,
+    AgentInventoryGatewayPolicyEngine, AgentInventoryGatewayRateLimit,
+    AgentInventoryGatewayRateLimitValue, AgentInventoryGatewayRoutingAction,
+    AgentInventoryGatewayRoutingRule, AgentInventoryGatewayRoutingRulePrincipalsItem,
+    AgentInventoryGatewayTarget, AgentInventoryGatewayTargetDetail, AgentInventoryGovernanceGap,
+    AgentInventoryHarness, AgentInventoryHarnessEndpoint, AgentInventoryHarnessEnvironment,
+    AgentInventoryHarnessHook, AgentInventoryHarnessMemory, AgentInventoryHarnessModel,
+    AgentInventoryHarnessTool, AgentInventoryHarnessVersion, AgentInventoryInferenceResourceAccess,
+    AgentInventoryPolicyEngine, AgentInventoryPolicyEngineMember,
+    AgentInventoryResourcePolicySummary, AgentInventoryRoleInferenceAccess, AgentInventoryRuntime,
+    AgentInventoryRuntimeCaller, AgentInventoryRuntimeCallers, AgentInventoryRuntimeEndpoint,
+    AgentInventoryRuntimeInference, AgentInventoryRuntimeInferenceEndpoint,
+    AgentInventoryRuntimeNetwork, AgentInventoryWorkloadIdentity, DiscoveryRequest,
+    DiscoveryRequestPhase, InventoryReport, ResourceList, StatusUpdate, StatusUpdateStatus,
 };
 use reqwest::{Client as HttpClient, RequestBuilder, Url};
 use serde_json::{Map, Value, json};
@@ -58,6 +60,7 @@ pub const GATEWAY_POLICY_ENFORCEMENT_EVIDENCE_MISSING: &str =
 pub const POLICY_ENFORCEMENT_LOG_ONLY: &str = "policy.enforcement.log-only";
 pub const POLICY_ENFORCEMENT_EVIDENCE_MISSING: &str = "policy.enforcement.evidence-missing";
 pub const INVENTORY_EVIDENCE_MISSING: &str = "inventory.evidence-missing";
+pub const GATEWAY_RATE_LIMITS_NONE: &str = "gateway.rate-limits.none";
 
 const POLICY_MISSING: &str = "The resource policy is missing.";
 const POLICY_UNPARSEABLE: &str = "The resource policy could not be evaluated unambiguously.";
@@ -1545,6 +1548,8 @@ impl AwsDiscoveryScanner {
             "bedrock-agentcore:ListApiKeyCredentialProviders",
             "bedrock-agentcore:ListBrowsers",
             "bedrock-agentcore:ListCodeInterpreters",
+            "bedrock-agentcore:ListGatewayRateLimits",
+            "bedrock-agentcore:ListGatewayRules",
             "bedrock-agentcore:ListGatewayTargets",
             "bedrock-agentcore:ListGateways",
             "bedrock-agentcore:ListHarnessEndpoints",
@@ -1580,6 +1585,7 @@ impl AwsDiscoveryScanner {
         let mut runtime_gateway_roles: HashMap<String, Vec<(String, String)>> = HashMap::new();
         let mut runtime_governance = HashMap::new();
         let mut supplemental_findings = Vec::new();
+        let mut missing_gateway_reads = std::collections::BTreeSet::new();
         if let Some(finding) =
             connection_provisioner_network_finding(self.connection_provisioner_network.as_deref())
         {
@@ -1812,6 +1818,27 @@ impl AwsDiscoveryScanner {
                 ),
                 credentials: credential_signal(&targets.credential_provider_types),
             });
+            // Read-only facts a newer install grants; an install whose role predates them reports the gap
+            // instead of failing the scan.
+            let routing_rules = self
+                .list_gateway_rules(gateway.gateway_id())
+                .await
+                .unwrap_or_else(|_| {
+                    missing_gateway_reads.insert("bedrock-agentcore:ListGatewayRules");
+                    Vec::new()
+                });
+            let rate_limits = match self.list_gateway_rate_limits(gateway.gateway_id()).await {
+                Ok(limits) => {
+                    if limits.is_empty() {
+                        supplemental_findings.push(no_rate_limit_finding(details.gateway_arn()));
+                    }
+                    limits
+                }
+                Err(_) => {
+                    missing_gateway_reads.insert("bedrock-agentcore:ListGatewayRateLimits");
+                    Vec::new()
+                }
+            };
             gateways.push(AgentInventoryGateway {
                 gateway_arn: details.gateway_arn().to_owned(),
                 gateway_id: details.gateway_id().to_owned(),
@@ -1842,7 +1869,16 @@ impl AwsDiscoveryScanner {
                 workload_identity_arn: details
                     .workload_identity_details()
                     .map(|identity| identity.workload_identity_arn().to_owned()),
+                routing_rules,
+                rate_limits,
             });
+        }
+        if !missing_gateway_reads.is_empty() {
+            supplemental_findings.push(inventory_evidence_missing(
+                "gateway routing and rate limits",
+                &missing_gateway_reads.iter().copied().collect::<Vec<_>>(),
+                "inventory",
+            ));
         }
 
         let mut policy_failure_reasons = HashMap::new();
@@ -1899,12 +1935,12 @@ impl AwsDiscoveryScanner {
             runtime.governance_gaps = governance.gaps;
         }
 
-        let policy_engines = scan_stage(
+        let mut policy_engines = scan_stage(
             self.list_policy_engines().await,
             "listing AgentCore policy engines",
         )?;
         supplemental_findings.extend(scan_stage(
-            self.list_policy_findings(&policy_engines).await,
+            self.list_policy_findings(&mut policy_engines).await,
             "listing AgentCore policies",
         )?);
         let credential_providers = match self
@@ -2322,6 +2358,55 @@ impl AwsDiscoveryScanner {
         }
     }
 
+    async fn list_gateway_rules(
+        &self,
+        gateway_id: &str,
+    ) -> Result<Vec<AgentInventoryGatewayRoutingRule>, DiscoveryError> {
+        let mut rules = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_gateway_rules()
+                .gateway_identifier(gateway_id)
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            rules.extend(output.gateway_rules().iter().map(routing_rule));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        rules.sort_by_key(|rule| rule.priority);
+        Ok(rules)
+    }
+
+    async fn list_gateway_rate_limits(
+        &self,
+        gateway_id: &str,
+    ) -> Result<Vec<AgentInventoryGatewayRateLimit>, DiscoveryError> {
+        let mut limits = Vec::new();
+        let mut next_token = None;
+        loop {
+            let output = self
+                .client
+                .list_gateway_rate_limits()
+                .gateway_identifier(gateway_id)
+                .set_next_token(next_token)
+                .send()
+                .await
+                .map_err(|_| DiscoveryError)?;
+            limits.extend(output.rate_limits().iter().map(rate_limit));
+            next_token = output.next_token().map(str::to_owned);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        Ok(limits)
+    }
+
     async fn list_gateway_targets(
         &self,
         gateway_id: &str,
@@ -2425,6 +2510,7 @@ impl AwsDiscoveryScanner {
                         policy_engine_id: policy.policy_engine_id().to_owned(),
                         name: policy.name().to_owned(),
                         status: policy.status().as_str().to_owned(),
+                        policies: Vec::new(),
                     }),
             );
             next_token = output.next_token().map(str::to_owned);
@@ -2436,10 +2522,11 @@ impl AwsDiscoveryScanner {
 
     async fn list_policy_findings(
         &self,
-        policy_engines: &[AgentInventoryPolicyEngine],
+        policy_engines: &mut [AgentInventoryPolicyEngine],
     ) -> Result<Vec<AgentInventoryFinding>, DiscoveryError> {
         let mut findings = Vec::new();
         for policy_engine in policy_engines {
+            let mut policies = Vec::new();
             let mut next_token = None;
             loop {
                 let output = self
@@ -2456,11 +2543,20 @@ impl AwsDiscoveryScanner {
                         Some(policy.enforcement_mode().as_str()),
                     )
                 }));
+                // Name, status and mode only: the policy text is never read into the inventory.
+                policies.extend(output.policies().iter().map(|policy| {
+                    AgentInventoryPolicyEngineMember {
+                        name: policy.name().to_owned(),
+                        status: Some(policy.status().as_str().to_owned()),
+                        enforcement_mode: policy.enforcement_mode().as_str().to_owned(),
+                    }
+                }));
                 next_token = output.next_token().map(str::to_owned);
                 if next_token.is_none() {
                     break;
                 }
             }
+            policy_engine.policies = policies;
         }
         Ok(findings)
     }
@@ -4439,6 +4535,122 @@ fn sort_findings(findings: &mut [AgentInventoryFinding]) {
             .then_with(|| left.code.cmp(&right.code))
             .then_with(|| left.resource_ref.cmp(&right.resource_ref))
     });
+}
+
+// A routing rule as the map shows it: which callers, paths and models it matches and where it sends them. Bundle
+// contents and traffic-split metadata are not reported.
+fn routing_rule(
+    rule: &aws_sdk_bedrockagentcorecontrol::types::GatewayRuleDetail,
+) -> AgentInventoryGatewayRoutingRule {
+    use aws_sdk_bedrockagentcorecontrol::types::{Action, Condition, RouteToTargetAction};
+    let mut principals = Vec::new();
+    let mut paths = Vec::new();
+    let mut models = Vec::new();
+    for condition in rule.conditions() {
+        match condition {
+            Condition::MatchPrincipals(matching) => {
+                principals.extend(matching.any_of().iter().filter_map(|entry| {
+                    let principal = entry.as_iam_principal().ok()?;
+                    Some(AgentInventoryGatewayRoutingRulePrincipalsItem {
+                        pattern: principal.arn().to_owned(),
+                        operator: principal
+                            .operator()
+                            .map(|operator| operator.as_str().to_owned()),
+                    })
+                }));
+            }
+            Condition::MatchPaths(matching) => paths.extend(matching.any_of().iter().cloned()),
+            Condition::MatchModels(matching) => {
+                models.extend(
+                    matching
+                        .any_of()
+                        .iter()
+                        .map(|entry| entry.value().to_owned()),
+                );
+            }
+            _ => {}
+        }
+    }
+    let actions = rule
+        .actions()
+        .iter()
+        .map(|action| match action {
+            Action::RouteToTarget(RouteToTargetAction::StaticRoute(route)) => {
+                AgentInventoryGatewayRoutingAction {
+                    kind: "routeToTarget".to_owned(),
+                    targets: vec![route.target_name().to_owned()],
+                }
+            }
+            Action::RouteToTarget(RouteToTargetAction::WeightedRoute(route)) => {
+                AgentInventoryGatewayRoutingAction {
+                    kind: "routeToTarget".to_owned(),
+                    targets: route
+                        .traffic_split()
+                        .iter()
+                        .map(|split| split.target_name().to_owned())
+                        .collect(),
+                }
+            }
+            Action::ConfigurationBundle(_) => AgentInventoryGatewayRoutingAction {
+                kind: "configurationOverride".to_owned(),
+                targets: Vec::new(),
+            },
+            _ => AgentInventoryGatewayRoutingAction {
+                kind: "unknown".to_owned(),
+                targets: Vec::new(),
+            },
+        })
+        .collect();
+    AgentInventoryGatewayRoutingRule {
+        priority: u64::try_from(rule.priority())
+            .ok()
+            .and_then(std::num::NonZeroU64::new)
+            .unwrap_or(std::num::NonZeroU64::MIN),
+        status: Some(rule.status().as_str().to_owned()),
+        system: Some(rule.system().is_some()),
+        principals,
+        paths,
+        models,
+        actions,
+    }
+}
+
+// Rates only: dimension values can name callers or carry request content, so they are never reported.
+fn rate_limit(
+    limit: &aws_sdk_bedrockagentcorecontrol::types::GatewayRateLimitDetail,
+) -> AgentInventoryGatewayRateLimit {
+    let mut limits = Vec::new();
+    for entry in limit.entries() {
+        for (metric, rates) in [
+            ("requests", entry.requests()),
+            ("tokens", entry.tokens()),
+            ("connections", entry.connections()),
+        ] {
+            limits.extend(
+                rates
+                    .iter()
+                    .map(|rate| AgentInventoryGatewayRateLimitValue {
+                        metric: metric.to_owned(),
+                        rate: rate.rate(),
+                        period: rate.period().as_str().to_owned(),
+                    }),
+            );
+        }
+    }
+    AgentInventoryGatewayRateLimit {
+        status: Some(limit.status().as_str().to_owned()),
+        dimension_keys: limit.dimension_keys().to_vec(),
+        limits,
+    }
+}
+
+fn no_rate_limit_finding(gateway_arn: &str) -> AgentInventoryFinding {
+    finding(
+        "tools",
+        GATEWAY_RATE_LIMITS_NONE,
+        gateway_arn.to_owned(),
+        json!({ "rateLimits": 0 }),
+    )
 }
 
 fn inventory_evidence_missing(

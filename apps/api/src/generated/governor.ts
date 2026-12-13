@@ -3675,7 +3675,7 @@ export interface components {
             };
         };
         neutralFinding: {
-            /** @description A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values. */
+            /** @description A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, rate_limit_missing, and governance_gap; consumers must handle unknown values. */
             code: string;
             /** @description Known severities are info, low, medium, high, and critical; consumers must handle unknown values. */
             severity: string;
@@ -3795,6 +3795,45 @@ export interface components {
             arn: string;
             mode: string;
         };
+        gatewayRoutingAction: {
+            /** @description Known kinds are routeToTarget and configurationOverride; consumers must handle unknown values. */
+            kind: string;
+            /** @description Target names the action routes to: one for a static route, several for a weighted split. */
+            targets?: string[];
+        };
+        gatewayRoutingRule: {
+            priority: number;
+            status?: string;
+            /** @description Whether the backend manages this rule itself. */
+            system?: boolean;
+            /** @description Caller identity patterns the rule matches; empty matches every caller. */
+            principals: {
+                pattern: string;
+                operator?: string;
+            }[];
+            /** @description Request path patterns the rule matches; empty matches every path. */
+            paths: string[];
+            /** @description Model patterns the rule matches; empty matches every model. */
+            models?: string[];
+            actions: components["schemas"]["gatewayRoutingAction"][];
+        };
+        gatewayRateLimitValue: {
+            /** @description Known metrics are requests, tokens, and connections; consumers must handle unknown values. */
+            metric: string;
+            rate: number;
+            period: string;
+        };
+        gatewayRateLimit: {
+            status?: string;
+            /** @description The names a limit is counted by, such as a tool or a caller. Their values are not reported. */
+            dimensionKeys: string[];
+            limits: components["schemas"]["gatewayRateLimitValue"][];
+        };
+        policyEngineMember: {
+            name: string;
+            status?: string;
+            enforcementMode: string;
+        };
         inferenceResourceAccess: {
             /** @description Known effects include ALLOW and DENY; consumers must handle unknown effects. */
             effect: string;
@@ -3845,12 +3884,18 @@ export interface components {
             interceptorSlots?: components["schemas"]["gatewayInterceptorSlots"];
             policyEngine?: components["schemas"]["gatewayPolicyEngine"];
             workloadIdentityArn?: string;
+            /** @description The gateway's routing rules in priority order. Absent or empty when it has none or the backend could not read them; an inventory.evidence-missing finding names an unread read. A routing rule steers matching callers, paths or models to a target or configuration; it does not allow or deny calls. */
+            routingRules?: components["schemas"]["gatewayRoutingRule"][];
+            /** @description The gateway's rate limits. Absent or empty when none is set or the backend could not read them; an inventory.evidence-missing finding names an unread read. Dimension values are never reported. */
+            rateLimits?: components["schemas"]["gatewayRateLimit"][];
         };
         policyEngine: {
             policyEngineArn: string;
             policyEngineId: string;
             name: string;
             status: string;
+            /** @description The engine's policies: name, status, and enforcement mode only, never the policy text. */
+            policies?: components["schemas"]["policyEngineMember"][];
         };
         workloadIdentity: {
             workloadIdentityArn: string;
@@ -3986,7 +4031,7 @@ export interface components {
                     };
                 };
                 neutralFinding: {
-                    /** @description A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, and governance_gap; consumers must handle unknown values. */
+                    /** @description A harness-neutral open finding code. Known codes include start_not_governed, admission_fails_open, admission_not_verified, entry_unauthenticated, egress_audit_only, unattended_policy_widening, credential_reflection_risk, admin_without_roles, evidence_loss_risk, high_privilege_on_shared_identity, cluster_internal_reachable, network_not_restricted, tool_policy_audit_only, rate_limit_missing, and governance_gap; consumers must handle unknown values. */
                     code: string;
                     /** @description Known severities are info, low, medium, high, and critical; consumers must handle unknown values. */
                     severity: string;
@@ -4241,12 +4286,57 @@ export interface components {
                     interceptorSlots?: components["schemas"]["gatewayInterceptorSlots"];
                     policyEngine?: components["schemas"]["gatewayPolicyEngine"];
                     workloadIdentityArn?: string;
+                    /** @description The gateway's routing rules in priority order. Absent or empty when it has none or the backend could not read them; an inventory.evidence-missing finding names an unread read. A routing rule steers matching callers, paths or models to a target or configuration; it does not allow or deny calls. */
+                    routingRules?: components["schemas"]["gatewayRoutingRule"][];
+                    /** @description The gateway's rate limits. Absent or empty when none is set or the backend could not read them; an inventory.evidence-missing finding names an unread read. Dimension values are never reported. */
+                    rateLimits?: components["schemas"]["gatewayRateLimit"][];
                 };
                 policyEngine: {
                     policyEngineArn: string;
                     policyEngineId: string;
                     name: string;
                     status: string;
+                    /** @description The engine's policies: name, status, and enforcement mode only, never the policy text. */
+                    policies?: components["schemas"]["policyEngineMember"][];
+                };
+                policyEngineMember: {
+                    name: string;
+                    status?: string;
+                    enforcementMode: string;
+                };
+                gatewayRoutingRule: {
+                    priority: number;
+                    status?: string;
+                    /** @description Whether the backend manages this rule itself. */
+                    system?: boolean;
+                    /** @description Caller identity patterns the rule matches; empty matches every caller. */
+                    principals: {
+                        pattern: string;
+                        operator?: string;
+                    }[];
+                    /** @description Request path patterns the rule matches; empty matches every path. */
+                    paths: string[];
+                    /** @description Model patterns the rule matches; empty matches every model. */
+                    models?: string[];
+                    actions: components["schemas"]["gatewayRoutingAction"][];
+                };
+                gatewayRoutingAction: {
+                    /** @description Known kinds are routeToTarget and configurationOverride; consumers must handle unknown values. */
+                    kind: string;
+                    /** @description Target names the action routes to: one for a static route, several for a weighted split. */
+                    targets?: string[];
+                };
+                gatewayRateLimit: {
+                    status?: string;
+                    /** @description The names a limit is counted by, such as a tool or a caller. Their values are not reported. */
+                    dimensionKeys: string[];
+                    limits: components["schemas"]["gatewayRateLimitValue"][];
+                };
+                gatewayRateLimitValue: {
+                    /** @description Known metrics are requests, tokens, and connections; consumers must handle unknown values. */
+                    metric: string;
+                    rate: number;
+                    period: string;
                 };
                 workloadIdentity: {
                     workloadIdentityArn: string;

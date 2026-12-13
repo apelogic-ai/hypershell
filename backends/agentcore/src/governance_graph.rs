@@ -3,12 +3,12 @@ use aws_lc_rs::digest::{SHA256, digest};
 use hypershell_governor_core::{
     generated::{
         AgentInventory, AgentInventoryAgentCoreResource, AgentInventoryEdgeGovernance,
-        AgentInventoryGatewayInterceptorSlot, AgentInventoryGovernanceBackend,
-        AgentInventoryGovernanceCapability, AgentInventoryGovernanceControl,
-        AgentInventoryGovernanceEdge, AgentInventoryGovernanceGraph,
-        AgentInventoryGovernanceGraphStatus, AgentInventoryGovernanceGraphValidationError,
-        AgentInventoryGovernanceIdentity, AgentInventoryGovernanceNode,
-        AgentInventoryNeutralFinding, AgentInventoryRuntime,
+        AgentInventoryGateway, AgentInventoryGatewayInterceptorSlot,
+        AgentInventoryGovernanceBackend, AgentInventoryGovernanceCapability,
+        AgentInventoryGovernanceControl, AgentInventoryGovernanceEdge,
+        AgentInventoryGovernanceGraph, AgentInventoryGovernanceGraphStatus,
+        AgentInventoryGovernanceGraphValidationError, AgentInventoryGovernanceIdentity,
+        AgentInventoryGovernanceNode, AgentInventoryNeutralFinding, AgentInventoryRuntime,
     },
     governance_graph::{GovernanceGraphError, validate_governance_graph},
 };
@@ -407,7 +407,7 @@ fn build_governance_graph(
             identity: None,
             control: None,
             native_ref: Some(gateway.gateway_arn.clone()),
-            native_detail: object(json!({ "authorizerType": gateway.authorizer_type })),
+            native_detail: gateway_detail(gateway),
         });
         native_to_node.insert(gateway.gateway_arn.clone(), gateway_id.clone());
 
@@ -478,14 +478,30 @@ fn build_governance_graph(
             .policy_engine
             .as_ref()
             .map(|policy| policy.arn.clone());
-        graph.nodes.push(control_node(
+        let mut policy_control = control_node(
             &policy_control_id,
             "Gateway policy",
             "Policy engine",
             policy_state,
             policy_note,
             policy_native_ref.clone(),
-        ));
+        );
+        if let Some(engine) = inventory
+            .policy_engines
+            .iter()
+            .find(|engine| policy_native_ref.as_deref() == Some(engine.policy_engine_arn.as_str()))
+            && !engine.policies.is_empty()
+        {
+            let policies = engine
+                .policies
+                .iter()
+                .map(|policy| format!("{} ({})", policy.name, policy.enforcement_mode))
+                .collect::<Vec<_>>();
+            policy_control
+                .native_detail
+                .insert("policies".to_owned(), json!(policies));
+        }
+        graph.nodes.push(policy_control);
         if let Some(native_ref) = policy_native_ref {
             native_to_node.insert(native_ref, policy_control_id.clone());
         }
@@ -871,6 +887,95 @@ fn build_governance_graph(
     graph
 }
 
+// The gateway's routing rules and rate limits, as short facts on the gateway node. A gateway with
+// none of either shows neither; an unread one has its own evidence finding.
+fn gateway_detail(gateway: &AgentInventoryGateway) -> Map<String, Value> {
+    let mut detail = object(json!({ "authorizerType": gateway.authorizer_type }));
+    let rules = gateway
+        .routing_rules
+        .iter()
+        .map(|rule| {
+            let mut notes = Vec::new();
+            if let Some(status) = rule.status.as_deref().filter(|status| *status != "ACTIVE") {
+                notes.push(status.to_owned());
+            }
+            if rule.system == Some(true) {
+                notes.push("built in".to_owned());
+            }
+            let mut matches = Vec::new();
+            if !rule.principals.is_empty() {
+                let principals = rule
+                    .principals
+                    .iter()
+                    .map(|principal| match principal.operator.as_deref() {
+                        Some(operator) => format!("{} ({operator})", principal.pattern),
+                        None => principal.pattern.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                matches.push(format!("callers {}", principals.join(" or ")));
+            }
+            if !rule.paths.is_empty() {
+                matches.push(format!("paths {}", rule.paths.join(" or ")));
+            }
+            if !rule.models.is_empty() {
+                matches.push(format!("models {}", rule.models.join(" or ")));
+            }
+            let actions = rule
+                .actions
+                .iter()
+                .map(|action| match action.kind.as_str() {
+                    "routeToTarget" => format!("go to {}", action.targets.join(" or ")),
+                    "configurationOverride" => "get a configuration override".to_owned(),
+                    _ => "get an unrecognized action".to_owned(),
+                })
+                .collect::<Vec<_>>();
+            format!(
+                "Priority {}{}: {} {}",
+                rule.priority,
+                if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", notes.join(", "))
+                },
+                if matches.is_empty() {
+                    "all requests".to_owned()
+                } else {
+                    matches.join(" and ")
+                },
+                actions.join(" and ")
+            )
+        })
+        .collect::<Vec<_>>();
+    if !rules.is_empty() {
+        detail.insert("routingRules".to_owned(), json!(rules));
+    }
+    let limits = gateway
+        .rate_limits
+        .iter()
+        .map(|limit| {
+            let rates = limit
+                .limits
+                .iter()
+                .map(|value| format!("{} {} per {}", value.rate, value.metric, value.period))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            let mut fact = if limit.dimension_keys.is_empty() {
+                rates
+            } else {
+                format!("{rates} for each {}", limit.dimension_keys.join(" and "))
+            };
+            if let Some(status) = limit.status.as_deref().filter(|status| *status != "ACTIVE") {
+                fact.push_str(&format!(" ({status})"));
+            }
+            fact
+        })
+        .collect::<Vec<_>>();
+    if !limits.is_empty() {
+        detail.insert("rateLimits".to_owned(), json!(limits));
+    }
+    detail
+}
+
 // The runtime's endpoints and the version each serves, as short facts on the runtime node.
 fn runtime_endpoint_facts(runtime: &AgentInventoryRuntime) -> Vec<String> {
     runtime
@@ -1207,6 +1312,13 @@ fn neutral_finding(
             "Connection setup uses an open network path.",
             "Put connection setup on a restricted network path.",
         ),
+        "gateway.rate-limits.none" => (
+            "rate_limit_missing",
+            TOOL_REQUESTS,
+            "info",
+            "The gateway sets no rate limit.",
+            "Set request or token rate limits on the gateway if its callers should be throttled.",
+        ),
         "inventory.evidence-missing"
         | "runtime.network.evidence-missing"
         | "gateway.policy-enforcement.evidence-missing"
@@ -1433,6 +1545,16 @@ mod tests {
                     "medium",
                     "The driver could not collect evidence for a governance decision.",
                     "Restore the documented discovery read and run inventory again.",
+                ),
+            ),
+            (
+                "gateway.rate-limits.none",
+                (
+                    "rate_limit_missing",
+                    TOOL_REQUESTS,
+                    "info",
+                    "The gateway sets no rate limit.",
+                    "Set request or token rate limits on the gateway if its callers should be throttled.",
                 ),
             ),
             (

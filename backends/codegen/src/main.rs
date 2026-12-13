@@ -310,6 +310,14 @@ fn build_root_schema(contract_directory: &Path) -> Result<Value, Box<dyn Error>>
         ("gatewayCaller", "AgentInventoryGatewayCaller"),
         ("gatewayCallers", "AgentInventoryGatewayCallers"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
+        ("gatewayRoutingRule", "AgentInventoryGatewayRoutingRule"),
+        ("gatewayRoutingAction", "AgentInventoryGatewayRoutingAction"),
+        ("gatewayRateLimit", "AgentInventoryGatewayRateLimit"),
+        (
+            "gatewayRateLimitValue",
+            "AgentInventoryGatewayRateLimitValue",
+        ),
+        ("policyEngineMember", "AgentInventoryPolicyEngineMember"),
         (
             "gatewayInterceptorSlot",
             "AgentInventoryGatewayInterceptorSlot",
@@ -605,6 +613,14 @@ fn rewrite_inventory_references(value: &mut Value) {
         ("gatewayCaller", "AgentInventoryGatewayCaller"),
         ("gatewayCallers", "AgentInventoryGatewayCallers"),
         ("gatewayInterceptor", "AgentInventoryGatewayInterceptor"),
+        ("gatewayRoutingRule", "AgentInventoryGatewayRoutingRule"),
+        ("gatewayRoutingAction", "AgentInventoryGatewayRoutingAction"),
+        ("gatewayRateLimit", "AgentInventoryGatewayRateLimit"),
+        (
+            "gatewayRateLimitValue",
+            "AgentInventoryGatewayRateLimitValue",
+        ),
+        ("policyEngineMember", "AgentInventoryPolicyEngineMember"),
         (
             "gatewayInterceptorSlot",
             "AgentInventoryGatewayInterceptorSlot",
