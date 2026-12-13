@@ -1043,6 +1043,33 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
   const runView = await runRead.json() as Record<string, any>;
   assert.deepEqual(runView.startedBy, { kind: "person", id: owner });
   assert.equal("roleRef" in runView, false);
+  // A test run is recorded only after its call returned, so its Run is finished and has nothing left to stop.
+  assert.equal(runView.status, "Succeeded");
+  assert.equal(runView.canStop, false);
+  const [{ finishedAt }] = await sql<Array<{ finishedAt: string | null }>>`
+    SELECT document -> 'status' ->> 'finishedAt' AS "finishedAt" FROM runs WHERE run_id = ${requestId}
+  `;
+  assert.ok(finishedAt !== null && Number.isFinite(Date.parse(finishedAt)));
+  // A test-run Run stored as Running before this change is not stoppable either: Stop records no stop request,
+  // so the backend is never asked to cancel a run its authority table does not know.
+  await sql`
+    UPDATE runs SET document = jsonb_set(document, '{status,phase}', to_jsonb('Running'::text))
+    WHERE run_id = ${requestId}
+  `;
+  const olderRead = await fetch(`${baseUrl}/api/v1/runs/${requestId}`, { headers: portalHeaders(ownerToken, owner) });
+  assert.equal((await olderRead.json() as Record<string, any>).canStop, false);
+  const stopFinished = await fetch(`${baseUrl}/api/v1/runs/${requestId}/stop`, {
+    method: "POST",
+    headers: { ...portalHeaders(ownerToken, owner), "content-type": "application/json" },
+    body: JSON.stringify({ reason: "Stop a finished test run." }),
+  });
+  assert.equal(stopFinished.status, 204, await stopFinished.clone().text());
+  const [{ desiredState, stopRequest }] = await sql<Array<{ desiredState: string; stopRequest: unknown }>>`
+    SELECT document -> 'spec' ->> 'desiredState' AS "desiredState", document -> 'spec' -> 'stopRequest' AS "stopRequest"
+    FROM runs WHERE run_id = ${requestId}
+  `;
+  assert.equal(desiredState, "Active");
+  assert.equal(stopRequest, null);
   const eventRead = await fetch(`${baseUrl}/api/v1/runs/${requestId}/events`, {
     headers: portalHeaders(ownerToken, owner),
   });

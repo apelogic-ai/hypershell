@@ -41,7 +41,15 @@ where
     R: RunCanceller,
 {
     for stop in control.pending_stops(registration).await? {
-        canceller.cancel(&stop.run_id).await?;
+        // A cancellation the backend does not confirm leaves the run Stopping and is tried again next time. It must
+        // not end the renewal: every later step would stall behind one run the backend cannot cancel.
+        if canceller.cancel(&stop.run_id).await.is_err() {
+            eprintln!(
+                "run stop not confirmed for run {}; it stays stopping",
+                stop.run_id
+            );
+            continue;
+        }
         control
             .report_revoked(registration, &stop, confirmed_at)
             .await?;
