@@ -112,6 +112,8 @@ function governanceGraph(inventory) {
         version: runtime.agentRuntimeVersion,
         executionRoleArn: runtime.executionRoleArn,
         modelRoute: runtime.inference?.route,
+        endpoints: (runtime.endpoints ?? []).map((endpoint) =>
+          endpoint.liveVersion === undefined ? endpoint.name : `${endpoint.name} (version ${endpoint.liveVersion})`),
       },
     });
     nodes.push({ id: callerId, role: "caller", displayName: `Starts ${runtime.agentRuntimeName}`, nativeKind: "Caller set" });
@@ -213,6 +215,36 @@ function governanceGraph(inventory) {
         id: `edge:${agentId}:${modelId}:depends`,
         sourceNodeId: agentId,
         targetNodeId: modelId,
+        relation: "dependsOn",
+        governance: { state: "notApplicable" },
+      });
+    }
+    // Referenced memory and built-in tools, as the AgentCore driver draws them: one shared node each.
+    const referenced = [
+      ...(harness.memory?.memoryArn === undefined ? [] : [{ arn: harness.memory.memoryArn, kind: "Memory", list: inventory.memories }]),
+      ...(harness.tools ?? []).flatMap((tool) => {
+        if (inventory.browsers?.some((item) => item.resourceArn === tool.resourceArn)) return [{ arn: tool.resourceArn, kind: "Browser", list: inventory.browsers }];
+        if (inventory.codeInterpreters?.some((item) => item.resourceArn === tool.resourceArn)) return [{ arn: tool.resourceArn, kind: "Code interpreter", list: inventory.codeInterpreters }];
+        return [];
+      }),
+    ];
+    for (const { arn: resourceArn, kind, list } of referenced) {
+      const resource = list?.find((item) => item.resourceArn === resourceArn);
+      const dependencyId = `dependency:resource:${resourceArn}`;
+      if (!nodes.some((node) => node.id === dependencyId)) {
+        nodes.push({
+          id: dependencyId,
+          role: "dependency",
+          displayName: resource?.name ?? resource?.resourceId ?? resourceArn.split("/").at(-1),
+          nativeKind: kind,
+          ...(resource === undefined ? {} : { status: resource.status }),
+          nativeRef: resourceArn,
+        });
+      }
+      edges.push({
+        id: `edge:${agentId}:${dependencyId}:depends`,
+        sourceNodeId: agentId,
+        targetNodeId: dependencyId,
         relation: "dependsOn",
         governance: { state: "notApplicable" },
       });
@@ -362,6 +394,35 @@ function governanceGraph(inventory) {
         targetNodeId: gatewayId,
         relation: "reachesToolsVia",
         governance: { state: requestControlId === undefined ? "notChecked" : "enforced", ...(requestControlId === undefined ? {} : { checkNodeId: requestControlId }) },
+      });
+    }
+  }
+
+  // A credential provider is drawn only when a tool target on the map uses it.
+  for (const provider of inventory.credentialProviders ?? []) {
+    const targets = provider.targetRefs.flatMap((ref) => {
+      const [gatewayArn, targetId] = ref.split("/target/");
+      const gateway = inventory.gateways.find((item) => item.gatewayArn === gatewayArn);
+      const id = gateway === undefined ? undefined : `target:${gateway.gatewayId}:${targetId}`;
+      return id !== undefined && nodes.some((node) => node.id === id) ? [id] : [];
+    });
+    if (targets.length === 0) continue;
+    const providerId = `dependency:credential:${provider.credentialProviderArn}`;
+    nodes.push({
+      id: providerId,
+      role: "dependency",
+      displayName: provider.name,
+      nativeKind: provider.type === "OAUTH2" ? "OAuth credential provider" : provider.type === "API_KEY" ? "API key credential provider" : "Credential provider",
+      nativeRef: provider.credentialProviderArn,
+      nativeDetail: { vendor: provider.vendor },
+    });
+    for (const target of targets) {
+      edges.push({
+        id: `edge:${target}:${providerId}:depends`,
+        sourceNodeId: target,
+        targetNodeId: providerId,
+        relation: "dependsOn",
+        governance: { state: "notApplicable" },
       });
     }
   }
@@ -520,7 +581,8 @@ function productionInventory() {
     "triage-agent-a9b8": { executionRoleArn: role("triage-agent"), inference: { endpoints: [], route: "bedrock" } },
   };
   const runtimes = agents.map((agent) => ({
-    ...agent, ...inference[agent.agentRuntimeId], agentRuntimeArn: arn("runtime", agent.agentRuntimeId), agentRuntimeVersion: "1", endpoints: [],
+    ...agent, ...inference[agent.agentRuntimeId], agentRuntimeArn: arn("runtime", agent.agentRuntimeId), agentRuntimeVersion: "1",
+    endpoints: [{ agentRuntimeEndpointArn: `${arn("runtime", agent.agentRuntimeId)}/runtime-endpoint/DEFAULT`, id: "DEFAULT", name: "DEFAULT", status: "READY", liveVersion: "1" }],
   }));
   const [support, triage] = runtimes;
   if (state.inventory === "harness") {
@@ -662,6 +724,18 @@ function productionInventory() {
         },
       ],
       policyEngines: [], workloadIdentities: [],
+      memories: [{ resourceArn: arn("memory", "managed-triage-memory-m6"), resourceId: "managed-triage-memory-m6", name: "Triage memory", status: "ACTIVE" }],
+      browsers: [{ resourceArn: arn("browser", "managed-browser-b2"), resourceId: "managed-browser-b2", name: "Research browser", status: "READY" }],
+      codeInterpreters: [{ resourceArn: arn("code-interpreter", "managed-code-c4"), resourceId: "managed-code-c4", name: "Analysis sandbox", status: "READY" }],
+      credentialProviders: [
+        {
+          credentialProviderArn: arn("token-vault", "default/oauth2credentialprovider/tickets-oauth"),
+          name: "tickets-oauth", type: "OAUTH2", vendor: "CustomOauth2",
+          targetRefs: [`${arn("gateway", "ticket-tools-m7")}/target/tk1`],
+        },
+        // Referenced by nothing on the map, so it is not drawn.
+        { credentialProviderArn: arn("token-vault", "default/apikeycredentialprovider/unused"), name: "unused-key", type: "API_KEY", targetRefs: [] },
+      ],
       inferenceAccess: [{
         executionRoleArn: role("triage-agent"),
         resources: [

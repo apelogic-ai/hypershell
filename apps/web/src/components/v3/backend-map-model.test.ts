@@ -162,6 +162,28 @@ describe("backend map model", () => {
     expect(agent.href).toBe("/agents/arn%3Aexample%3Aagent%2Freview");
   });
 
+  it("places a dependency that only tool targets use after the tool targets, so its edge reads left to right", () => {
+    const shown = view();
+    const graph = shown.inventory.graph!;
+    graph.nodes.push(
+      { id: "dependency:credential", role: "dependency", displayName: "Ticket sign-in", nativeKind: "Credential provider" },
+      { id: "dependency:shared", role: "dependency", displayName: "Shared store", nativeKind: "Store" },
+    );
+    graph.edges.push(
+      { id: "edge:credential", sourceNodeId: "target:tickets", targetNodeId: "dependency:credential", relation: "dependsOn", governance: { state: "notApplicable" } },
+      { id: "edge:shared-target", sourceNodeId: "target:tickets", targetNodeId: "dependency:shared", relation: "dependsOn", governance: { state: "notApplicable" } },
+      { id: "edge:shared-agent", sourceNodeId: "agent:review", targetNodeId: "dependency:shared", relation: "dependsOn", governance: { state: "notApplicable" } },
+    );
+    const model = buildBackendMapModel(shown);
+
+    expect(model.nodeById["dependency:credential"]).toMatchObject({ kind: "dependency", column: "target-dependencies" });
+    // Also used by an agent: it stays in the dependency column.
+    expect(model.nodeById["dependency:shared"]?.column).toBe("dependencies");
+    expect(model.columns.map(({ id }) => id).slice(-2)).toEqual(["tool-targets", "target-dependencies"]);
+    // Without such a node the column is not shown.
+    expect(buildBackendMapModel(view()).columns.map(({ id }) => id)).not.toContain("target-dependencies");
+  });
+
   it("finds the complete connected path", () => {
     expect(connectedNodeIds("target:tickets", buildBackendMapModel(view()).edges)).toEqual(new Set([
       "target:tickets", "gateway:tools",
