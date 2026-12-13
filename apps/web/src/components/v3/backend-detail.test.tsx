@@ -140,6 +140,10 @@ describe("backend detail", () => {
     expect(gateway).toHaveTextContent("Proxy");
     expect(within(gateway).getByLabelText("Request: HyperShell check")).toHaveTextContent("request✓");
     expect(within(gateway).getByLabelText("Response: Your function")).toHaveTextContent("response◆");
+    // Hover names what occupies the slot; a slot with nothing reported says only its state.
+    expect(within(gateway).getByLabelText("Response: Your function"))
+      .toHaveAttribute("title", "Response: Your function\narn:example:function/response-check");
+    expect(within(gateway).getByLabelText("Request: HyperShell check")).toHaveAttribute("title", "Request: HyperShell check");
     expect(gateway).toHaveAttribute("data-governance", "audit");
     expect(agent).toHaveAttribute("data-governance", "unchecked");
     expect(screen.getByTestId("backend-map-canvas")).toBeInTheDocument();
