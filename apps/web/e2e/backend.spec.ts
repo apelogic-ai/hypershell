@@ -36,6 +36,22 @@ async function expectSmoothEdges(canvas: import("@playwright/test").Locator) {
     expect(className).not.toMatch(/react-flow__edge-(smoothstep|step|straight)\b/u);
     expect(path).toMatch(/^M[^A-Za-z]+(?:C[^A-Za-z]+)+$/u);
   }
+  // The lane-routed paths (a direct start, a tool path) exist to clear cards: no point along them lies inside one.
+  const crossings = await canvas.evaluate((element) => {
+    const cards = [...element.querySelectorAll<HTMLElement>(".react-flow__node")].map((node) => node.getBoundingClientRect());
+    return [...element.querySelectorAll<SVGPathElement>(".react-flow__edge-bypass path.react-flow__edge-path, .react-flow__edge-tool-path path.react-flow__edge-path")]
+      .flatMap((path) => {
+        const matrix = path.getScreenCTM();
+        if (matrix === null) return [];
+        const length = path.getTotalLength();
+        return Array.from({ length: 101 }, (_, step) => path.getPointAtLength((length * step) / 100))
+          .map((point) => new DOMPoint(point.x, point.y).matrixTransform(matrix))
+          .filter((point) => cards.some((card) =>
+            point.x > card.left + 2 && point.x < card.right - 2 && point.y > card.top + 2 && point.y < card.bottom - 2))
+          .map((point) => `${Math.round(point.x)},${Math.round(point.y)}`);
+      });
+  });
+  expect(crossings).toEqual([]);
 }
 
 test("the backend opens on the complete neutral relationship map", async ({ page }) => {

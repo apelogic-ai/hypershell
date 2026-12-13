@@ -168,16 +168,16 @@ function FlowNodeCard({ data }: NodeProps<FlowNode>) {
 
 const nodeTypes = { map: FlowNodeCard };
 
-// A direct caller's path skips the entry-gateway column, so it bows through the gap above the agent's row
+// A direct caller's path skips the entry-gateway column, so it runs through the gap above the agent's row
 // instead of running behind a gateway card, where it would read as passing through that gateway.
 function BypassEdge({ sourceX, sourceY, targetX, targetY, markerEnd, style }: EdgeProps) {
-  const path = laneCurvePath(sourceX, sourceY, targetX, targetY, targetY - (NODE_HEIGHT + ROW_GAP) / 2);
+  const path = laneCurvePath(sourceX, sourceY, targetX, targetY, targetY - (NODE_HEIGHT + ROW_GAP) / 2, COLUMN_GAP / 2);
   return <BaseEdge path={path} {...(markerEnd === undefined ? {} : { markerEnd })} {...(style === undefined ? {} : { style })} />;
 }
 
-// A harness's tool path bows over its dependency cards instead of reading as if it came from one.
+// A harness's tool path runs above its dependency cards instead of reading as if it came from one.
 function ToolPathEdge({ sourceX, sourceY, targetX, targetY, markerEnd, style }: EdgeProps) {
-  const path = laneCurvePath(sourceX, sourceY, targetX, targetY, COLUMN_TOP / 2);
+  const path = laneCurvePath(sourceX, sourceY, targetX, targetY, COLUMN_TOP / 2, COLUMN_GAP / 2);
   return <BaseEdge path={path} {...(markerEnd === undefined ? {} : { markerEnd })} {...(style === undefined ? {} : { style })} />;
 }
 
