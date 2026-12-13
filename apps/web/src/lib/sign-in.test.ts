@@ -284,6 +284,34 @@ test("failure log lines carry only a reason and never a token", () => {
   );
 });
 
+// Changes one bit of the sealed bytes. Replacing the last two characters with "AA" left the bytes unchanged
+// whenever the cookie already ended in them, about once in 1,100 seals, and the tamper check then failed.
+function tampered(sealed: string): string {
+  const bytes = Buffer.from(sealed, "base64url");
+  bytes[bytes.length - 1] ^= 0x01;
+  return bytes.toString("base64url");
+}
+
+test("tampering always changes the sealed bytes, so every tampered session is refused", () => {
+  const session = {
+    userId: "user-one",
+    tenantId: "tenant-one",
+    providerId: "okta",
+    email: "person@example.test",
+    name: "Person Example",
+    role: "member",
+    userAccessToken: "header.payload.signature",
+    userAccessTokenExpiresAt: 1_300,
+    expiresAt: 2_000,
+  };
+  for (let attempt = 0; attempt < 5_000; attempt += 1) {
+    const cookie = seal(SESSION_PURPOSE, session, config.sessionSecret);
+    const changed = tampered(cookie);
+    assert.notDeepEqual(Buffer.from(changed, "base64url"), Buffer.from(cookie, "base64url"));
+    assert.equal(readSession(changed, config.sessionSecret, 1_000), undefined);
+  }
+});
+
 test("the sealed session protects the short-lived user token and refuses tampering, other purposes and expiry", () => {
   const session = {
     userId: "user-one",
@@ -300,7 +328,7 @@ test("the sealed session protects the short-lived user token and refuses tamperi
 
   assert.deepEqual(readSession(cookie, config.sessionSecret, 1_000), session);
   assert.equal(readSession(cookie, config.sessionSecret, 2_000), undefined);
-  assert.equal(readSession(`${cookie.slice(0, -2)}AA`, config.sessionSecret, 1_000), undefined);
+  assert.equal(readSession(tampered(cookie), config.sessionSecret, 1_000), undefined);
   assert.equal(unseal("transaction", cookie, config.sessionSecret), undefined);
   assert.equal(readSession(cookie, randomBytes(32), 1_000), undefined);
   assert.doesNotMatch(cookie, /header|payload|signature/i);
