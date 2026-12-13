@@ -31,12 +31,11 @@ function parseBaseline(raw, source) {
 }
 
 const baseline = parseBaseline(readFileSync(join(repository, baselinePath), "utf8"), baselinePath);
-// HyperShell has no complete product system catalog yet: its runtime recipe registry currently names only Jira.
-// Until the registry is complete, this baseline manifest is the smallest complete catalog for the guard.
-const systems = Object.keys(baseline);
-
-// Each entry is an exact system-owned file or root. A Jira-owned path, for example, does not exempt Slack.
+// The guarded systems and, for each, its exact system-owned files or roots. A Jira-owned path, for example, does not
+// exempt Slack. Connection kinds are an open set declared by each backend's driver, so HyperShell has no product
+// system catalog; this map is the guard's own list, and the baseline may name no system outside it.
 const systemOwnedPaths = {
+  confluence: [],
   github: [
     ".github",
     // Tests of the CI configuration in .github.
@@ -69,7 +68,9 @@ const systemOwnedPaths = {
     "backends/agentcore/tests/provisioner_process.rs",
     "deploy/agentcore/connection-recipes.tf",
   ],
+  slack: [],
 };
+const systems = Object.keys(systemOwnedPaths).sort();
 
 const generatedPaths = new Set([
   "apps/api/src/generated/governor.ts",
@@ -207,6 +208,12 @@ test("only exact files that name a system as a reference, not an integration, ar
   assert.equal(isReferencePath("apps/web/src/lib/onboarding.ts"), false);
   assert.equal(isReferencePath("backends/agentcore/src/Cargo.toml"), false);
   assert.equal(isReferencePath("apps/web/src/fonts"), false);
+});
+
+test("the guarded systems are the ownership map's systems, and the baseline names no other", () => {
+  assert.deepEqual(systems, Object.keys(systemOwnedPaths).sort());
+  assert.deepEqual(Object.keys(baseline).filter((system) => !systems.includes(system)), []);
+  assert.ok(systems.length > 0);
 });
 
 test("shared paths and names are counted outside exact system-owned paths", () => {
