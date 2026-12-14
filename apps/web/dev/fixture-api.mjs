@@ -1158,6 +1158,9 @@ async function handle(request, response) {
             { ...toolCallEvent("call-1", "allow", "The tool is in the run's tools.", "succeeded"), sequence: 2, toolCall: { toolName: tools[0] ?? "getIssue", decision: { effect: "allow", reason: "The tool is in the run's tools." }, outcome: { status: "succeeded" } } },
             { ...toolCallEvent("call-2", "deny", "Not in this run's tools.", "notExecuted"), sequence: 3, toolCall: { toolName: "searchIssues", decision: { effect: "deny", reason: "Not in this run's tools." }, outcome: { status: "notExecuted" } } },
             { eventId: "usage-2", sequence: 4, eventType: "modelUsage", occurredAt: ago(0), modelUsage: { model: "example-model", cost: { amount: 0.02, currency: "USD" } } },
+            // The agent's answer, in two ordered parts.
+            { eventId: "answer-1", sequence: 5, eventType: "answer", occurredAt: ago(0), answer: { text: "You have 2 open items:\n", part: 1, parts: 2 } },
+            { eventId: "answer-2", sequence: 6, eventType: "answer", occurredAt: ago(0), answer: { text: "• Example item one\n• Example item two", part: 2, parts: 2 } },
           ] : []);
           if (!runSummaries.some((item) => item.runId === request.requestId)) runSummaries.unshift(summary);
           else Object.assign(runSummaries.find((item) => item.runId === request.requestId), summary);

@@ -2280,6 +2280,19 @@
                 }
               }
             ]
+          },
+          {
+            "allOf": [
+              { "$ref": "./run-event.schema.json#/$defs/eventFields" },
+              {
+                "type": "object",
+                "required": ["eventType", "payload"],
+                "properties": {
+                  "eventType": { "const": "answer" },
+                  "payload": { "$ref": "./run-event.schema.json#/$defs/answer" }
+                }
+              }
+            ]
           }
         ]
       },
@@ -3340,6 +3353,16 @@
           "sequence": { "type": "integer", "minimum": 1 },
           "eventType": { "type": "string", "minLength": 1 },
           "occurredAt": { "type": "string", "format": "date-time" },
+          "answer": {
+            "type": "object",
+            "description": "The agent's answer to its prompt, kept exactly as the agent returned it. A long answer comes in ordered parts: part n of parts, joined in order of part. A missing or repeated part leaves the answer incomplete; it is never joined from a guess. Read only inside the Run's tenant.",
+            "required": ["text", "part", "parts"],
+            "properties": {
+              "text": { "type": "string" },
+              "part": { "type": "integer", "minimum": 1 },
+              "parts": { "type": "integer", "minimum": 1 }
+            }
+          },
           "step": {
             "type": "object",
             "required": ["name", "phase"],

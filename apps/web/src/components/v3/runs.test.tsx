@@ -334,6 +334,57 @@ describe("RunDetailView, for a run that came from a test run", () => {
   });
 });
 
+describe("the answer on a test run's page", () => {
+  const testRun = { prompt: "Summarize.", tools: [], spendCap: { amount: "1.00", currency: "USD" } };
+  const part = (sequence: number, text: string, partNumber: number, parts: number) => ({
+    eventId: `answer-${sequence}`,
+    sequence,
+    eventType: "answer",
+    occurredAt: "2026-12-12T10:00:03.000Z",
+    answer: { text, part: partNumber, parts },
+  });
+  const answerCard = () => screen.getByRole("region", { name: "Answer" });
+
+  it("joins the parts in order and shows the answer exactly", () => {
+    render(<RunDetailView detail={detailOf({ status: "completed", testRun })} events={[
+      part(2, "  • two", 2, 2),
+      part(1, "You have 2 items:\n", 1, 2),
+    ]} />);
+    expect(answerCard().querySelector("p")!.textContent).toBe("You have 2 items:\n  • two");
+  });
+
+  it("says the answer is incomplete when a part is missing or repeated, never joining a guess", () => {
+    for (const events of [
+      [part(1, "first", 1, 2)],
+      [part(1, "first", 1, 2), part(2, "again", 1, 2)],
+      [part(1, "first", 1, 2), part(2, "other count", 2, 3)],
+    ]) {
+      const { unmount } = render(<RunDetailView detail={detailOf({ status: "completed", testRun })} events={events} />);
+      expect(answerCard()).toHaveTextContent("The answer is incomplete.");
+      expect(answerCard()).not.toHaveTextContent("first");
+      unmount();
+    }
+  });
+
+  it("says plainly what happened when there is no answer yet", () => {
+    for (const [overrides, text] of [
+      [{ status: "running" }, "Waiting for the agent…"],
+      [{ status: "running", stop: { state: "stopping", requestedBy: { id: "p" }, reason: "r", requestedAt: "2026-12-12T10:01:00.000Z" } }, "Stopping: waiting for the backend to confirm…"],
+      [{ status: "running", stop: { state: "revoked", requestedBy: { id: "p" }, reason: "r", requestedAt: "2026-12-12T10:01:00.000Z" } }, "Stopped before an answer. Later tool calls are refused."],
+      [{ status: "completed" }, "No answer recorded."],
+    ] as const) {
+      const { unmount } = render(<RunDetailView detail={detailOf({ ...overrides, testRun })} events={[]} />);
+      expect(answerCard()).toHaveTextContent(text);
+      unmount();
+    }
+  });
+
+  it("shows no answer card for a run that is not a test run", () => {
+    render(<RunDetailView detail={detailOf({ status: "completed" })} events={[]} />);
+    expect(screen.queryByRole("region", { name: "Answer" })).toBeNull();
+  });
+});
+
 describe("PendingTestRunView", () => {
   it("shows the safe request status while the same-ID run is not materialized", () => {
     render(<PendingTestRunView request={{

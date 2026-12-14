@@ -7,8 +7,8 @@ use axum::{
 use hypershell_agentcore::{
     startup::RegistrationSecret,
     test_run::{
-        EntryRunResult, HttpTestRunControl, RunTarget, TestRunControl, TestRunInvoker,
-        TestRunReconcileError, reconcile_test_runs,
+        ANSWER_PART_CHARS, EntryRunResult, HttpTestRunControl, RunTarget, TestRunControl,
+        TestRunInvoker, TestRunReconcileError, entry_result, reconcile_test_runs,
     },
 };
 use hypershell_governor_core::generated::RunRequest;
@@ -147,6 +147,7 @@ impl TestRunInvoker for FixedInvoker {
                 "attemptId": "provider-attempt",
                 "events": [{ "runRef": { "id": "run-one" } }],
             }),
+            answer: None,
         }))
     }
 }
@@ -449,6 +450,7 @@ async fn reports_the_derived_run_then_remaps_gateway_events_to_it() {
                 "payload": { "toolName": "issues.read" }
             }]
         }),
+        answer: None,
     };
 
     control
@@ -470,4 +472,166 @@ async fn reports_the_derived_run_then_remaps_gateway_events_to_it() {
     assert_eq!(calls[1].2["attemptId"], "request-one");
     assert_eq!(calls[1].2["events"][0]["runRef"]["id"], "request-one");
     assert_eq!(calls[1].2["events"][0]["attemptId"], "request-one");
+}
+
+#[tokio::test]
+async fn reports_the_answer_in_ordered_parts_after_the_events() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route("/api/v1/governor/runs/{id}", put(capture_report))
+        .route("/api/v1/governor/runs/{id}/events", post(capture_events))
+        .with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let control = HttpTestRunControl::new(format!("http://{address}"));
+    // Longer than one part, and it quotes the prompt: an answer may repeat what it was asked.
+    let answer = format!(
+        "About the private prompt: {}",
+        "é".repeat(ANSWER_PART_CHARS)
+    );
+    let result = EntryRunResult {
+        run_id: "provider-session".into(),
+        result: json!({
+            "attemptId": "provider-attempt",
+            "events": [{
+                "apiVersion": "v0", "kind": "RunEvent", "eventId": "event-one",
+                "sequence": 1, "eventType": "toolCall", "runRef": { "id": "provider-session" },
+                "attemptId": "provider-attempt", "occurredAt": "2026-12-12T00:00:01Z",
+                "payload": { "toolName": "issues.read" }
+            }]
+        }),
+        answer: Some(answer.clone()),
+    };
+
+    control
+        .report(
+            &registration(),
+            &request("Prepared", "2099-01-01T00:00:00Z"),
+            &result,
+        )
+        .await
+        .unwrap();
+    server.abort();
+
+    let calls = calls.lock().unwrap();
+    // The run, the gateway's events, then one batch per answer part, each continuing the sequence.
+    assert_eq!(
+        calls.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(),
+        ["run", "events", "events", "events"]
+    );
+    let parts = calls[2..]
+        .iter()
+        .map(|call| call.2["events"][0].clone())
+        .collect::<Vec<_>>();
+    for (index, part) in parts.iter().enumerate() {
+        assert_eq!(part["eventType"], "answer");
+        assert_eq!(part["sequence"], 2 + index);
+        assert_eq!(part["runRef"]["id"], "request-one");
+        assert_eq!(part["attemptId"], "request-one");
+        assert_eq!(part["payload"]["part"], index + 1);
+        assert_eq!(part["payload"]["parts"], 2);
+    }
+    let joined = parts
+        .iter()
+        .map(|part| part["payload"]["text"].as_str().unwrap())
+        .collect::<String>();
+    assert_eq!(joined, answer, "the parts join back to the answer exactly");
+}
+
+#[tokio::test]
+async fn an_agent_that_reports_only_an_answer_is_recorded() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route("/api/v1/governor/runs/{id}", put(capture_report))
+        .route("/api/v1/governor/runs/{id}/events", post(capture_events))
+        .with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let control = HttpTestRunControl::new(format!("http://{address}"));
+    let result = EntryRunResult {
+        run_id: "provider-session".into(),
+        result: json!({ "reply": "Hello." }),
+        answer: Some("{ \"reply\": \"Hello.\" }".into()),
+    };
+
+    control
+        .report(
+            &registration(),
+            &request("Prepared", "2099-01-01T00:00:00Z"),
+            &result,
+        )
+        .await
+        .unwrap();
+    server.abort();
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(
+        calls.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(),
+        ["run", "events"]
+    );
+    assert_eq!(calls[1].2["events"][0]["sequence"], 1);
+    assert_eq!(
+        calls[1].2["events"][0]["payload"],
+        json!({ "text": "{ \"reply\": \"Hello.\" }", "part": 1, "parts": 1 })
+    );
+}
+
+#[tokio::test]
+async fn an_answer_with_an_empty_event_list_is_recorded() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route("/api/v1/governor/runs/{id}", put(capture_report))
+        .route("/api/v1/governor/runs/{id}/events", post(capture_events))
+        .with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let control = HttpTestRunControl::new(format!("http://{address}"));
+    // The combined shape: an answer field next to an empty event list, read as the runtime returned it.
+    let result = entry_result(
+        "provider-session".into(),
+        r#"{"answer":"done","events":[]}"#,
+    );
+    assert_eq!(result.answer.as_deref(), Some("done"));
+
+    control
+        .report(
+            &registration(),
+            &request("Prepared", "2099-01-01T00:00:00Z"),
+            &result,
+        )
+        .await
+        .unwrap();
+    server.abort();
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(
+        calls.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(),
+        ["run", "events"]
+    );
+    assert_eq!(calls[1].2["events"][0]["eventType"], "answer");
+    assert_eq!(calls[1].2["events"][0]["sequence"], 1);
+    assert_eq!(
+        calls[1].2["events"][0]["payload"],
+        json!({ "text": "done", "part": 1, "parts": 1 })
+    );
+}
+
+#[tokio::test]
+async fn a_response_with_neither_events_nor_an_answer_is_refused() {
+    let control = HttpTestRunControl::new("http://127.0.0.1:9".to_owned());
+    let result = entry_result("provider-session".into(), r#"{"events":[]}"#);
+    assert_eq!(result.answer, None);
+    assert!(
+        control
+            .report(
+                &registration(),
+                &request("Prepared", "2099-01-01T00:00:00Z"),
+                &result
+            )
+            .await
+            .is_err()
+    );
 }

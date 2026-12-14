@@ -1005,6 +1005,32 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
   assert.equal(refusedEventCount, "0");
   const events = await postEvents(runEvent);
   assert.equal(events.status, 200, await events.clone().text());
+  // The agent's answer, in two ordered parts, kept exactly as given.
+  const answerEvent = (sequence: number, text: string, part: number, parts: number) => ({
+    apiVersion: "v0",
+    kind: "RunEvent",
+    eventId: randomUUID(),
+    sequence,
+    eventType: "answer",
+    runRef: { id: requestId },
+    attemptId: requestId,
+    occurredAt: new Date().toISOString(),
+    payload: { text, part, parts },
+  });
+  const answers = await fetch(`${baseUrl}/api/v1/governor/runs/${requestId}/events`, {
+    method: "POST",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({
+      attemptId: requestId,
+      events: [answerEvent(2, "You have 2 open items:\n", 1, 2), answerEvent(3, "  • one\n  • two", 2, 2)],
+    }),
+  });
+  assert.equal(answers.status, 200, await answers.clone().text());
+  // Refused: a part beyond its count, and a part already given.
+  for (const [label, part, parts] of [["beyond", 3, 2], ["repeated", 1, 2]] as const) {
+    const refused = await postEvents(answerEvent(4, "extra", part, parts));
+    assert.equal(refused.status, 400, label);
+  }
   const completed = await updateStatus(runningRequest.metadata.resourceVersion, "Succeeded", {
     runRef: { id: requestId },
   });
@@ -1081,11 +1107,16 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
     headers: portalHeaders(ownerToken, owner),
   });
   assert.equal(eventRead.status, 200);
-  assert.deepEqual((await eventRead.json() as Record<string, any>).items[0].toolCall, {
+  const readEvents = (await eventRead.json() as Record<string, any>).items;
+  assert.deepEqual(readEvents[0].toolCall, {
     toolName: "issues.read",
     decision: { effect: "allow", reason: "The tool is in the run envelope." },
     outcome: { status: "succeeded" },
   });
+  assert.deepEqual(readEvents.slice(1).map((event: Record<string, any>) => event.answer), [
+    { text: "You have 2 open items:\n", part: 1, parts: 2 },
+    { text: "  • one\n  • two", part: 2, parts: 2 },
+  ]);
   assert.equal((await fetch(`${baseUrl}/api/v1/test-runs/${requestId}`, {
     headers: portalHeaders(foreignToken, foreignOwner),
   })).status, 404);

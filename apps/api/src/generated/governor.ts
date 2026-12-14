@@ -2835,6 +2835,10 @@ export interface components {
             /** @constant */
             eventType: "output";
             payload: components["schemas"]["output"];
+        }) | (components["schemas"]["eventFields"] & {
+            /** @constant */
+            eventType: "answer";
+            payload: components["schemas"]["answer"];
         });
         Run: components["schemas"]["run.schema"];
         Money: components["schemas"]["money"];
@@ -3383,6 +3387,12 @@ export interface components {
             eventType: string;
             /** Format: date-time */
             occurredAt: string;
+            /** @description The agent's answer to its prompt, kept exactly as the agent returned it. A long answer comes in ordered parts: part n of parts, joined in order of part. A missing or repeated part leaves the answer incomplete; it is never joined from a guess. Read only inside the Run's tenant. */
+            answer?: {
+                text: string;
+                part: number;
+                parts: number;
+            };
             step?: {
                 name: string;
                 phase: string;
@@ -4897,6 +4907,12 @@ export interface components {
                 mediaType: string;
                 digest: components["schemas"]["strictDigest"];
             }[];
+        };
+        /** @description Strict because the answer is shown exactly as given. The agent's answer to its prompt, kept exactly as the agent returned it. A long answer comes in ordered parts: part n of parts, joined in order of part. A missing or repeated part leaves the answer incomplete; it is never joined from a guess. */
+        answer: {
+            text: string;
+            part: number;
+            parts: number;
         };
         /**
          * AuthorizationRequest

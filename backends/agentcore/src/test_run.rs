@@ -17,6 +17,41 @@ pub struct RunTarget {
 pub struct EntryRunResult {
     pub run_id: String,
     pub result: Value,
+    /// The agent's answer, exactly as it returned it: its `answer` text, or its whole response when that is not an
+    /// event batch.
+    pub answer: Option<String>,
+}
+
+/// The most characters one answer part carries; a longer answer is sent as ordered parts.
+pub const ANSWER_PART_CHARS: usize = 64 * 1024;
+
+/// Reads an agent's response: the JSON it returned, if any, and its answer kept exactly as given.
+#[must_use]
+pub fn entry_result(run_id: String, body: &str) -> EntryRunResult {
+    let result = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+    let answer = match result.get("answer") {
+        Some(Value::String(answer)) => Some(answer.clone()),
+        _ if result.get("events").is_some() || body.trim().is_empty() => None,
+        _ => Some(body.to_owned()),
+    };
+    EntryRunResult {
+        run_id,
+        result,
+        answer,
+    }
+}
+
+/// An answer as ordered parts of at most [`ANSWER_PART_CHARS`] characters, which join back to it exactly.
+#[must_use]
+pub fn answer_parts(answer: &str) -> Vec<String> {
+    let chars = answer.chars().collect::<Vec<_>>();
+    if chars.is_empty() {
+        return vec![String::new()];
+    }
+    chars
+        .chunks(ANSWER_PART_CHARS)
+        .map(|part| part.iter().collect())
+        .collect()
 }
 
 pub trait TestRunControl: Send + Sync {
@@ -456,19 +491,54 @@ impl TestRunControl for HttpTestRunControl {
             return Err(HttpTestRunError);
         }
         let batch = normalized_event_batch(result, &request.metadata.id, &request.spec.prompt)?;
-        let response = headers(
-            self.client.post(self.run_url(&request.metadata.id, true)?),
-            format!("{}-events", request.metadata.id),
-        )
-        .json(&batch)
-        .send()
-        .await
-        .map_err(|_| HttpTestRunError)?;
-        if response.status().is_success() {
-            Ok(())
-        } else {
-            Err(HttpTestRunError)
+        let event_count = batch["events"].as_array().map_or(0, Vec::len);
+        // The gateway's events first, then each answer part in its own batch, continuing the sequence.
+        let mut batches = Vec::new();
+        if event_count > 0 {
+            batches.push((format!("{}-events", request.metadata.id), batch));
         }
+        if let Some(answer) = &result.answer {
+            let parts = answer_parts(answer);
+            let count = parts.len();
+            let occurred_at = jiff::Timestamp::now().to_string();
+            for (index, text) in parts.into_iter().enumerate() {
+                let run_id = &request.metadata.id;
+                batches.push((
+                    format!("{run_id}-answer-{}", index + 1),
+                    serde_json::json!({
+                        "attemptId": run_id,
+                        "events": [{
+                            "apiVersion": "v0",
+                            "kind": "RunEvent",
+                            "eventId": format!("{run_id}-answer-{}", index + 1),
+                            "sequence": event_count + index + 1,
+                            "eventType": "answer",
+                            "runRef": { "id": run_id },
+                            "attemptId": run_id,
+                            "occurredAt": occurred_at,
+                            "payload": { "text": text, "part": index + 1, "parts": count },
+                        }],
+                    }),
+                ));
+            }
+        }
+        if batches.is_empty() {
+            return Err(HttpTestRunError);
+        }
+        for (request_id, batch) in batches {
+            let response = headers(
+                self.client.post(self.run_url(&request.metadata.id, true)?),
+                request_id,
+            )
+            .json(&batch)
+            .send()
+            .await
+            .map_err(|_| HttpTestRunError)?;
+            if !response.status().is_success() {
+                return Err(HttpTestRunError);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -487,11 +557,22 @@ fn normalized_event_batch(
     run_id: &str,
     prompt: &str,
 ) -> Result<Value, HttpTestRunError> {
-    if contains_text(&result.result, prompt) {
+    // An agent that reports no events, or an empty list of them, has only its answer to report. With no answer
+    // either, the report refuses: a run must leave something to show.
+    let events = match result.result.get("events") {
+        None => return Ok(serde_json::json!({ "attemptId": run_id, "events": [] })),
+        Some(Value::Array(events)) if events.is_empty() => {
+            return Ok(serde_json::json!({ "attemptId": run_id, "events": [] }));
+        }
+        Some(events) => events,
+    };
+    // The events never repeat the prompt; the answer may, since it answers it.
+    if contains_text(events, prompt) {
         return Err(HttpTestRunError);
     }
     let mut batch = result.result.clone();
     let batch = batch.as_object_mut().ok_or(HttpTestRunError)?;
+    batch.remove("answer");
     batch.insert("attemptId".to_owned(), Value::String(run_id.to_owned()));
     let events = batch
         .get_mut("events")
@@ -772,8 +853,8 @@ impl TestRunInvoker for AwsTestRunInvoker {
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
                 .ok_or(AwsTestRunError)?;
-            let result = response.json().await.map_err(|_| AwsTestRunError)?;
-            Ok(EntryRunResult { run_id, result })
+            let body = response.text().await.map_err(|_| AwsTestRunError)?;
+            Ok(entry_result(run_id, &body))
         }
     }
 }
@@ -866,13 +947,16 @@ impl Error for AwsTestRunError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryRunResult, normalized_event_batch};
+    use super::{
+        ANSWER_PART_CHARS, EntryRunResult, answer_parts, entry_result, normalized_event_batch,
+    };
     use serde_json::json;
 
     #[test]
     fn gateway_events_are_bound_to_the_request_run_without_changing_verdicts() {
         let result = EntryRunResult {
             run_id: "provider-session".into(),
+            answer: None,
             result: json!({
                 "attemptId": "provider-attempt",
                 "events": [{
@@ -895,6 +979,7 @@ mod tests {
     fn an_event_from_another_provider_session_is_refused() {
         let result = EntryRunResult {
             run_id: "provider-session".into(),
+            answer: None,
             result: json!({
                 "attemptId": "provider-attempt",
                 "events": [{ "runRef": { "id": "another-session" } }]
@@ -905,9 +990,48 @@ mod tests {
     }
 
     #[test]
+    fn the_answer_is_kept_exactly_as_the_agent_returned_it() {
+        // Its answer field, verbatim.
+        let body = r#"{ "answer": "  Two items:\n• one\n• two  " }"#;
+        assert_eq!(
+            entry_result("run".into(), body).answer.as_deref(),
+            Some("  Two items:\n• one\n• two  ")
+        );
+        // A response that is not an event batch: the whole body, byte for byte.
+        for body in [r#"{"reply":  "Hello."}"#, "Plain text answer.\n"] {
+            assert_eq!(
+                entry_result("run".into(), body).answer.as_deref(),
+                Some(body)
+            );
+        }
+        // An event batch without an answer, or nothing at all: no answer.
+        assert_eq!(entry_result("run".into(), r#"{"events": []}"#).answer, None);
+        assert_eq!(entry_result("run".into(), "  ").answer, None);
+    }
+
+    #[test]
+    fn a_long_answer_splits_into_parts_that_join_back_exactly() {
+        let answer = format!("{}{}", "é".repeat(ANSWER_PART_CHARS), "x".repeat(3));
+        let parts = answer_parts(&answer);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].chars().count(), ANSWER_PART_CHARS);
+        assert_eq!(parts.concat(), answer);
+        assert_eq!(answer_parts("short"), ["short"]);
+    }
+
+    #[test]
+    fn an_answer_alone_needs_no_events() {
+        let result = entry_result("provider-session".into(), "Hello, private prompt.");
+        let batch = normalized_event_batch(&result, "request-one", "private prompt").unwrap();
+        assert_eq!(batch["events"], json!([]));
+        assert_eq!(batch["attemptId"], "request-one");
+    }
+
+    #[test]
     fn an_event_that_repeats_the_prompt_is_refused() {
         let result = EntryRunResult {
             run_id: "provider-session".into(),
+            answer: None,
             result: json!({
                 "attemptId": "provider-attempt",
                 "events": [{
