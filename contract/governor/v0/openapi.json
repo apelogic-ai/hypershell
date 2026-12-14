@@ -3188,7 +3188,12 @@
             "required": ["kind", "id"],
             "properties": {
               "kind": { "type": "string", "description": "Known values are person and service; clients handle unknown values." },
-              "id": { "type": "string", "minLength": 1 }
+              "id": { "type": "string", "minLength": 1 },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The person's name as their identity provider last gave it at sign-in, from this tenant's own users. Present only for a person whose name is recorded."
+              }
             }
           },
           "harness": { "type": "string", "minLength": 1 },

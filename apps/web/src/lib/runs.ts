@@ -3,6 +3,22 @@ import type { GovernanceGraph } from "./backend-detail.ts";
 export interface RunActor {
   kind: string;
   id: string;
+  // A person's recorded name; never sent for a service.
+  name?: string;
+}
+
+export interface RunViewer {
+  id: string;
+  name?: string;
+}
+
+// Who started a run, in words. A person is named, or is the viewer, or is "Another person": never their identifier.
+// A service is shown by its reference.
+export function startedByLabel(actor: RunActor | undefined, viewer?: RunViewer): string | undefined {
+  if (actor === undefined) return undefined;
+  if (actor.kind !== "person") return actor.id;
+  if (viewer !== undefined && actor.id === viewer.id) return viewer.name ?? actor.name ?? "You";
+  return actor.name ?? "Another person";
 }
 
 export interface RunSummary {

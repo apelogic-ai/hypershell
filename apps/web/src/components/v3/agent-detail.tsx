@@ -19,7 +19,7 @@ import {
 } from "@/lib/backend-detail.ts";
 import { relativeAge } from "@/lib/format.ts";
 import { agentRows, type AgentReadItem } from "@/lib/onboarding.ts";
-import type { RunDetail } from "@/lib/runs.ts";
+import { startedByLabel, type RunDetail, type RunViewer } from "@/lib/runs.ts";
 
 import { AgentManagement } from "./agent-management.tsx";
 import { AgentTestRun } from "./agent-test-run.tsx";
@@ -315,7 +315,13 @@ function Findings({ findings, detail, scan }: { findings: NeutralFinding[]; deta
   );
 }
 
-function Runs({ runs, canManage, stop, now }: { runs: RunDetail[]; canManage: boolean; stop: StopRunAction; now: number }) {
+function Runs({ runs, canManage, stop, now, viewer }: {
+  runs: RunDetail[];
+  canManage: boolean;
+  stop: StopRunAction;
+  now: number;
+  viewer?: RunViewer;
+}) {
   return (
     <DataTable
       label="Runs"
@@ -326,7 +332,7 @@ function Runs({ runs, canManage, stop, now }: { runs: RunDetail[]; canManage: bo
       rows={runs.map((run) => ({
         cells: [
           <Link key="run" href={`/runs/${encodeURIComponent(run.runId)}`} className="font-mono text-sm font-semibold underline decoration-link-underline underline-offset-[3px]">{run.runId}</Link>,
-          <span key="actor" className="text-sm">{run.startedBy?.id ?? "Not recorded"}</span>,
+          <span key="actor" className="text-sm">{startedByLabel(run.startedBy, viewer) ?? "Not recorded"}</span>,
           <span key="result" className="text-sm">{inventoryText(run.result ?? run.status)}</span>,
           <time key="started" className="text-sm" dateTime={run.startedAt}>{relativeAge(run.startedAt, now)}</time>,
         ],
@@ -377,7 +383,7 @@ function testRunFacts(agent: AgentReadItem, runtime: AgentLauncher | undefined, 
   };
 }
 
-export function AgentDetailView({ detail, launcher, runtime, runs, tab, canManage, isLauncher, now, actions }: {
+export function AgentDetailView({ detail, launcher, runtime, runs, tab, canManage, isLauncher, now, actions, viewer }: {
   detail: AgentDetail;
   launcher?: AgentLauncher;
   // This agent as a runtime its backend reports, when it is one: what it may be test-run with as itself.
@@ -388,6 +394,8 @@ export function AgentDetailView({ detail, launcher, runtime, runs, tab, canManag
   isLauncher: boolean;
   now: number;
   actions: AgentDetailActions;
+  // The signed-in person, so their own runs read as theirs.
+  viewer?: RunViewer;
 }) {
   const { agent } = detail;
   const graph = detail.graphStatus?.status === "reported" ? detail.graph : undefined;
@@ -435,7 +443,7 @@ export function AgentDetailView({ detail, launcher, runtime, runs, tab, canManag
             : undefined}
         />
       ) : null}
-      {current === "runs" ? <Runs runs={runs} canManage={canManage} stop={actions.stop} now={now} /> : null}
+      {current === "runs" ? <Runs runs={runs} canManage={canManage} stop={actions.stop} now={now} viewer={viewer} /> : null}
       {canManage ? (
         vouched ? (
           <div className="grid gap-8 border-t border-border pt-6">

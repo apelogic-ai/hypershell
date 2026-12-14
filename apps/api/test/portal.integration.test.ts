@@ -2673,3 +2673,81 @@ test("tenant owners and admins stop only their active runs without claiming revo
     changed!.document.metadata.resourceVersion,
   )).status, 409);
 });
+
+test("runs name the person who started them from the tenant's own users, never a service or another tenant", async () => {
+  const alex = randomUUID();
+  const nameless = randomUUID();
+  const foreign = randomUUID();
+  await sql`
+    INSERT INTO end_users (user_id, tenant_id, display_name, created_at) VALUES
+      (${sql.uuid(alex)}, 'tenant-one', 'Alex Example', now()),
+      (${sql.uuid(nameless)}, 'tenant-one', NULL, now()),
+      (${sql.uuid(foreign)}, 'tenant-two', 'Foreign Person', now())
+  `;
+  const backend = await insertBackend("tenant-one");
+  const agent = `agent-names-${randomUUID()}`;
+  const runs = {
+    alex: { userRef: { id: alex } },
+    nameless: { userRef: { id: nameless } },
+    foreign: { userRef: { id: foreign } },
+    service: { roleRef: { id: alex } },
+  } as const;
+  for (const [label, principal] of Object.entries(runs)) {
+    const runId = `${label}-${agent}`;
+    await sql`
+      INSERT INTO runs (
+        run_id, attempt_id, backend_id, role_ref, flow_grant_id,
+        flow_grant_digest, document, created_at
+      ) VALUES (
+        ${runId}, ${`attempt-${runId}`}, ${backend.backendId}, NULL, ${`grant-${runId}`},
+        ${`sha256:${"1".repeat(64)}`}, ${sql.json({
+          apiVersion: "v0",
+          kind: "Run",
+          metadata: {
+            id: runId,
+            generation: 1,
+            resourceVersion: randomUUID(),
+            createdAt: "2026-12-12T10:00:00.000Z",
+            updatedAt: "2026-12-12T10:00:00.000Z",
+          },
+          spec: {
+            attemptId: `attempt-${runId}`,
+            desiredState: "Active",
+            principal,
+            policySnapshotRef: { id: "policy-one", sequence: 1 },
+            connectionRefs: [],
+            agentDefinitionRef: { id: agent },
+            backendRef: { id: backend.backendId },
+            inputs: {},
+          },
+          status: { observedGeneration: 1, conditions: [], phase: "Running" },
+        })},
+        ${new Date("2026-12-12T10:00:00.000Z")}
+      )
+    `;
+  }
+  const token = await userTokenFor(0, alex);
+  const expected = {
+    alex: { kind: "person", id: alex, name: "Alex Example" },
+    nameless: { kind: "person", id: nameless },
+    foreign: { kind: "person", id: foreign },
+    service: { kind: "service", id: alex },
+  };
+
+  const list = await fetch(`${baseUrl}/api/v1/runs?agent=${encodeURIComponent(agent)}`, {
+    headers: portalHeaders(token, alex),
+  });
+  assert.equal(list.status, 200);
+  const items = (await list.json() as { items: Array<{ runId: string; startedBy: unknown }> }).items;
+  assert.deepEqual(
+    Object.fromEntries(items.map((item) => [item.runId.slice(0, item.runId.indexOf("-agent-names-")), item.startedBy])),
+    expected,
+  );
+  for (const [label, startedBy] of Object.entries(expected)) {
+    const detail = await fetch(`${baseUrl}/api/v1/runs/${encodeURIComponent(`${label}-${agent}`)}`, {
+      headers: portalHeaders(token, alex),
+    });
+    assert.equal(detail.status, 200);
+    assert.deepEqual((await detail.json() as { startedBy: unknown }).startedBy, startedBy, label);
+  }
+});

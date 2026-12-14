@@ -116,6 +116,7 @@ export function readTrustedIdentityProviders(source: string | undefined): Identi
         subject: claims.subject ?? "sub",
         email: claims.email ?? "email",
         emailVerified: claims.emailVerified ?? "email_verified",
+        name: claims.name ?? "name",
       },
       requiredClaims,
       emailVerification,
