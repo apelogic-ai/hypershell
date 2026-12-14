@@ -3329,6 +3329,14 @@ export interface components {
         PortalRunDetail: components["schemas"]["PortalRunSummary"] & {
             /** @description Whether the signed-in tenant user may request a stop for this active Run. */
             canStop: boolean;
+            /** @description What the owner asked for when this Run came from a test run: the prompt, the tools it may call, its spend cap, and when its grant expires. Absent for any other Run. Read only inside the Run's tenant. */
+            testRun?: {
+                prompt: string;
+                tools: string[];
+                spendCap: components["schemas"]["money"];
+                /** Format: date-time */
+                expiresAt?: string;
+            };
             /** @description The connection references recorded on this Run. */
             connections: components["schemas"]["objectReference"][];
             /** @description The recorded stop request and whether backend revocation is still stopping or confirmed revoked. */

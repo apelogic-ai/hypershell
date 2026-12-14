@@ -46,6 +46,13 @@ export interface RunDetail extends RunSummary {
     tools?: string[];
     expiresAt?: string;
   };
+  // What the owner asked for, when the run came from a test run.
+  testRun?: {
+    prompt: string;
+    tools: string[];
+    spendCap: { amount: string; currency: string };
+    expiresAt?: string;
+  };
   approvals: RunApproval[];
   outputs: RunOutput[];
   artifactAccessRequests: Array<Record<string, unknown>>;
