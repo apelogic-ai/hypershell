@@ -81,6 +81,25 @@ export interface RunEvent {
   modelUsage?: Record<string, unknown>;
   log?: { stream: string; byteLength?: number };
   outputs?: Array<{ name: string; mediaType: string }>;
+  answer?: { text: string; part: number; parts: number };
+}
+
+export type RunAnswer =
+  | { kind: "none" }
+  | { kind: "complete"; text: string }
+  | { kind: "incomplete" };
+
+// The agent's answer from its ordered parts: joined only when every part from 1 to the count is there exactly
+// once, all with the same count. Anything else is incomplete, never a guess.
+export function runAnswer(events: RunEvent[]): RunAnswer {
+  const parts = events.flatMap((event) => event.answer === undefined ? [] : [event.answer]);
+  if (parts.length === 0) return { kind: "none" };
+  const count = parts[0]!.parts;
+  const byPart = new Map(parts.map((part) => [part.part, part]));
+  const complete = parts.length === count && byPart.size === count &&
+    parts.every((part) => part.parts === count && part.part >= 1 && part.part <= count);
+  if (!complete) return { kind: "incomplete" };
+  return { kind: "complete", text: Array.from({ length: count }, (_, index) => byPart.get(index + 1)!.text).join("") };
 }
 
 export interface RunFilters {

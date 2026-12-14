@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import type { RunDetail, RunEvent, RunFilters, RunSummary, TestRunRequest } from "@/lib/runs.ts";
+import { runAnswer, type RunDetail, type RunEvent, type RunFilters, type RunSummary, type TestRunRequest } from "@/lib/runs.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { DataTable } from "./data-table.tsx";
@@ -188,6 +188,13 @@ export interface RunContext {
   testRun?: { agentName: string; entries: string[] };
 }
 
+// What the Answer card says before an answer, or instead of a partial one.
+function answerNote(detail: RunDetail, status: string): string {
+  if (detail.stop?.state === "revoked") return "Stopped before an answer. Later tool calls are refused.";
+  if (detail.stop !== undefined) return "Stopping: waiting for the backend to confirm…";
+  return status === "Admitted" || status === "Running" ? "Waiting for the agent…" : "No answer recorded.";
+}
+
 function startedByText(detail: RunDetail, context: RunContext): string | undefined {
   const actor = detail.startedBy;
   if (actor === undefined) return undefined;
@@ -256,6 +263,21 @@ export function RunDetailView({ detail, events, requestStop, context = {} }: {
           <p className="m-0 whitespace-pre-wrap text-sm">{detail.testRun.prompt}</p>
         </section>
       )}
+      {detail.testRun === undefined && runAnswer(events).kind === "none" ? null : (() => {
+        const answer = runAnswer(events);
+        return (
+          <section aria-label="Answer" className="grid gap-2 rounded-card border border-border bg-background p-4">
+            <h2 className="m-0">Answer</h2>
+            {answer.kind === "complete"
+              ? <p className="m-0 whitespace-pre-wrap text-sm">{answer.text}</p>
+              : (
+                <p className="m-0 text-sm text-muted-foreground">
+                  {answer.kind === "incomplete" ? "The answer is incomplete." : answerNote(detail, status.label)}
+                </p>
+              )}
+          </section>
+        );
+      })()}
       <Section id="tool-calls" title="Tool calls">
         <DataTable
           label="Tool calls"

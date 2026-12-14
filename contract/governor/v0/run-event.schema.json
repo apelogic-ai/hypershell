@@ -12,7 +12,7 @@
     "eventId": { "type": "string" },
     "sequence": { "type": "integer", "minimum": 1 },
     "eventType": {
-      "enum": ["step", "toolCall", "modelUsage", "logChunk", "output"],
+      "enum": ["step", "toolCall", "modelUsage", "logChunk", "output", "answer"],
       "description": "Strict because any other event type lacks a defined Governor payload interpretation."
     },
     "runRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
@@ -40,9 +40,24 @@
     {
       "if": { "properties": { "eventType": { "const": "output" } } },
       "then": { "properties": { "payload": { "$ref": "#/$defs/output" } } }
+    },
+    {
+      "if": { "properties": { "eventType": { "const": "answer" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/answer" } } }
     }
   ],
   "$defs": {
+    "answer": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Strict because the answer is shown exactly as given. The agent's answer to its prompt, kept exactly as the agent returned it. A long answer comes in ordered parts: part n of parts, joined in order of part. A missing or repeated part leaves the answer incomplete; it is never joined from a guess.",
+      "required": ["text", "part", "parts"],
+      "properties": {
+        "text": { "type": "string" },
+        "part": { "type": "integer", "minimum": 1 },
+        "parts": { "type": "integer", "minimum": 1 }
+      }
+    },
     "eventFields": {
       "type": "object",
       "required": ["apiVersion", "kind", "eventId", "sequence", "runRef", "attemptId", "occurredAt"],

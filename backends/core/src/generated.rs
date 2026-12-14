@@ -3139,6 +3139,8 @@ pub enum RunEventEventType {
     LogChunk,
     #[serde(rename = "output")]
     Output,
+    #[serde(rename = "answer")]
+    Answer,
 }
 impl ::std::fmt::Display for RunEventEventType {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -3148,6 +3150,7 @@ impl ::std::fmt::Display for RunEventEventType {
             Self::ModelUsage => f.write_str("modelUsage"),
             Self::LogChunk => f.write_str("logChunk"),
             Self::Output => f.write_str("output"),
+            Self::Answer => f.write_str("answer"),
         }
     }
 }
@@ -3160,6 +3163,7 @@ impl ::std::str::FromStr for RunEventEventType {
             "modelUsage" => Ok(Self::ModelUsage),
             "logChunk" => Ok(Self::LogChunk),
             "output" => Ok(Self::Output),
+            "answer" => Ok(Self::Answer),
             _ => Err("invalid value".into()),
         }
     }

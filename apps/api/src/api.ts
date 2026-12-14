@@ -554,6 +554,11 @@ function portalRunEvent(document: RunEvent): Record<string, unknown> {
     };
   } else if (document.eventType === "output" && Array.isArray(payload.outputs)) {
     projected.outputs = portalRunOutputs(payload.outputs);
+  } else if (
+    document.eventType === "answer" && typeof payload.text === "string" &&
+    typeof payload.part === "number" && typeof payload.parts === "number"
+  ) {
+    projected.answer = { text: payload.text, part: payload.part, parts: payload.parts };
   }
   return projected;
 }
@@ -7136,6 +7141,7 @@ class RunStore {
       const firstSequence = maximum[0]!.sequence + 1;
       const acceptedEventIds: string[] = [];
       const seenIds = new Set<string>();
+      const answerParts: Array<{ part: number; parts: number }> = [];
       for (const [index, value] of batch.events.entries()) {
         const event = record(value);
         if (event === undefined) {
@@ -7169,6 +7175,21 @@ class RunStore {
           throw new ApiError(400, "INVALID_REQUEST", "The event time or payload is invalid.");
         }
         let storedEvent = event;
+        if (eventType === "answer") {
+          // An answer's parts are each given once, numbered within one count, so the page can join them in order
+          // or say the answer is incomplete.
+          const { part, parts } = record(event.payload)! as { part: number; parts: number };
+          const earlier = await transaction<Array<{ part: string; parts: string }>>`
+            SELECT document -> 'payload' ->> 'part' AS part, document -> 'payload' ->> 'parts' AS parts
+            FROM run_events
+            WHERE run_id = ${pathRunId} AND document ->> 'eventType' = 'answer'
+          `;
+          const given = [...earlier.map((row) => ({ part: Number(row.part), parts: Number(row.parts) })), ...answerParts];
+          if (part > parts || given.some((other) => other.part === part || other.parts !== parts)) {
+            throw new ApiError(400, "INVALID_REQUEST", "Each answer part is given once, within one count of parts.");
+          }
+          answerParts.push({ part, parts });
+        }
         if (eventType === "toolCall") {
           const payload = record(event.payload)!;
           const decision = record(payload.decision)!;
