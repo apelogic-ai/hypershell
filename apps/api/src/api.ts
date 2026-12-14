@@ -7194,6 +7194,10 @@ class RunStore {
           throw new ApiError(400, "INVALID_REQUEST", "The Run event version or kind is invalid.");
         }
         const eventId = requiredString(event.eventId, "eventId");
+        // Only this control plane names a gateway verdict's event, so no other event can pose as one or take its ID.
+        if (!fromGateway && eventId.startsWith(GATEWAY_CALL_PREFIX)) {
+          throw new ApiError(400, "INVALID_REQUEST", "That event ID is reserved for the gateway's verdicts.");
+        }
         if (seenIds.has(eventId)) {
           throw new ApiError(409, "EVENT_IDENTITY_CONFLICT", "The event identity is duplicated.");
         }

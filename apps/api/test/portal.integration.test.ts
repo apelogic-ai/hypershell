@@ -1038,6 +1038,25 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
     body: JSON.stringify({ verdicts }),
   });
   const occurredAt = new Date().toISOString();
+  // An ordinary event cannot take a gateway verdict's identity, so it can neither pose as one nor block one.
+  // A tool call that is otherwise valid (granted tool, the Run's policy, the next sequence).
+  const posing = { ...structuredClone(runEvent), eventId: "gateway-call-1", sequence: 4 };
+  const posed = await postEvents(posing);
+  assert.equal(posed.status, 400, await posed.clone().text());
+  assert.match((await posed.json() as { reason: string }).reason, /reserved/u);
+  // Another backend cannot report verdicts for this backend's Run, and nothing is written.
+  const foreignVerdicts = await fetch(`${baseUrl}/api/v1/governor/runs/${requestId}/tool-verdicts`, {
+    method: "POST",
+    headers: { ...governorHeaders(foreignBackend), "content-type": "application/json" },
+    body: JSON.stringify({ verdicts: [
+      { callId: "1", toolName: "issues.read", effect: "allow", reason: "Allowed.", occurredAt },
+    ] }),
+  });
+  assert.equal(foreignVerdicts.status, 404);
+  const [{ gatewayEvents }] = await sql<Array<{ gatewayEvents: string }>>`
+    SELECT count(*)::text AS "gatewayEvents" FROM run_events WHERE run_id = ${requestId} AND event_id LIKE 'gateway-call-%'
+  `;
+  assert.equal(gatewayEvents, "0");
   const verdicts = [
     { callId: "1", toolName: "issues.read", effect: "allow", reason: "The tool is in the run's tools.", occurredAt },
     // A refused call may name a tool outside the grant: a refusal claims no authority.

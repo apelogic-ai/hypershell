@@ -82,7 +82,10 @@ fn token_with_claims(mut claims: Value) -> (Vec<u8>, String) {
         .as_secs();
     let claims = claims.as_object_mut().expect("claims object");
     claims.insert("iat".to_owned(), json!(now));
-    claims.insert("exp".to_owned(), json!(now + 300));
+    // A test may give its own expiry; otherwise the token is good for five minutes.
+    claims
+        .entry("exp".to_owned())
+        .or_insert_with(|| json!(now + 300));
     let payload = URL_SAFE_NO_PAD.encode(Value::Object(claims.clone()).to_string());
     let signing_input = format!("{header}.{payload}");
     let der = key
@@ -531,6 +534,30 @@ async fn records_nothing_without_a_verified_run_or_for_discovery() {
         .handle(event_with_method(&token, "tools/list"))
         .await
         .unwrap();
+    // A correctly signed token that has expired: refused, and nothing is recorded.
+    let expired_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_secs()
+        - 600;
+    let (expired_key, expired_token) = token_with_claims(json!({
+        "run": "run-1",
+        "runtime": RUNTIME_ARN,
+        "authority": GRANT_DIGEST,
+        "iss": ISSUER,
+        "aud": ["runtime-audience", AUDIENCE],
+        "exp": expired_at,
+    }));
+    let expired = recording(
+        expired_key,
+        MemoryStore(Some(stored(GRANT_DIGEST))),
+        recorder.clone(),
+    );
+    let refused = expired
+        .handle(call_event(&expired_token, "allowed-tool"))
+        .await
+        .unwrap();
+    assert!(refused.pointer("/mcp/transformedGatewayResponse").is_some());
     // A run the authority table doesn't hold: nothing is recorded either.
     let unknown = recording(public_key, MemoryStore(None), recorder.clone());
     unknown

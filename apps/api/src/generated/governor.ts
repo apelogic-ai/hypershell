@@ -3483,7 +3483,7 @@ export interface components {
             attemptId: string;
             events: components["schemas"]["RunEvent"][];
         };
-        /** @description Strict because each verdict becomes an audited tool-call event. The gateway's verdicts on a Run's tool calls, numbered by their position on the Run: the tool, allowed or refused, the reason and the time, never the call's arguments. The control plane records each as a toolCall event, assigning its sequence, the Run's attempt and the Run's policy reference; an allowed call's outcome is forwarded (passed to the tool, its result not observed) and a refused call's is notExecuted. A refused call may name a tool outside the Run's grant; an allowed one may not. */
+        /** @description Strict because each verdict becomes an audited tool-call event. The gateway's verdicts on a Run's tool calls, numbered by their position on the Run: the tool, allowed or refused, the reason and the time, never the call's arguments. The control plane records each as a toolCall event, assigning its sequence, the Run's attempt and the Run's policy reference; an allowed call's outcome is forwarded (passed to the tool, its result not observed) and a refused call's is notExecuted. A refused call may name a tool outside the Run's grant; an allowed one may not. The event IDs gateway-call-<callId> are reserved for these events: an event batch that uses one is refused. */
         ToolVerdictBatch: {
             verdicts: {
                 /** @description The call's position on the Run, from 1. */
