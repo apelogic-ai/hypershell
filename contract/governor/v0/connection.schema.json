@@ -51,7 +51,8 @@
             "requestedScopes": {
               "type": "array",
               "items": { "type": "string" },
-              "uniqueItems": true
+              "uniqueItems": true,
+              "description": "The scopes the connection's credential asks for, chosen by the admin and asked for exactly, in this order. Each is scope text: printable ASCII without spaces, listed once. Absent on a connection made before admins chose scopes, which uses its backend's defaultScopes for its mode."
             }
           },
           "allOf": [

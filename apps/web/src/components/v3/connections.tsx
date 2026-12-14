@@ -11,6 +11,8 @@ import { encryptConnectionValue } from "@/lib/connection-value.ts";
 import { DELEGATED_AUTHORIZATION_STORAGE_KEY, serializeDelegatedAuthorizationState } from "@/lib/delegated-authorization.ts";
 import {
   connectionName,
+  parseScopes,
+  suggestedScopes,
   systemName,
   type ConnectionBackend,
   type ConnectionKindDeclaration,
@@ -115,6 +117,7 @@ export function Connections({
   const [kind, setKind] = useState<ConnectionKindDeclaration>();
   const [authorizationMode, setAuthorizationMode] = useState<"service" | "delegated">("service");
   const [values, setValues] = useState<Record<string, string>>({});
+  const [scopesText, setScopesText] = useState("");
   const [pending, setPending] = useState(false);
   const [formMessage, setFormMessage] = useState<string>();
   const [confirming, setConfirming] = useState<string>();
@@ -166,6 +169,7 @@ export function Connections({
       setKind(undefined);
       setAuthorizationMode("service");
       setValues({});
+      setScopesText("");
       setFormMessage(undefined);
     }
   };
@@ -173,6 +177,11 @@ export function Connections({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!kind) return;
+    const scopes = parseScopes(scopesText);
+    if (scopes === undefined) {
+      setFormMessage("List each scope once, separated by spaces.");
+      return;
+    }
     setPending(true);
     setFormMessage(undefined);
     try {
@@ -185,7 +194,9 @@ export function Connections({
         connectionKind: kind.kind,
         name,
         mode: authorizationMode,
+        ...(authorizationMode === "delegated" && currentUserId !== undefined ? { subjectRef: currentUserId } : {}),
         parameters,
+        scopes,
         value: secret,
         encryptionKeys: backend.encryptionKeys,
       });
@@ -196,6 +207,7 @@ export function Connections({
         name,
         displayName,
         parameters,
+        scopes,
         encryptedValue,
       });
       if (result.kind === "refused") {
@@ -282,6 +294,7 @@ export function Connections({
                 onSetup={(item, connection) => {
                   setAuthorizationMode("delegated");
                   setKind(item);
+                  setScopesText((connection?.spec.authorization.requestedScopes ?? suggestedScopes(item, "delegated")).join(" "));
                   if (connection !== undefined) {
                     setValues({
                       displayName: connection.spec.displayName,
@@ -335,6 +348,7 @@ export function Connections({
                   setPicker(false);
                   setAuthorizationMode("service");
                   setKind(item);
+                  setScopesText(suggestedScopes(item, "service").join(" "));
                 }}
               >
                 {systemName(item.kind)}
@@ -402,6 +416,13 @@ export function Connections({
                   }
                 />
               ))}
+              <Field
+                optional
+                hint="The scopes this connection asks for, separated by spaces. Filled in with the backend's suggestion; change them to match your app."
+                label="Scopes"
+                value={scopesText}
+                onChange={setScopesText}
+              />
               {formMessage ? (
                 <p role="alert" className="m-0 text-sm text-destructive">
                   {formMessage}
@@ -729,12 +750,14 @@ function Field({
   onChange,
   hint,
   secret = false,
+  optional = false,
 }: {
   label: string;
   value: string;
   onChange(value: string): void;
   hint?: string;
   secret?: boolean;
+  optional?: boolean;
 }) {
   const inputId = useId();
   const hintId = `${inputId}-hint`;
@@ -743,7 +766,7 @@ function Field({
       <label className="font-semibold" htmlFor={inputId}>{label}</label>
       {hint ? <span className="text-xs text-muted-foreground" id={hintId}>{hint}</span> : null}
       <Input
-        required
+        required={!optional}
         aria-describedby={hint ? hintId : undefined}
         autoComplete="off"
         id={inputId}

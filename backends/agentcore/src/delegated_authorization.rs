@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, error::Error, fmt, future::Future};
 use url::Url;
 
-use crate::connection_recipe::{Recipe, TargetGrant};
+use crate::connection_recipe::{Recipe, TargetGrant, connection_scopes, valid_scopes};
 use crate::connection_store::AwsConnectionProviderCleanup;
 use crate::startup::RegistrationSecret;
 
@@ -50,6 +50,8 @@ pub struct DelegatedConnection {
     pub authorization_callback_url: Option<String>,
     pub target_ref: String,
     pub parameters: BTreeMap<String, String>,
+    /// The scopes the admin chose; absent on a connection made before admins chose scopes.
+    pub scopes: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -154,6 +156,18 @@ impl DelegatedConnection {
         ) {
             return None;
         }
+        // The admin's scopes as scope text; a connection whose scopes are anything else is not taken.
+        let scopes = match spec.get("authorization")?.get("requestedScopes") {
+            None => None,
+            Some(scopes) => Some(
+                scopes
+                    .as_array()?
+                    .iter()
+                    .map(|scope| scope.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                    .filter(|scopes| valid_scopes(scopes))?,
+            ),
+        };
         let parameters = match spec.get("parameters") {
             None => BTreeMap::new(),
             Some(parameters) => parameters
@@ -179,6 +193,7 @@ impl DelegatedConnection {
                 .map(str::to_owned),
             target_ref: status.get("targetRef")?.as_str()?.to_owned(),
             parameters,
+            scopes,
         })
     }
 }
@@ -339,7 +354,7 @@ pub async fn advance_authorization(
             .start(
                 &work.request.subject_ref,
                 &work.connection.credential_provider_ref,
-                work.recipe.scopes,
+                &connection_scopes(work.connection.scopes.as_deref(), &work.recipe),
                 return_url,
             )
             .await
@@ -375,7 +390,7 @@ pub async fn advance_authorization(
         .access_token(
             &work.request.subject_ref,
             &work.connection.credential_provider_ref,
-            work.recipe.scopes,
+            &connection_scopes(work.connection.scopes.as_deref(), &work.recipe),
             session_uri,
             return_url,
         )

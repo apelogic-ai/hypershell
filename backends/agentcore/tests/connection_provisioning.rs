@@ -127,6 +127,9 @@ fn jira_request(plaintext: &Value, connection: Value) -> Example {
     if let Some(subject_ref) = connection.get("subjectRef") {
         binding["subjectRef"] = subject_ref.clone();
     }
+    if let Some(scopes) = connection.get("scopes") {
+        binding["scopes"] = scopes.clone();
+    }
     let data_key = URL_SAFE_NO_PAD
         .decode(vector["dataKey"].as_str().expect("dataKey"))
         .expect("key");
@@ -380,6 +383,7 @@ fn pending(id: &str) -> PendingConnection {
             mode: "service".to_owned(),
             subject_ref: None,
             parameters: Default::default(),
+            scopes: None,
         },
     }
 }
@@ -647,6 +651,7 @@ fn only_an_unverified_connection_is_waiting() {
                 mode: "delegated".to_owned(),
                 subject_ref: Some("user-1".to_owned()),
                 parameters: Default::default(),
+                scopes: None,
             },
         })
     );
@@ -1034,6 +1039,67 @@ async fn a_jira_delegated_connection_uses_user_federation_for_the_same_write_onl
 }
 
 #[tokio::test]
+async fn the_target_asks_for_exactly_the_scopes_the_admin_chose() {
+    // Any list the admin chose, in its order, including one the recipe never offered, or none at all.
+    for (mode, scopes) in [
+        ("service", json!(["read:jira-work"])),
+        (
+            "delegated",
+            json!(["read:jira-work", "manage:jira-project", "offline_access"]),
+        ),
+        ("service", json!([])),
+    ] {
+        let mut connection = jira_connection();
+        connection["mode"] = json!(mode);
+        if mode == "delegated" {
+            connection["subjectRef"] = json!("user-1");
+        }
+        connection["scopes"] = scopes.clone();
+        let example = jira_request(
+            &json!({ "clientId": "client-id-1", "clientSecret": "s3cr3t-never-shown" }),
+            connection,
+        );
+        let store = FakeStore::default();
+        assert!(
+            matches!(
+                run(&example, RECIPES, &TestKey::new(), &store).await,
+                ProvisionOutcome::Provisioned { .. }
+            ),
+            "{mode} {scopes}"
+        );
+        let targets = store.targets.lock().expect("targets");
+        assert_eq!(json!(targets[0].3), scopes, "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn scopes_that_are_not_scope_text_are_refused_before_anything_is_opened_or_made() {
+    // Only syntax is checked: printable text without spaces, each listed once. What the vendor grants is its call.
+    for scopes in [
+        json!([""]),
+        json!(["read:jira-work write:jira-work"]),
+        json!(["read:jira-work\t"]),
+        json!(["read:jira-work", "read:jira-work"]),
+        json!(["read:jira-wörk"]),
+    ] {
+        let mut connection = jira_connection();
+        connection["scopes"] = scopes.clone();
+        let example = jira_request(&json!({ "clientId": "a", "clientSecret": "b" }), connection);
+        let (key, store) = (TestKey::new(), FakeStore::default());
+        assert_eq!(
+            run(&example, RECIPES, &key, &store).await,
+            failed(Refusal::WrongScopes),
+            "{scopes}"
+        );
+        assert_eq!(
+            (key.asked.load(Ordering::SeqCst), store.calls().len()),
+            (0, 0),
+            "{scopes}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_provider_without_a_callback_is_still_adopted_and_can_be_cleaned_up() {
     let example = jira_delegated();
     let store = FakeStore::default();
@@ -1378,6 +1444,32 @@ async fn nothing_is_opened_or_made_for_a_connection_the_recipe_does_not_fit() {
     );
 }
 
+#[tokio::test]
+async fn scopes_changed_after_the_admin_submitted_the_value_do_not_open_it() {
+    let mut connection = jira_connection();
+    connection["scopes"] = json!(["read:jira-work"]);
+    // Widened, replaced, or dropped so the recipe's defaults would apply: the value was bound to the admin's list.
+    for forged in [
+        Some(vec!["read:jira-work", "write:jira-work"]),
+        Some(vec!["manage:jira-configuration"]),
+        None,
+    ] {
+        let mut example = jira_request(
+            &json!({ "clientId": "client-id-1", "clientSecret": "s3cr3t-never-shown" }),
+            connection.clone(),
+        );
+        example.request.connection.scopes =
+            forged.map(|scopes| scopes.into_iter().map(str::to_owned).collect());
+        let store = FakeStore::default();
+        assert_eq!(
+            run(&example, RECIPES, &TestKey::new(), &store).await,
+            failed(Refusal::CannotOpen)
+        );
+        assert!(store.targets.lock().expect("targets").is_empty());
+    }
+}
+
+// The connection's scopes are its own member, bound to the submitted value; anything else is not.
 #[test]
 fn a_request_cannot_choose_anything_but_the_connection() {
     let valid = serde_json::to_value(&jira().request).expect("request");
@@ -1388,7 +1480,6 @@ fn a_request_cannot_choose_anything_but_the_connection() {
         ("", "resourceName"),
         ("", "template"),
         ("/connection", "gatewayId"),
-        ("/connection", "scopes"),
         ("/connection", "targetName"),
         ("/encryptedValue", "plaintext"),
     ] {
@@ -1562,6 +1653,11 @@ fn the_heartbeat_declares_the_recipe_by_names_only() {
                 { "name": "getIssue", "action": "read" },
                 { "name": "editIssue", "action": "write" },
             ],
+            // Only what the form starts from: the admin chooses each connection's scopes.
+            "defaultScopes": {
+                "service": ["read:jira-work", "write:jira-work"],
+                "delegated": ["read:jira-work", "write:jira-work", "read:jira-user", "offline_access"],
+            },
             "delegatedAuthorization": {
                 "owner": "backend",
                 "scopes": ["read:jira-work", "write:jira-work", "read:jira-user", "offline_access"],

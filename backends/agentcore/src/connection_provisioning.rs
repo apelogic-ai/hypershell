@@ -20,7 +20,8 @@ use url::Url;
 use crate::{
     aws::PublishedEncryptionKey,
     connection_recipe::{
-        ConnectionStore, Provisioned, Recipe, ResourceNames, SetupError, StoreError, set_up,
+        ConnectionStore, Provisioned, Recipe, ResourceNames, SetupError, StoreError,
+        connection_scopes, set_up, valid_scopes,
     },
     connection_value::{
         ConnectionSlot, DataKey, DataKeyUnwrapper, EncryptedValue, OpenError, Refusal, UnwrapError,
@@ -225,6 +226,14 @@ pub async fn provision(
     if !recipe.accepts_parameters(&request.connection.parameters) {
         return ProvisionOutcome::refused(Refusal::WrongParameters);
     }
+    if !request
+        .connection
+        .scopes
+        .as_deref()
+        .is_none_or(valid_scopes)
+    {
+        return ProvisionOutcome::refused(Refusal::WrongScopes);
+    }
     let fields = match open_value(
         &request.encrypted_value,
         &request.backend_id,
@@ -248,6 +257,7 @@ pub async fn provision(
         store,
         &names,
         &request.connection.parameters,
+        &connection_scopes(request.connection.scopes.as_deref(), recipe),
         fields,
         recipe,
     )
@@ -387,6 +397,17 @@ impl PendingConnection {
                 name: text(spec.get("name"))?,
                 mode: text(authorization.get("mode"))?,
                 subject_ref: text(authorization.get("subjectRef")),
+                // The admin's scopes as a list of text; a connection whose scopes are anything else is not taken.
+                scopes: match authorization.get("requestedScopes") {
+                    None => None,
+                    Some(scopes) => Some(
+                        scopes
+                            .as_array()?
+                            .iter()
+                            .map(|scope| scope.as_str().map(str::to_owned))
+                            .collect::<Option<_>>()?,
+                    ),
+                },
                 // Text by name; a connection whose parameters are anything else is not taken.
                 parameters: match spec.get("parameters") {
                     None => BTreeMap::new(),

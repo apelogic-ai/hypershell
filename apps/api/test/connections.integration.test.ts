@@ -994,6 +994,61 @@ test("fresh encrypted app credentials recover only the same failed delegated slo
   assert.notEqual(stored[0]?.encrypted_value, null);
 });
 
+test("an admin chooses a connection's scopes, and only their syntax is checked", async () => {
+  const { owner, member } = await tenantPeople(tenants.one);
+  const backend = await insertProvisioningBackend(tenants.one, [{
+    kind: "tracker",
+    modes: ["service", "delegated"],
+    secretFields: ["client_secret"],
+    parameters: [{ name: "clientId", format: "text" }],
+    defaultScopes: { service: ["work:read"], delegated: ["work:read"] },
+    delegatedAuthorization: {
+      authorizationEndpoint: "https://provider.example.test/oauth/authorize",
+      clientIdParameter: "clientId",
+      scopes: ["work:read"],
+    },
+  }]);
+  const body = (name: string, authorization: Record<string, unknown>) => ({
+    backendId: backend.backendId,
+    connectionKind: "tracker",
+    name: `${name}-${run}`,
+    parameters: { clientId: "customer-client" },
+    authorization,
+  });
+
+  // Refused: a scope with a space, a tab or a non-ASCII letter, an empty scope, and a scope listed twice.
+  for (const requestedScopes of [["work:read work:write"], ["work:read\t"], ["wörk:read"], [""], ["work:read", "work:read"]]) {
+    const refused = await call(owner.token, "POST", "/api/v1/connections",
+      body("bad-scopes", { mode: "service", requestedScopes }));
+    assert.equal(refused.status, 400, JSON.stringify(requestedScopes));
+  }
+
+  // Accepted and kept as given: scopes the backend never suggested, in the admin's order, for either mode, and none.
+  const service = await create(owner.token,
+    body("service-scopes", { mode: "service", requestedScopes: ["work:write", "admin:everything"] }));
+  assert.deepEqual(service.spec.authorization.requestedScopes, ["work:write", "admin:everything"]);
+  const none = await create(owner.token, body("no-scopes", { mode: "service", requestedScopes: [] }));
+  assert.deepEqual(none.spec.authorization.requestedScopes, []);
+
+  // A delegated connection's consent asks for its own scopes, not the backend's suggestion.
+  const delegated = await create(owner.token, body("delegated-scopes", {
+    mode: "delegated",
+    subjectRef: member.userId,
+    requestedScopes: ["work:read", "work:write", "offline_access"],
+  }));
+  const started = await fetch(`${baseUrl}/api/v1/connections/${delegated.metadata.id}/authorization-requests`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${member.token}`,
+      "x-acting-user": String(decodeJwt(member.token).user_id),
+      "idempotency-key": `scopes-${run}`,
+    },
+  });
+  assert.equal(started.status, 201, await started.clone().text());
+  const { authorizationUrl } = await started.json() as { authorizationUrl: string };
+  assert.equal(new URL(authorizationUrl).searchParams.get("scope"), "work:read work:write offline_access");
+});
+
 test("the named user starts one PKCE authorization and its backend resolves only encrypted code material", async () => {
   const { owner, member } = await tenantPeople(tenants.one);
   const backend = await insertProvisioningBackend(tenants.one, [{

@@ -28,6 +28,8 @@ const DELEGATED: &str =
     include_str!("../../../contract/governor/v0/vectors/connection-value/suite-a-delegated.json");
 const PARAMETERS: &str =
     include_str!("../../../contract/governor/v0/vectors/connection-value/suite-a-parameters.json");
+const SCOPES: &str =
+    include_str!("../../../contract/governor/v0/vectors/connection-value/suite-a-scopes.json");
 const DELEGATED_KEY: &str = include_str!(
     "../../../contract/governor/v0/vectors/connection-value/test-only-private-key-4096.pem"
 );
@@ -121,6 +123,9 @@ fn case(document: &str) -> Case {
                 .get("parameters")
                 .map(|parameters| serde_json::from_value(parameters.clone()).expect("parameters"))
                 .unwrap_or_default(),
+            scopes: binding
+                .get("scopes")
+                .map(|scopes| serde_json::from_value(scopes.clone()).expect("scopes")),
         },
         issued_at: binding["issuedAt"].as_u64().expect("issuedAt"),
         keys: vec![serde_json::from_value(vector["publicKey"].clone()).expect("published key")],
@@ -247,6 +252,63 @@ async fn parameters_are_part_of_what_a_value_is_bound_to() {
         .insert("siteId".to_owned(), "a-site".to_owned());
     assert_eq!(
         refusal(&service, service.issued_at, &TestKey::new(SERVICE_KEY)).await,
+        Refusal::CannotOpen
+    );
+}
+
+#[tokio::test]
+async fn the_admins_scopes_are_part_of_what_a_value_is_bound_to() {
+    let case = case(SCOPES);
+    assert_eq!(
+        case.slot.scopes.as_deref(),
+        Some(
+            &[
+                "read:items".to_owned(),
+                "write:items".to_owned(),
+                "offline_access".to_owned()
+            ][..]
+        )
+    );
+    assert_eq!(
+        open(&case, case.issued_at, &TestKey::new(DELEGATED_KEY))
+            .await
+            .expect("opens with its own scopes")
+            .len(),
+        2
+    );
+
+    // A scope added, removed, changed or reordered, an empty list, or none at all: the value does not open, so a
+    // changed connection can't widen or narrow what the admin chose.
+    for change in ["added", "removed", "changed", "reordered", "empty", "none"] {
+        let mut other = self::case(SCOPES);
+        let scopes = other.slot.scopes.as_mut().expect("scopes");
+        match change {
+            "added" => scopes.push("delete:items".to_owned()),
+            "removed" => {
+                scopes.pop();
+            }
+            "changed" => scopes[0] = "admin:items".to_owned(),
+            "reordered" => scopes.reverse(),
+            "empty" => scopes.clear(),
+            _ => other.slot.scopes = None,
+        }
+        assert_eq!(
+            refusal(&other, other.issued_at, &TestKey::new(DELEGATED_KEY)).await,
+            Refusal::CannotOpen,
+            "{change}"
+        );
+    }
+
+    // And a value made without scopes does not open under a connection that names some.
+    let mut parameters = self::case(PARAMETERS);
+    parameters.slot.scopes = Some(vec!["read:items".to_owned()]);
+    assert_eq!(
+        refusal(
+            &parameters,
+            parameters.issued_at,
+            &TestKey::new(DELEGATED_KEY)
+        )
+        .await,
         Refusal::CannotOpen
     );
 }

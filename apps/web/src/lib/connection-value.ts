@@ -29,6 +29,8 @@ export interface ConnectionValueInput {
   mode: string;
   subjectRef?: string;
   parameters?: Record<string, string>;
+  // The scopes the admin chose for the connection's credential. Bound when present, even when empty.
+  scopes?: string[];
   value: Record<string, string>;
   encryptionKeys: ConnectionEncryptionKey[];
   issuedAt?: number;
@@ -86,6 +88,7 @@ export async function encryptConnectionValue(
     ...(input.parameters === undefined || Object.keys(input.parameters).length === 0
       ? {}
       : { parameters: input.parameters }),
+    ...(input.scopes === undefined ? {} : { scopes: input.scopes }),
   };
   const authenticatedData = canonicalize(binding);
   if (authenticatedData === undefined || authenticatedData === null) {

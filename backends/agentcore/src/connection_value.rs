@@ -61,6 +61,10 @@ pub struct ConnectionSlot {
     /// The non-secret values the connection's system needs, such as the site it reaches. Part of the binding.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, String>,
+    /// The scopes the admin chose for the connection's credential, in their order. Part of the binding when
+    /// present, even when empty; absent on a connection made before admins chose scopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
 }
 
 /// The submitted envelope. Unknown members are refused: nothing but the envelope travels with it.
@@ -107,6 +111,7 @@ pub enum Refusal {
     NoTemplate,
     KeyUnusable,
     WrongParameters,
+    WrongScopes,
     NotAllowed,
     CannotSetUp,
 }
@@ -141,6 +146,9 @@ impl Refusal {
             Self::NoTemplate => "This backend cannot set up connections to this system.",
             Self::WrongParameters => {
                 "The connection does not have the settings this system needs. Create it again."
+            }
+            Self::WrongScopes => {
+                "The connection's scopes must be text without spaces, each listed once. Create it again."
             }
             Self::NotAllowed => {
                 "This backend is not allowed to set up connections. Ask the backend's operator."
@@ -233,7 +241,7 @@ impl fmt::Debug for SecretFields {
 
 /// The authenticated data for a value: the RFC 8785 canonical JSON of what it is bound to. A delegated
 /// connection's user is a member; a service connection has none. A connection's parameters are a member when
-/// it has any.
+/// it has any, and its scopes whenever the admin chose them.
 fn authenticated_data(
     value: &EncryptedValue,
     backend_id: &str,
@@ -254,6 +262,9 @@ fn authenticated_data(
     }
     if !slot.parameters.is_empty() {
         binding["parameters"] = json!(slot.parameters);
+    }
+    if let Some(scopes) = &slot.scopes {
+        binding["scopes"] = json!(scopes);
     }
     canonicalize_json(&binding).map_err(|_| Refusal::Malformed)
 }

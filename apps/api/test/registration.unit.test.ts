@@ -137,6 +137,31 @@ test("buildBackendResource keeps only a fixed HTTPS delegated authorization decl
   assert.throws(() => build({ ...delegated, scopes: ["work:read", "work:read"] }), /unique/u);
 });
 
+test("buildBackendResource keeps each mode's default scopes, which only prefill the admin's choice", () => {
+  const build = (defaultScopes: unknown) => buildBackendResource({
+    ...request,
+    capabilities: {
+      ...request.capabilities,
+      connectionKinds: [{ kind: "tracker", modes: ["service", "delegated"], defaultScopes }],
+    },
+  } as RegistrationRequest, {
+    backendId: "backend-1",
+    resourceVersion: "resource-version-1",
+    generation: 1,
+    now: new Date("2026-11-29T09:00:00Z"),
+  });
+  const defaults = { service: ["work:read", "work:write"], delegated: ["work:read", "offline_access"] };
+  assert.deepEqual(build(defaults).spec.capabilities.connectionKinds?.[0], {
+    kind: "tracker",
+    modes: ["service", "delegated"],
+    defaultScopes: defaults,
+  });
+  assert.throws(() => build(["work:read"]), /defaultScopes/u);
+  assert.throws(() => build({ service: "work:read" }), /defaultScopes/u);
+  assert.throws(() => build({ service: ["work:read", "work:read"] }), /defaultScopes/u);
+  assert.throws(() => build({ service: [""] }), /defaultScopes/u);
+});
+
 test("buildBackendResource refuses private or malformed backend encryption keys", () => {
   assert.throws(() => buildBackendResource({
     ...request,

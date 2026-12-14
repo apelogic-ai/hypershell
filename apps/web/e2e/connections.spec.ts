@@ -52,6 +52,9 @@ async function addConnection(page: Page) {
   await page.getByLabel("The Jira site's cloud ID.").fill("3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b");
   await page.getByLabel("Client ID").fill("browser-client-id");
   await page.getByLabel("Client secret").fill("browser-client-secret");
+  // The backend's suggestion fills the scopes in, and the admin narrows them.
+  await expect(page.getByLabel("Scopes")).toHaveValue("read:jira-work write:jira-work");
+  await page.getByLabel("Scopes").fill("read:jira-work");
   await page.getByRole("dialog", { name: "Add Jira account" }).getByRole("button", { name: "Add account" }).click();
   await expect(page.getByRole("dialog", { name: "Add Jira account" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Notifications" }).getByText("Work items added.")).toBeVisible();
@@ -65,7 +68,7 @@ async function addConnection(page: Page) {
     name: "work-items",
     displayName: "Work items",
     parameters: { cloudId: "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
-    authorization: { mode: "service" },
+    authorization: { mode: "service", requestedScopes: ["read:jira-work"] },
     encryptedValue: {
       format: "encrypted",
       version: 2,
@@ -117,7 +120,7 @@ async function setUpDelegatedConnection(page: Page) {
     authorization: {
       mode: "delegated",
       subjectRef: "3b2a1c0d-0000-4000-8000-000000000001",
-      requestedScopes: ["read:jira-work", "read:jira-user", "offline_access"],
+      requestedScopes: ["read:jira-work", "write:jira-work", "read:jira-user", "offline_access"],
     },
   });
   expect(JSON.stringify(request)).not.toContain("browser-client-id");

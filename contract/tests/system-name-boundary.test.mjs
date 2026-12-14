@@ -60,8 +60,6 @@ const systemOwnedPaths = {
     "apps/web/dev/fixture-api.mjs",
     "apps/web/e2e/connections.spec.ts",
     "apps/web/scripts/e2e-image.sh",
-    "apps/web/src/lib/jira-site.test.ts",
-    "apps/web/src/lib/jira-site.ts",
     "backends/agentcore/src/connection_recipe.rs",
     "backends/agentcore/tests/connection_provisioning.rs",
     "backends/agentcore/tests/delegated_authorization.rs",
@@ -219,8 +217,8 @@ test("the guarded systems are the ownership map's systems, and the baseline name
 test("shared paths and names are counted outside exact system-owned paths", () => {
   assert.deepEqual(countSystemNames("src/shared.ts", "jiraClient createJiraIssue JiraSettings"), { jira: 3 });
   assert.deepEqual(countSystemNames("src/jira-client.ts", "export const client = {};"), { jira: 1 });
-  assert.deepEqual(countSystemNames("apps/web/src/lib/jira-site.ts", "const provider = 'jira';"), {});
-  assert.deepEqual(countSystemNames("apps/web/src/lib/jira-site.ts", "const provider = 'slack';"), { slack: 1 });
+  assert.deepEqual(countSystemNames("backends/agentcore/src/connection_recipe.rs", "const provider = 'jira';"), {});
+  assert.deepEqual(countSystemNames("backends/agentcore/src/connection_recipe.rs", "const provider = 'slack';"), { slack: 1 });
 });
 
 test("a reduction cannot offset an increase or a new shared path", () => {

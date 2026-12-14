@@ -1,0 +1,55 @@
+{
+  "description": "Test vector for the connection value envelope, suite RSA-OAEP-256+A256GCM: a delegated connection whose admin-chosen scopes are part of the binding, in the order the admin gave them. The key is test-only.",
+  "privateKeyFile": "test-only-private-key-4096.pem",
+  "publicKey": {
+    "keyId": "test-only-key-4096",
+    "algorithm": "RSA-OAEP-256",
+    "suites": [
+      "RSA-OAEP-256+A256GCM"
+    ],
+    "publicKeyJwk": {
+      "kty": "RSA",
+      "n": "mMhlh5JdbEnl_964DLBusG-5nv42PIb53WkGCUayPfUk057u-iMYJkIyPocpVTPnMspIbAQHKINe06yHut2kQDu8QvoE_baQXYgYflGYIzOOcYvdj2qcTlRDFRUF-6x4iaRfaHmLGXESReYpCoJg6feAIZzLopFkZ8KpNRtLptFH_cbY2oZQ2MkH36vq1wqraSG2RsKCxftxYM_izYdLkCyP8MmA4ZhuqZOnVp5L7PzQw-lnSCajP4yUnv_RBIYN4is0iRzevMj4tq1HmOHXPLB9PnSHCE5WDXnyo7qCi_A71I3g3-DFhCtFt0_rmfyxdsNC9d-sfAqxLuXP0_T2s98M3QhbtUWvSpo7Yn1ojae4HbL7kmW3b-iw4UNqRtI_Bzjc3phbkqhY_zBcQcA2mHynDsjTY824iQZdfwvDWq5iuWpOUV425gkBnHhfx-3_l2T3M36Pj2-K9WA_zHpQIQSX1YBlAK8_-GJFroriI5q7Gfh2MEr0gsvTPAGsE8Wh3cam6uL14GXkyS94uJGFcBUKlhA0Ot6XejQIPOp2f_m8E-Cr2K4u5O0Ae7WB6R_zzfcG8uZpteqoVPbcesVpLie946mlhBHNb398Nevg2gbNejiEuC1sNl19iQcBGCTSyN1Hjdcl_a9ncqOtAZ4NF1wTylTnfCaLX31nXb0yeSs",
+      "e": "AQAB"
+    }
+  },
+  "binding": {
+    "version": 2,
+    "suite": "RSA-OAEP-256+A256GCM",
+    "keyIds": [
+      "test-only-key-4096"
+    ],
+    "backendId": "backend-vector",
+    "connectionKind": "example-system",
+    "name": "site-agent",
+    "mode": "delegated",
+    "subjectRef": "user-vector",
+    "issuedAt": 1796817600,
+    "parameters": {
+      "siteId": "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b"
+    },
+    "scopes": [
+      "read:items",
+      "write:items",
+      "offline_access"
+    ]
+  },
+  "authenticatedData": "{\"backendId\":\"backend-vector\",\"connectionKind\":\"example-system\",\"issuedAt\":1796817600,\"keyIds\":[\"test-only-key-4096\"],\"mode\":\"delegated\",\"name\":\"site-agent\",\"parameters\":{\"siteId\":\"3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b\"},\"scopes\":[\"read:items\",\"write:items\",\"offline_access\"],\"subjectRef\":\"user-vector\",\"suite\":\"RSA-OAEP-256+A256GCM\",\"version\":2}",
+  "dataKey": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+  "plaintext": "{\"clientId\":\"example-client-id\",\"clientSecret\":\"example-client-secret\"}",
+  "encryptedValue": {
+    "format": "encrypted",
+    "version": 2,
+    "issuedAt": 1796817600,
+    "suite": "RSA-OAEP-256+A256GCM",
+    "recipients": [
+      {
+        "keyId": "test-only-key-4096",
+        "algorithm": "RSA-OAEP-256",
+        "encapsulation": "NBYqLEpQneqs01E1u-w2dqrutDDSLstVD2nXuePCD2ZT-CaZ39HSnU-azPd2OsCoRMaTD33sJmRBvDjjemklGDGUq6AGrVherSAEvCWHb9K_w3Ltf5eLvHGWLCxQX8jwWSsNhdKEAGseAUUhJKFWz-Olsx3wNWKIyAzlBkt3pCBZHMloo18vUaSMNTpKSgy2u_FdpAXCt9O1ehxlX3c2i5siub2Z2hyznjNCNM4zgkF2GwLyws_H_mIfQwoHoEj0vEo2yYW0o2XbtNAUiL_fpf6ACOjJN1zsJ6RoRrFgj-cdXEnuMNLu44O3BOWFDFbH-fTQrc5u5YrSD1wMnh6HcyblAdr6H0_oRasLvmWEUtnBekZzTPjCHXUsqiD_MhDHsZJpIJOXbyNy0l3poY-8gkE7FxdXFe_4jH6pO9fQZYc-JtnvUdPeDE7GFm4zg3XPZeCFTHhLVnUqk8Ajd6v7wv6MIfF5ZdcFiBfQ8fsO69AhblnUcAMZI3HjOYe6UHEAR8tKkU4wDTLBerbEOdyLlvZaS8GZBivcLS2zNv9WZuHcVMGvuanx-ozAvcW4zqxmaB4EFcEPpAwarC4oGE11v0hxETgr57zwZyy8Zb_fZF1zg-dhAF405v282U95X7DNdDNTf6igzDA-BKDHjHbGveSWyCwK5yBEynPPIs8d-Kk"
+      }
+    ],
+    "nonce": "yMnKy8zNzs_Q0dLT",
+    "ciphertext": "FJEL88bHUI8xwz8tuny49gvIM35oNQcOQWM8e2LxiPUqW3mKobDvYFWXL1Xb_a3jegam4iLuJh8ZAj78HkOS8qF4pKuvmdwM9FkAm_ensDmEFwgsaAcb"
+  }
+}

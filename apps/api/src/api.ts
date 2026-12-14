@@ -1325,6 +1325,7 @@ function connectionKindList(value: unknown): ConnectionKinds {
     }
     const parameters = kind.parameters === undefined ? undefined : connectionKindParameters(kind.parameters);
     const tools = kind.tools === undefined ? undefined : connectionKindTools(kind.tools);
+    const defaultScopes = kind.defaultScopes === undefined ? undefined : connectionKindDefaultScopes(kind.defaultScopes);
     const delegatedAuthorization = kind.delegatedAuthorization === undefined
       ? undefined
       : delegatedAuthorizationDeclaration(kind.delegatedAuthorization);
@@ -1333,6 +1334,7 @@ function connectionKindList(value: unknown): ConnectionKinds {
       ...(modes === undefined ? {} : { modes }),
       ...(secretFields === undefined ? {} : { secretFields }),
       ...(parameters === undefined ? {} : { parameters }),
+      ...(defaultScopes === undefined ? {} : { defaultScopes }),
       ...(tools === undefined ? {} : { tools }),
       ...(delegatedAuthorization === undefined ? {} : { delegatedAuthorization }),
     };
@@ -1410,6 +1412,27 @@ function delegatedAuthorizationDeclaration(value: unknown): NonNullable<
     scopes,
     ...(queryParameters === undefined ? {} : { queryParameters }),
   };
+}
+
+// Scope text: printable ASCII without spaces (an OAuth scope token), each listed once. Only the syntax is checked;
+// which scopes a system grants is the system's call.
+const SCOPE_TEXT = /^[\x21-\x7E]+$/u;
+
+function scopeList(value: unknown, field: string): string[] {
+  if (!Array.isArray(value) || value.some((scope) => typeof scope !== "string" || !SCOPE_TEXT.test(scope)) ||
+    new Set(value).size !== value.length) {
+    throw new ApiError(400, "INVALID_REQUEST", `Each scope in ${field} must be text without spaces, listed once.`);
+  }
+  return value as string[];
+}
+
+// Each mode's suggested scopes, by mode: they only prefill the admin's choice.
+function connectionKindDefaultScopes(value: unknown): Record<string, string[]> {
+  const input = record(value);
+  if (input === undefined) {
+    throw new ApiError(400, "INVALID_REQUEST", "Each scope in defaultScopes must be listed by mode.");
+  }
+  return Object.fromEntries(Object.entries(input).map(([mode, scopes]) => [mode, scopeList(scopes, "defaultScopes")]));
 }
 
 function delegatedAuthorizationScopes(value: unknown): string[] {
@@ -2624,13 +2647,10 @@ export function connectionCreateRequest(value: unknown): ConnectionCreate {
   if (mode === "delegated" && subjectRef === undefined) {
     throw new ApiError(400, "INVALID_REQUEST", "A delegated connection names its contributing user in subjectRef.");
   }
+  // The admin's own choice for either mode, kept as given; absent leaves the backend's default for the mode.
   const requestedScopes = authorization.requestedScopes === undefined
     ? undefined
-    : stringArray(authorization.requestedScopes, "requestedScopes");
-  if (requestedScopes !== undefined && (requestedScopes.some((scope) => scope === "") ||
-    new Set(requestedScopes).size !== requestedScopes.length)) {
-    throw new ApiError(400, "INVALID_REQUEST", "The requestedScopes field must hold unique non-empty strings.");
-  }
+    : scopeList(authorization.requestedScopes, "requestedScopes");
   const displayName = input.displayName === undefined ? undefined : requiredString(input.displayName, "displayName");
   if (displayName !== undefined && displayName.length > 128) {
     throw new ApiError(400, "INVALID_REQUEST", "The displayName field is longer than 128 characters.");
@@ -3304,9 +3324,8 @@ class PortalStore {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The selected backend does not offer delegated authorization for this system.");
       }
       const authorization = declared.delegatedAuthorization;
-      if (canonicalJson(connection.spec.authorization.requestedScopes ?? []) !== canonicalJson(authorization.scopes)) {
-        throw new ApiError(409, "RESOURCE_CONFLICT", "The connection's requested scopes do not match the backend declaration.");
-      }
+      // The admin chose the connection's scopes; the backend's list only applies to a connection made before that.
+      const scopes = connection.spec.authorization.requestedScopes ?? authorization.scopes;
       const apiAuthorization = "owner" in authorization ? undefined : authorization;
       const backendOwned = apiAuthorization === undefined;
       if (backendOwned && (identity.email === undefined || identity.emailVerified !== true)) {
@@ -3327,6 +3346,7 @@ class PortalStore {
         subjectRef: identity.userId,
         ...(backendOwned ? { subjectEmail: identity.email } : {}),
         authorization,
+        scopes,
         ...(clientId === undefined ? {} : { clientId }),
       }));
       await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`${identity.tenantId}:${idempotencyKey}`}, 0))`;
@@ -3418,7 +3438,7 @@ class PortalStore {
       authorizationUrl.searchParams.set("response_type", "code");
       authorizationUrl.searchParams.set("client_id", clientId!);
       authorizationUrl.searchParams.set("redirect_uri", redirectUri);
-      authorizationUrl.searchParams.set("scope", authorization.scopes.join(" "));
+      authorizationUrl.searchParams.set("scope", scopes.join(" "));
       authorizationUrl.searchParams.set("code_challenge", challenge);
       authorizationUrl.searchParams.set("code_challenge_method", "S256");
       const authorizationUrlWithoutState = authorizationUrl.toString();

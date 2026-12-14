@@ -2766,6 +2766,7 @@ export interface components {
                 /** @description service or delegated, as on the Connection. */
                 mode: string;
                 subjectRef?: string;
+                /** @description The scopes the connection's credential asks for, chosen by the admin and asked for exactly, in this order. Each is scope text: printable ASCII without spaces, listed once. Absent on a connection made before admins chose scopes, which uses its backend's defaultScopes for its mode. */
                 requestedScopes?: string[];
             } & (unknown & unknown);
         };
@@ -3097,6 +3098,10 @@ export interface components {
                         /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                         format?: string;
                     }[];
+                    /** @description Each mode's suggested scopes, by mode: they only prefill the admin's choice. A connection asks for the scopes in its own requestedScopes; delegatedAuthorization.scopes is the suggestion for delegated consent. */
+                    defaultScopes?: {
+                        [key: string]: string[];
+                    };
                     /** @description The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege. */
                     tools?: {
                         name: string;
@@ -4504,6 +4509,7 @@ export interface components {
                     mode: string;
                     /** @description The contributing user a delegated connection acts for. */
                     subjectRef?: string;
+                    /** @description The scopes the connection's credential asks for, chosen by the admin and asked for exactly, in this order. Each is scope text: printable ASCII without spaces, listed once. Absent on a connection made before admins chose scopes, which uses its backend's defaultScopes for its mode. */
                     requestedScopes?: string[];
                 } & (unknown & unknown);
             };
@@ -4598,6 +4604,10 @@ export interface components {
                             /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                             format?: string;
                         }[];
+                        /** @description Each mode's suggested scopes, by mode: they only prefill the admin's choice. A connection asks for the scopes in its own requestedScopes; delegatedAuthorization.scopes is the suggestion for delegated consent. */
+                        defaultScopes?: {
+                            [key: string]: string[];
+                        };
                         /** @description The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege. */
                         tools?: {
                             name: string;
@@ -4729,6 +4739,10 @@ export interface components {
                 /** @description The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values. */
                 format?: string;
             }[];
+            /** @description Each mode's suggested scopes, by mode: they only prefill the admin's choice. A connection asks for the scopes in its own requestedScopes; delegatedAuthorization.scopes is the suggestion for delegated consent. */
+            defaultScopes?: {
+                [key: string]: string[];
+            };
             /** @description The recipe tools this backend exposes and each tool's effect. An unlisted tool is treated as high privilege. */
             tools?: {
                 name: string;

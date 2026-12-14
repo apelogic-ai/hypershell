@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 const LIMITS: &str = include_str!("../../../contract/governor/v0/connection-value.json");
 // Each example with its test-only private key: a service connection, and a delegated one whose binding carries
 // the user, free text that needs canonical escaping, and a 4096-bit key.
-const VECTORS: [(&str, &str, &str); 3] = [
+const VECTORS: [(&str, &str, &str); 4] = [
     // A service connection whose system needs non-secret parameters, which are part of the binding.
     (
         "service",
@@ -31,6 +31,14 @@ const VECTORS: [(&str, &str, &str); 3] = [
         include_str!("../../../contract/governor/v0/vectors/connection-value/suite-a.json"),
         include_str!(
             "../../../contract/governor/v0/vectors/connection-value/test-only-private-key.pem"
+        ),
+    ),
+    // A delegated connection whose admin-chosen scopes are part of the binding.
+    (
+        "delegated",
+        include_str!("../../../contract/governor/v0/vectors/connection-value/suite-a-scopes.json"),
+        include_str!(
+            "../../../contract/governor/v0/vectors/connection-value/test-only-private-key-4096.pem"
         ),
     ),
     (
@@ -160,6 +168,19 @@ fn each_shared_vector_opens_only_with_its_own_binding() {
         } else {
             // A value made without parameters does not open under a connection that has them.
             changes.push(("parameters", Some(json!({ "siteId": "a-site" }))));
+        }
+        if binding.get("scopes").is_some() {
+            // Another scope list, a reordered one, an empty one, or none: the value does not open.
+            changes.push(("scopes", Some(json!(["read:items"]))));
+            changes.push((
+                "scopes",
+                Some(json!(["offline_access", "write:items", "read:items"])),
+            ));
+            changes.push(("scopes", Some(json!([]))));
+            changes.push(("scopes", None));
+        } else {
+            // A value made without scopes does not open under a connection that names some.
+            changes.push(("scopes", Some(json!(["read:items"]))));
         }
         for (member, other) in changes {
             let mut changed = binding.clone();

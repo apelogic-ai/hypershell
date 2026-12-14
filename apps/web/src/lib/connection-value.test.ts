@@ -67,6 +67,33 @@ test("browser encryption binds a delegated value to its subject", async () => {
   assert.equal(encrypted.ciphertext, vector.encryptedValue.ciphertext);
 });
 
+test("browser encryption binds the admin's scopes, in their order", async () => {
+  const vector = JSON.parse(await readFile(new URL("suite-a-scopes.json", vectorDirectory), "utf8"));
+  const randomValues = [
+    Buffer.from(vector.dataKey, "base64url"),
+    Buffer.from(vector.encryptedValue.nonce, "base64url"),
+  ];
+
+  const encrypted = await encryptConnectionValue({
+    backendId: vector.binding.backendId,
+    connectionKind: vector.binding.connectionKind,
+    name: vector.binding.name,
+    mode: vector.binding.mode,
+    subjectRef: vector.binding.subjectRef,
+    parameters: vector.binding.parameters,
+    scopes: vector.binding.scopes,
+    value: JSON.parse(vector.plaintext),
+    encryptionKeys: [vector.publicKey],
+    issuedAt: vector.binding.issuedAt,
+  }, webcrypto as Crypto, (length) => {
+    const value = randomValues.shift();
+    assert.equal(value?.byteLength, length);
+    return new Uint8Array(value!);
+  });
+
+  assert.equal(encrypted.ciphertext, vector.encryptedValue.ciphertext);
+});
+
 test("browser encryption refuses unsupported keys and oversized plaintext", async () => {
   const vector = JSON.parse(await readFile(new URL("suite-a-parameters.json", vectorDirectory), "utf8"));
   const common = {
