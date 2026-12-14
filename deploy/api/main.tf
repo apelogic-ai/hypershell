@@ -286,6 +286,7 @@ resource "aws_lambda_function" "api" {
             subject       = provider.claims.subject
             email         = provider.claims.email
             emailVerified = provider.claims.email_verified
+            name          = provider.claims.name
           } : name => value if value != null }
           requiredClaims    = provider.required_claims
           emailVerification = provider.email_verification

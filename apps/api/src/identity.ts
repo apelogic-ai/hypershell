@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 
 import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTVerifyGetKey } from "jose";
 
-import type { Database } from "./database.ts";
+import type { Database, DatabaseSession } from "./database.ts";
 
 export interface IdentityProviderClaims {
   subject: string;
   email: string;
   emailVerified: string;
+  name: string;
 }
 
 export interface IdentityProvider {
@@ -28,6 +29,8 @@ export interface VerifiedIdentity {
   subject: string;
   email?: string;
   emailVerified: boolean;
+  // The person's name, when the provider gives a usable one. Never required.
+  name?: string;
 }
 
 export type ProviderKeys = (provider: IdentityProvider) => JWTVerifyGetKey;
@@ -153,12 +156,21 @@ export async function verifyProviderToken(
       throw new IdentityRefused({ reason: "email_unverified", providerId });
     }
   }
+  const name = displayName(payload[provider.claims.name]);
   return {
     provider,
     subject,
     ...(hasEmail ? { email: normalizedEmail } : {}),
     emailVerified: provider.emailVerification === "required",
+    ...(name === undefined ? {} : { name }),
   };
+}
+
+// The name claim as given, trimmed. One with a control character is not used; a sign-in never depends on it.
+function displayName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const name = value.trim();
+  return name.length === 0 || /\p{Cc}/u.test(name) ? undefined : name;
 }
 
 export async function discoveredJwksUri(issuer: string): Promise<string> {
@@ -201,7 +213,10 @@ export async function resolveUser(sql: Database, identity: VerifiedIdentity): Pr
       SELECT user_id FROM end_user_identities
       WHERE tenant_id = ${provider.tenantId} AND issuer = ${provider.issuer} AND subject = ${subject}
     `;
-    if (known[0] !== undefined) return known[0].user_id;
+    if (known[0] !== undefined) {
+      await recordDisplayName(transaction, provider.tenantId, known[0].user_id, identity.name);
+      return known[0].user_id;
+    }
 
     let userId: string | undefined;
     if (linkEmail !== null) {
@@ -250,6 +265,23 @@ export async function resolveUser(sql: Database, identity: VerifiedIdentity): Pr
       VALUES (${provider.tenantId}, ${transaction.uuid(resolved)}, ${new Date()})
       ON CONFLICT (tenant_id) DO NOTHING
     `;
+    await recordDisplayName(transaction, provider.tenantId, resolved, identity.name);
     return resolved;
   });
+}
+
+// Records the name the provider gave at this sign-in on the person's user in this tenant. Without one, the last
+// name stays.
+async function recordDisplayName(
+  transaction: DatabaseSession,
+  tenantId: string,
+  userId: string,
+  name: string | undefined,
+): Promise<void> {
+  if (name === undefined) return;
+  await transaction`
+    UPDATE end_users SET display_name = ${name}
+    WHERE user_id = ${transaction.uuid(userId)} AND tenant_id = ${tenantId}
+      AND display_name IS DISTINCT FROM ${name}
+  `;
 }

@@ -310,6 +310,7 @@ export const endUsers = pgTable("end_users", {
   userId: uuid("user_id").primaryKey(),
   tenantId: text("tenant_id").notNull(),
   linkEmail: text("link_email"),
+  displayName: text("display_name"),
   createdAt: timestampWithTimezone("created_at").notNull(),
 }, (table) => [
   uniqueIndex("end_users_tenant_link_email_key")

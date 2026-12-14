@@ -352,6 +352,7 @@ variable "trusted_identity_providers" {
       subject        = optional(string)
       email          = optional(string)
       email_verified = optional(string)
+      name           = optional(string)
     }), {})
     required_claims    = optional(map(string), {})
     email_verification = optional(string, "required")
@@ -369,7 +370,7 @@ variable "trusted_identity_providers" {
       alltrue([for audience in provider.audiences : trimspace(audience) != ""]) &&
       (provider.jwks_uri == null || can(regex("^https://[^/@[:space:]]+(/[^[:space:]]*)?$", coalesce(provider.jwks_uri, "-")))) &&
       alltrue([
-        for value in [provider.claims.subject, provider.claims.email, provider.claims.email_verified] :
+        for value in [provider.claims.subject, provider.claims.email, provider.claims.email_verified, provider.claims.name] :
         try(trimspace(value) != "", true)
       ]) &&
       alltrue([for name, value in provider.required_claims : trimspace(name) != "" && value != ""]) &&

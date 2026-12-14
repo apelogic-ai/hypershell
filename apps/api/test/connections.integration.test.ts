@@ -62,7 +62,7 @@ const providers: IdentityProvider[] = Object.values(tenants).map((tenantId) => (
   issuer: `https://${tenantId}.example.test`,
   audiences: [`${tenantId}-portal`],
   algorithms: ["RS256"],
-  claims: { subject: "sub", email: "email", emailVerified: "email_verified" },
+  claims: { subject: "sub", email: "email", emailVerified: "email_verified", name: "name" },
   requiredClaims: {},
   emailVerification: "required",
   linkByEmail: true,

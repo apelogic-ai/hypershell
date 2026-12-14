@@ -23,7 +23,7 @@ function provider(providerId: string, tenantId: string, overrides: Partial<Ident
     issuer: `https://${providerId}.example.test`,
     audiences: [`${providerId}-client`],
     algorithms: ["RS256"],
-    claims: { subject: "sub", email: "email", emailVerified: "email_verified" },
+    claims: { subject: "sub", email: "email", emailVerified: "email_verified", name: "name" },
     requiredClaims: {},
     emailVerification: "required",
     linkByEmail: true,
@@ -33,7 +33,7 @@ function provider(providerId: string, tenantId: string, overrides: Partial<Ident
 
 const providers = [
   provider("workspace", "tenant-one", { requiredClaims: { hd: "example.test" } }),
-  provider("mapped", "tenant-one", { claims: { subject: "uid", email: "email", emailVerified: "email_verified" } }),
+  provider("mapped", "tenant-one", { claims: { subject: "uid", email: "email", emailVerified: "email_verified", name: "name" } }),
   provider("other", "tenant-two"),
 ];
 

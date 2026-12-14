@@ -39,7 +39,14 @@ async function RunList({ session, filters, cursor }: { session: Session; filters
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={RETURN_PATH} />;
     throw error;
   }
-  return <RunListView items={result.items} filters={filters} nextCursor={result.nextCursor} />;
+  return (
+    <RunListView
+      items={result.items}
+      filters={filters}
+      nextCursor={result.nextCursor}
+      viewer={{ id: session.userId, ...(session.name === undefined ? {} : { name: session.name }) }}
+    />
+  );
 }
 
 export default async function RunsPage({ searchParams }: {

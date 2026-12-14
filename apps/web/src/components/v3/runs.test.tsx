@@ -36,7 +36,28 @@ describe("RunListView", () => {
     }]} filters={{}} />);
 
     expect(screen.getByText("Role: Not recorded")).toBeVisible();
-    expect(screen.getByText("person-one")).toBeVisible();
+    expect(screen.getByText("Another person")).toBeVisible();
+    expect(screen.queryByText("person-one")).toBeNull();
+  });
+
+  it("names who started each run, the viewer included, and never shows a person's identifier", () => {
+    const { container } = render(<RunListView
+      items={[
+        { ...run, runId: "run-named", startedBy: { kind: "person", id: "person-two", name: "Sam Example" } },
+        { ...run, runId: "run-unnamed", startedBy: { kind: "person", id: "person-three" } },
+        { ...run, runId: "run-mine", startedBy: { kind: "person", id: "person-one" } },
+        { ...run, runId: "run-service", startedBy: { kind: "service", id: "release-bot" } },
+      ]}
+      filters={{}}
+      viewer={{ id: "person-one", name: "Alex Example" }}
+    />);
+
+    for (const label of ["Sam Example", "Another person", "Alex Example", "release-bot"]) {
+      expect(screen.getByText(label)).toBeVisible();
+    }
+    for (const id of ["person-one", "person-two", "person-three"]) {
+      expect(container.innerHTML).not.toContain(id);
+    }
   });
 });
 
@@ -137,6 +158,16 @@ describe("RunDetailView", () => {
       context={{ viewer: { id: "person-one", name: "Alex Example" } }}
     />);
     expect(within(screen.getByRole("group", { name: "Run facts" })).getByText("Another person")).toBeVisible();
+    expect(screen.queryByText("person-two")).toBeNull();
+  });
+
+  it("names another person who started a run by their recorded name", () => {
+    render(<RunDetailView
+      detail={detailOf({ startedBy: { kind: "person", id: "person-two", name: "Sam Example" } })}
+      events={[]}
+      context={{ viewer: { id: "person-one", name: "Alex Example" } }}
+    />);
+    expect(within(screen.getByRole("group", { name: "Run facts" })).getByText("Sam Example")).toBeVisible();
     expect(screen.queryByText("person-two")).toBeNull();
   });
 

@@ -22,7 +22,7 @@ const workspace: IdentityProvider = {
   issuer: "https://accounts.example.test",
   audiences: ["portal-one"],
   algorithms: ["RS256"],
-  claims: { subject: "sub", email: "email", emailVerified: "email_verified" },
+  claims: { subject: "sub", email: "email", emailVerified: "email_verified", name: "name" },
   requiredClaims: { hd: "example.test" },
   emailVerification: "required",
   linkByEmail: true,
@@ -33,7 +33,7 @@ const directory: IdentityProvider = {
   issuer: "https://directory.example.test",
   audiences: ["portal-two"],
   algorithms: ["RS256"],
-  claims: { subject: "sub", email: "email", emailVerified: "email_verified" },
+  claims: { subject: "sub", email: "email", emailVerified: "email_verified", name: "name" },
   requiredClaims: {},
   emailVerification: "not_required",
   linkByEmail: false,
@@ -203,12 +203,21 @@ test("trusted provider configuration parses with safe defaults", () => {
     issuer: "https://directory.example.test",
     audiences: ["portal-one"],
     algorithms: ["RS256"],
-    claims: { subject: "sub", email: "email", emailVerified: "email_verified" },
+    claims: { subject: "sub", email: "email", emailVerified: "email_verified", name: "name" },
     requiredClaims: {},
     emailVerification: "required",
     linkByEmail: false,
   }]);
   assert.deepEqual(readTrustedIdentityProviders(undefined), []);
+  // The admin chooses which claim holds the person's name.
+  assert.equal(readTrustedIdentityProviders(JSON.stringify([{
+    tenantId: "tenant-one",
+    providerId: "directory",
+    issuer: "https://directory.example.test",
+    audiences: ["portal-one"],
+    algorithms: ["RS256"],
+    claims: { name: "display_name" },
+  }]))[0]!.claims.name, "display_name");
 });
 
 test("trusted provider configuration refuses unsafe or ambiguous providers", () => {
@@ -249,4 +258,18 @@ test("trusted provider configuration refuses unsafe or ambiguous providers", () 
     ])),
     /providerId/,
   );
+});
+
+test("the provider's name claim is read trimmed, and a missing or unusable one is simply absent", async () => {
+  const keys = await keysFor(rsa.publicKey);
+  const verify = async (claims: Record<string, unknown>) =>
+    verifyProviderToken(await idToken({ email: "person@example.test", ...claims }), "tenant-one", providers, keys);
+
+  assert.equal((await verify({ name: "  Alex Example  " })).name, "Alex Example");
+  assert.equal((await verify({ name: "A".repeat(500) })).name, "A".repeat(500));
+  for (const name of [undefined, "", "   ", 42, "Alex\u0000Example", "Alex\nExample", "Alex\u007fExample"]) {
+    const identity = await verify({ name });
+    assert.equal(identity.name, undefined, JSON.stringify(name));
+    assert.equal(identity.subject, "subject-one");
+  }
 });
