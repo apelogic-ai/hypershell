@@ -121,6 +121,30 @@ describe("agent actions", () => {
     });
   });
 
+  it("refuses an agent whose starts aren't governed plainly, pointing at its findings, never as not found", async () => {
+    const refused = new UserApiError(409);
+    Object.assign(refused, { status: 409 });
+    mocks.userApiRequest.mockRejectedValue(refused);
+
+    await expect(startAgentTestRun("review-agent", {
+      tools: [], prompt: "Say hello.", spendCap: { amount: "1.00", currency: "USD" },
+    })).resolves.toEqual({
+      kind: "refused",
+      message: "This agent can't be test-run until its starts go through a checked entry.",
+      findings: true,
+    });
+  });
+
+  it("says plainly when the agent's backend doesn't start test runs", async () => {
+    const refused = new UserApiError(409);
+    Object.assign(refused, { status: 409, code: "BACKEND_UNAVAILABLE" });
+    mocks.userApiRequest.mockRejectedValue(refused);
+
+    await expect(startAgentTestRun("review-agent", {
+      tools: [], prompt: "Say hello.", spendCap: { amount: "1.00", currency: "USD" },
+    })).resolves.toEqual({ kind: "refused", message: "This agent's backend doesn't start test runs." });
+  });
+
   it("starts a test run with only the entered authority", async () => {
     mocks.userApiRequest.mockResolvedValue({ requestId: "run-request-1", phase: "Pending" });
 

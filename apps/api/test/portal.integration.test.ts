@@ -166,6 +166,15 @@ async function insertBackend(tenantId: string | null, instanceId: string = rando
   return { backendId, credential: `${credentialId}.${secret}`, sessionId };
 }
 
+// What the Governor's heartbeat records: the principal the backend starts test runs as.
+async function reportInvoker(backendId: string, invokerPrincipal: string): Promise<void> {
+  await sql`
+    UPDATE backend_registrations
+    SET backend_resource = jsonb_set(backend_resource, '{spec,invokerPrincipal}', to_jsonb(${invokerPrincipal}::text))
+    WHERE backend_id = ${backendId}
+  `;
+}
+
 async function insertAgentBackend(
   tenantId: string,
   launcherArn: string,
@@ -562,6 +571,7 @@ test("an owner test-runs a discovered runtime behind a governed entry with a dir
   const backend = await insertAgentBackend("tenant-one", runtimeArn, [
     { name: "issues.read", action: "read" },
   ], "direct-backend-instance");
+
   const [stored] = await sql<Array<{ inventory: AgentInventory }>>`
     SELECT inventory FROM backend_inventories WHERE backend_id = ${backend.backendId}
   `;
@@ -571,6 +581,20 @@ test("an owner test-runs a discovered runtime behind a governed entry with a dir
     { ...inventory.runtimes[0]!, agentRuntimeArn: openArn, agentRuntimeId: "open", governanceState: "ungoverned" },
   ];
   await sql`UPDATE backend_inventories SET inventory = ${sql.json(inventory)} WHERE backend_id = ${backend.backendId}`;
+  // Until its Governor reports the invoker it starts test runs as, the backend can't run one: a plain refusal, never a
+  // request that stays Pending.
+  {
+    const ownerToken = await userTokenFor(0, owner);
+    const early = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(runtimeArn)}/test-runs`, {
+      method: "POST",
+      headers: { ...portalHeaders(ownerToken, owner), "content-type": "application/json" },
+      body: JSON.stringify({ tools: [], prompt: "Say hello.", spendCap: { amount: "1.00", currency: "USD" } }),
+    });
+    assert.equal(early.status, 409, await early.clone().text());
+    assert.equal((await early.json() as { code: string }).code, "BACKEND_UNAVAILABLE");
+  }
+  // A backend runs test runs once its Governor reports the invoker it starts them as (its heartbeat records it).
+  await reportInvoker(backend.backendId, backendPrincipal);
   const ownerToken = await userTokenFor(0, owner);
   const memberToken = await userTokenFor(0, member);
   const foreignToken = await userTokenFor(1, foreignOwner);
@@ -657,6 +681,123 @@ test("an owner test-runs a discovered runtime behind a governed entry with a dir
   assert.equal(claimed.status, 200, await claimed.clone().text());
 });
 
+test("an owner test-runs a discovered harness on its governed runtime, with the harness as its agent", async () => {
+  const owner = randomUUID();
+  await sql`INSERT INTO end_users (user_id, tenant_id, created_at) VALUES (${sql.uuid(owner)}, 'tenant-one', now())`;
+  await sql`INSERT INTO tenant_owners (tenant_id, user_id, created_at) VALUES ('tenant-one', ${sql.uuid(owner)}, now())`;
+  const runtimeArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/harness-host";
+  const openRuntimeArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/open-host";
+  const harnessArn = "arn:aws:bedrock-agentcore:example-region:example-account:harness/demo-harness";
+  const openHarnessArn = "arn:aws:bedrock-agentcore:example-region:example-account:harness/open-harness";
+  const placelessHarnessArn = "arn:aws:bedrock-agentcore:example-region:example-account:harness/placeless-harness";
+  const backendPrincipal = "arn:aws:iam::example-account:role/backend-runner";
+  const backend = await insertAgentBackend("tenant-one", runtimeArn, [
+    { name: "issues.read", action: "read" },
+  ], "harness-backend-instance");
+  // A backend runs test runs once its Governor reports the invoker it starts them as (its heartbeat records it).
+  await reportInvoker(backend.backendId, backendPrincipal);
+  const [stored] = await sql<Array<{ inventory: AgentInventory }>>`
+    SELECT inventory FROM backend_inventories WHERE backend_id = ${backend.backendId}
+  `;
+  const inventory = structuredClone(stored!.inventory);
+  const template = structuredClone(canonicalInventory.harnesses![0]!);
+  const harnessOn = (arn: string, id: string, environment?: string) => {
+    const harness = { ...structuredClone(template), harnessArn: arn, harnessId: id, harnessName: id };
+    if (environment === undefined) delete harness.environment;
+    else harness.environment = { type: "AGENTCORE_RUNTIME", runtimeArn: environment };
+    return harness;
+  };
+  inventory.runtimes = [
+    { ...inventory.runtimes[0]!, governanceState: "governed" },
+    { ...inventory.runtimes[0]!, agentRuntimeArn: openRuntimeArn, agentRuntimeId: "open-host", governanceState: "ungoverned" },
+  ];
+  inventory.harnesses = [
+    harnessOn(harnessArn, "demo-harness", runtimeArn),
+    harnessOn(openHarnessArn, "open-harness", openRuntimeArn),
+    harnessOn(placelessHarnessArn, "placeless-harness"),
+  ];
+  await sql`UPDATE backend_inventories SET inventory = ${sql.json(inventory)} WHERE backend_id = ${backend.backendId}`;
+  const ownerToken = await userTokenFor(0, owner);
+  const create = (agentId: string, body: unknown) => fetch(
+    `${baseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/test-runs`,
+    {
+      method: "POST",
+      headers: { ...portalHeaders(ownerToken, owner), "content-type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
+  const input = { tools: ["issues.read"], prompt: "Summarize the open items.", spendCap: { amount: "1.00", currency: "USD" } };
+
+  // A harness whose runtime isn't behind a governed entry, or that runs on no runtime the backend reports: the plain
+  // refusal, never "not found". Only an agent that truly doesn't exist is not found.
+  for (const arn of [openHarnessArn, placelessHarnessArn]) {
+    const refused = await create(arn, input);
+    assert.equal(refused.status, 409, await refused.clone().text());
+    assert.match((await refused.json() as { reason: string }).reason, /governed entry/u);
+  }
+  assert.equal((await create(`${harnessArn}-missing`, input)).status, 404);
+
+  const accepted = await create(harnessArn, input);
+  assert.equal(accepted.status, 202, await accepted.clone().text());
+  const requestId = (await accepted.json() as { requestId: string }).requestId;
+  const [row] = await sql<Array<{ resource: Record<string, any> }>>`
+    SELECT resource FROM run_requests WHERE request_id = ${requestId}
+  `;
+  assert.deepEqual(row!.resource.spec.agentRef, { id: harnessArn });
+  assert.deepEqual(row!.resource.spec.launcherRef, { id: runtimeArn });
+  assert.deepEqual(row!.resource.spec.backendRef, { id: backend.backendId });
+
+  // Runs lists the test run from its creation, before the backend starts it, with its live status.
+  const listRuns = async (query = "") => (await (await fetch(`${baseUrl}/api/v1/runs${query}`, {
+    headers: portalHeaders(ownerToken, owner),
+  })).json() as { items: Array<Record<string, unknown>> }).items;
+  const listed = (await listRuns()).filter((item) => item.runId === requestId);
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]!.agentId, harnessArn);
+  assert.equal(listed[0]!.backendId, backend.backendId);
+  assert.equal(listed[0]!.status, "Pending");
+  assert.deepEqual((listed[0]!.startedBy as { kind: string; id: string }).id, owner);
+  assert.equal((await listRuns("?status=Pending")).some((item) => item.runId === requestId), true);
+  assert.equal((await listRuns(`?agent=${encodeURIComponent(harnessArn)}`)).some((item) => item.runId === requestId), true);
+  assert.equal((await listRuns("?role=some-role")).some((item) => item.runId === requestId), false);
+  assert.equal((await listRuns("?status=Running")).some((item) => item.runId === requestId), false);
+
+  const heartbeat = await fetch(`${baseUrl}/api/v1/governor/heartbeat`, {
+    method: "PUT",
+    headers: { ...governorHeaders(backend), "content-type": "application/json" },
+    body: JSON.stringify({ invokerPrincipal: backendPrincipal }),
+  });
+  assert.equal(heartbeat.status, 200, await heartbeat.clone().text());
+  const prepare = (status: Record<string, unknown>) => fetch(
+    `${baseUrl}/api/v1/governor/resources/RunRequest/${requestId}/status`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json", "x-request-id": randomUUID() },
+      body: JSON.stringify({
+        updateId: randomUUID(),
+        resourceVersion: row!.resource.metadata.resourceVersion,
+        status: { observedGeneration: 1, conditions: [], phase: "Prepared", callerPrincipal: backendPrincipal, ...status },
+      }),
+    },
+  );
+  // A harness runs on its launcher: the Governor names the harness it starts.
+  assert.equal((await prepare({})).status, 400);
+  const prepared = await prepare({ harnessId: "demo-harness" });
+  assert.equal(prepared.status, 200, await prepared.clone().text());
+  const preparedRequest = await prepared.json() as Record<string, any>;
+  const [grant] = await sql<Array<{ document: Record<string, any> }>>`
+    SELECT document FROM authority_resources
+    WHERE kind = 'FlowGrant' AND resource_id = ${preparedRequest.spec.flowGrantRef.id}
+  `;
+  assert.deepEqual(grant!.document.spec.signed.principal, {
+    userRef: { id: owner },
+    agentRef: { id: harnessArn },
+    launcherRef: { id: runtimeArn },
+    allowedHarnesses: ["demo-harness"],
+    callerPrincipals: [backendPrincipal],
+  });
+});
+
 test("an owner starts a prompt-only test run whose grant allows no tool", async () => {
   const owner = randomUUID();
   await sql`INSERT INTO end_users (user_id, tenant_id, created_at) VALUES (${sql.uuid(owner)}, 'tenant-one', now())`;
@@ -666,6 +807,8 @@ test("an owner starts a prompt-only test run whose grant allows no tool", async 
   const backend = await insertAgentBackend("tenant-one", launcherArn, [
     { name: "issues.read", action: "read" },
   ], "prompt-only-instance");
+  // A backend runs test runs once its Governor reports the invoker it starts them as (its heartbeat records it).
+  await reportInvoker(backend.backendId, backendPrincipal);
   await sql`
     INSERT INTO registered_agents (
       tenant_id, agent_id, display_name, launcher_arn, owner_ref, tools, created_at, updated_at
@@ -750,6 +893,8 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
     { name: "issues.read", action: "read" },
     { name: "issues.edit", action: "write" },
   ], "backend-instance-one");
+  // A backend runs test runs once its Governor reports the invoker it starts them as (its heartbeat records it).
+  await reportInvoker(backend.backendId, backendPrincipal);
   const foreignBackend = await insertAgentBackend(
     "tenant-two",
     "arn:aws:bedrock-agentcore:example-region:other-example-account:runtime/shared",
@@ -847,6 +992,11 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
       }),
     },
   );
+  // A backend that stops reporting its invoker after the request was made: preparing it is refused.
+  await sql`
+    UPDATE backend_registrations SET backend_resource = backend_resource #- '{spec,invokerPrincipal}'
+    WHERE backend_id = ${backend.backendId}
+  `;
   const missingInvoker = await prepare(backend, backendPrincipal);
   assert.equal(missingInvoker.status, 409);
   assert.match((await missingInvoker.json() as { reason: string }).reason, /backend has not reported its invoker yet/u);

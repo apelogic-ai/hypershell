@@ -12,6 +12,7 @@ export function UserFooter({ name, email, role }: {
     <div className="mt-auto border-t border-sidebar-line px-1 pt-3">
       <Link
         href="/settings"
+        prefetch={false}
         className="flex items-center gap-2.5 rounded-nav px-1 py-1 text-foreground no-underline hover:bg-custard hover:text-foreground"
       >
         <span className="inline-grid size-8 shrink-0 place-items-center rounded-full bg-custard text-xs font-semibold text-info-foreground">

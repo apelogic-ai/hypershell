@@ -5,10 +5,22 @@ export class UserSignInRequired extends Error {}
 
 export class UserApiError extends Error {
   readonly status: number;
+  /** The API's error code (error.schema.json), when it sent one; never its reason text. */
+  readonly code?: string;
 
-  constructor(status: number) {
+  constructor(status: number, code?: string) {
     super("The request could not be completed.");
     this.status = status;
+    if (code !== undefined) this.code = code;
+  }
+}
+
+async function errorCode(response: Response): Promise<string | undefined> {
+  try {
+    const body = await response.json() as { code?: unknown };
+    return typeof body.code === "string" && /^[A-Z][A-Z_]{0,63}$/u.test(body.code) ? body.code : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -31,7 +43,7 @@ async function userApiFetch(
   headers.set("accept", "application/json");
   const response = await fetcher(`${config.apiBaseUrl}${path}`, { ...init, headers, cache: "no-store" });
   if (response.status === 401) throw new UserSignInRequired();
-  if (!response.ok) throw new UserApiError(response.status);
+  if (!response.ok) throw new UserApiError(response.status, await errorCode(response));
   return response;
 }
 

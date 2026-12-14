@@ -37,18 +37,20 @@ describe("agent test run", () => {
     expect(within(dialog).getByText("Review agent · through Example entry")).toBeVisible();
     expect(within(dialog).getAllByRole("checkbox").map((item) => item.getAttribute("aria-label")))
       .toEqual(["readItem", "editItem"]);
-    expect(within(dialog).getByText(
-      "From Example tools. With none chosen, the run uses only the prompt, and every tool call is refused.",
-    )).toBeVisible();
+    expect(within(dialog).getByText("From Example tools.")).toBeVisible();
   });
 
-  it("says plainly that an agent with no tools runs with the prompt only", () => {
+  it("shows no hint text the owner didn't ask for", () => {
+    const { dialog } = renderTestRun();
+
+    expect(dialog).not.toHaveTextContent(/Run opens the run page|With none chosen|every tool call is refused/u);
+  });
+
+  it("says No tools for an agent with none", () => {
     const { dialog } = renderTestRun({ tools: [], toolSources: [] });
 
     expect(within(dialog).queryAllByRole("checkbox")).toHaveLength(0);
-    expect(within(dialog).getByText(
-      "This agent has no tools. The run uses only the prompt, and every tool call is refused.",
-    )).toBeVisible();
+    expect(within(dialog).getByText("No tools")).toBeVisible();
   });
 
   it("refuses to run without a prompt or a spend cap above 0, and says why", async () => {
@@ -119,6 +121,20 @@ describe("agent test run", () => {
       prompt: "Read the open item.",
       spendCap: { amount: "2.50", currency: "EUR" },
     }));
+  });
+
+  it("links an ungoverned agent's refusal to its findings", async () => {
+    const { dialog } = renderTestRun({
+      start: vi.fn(async () => ({ kind: "refused" as const, findings: true as const,
+        message: "This agent can't be test-run until its starts go through a checked entry." })),
+    });
+    fill(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("This agent can't be test-run until its starts go through a checked entry.");
+    expect(within(alert).getByRole("link", { name: "Findings" })).toHaveAttribute("href", "/agents/review-agent?tab=findings");
+    expect(router.push).not.toHaveBeenCalled();
   });
 
   it("keeps the dialog open with the reason when the run is refused", async () => {

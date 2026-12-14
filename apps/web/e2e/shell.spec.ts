@@ -89,3 +89,25 @@ test.describe("at desktop width", () => {
     }
   });
 });
+
+test("a page loads only its own data; the sidebar prefetches no other destination", async ({ page }) => {
+  const requested: string[] = [];
+  page.on("request", (request) => requested.push(request.url()));
+  await page.goto("/agents");
+  await expect(page.getByRole("heading", { name: "Agents", level: 1 })).toBeVisible();
+  // Long enough for viewport prefetching, which Next starts as soon as links render.
+  await page.waitForTimeout(2_000);
+  // The sidebar's destinations, as its links name them.
+  const destinations = await page.locator("aside a[href], nav a[href]").evaluateAll((links) =>
+    [...new Set(links.map((link) => new URL((link as HTMLAnchorElement).href).pathname))]);
+  expect(destinations.length).toBeGreaterThan(4);
+  const prefetched = requested
+    .map((url) => new URL(url))
+    .filter((url) => url.searchParams.has("_rsc"))
+    .map((url) => url.pathname)
+    .filter((path) => path !== "/agents" && destinations.includes(path));
+  expect(prefetched).toEqual([]);
+  if (screenshotDirectory !== undefined) {
+    await page.screenshot({ path: join(screenshotDirectory, "network-agents-desktop.png"), fullPage: true });
+  }
+});

@@ -497,6 +497,21 @@ function portalRunSummary(row: PortalRunRow): PortalRunSummary {
   };
 }
 
+// A test run before the backend starts it: its request, listed as a run of the same ID with the request's phase.
+function testRunRequestSummary(request: {
+  request_id: string; backend_id: string; resource: RunRequestResource; created_at: Date; starter_name: string | null;
+}): PortalRunSummary {
+  const userRef = request.resource.spec.principal.userRef;
+  return {
+    runId: request.request_id,
+    agentId: request.resource.spec.agentRef.id,
+    backendId: request.backend_id,
+    startedBy: { kind: "person", id: userRef.id, ...(request.starter_name === null ? {} : { name: request.starter_name }) },
+    status: request.resource.status.phase,
+    startedAt: request.resource.metadata.createdAt ?? request.created_at.toISOString(),
+  };
+}
+
 function portalRunApprovalState(row: PortalRunApprovalRow, now: Date): string {
   if (row.decision !== null) return row.decision;
   return row.hold_expires_at.getTime() <= now.getTime() ? "expired" : "held";
@@ -3144,32 +3159,55 @@ class PortalStore {
     return catalog;
   }
 
-  // A discovered runtime can be test-run as itself only when its backend reports that its starts go through a
-  // governed entry: the runtime's governance state is one whose entry gaps are closed.
-  private async requireGovernedDirectRuntime(
+  // A discovered agent's launcher, by the agent's kind: a runtime is its own launcher, a harness runs on its
+  // environment's runtime. It can be test-run only when its backend reports that the launcher's starts go through a
+  // governed entry; an agent the inventory doesn't hold is not found.
+  private async governedDiscoveredLauncher(
     transaction: TransactionSql,
     tenantId: string,
-    runtimeArn: string,
-  ): Promise<void> {
-    const rows = await transaction<Array<{ governance_state: string | null }>>`
+    agentId: string,
+  ): Promise<string> {
+    const agents = await transaction<Array<{ launcher_arn: string | null }>>`
+      SELECT runtime ->> 'agentRuntimeArn' AS launcher_arn
+      FROM backend_registrations AS backend
+      JOIN backend_inventories AS inventory USING (backend_id)
+      CROSS JOIN LATERAL jsonb_array_elements(inventory.inventory -> 'runtimes') AS runtime
+      WHERE backend.tenant_id = ${tenantId}
+        AND inventory.tenant_id = ${tenantId}
+        AND runtime ->> 'agentRuntimeArn' = ${agentId}
+      UNION ALL
+      SELECT harness -> 'environment' ->> 'runtimeArn' AS launcher_arn
+      FROM backend_registrations AS backend
+      JOIN backend_inventories AS inventory USING (backend_id)
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(inventory.inventory -> 'harnesses', '[]'::jsonb)) AS harness
+      WHERE backend.tenant_id = ${tenantId}
+        AND inventory.tenant_id = ${tenantId}
+        AND harness ->> 'harnessArn' = ${agentId}
+    `;
+    if (agents.length === 0) {
+      throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+    }
+    const launchers = new Set(agents.map((agent) => agent.launcher_arn ?? ""));
+    const launcherArn = [...launchers][0]!;
+    const runtimes = launchers.size !== 1 || launcherArn === "" ? [] : await transaction<Array<{
+      governance_state: string | null;
+    }>>`
       SELECT runtime ->> 'governanceState' AS governance_state
       FROM backend_registrations AS backend
       JOIN backend_inventories AS inventory USING (backend_id)
       CROSS JOIN LATERAL jsonb_array_elements(inventory.inventory -> 'runtimes') AS runtime
       WHERE backend.tenant_id = ${tenantId}
         AND inventory.tenant_id = ${tenantId}
-        AND runtime ->> 'agentRuntimeArn' = ${runtimeArn}
+        AND runtime ->> 'agentRuntimeArn' = ${launcherArn}
     `;
-    if (rows.length === 0) {
-      throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
-    }
-    if (!rows.every((row) => GOVERNED_ENTRY_STATES.has(row.governance_state ?? ""))) {
+    if (runtimes.length === 0 || !runtimes.every((row) => GOVERNED_ENTRY_STATES.has(row.governance_state ?? ""))) {
       throw new ApiError(
         409,
         "RESOURCE_CONFLICT",
         "This agent isn't behind a governed entry, so HyperShell can't start a test run for it.",
       );
     }
+    return launcherArn;
   }
 
   private async validateAgentTools(
@@ -4345,13 +4383,13 @@ class PortalStore {
         WHERE tenant_id = ${identity.tenantId} AND agent_id = ${agentId}
       `;
       const registration = registrations[0];
-      // A registered agent runs on its launcher within its envelope. A discovered runtime that is not registered
-      // runs as itself (agent and launcher are the same runtime), within its backend's catalog, and only when its
-      // backend reports that its starts go through a governed entry.
-      const launcherArn = registration?.launcher_arn ?? agentId;
-      if (registration === undefined) {
-        await this.requireGovernedDirectRuntime(transaction, identity.tenantId, agentId);
-      } else {
+      // A registered agent runs on its launcher within its envelope. A discovered agent that is not registered runs on
+      // its own launcher, found by its kind (a runtime runs as itself; a harness runs on its environment's runtime),
+      // within its backend's catalog, and only when its backend reports that the launcher's starts go through a
+      // governed entry.
+      const launcherArn = registration?.launcher_arn
+        ?? await this.governedDiscoveredLauncher(transaction, identity.tenantId, agentId);
+      if (registration !== undefined) {
         const envelope = new Set(registration.tools);
         if (input.tools.some((tool) => !envelope.has(tool))) {
           throw new ApiError(400, "INVALID_REQUEST", "Choose tools from this agent's envelope.");
@@ -4363,8 +4401,8 @@ class PortalStore {
         launcherArn,
         input.tools,
       );
-      const backends = await transaction<Array<{ backend_id: string }>>`
-        SELECT DISTINCT backend.backend_id
+      const backends = await transaction<Array<{ backend_id: string; invoker_principal: string | null }>>`
+        SELECT DISTINCT backend.backend_id, backend.backend_resource #>> '{spec,invokerPrincipal}' AS invoker_principal
         FROM backend_registrations AS backend
         JOIN backend_inventories AS inventory USING (backend_id)
         WHERE backend.tenant_id = ${identity.tenantId}
@@ -4380,6 +4418,11 @@ class PortalStore {
       }
       if (backends.length !== 1) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The selected launcher belongs to more than one backend.");
+      }
+      // The backend starts test runs only once its Governor reports the invoker it starts them as; without one a
+      // request would wait forever, so it is refused instead.
+      if (backends[0]!.invoker_principal === null) {
+        throw new ApiError(409, "BACKEND_UNAVAILABLE", "This agent's backend doesn't start test runs.");
       }
       const requestId = randomUUID();
       const resourceVersion = randomUUID();
@@ -4780,13 +4823,46 @@ class PortalStore {
         ORDER BY run.created_at DESC, run.run_id
         LIMIT ${filters.limit + 1}::integer
       `;
+      // A test run is listed from its creation: its request, until the backend starts it as a run of the same ID.
+      // Requests carry no role, so a role filter leaves them out.
+      const requests = role !== null ? [] : await transaction<Array<{
+        request_id: string; backend_id: string; resource: RunRequestResource; created_at: Date; starter_name: string | null;
+      }>>`
+        SELECT request.request_id, request.backend_id, request.resource, request.created_at,
+               (
+                 SELECT person.display_name FROM end_users AS person
+                 WHERE person.user_id::text = request.resource #>> '{spec,principal,userRef,id}'
+                   AND person.tenant_id = ${identity.tenantId}
+               ) AS starter_name
+        FROM run_requests AS request
+        WHERE request.tenant_id = ${identity.tenantId}
+          AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.run_id = request.request_id)
+          AND (${agent}::text IS NULL OR request.resource #>> '{spec,agentRef,id}' = ${agent})
+          AND (${backend}::text IS NULL OR request.backend_id = ${backend})
+          AND (${status}::text IS NULL OR request.resource #>> '{status,phase}' = ${status})
+          AND (
+            ${cursorCreatedAt}::timestamptz IS NULL OR
+            request.created_at < ${cursorCreatedAt}::timestamptz OR
+            (request.created_at = ${cursorCreatedAt}::timestamptz AND request.request_id > ${cursorRunId})
+          )
+        ORDER BY request.created_at DESC, request.request_id
+        LIMIT ${filters.limit + 1}::integer
+      `;
       await this.audit(transaction, identity, "runs.list");
-      const page = rows.slice(0, filters.limit);
+      const merged = [
+        ...rows.map((row) => ({ createdAt: row.created_at, id: row.run_id, summary: portalRunSummary(row) })),
+        ...requests.map((request) => ({
+          createdAt: request.created_at,
+          id: request.request_id,
+          summary: testRunRequestSummary(request),
+        })),
+      ].sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime() || left.id.localeCompare(right.id));
+      const page = merged.slice(0, filters.limit);
       const last = page.at(-1);
       return {
-        items: page.map(portalRunSummary),
-        ...(rows.length > filters.limit && last !== undefined
-          ? { nextCursor: encodePortalRunCursor({ createdAt: last.created_at.toISOString(), runId: last.run_id }) }
+        items: page.map((item) => item.summary),
+        ...(merged.length > filters.limit && last !== undefined
+          ? { nextCursor: encodePortalRunCursor({ createdAt: last.createdAt.toISOString(), runId: last.id }) }
           : {}),
       };
     });

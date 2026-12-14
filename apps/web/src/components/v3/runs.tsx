@@ -4,8 +4,8 @@ import { runAnswer, startedByLabel, type RunDetail, type RunEvent, type RunFilte
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { DataTable } from "./data-table.tsx";
-import { Fact, Facts } from "./facts.tsx";
 import { PageHeader } from "./page-header.tsx";
+import { PendingRefresh } from "./pending-refresh.tsx";
 import { RunStop, type StopRunAction } from "./run-stop.tsx";
 import { ToneChip } from "./tone-chip.tsx";
 import type { Chip } from "@/lib/backend-detail.ts";
@@ -43,6 +43,7 @@ export function RunListView({ items, filters, nextCursor, viewer }: {
 }) {
   return (
     <>
+      <PendingRefresh active={items.some((item) => !statusEnded(item.status))} />
       <form action="/runs" method="get" className="grid gap-3 rounded-card border border-border bg-card p-4 md:grid-cols-4">
         {([
           ["Agent", "agent"],
@@ -87,25 +88,23 @@ export function RunListView({ items, filters, nextCursor, viewer }: {
   );
 }
 
+export { PENDING_REFRESH_MS } from "./pending-refresh.tsx";
+
 export function PendingTestRunView({ request }: { request: TestRunRequest }) {
   const failed = request.phase === "Failed";
   return (
     <>
-      <PageHeader title="Run" back={{ href: "/runs", label: "← Runs" }} />
-      <section className="grid gap-3">
-        <h2>{failed ? "The test run could not start." : "Waiting for the backend…"}</h2>
-        <p className="m-0 text-sm text-muted-foreground">
-          {failed
-            ? request.failureReason ?? "The backend could not prepare this run."
-            : "Refresh this page to see the run when it starts."}
-        </p>
-      </section>
-      <Facts>
-        <Fact label="Request" mono>{request.requestId}</Fact>
-        <Fact label="Agent" mono>{request.agentId}</Fact>
-        <Fact label="Status">{title(request.phase)}</Fact>
-        <Fact label="Expires">{dateTime(request.expiresAt)}</Fact>
-      </Facts>
+      <PendingRefresh active={!failed} />
+      <PageHeader
+        title={request.requestId}
+        back={{ href: "/runs", label: "← Runs" }}
+        badges={<ToneChip chip={failed ? { label: "Failed", tone: "bad" } : { label: title(request.phase), tone: "mute" }} />}
+      />
+      <dl aria-label="Run facts" role="group" className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5">
+        <Row label="Agent"><Link href={`/agents/${encodeURIComponent(request.agentId)}`}>{request.agentId}</Link></Row>
+        <Row label="Status">{failed ? request.failureReason ?? "Failed" : title(request.phase)}</Row>
+        <Row label="Expires"><time dateTime={request.expiresAt}>{dateTime(request.expiresAt)}</time></Row>
+      </dl>
     </>
   );
 }
@@ -135,6 +134,17 @@ function verdict(effect: string): string {
 }
 
 // The run's status as the Run page shows it: the stop record wins, then the backend's status in plain words.
+// A run's last states: its page stops refreshing once it reaches one.
+const FINAL_RUN_STATUSES = new Set(["completed", "succeeded", "responded", "failed", "refused", "stopped", "cancelled"]);
+
+function runEnded(detail: RunDetail): boolean {
+  return detail.stop?.state === "revoked" || FINAL_RUN_STATUSES.has(detail.status.toLowerCase());
+}
+
+function statusEnded(status: string): boolean {
+  return FINAL_RUN_STATUSES.has(status.toLowerCase());
+}
+
 function runStatus(detail: RunDetail): Chip {
   if (detail.stop?.state === "revoked") return { label: "Revoked", tone: "warn" };
   if (detail.stop !== undefined) return { label: "Stopping", tone: "warn" };
@@ -243,6 +253,7 @@ export function RunDetailView({ detail, events, requestStop, context = {} }: {
   ] as Array<[string, string | undefined]>).filter((row): row is [string, string] => row[1] !== undefined && row[1].length > 0);
   return (
     <>
+      <PendingRefresh active={!runEnded(detail)} />
       <PageHeader
         title={detail.runId}
         back={context.testRun === undefined

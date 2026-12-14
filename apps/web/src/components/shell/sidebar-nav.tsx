@@ -45,6 +45,8 @@ export function SidebarNav() {
                 <Link
                   key={item.href}
                   href={item.href}
+                  // A page loads only its own data; the sidebar never fetches every destination ahead.
+                  prefetch={false}
                   aria-current={current ? "page" : undefined}
                   className={cn(
                     "flex h-9 w-full items-center gap-2.5 rounded-nav px-2.5 text-sm text-nav-text no-underline",

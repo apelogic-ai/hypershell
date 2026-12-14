@@ -204,7 +204,7 @@ test.describe("at desktop width", () => {
     await dialog.getByRole("button", { name: "Run" }).click();
 
     await expect(page).toHaveURL(/\/runs\/test-run-1$/u);
-    await expect(page.getByText("Waiting for the backend…")).toBeVisible();
+    await expect(page.getByRole("group", { name: "Run facts" })).toContainText("Pending");
     await setFixture("testRun=done");
     await page.reload();
     await expect(page.getByRole("heading", { level: 1, name: "test-run-1" })).toBeVisible();
@@ -241,6 +241,21 @@ test.describe("at desktop width", () => {
     await dialog.getByRole("button", { name: "Run" }).click();
     await expect(dialog.getByRole("alert")).toHaveCount(0);
     await expect(page).toHaveURL(/\/runs\/test-run-1$/u);
+  });
+
+  test("test-runs a harness agent and opens its run page", async ({ page }) => {
+    await setFixture("backends=one&inventory=harness&agents=reset");
+    await page.goto(MANAGED_HARNESS);
+    await page.getByRole("button", { name: "Test run" }).click();
+    const dialog = page.getByRole("dialog", { name: "Test run" });
+    await dialog.getByLabel("Prompt").fill("Say hello.");
+    // The dialog fades in; the screenshot waits until it is fully shown.
+    await expect.poll(() => dialog.evaluate((element) => getComputedStyle(element).opacity)).toBe("1");
+    await screenshot(page, "agent-test-run-harness-desktop.png");
+    await dialog.getByRole("button", { name: "Run" }).click();
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/runs\/test-run-1$/u);
+    await screenshot(page, "agent-test-run-harness-run-page-desktop.png");
   });
 
   test("hides test runs from members", async ({ context, page, baseURL }) => {

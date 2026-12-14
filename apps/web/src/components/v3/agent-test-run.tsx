@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
@@ -35,10 +36,9 @@ export function inputProblem(prompt: string, amount: string): string | undefined
   return undefined;
 }
 
-function toolNote(tools: string[], toolSources: string[]): string {
-  if (tools.length === 0) return "This agent has no tools. The run uses only the prompt, and every tool call is refused.";
-  const source = toolSources.length === 0 ? "" : `From ${toolSources.join(", ")}. `;
-  return `${source}With none chosen, the run uses only the prompt, and every tool call is refused.`;
+function toolNote(tools: string[], toolSources: string[]): string | undefined {
+  if (tools.length === 0) return "No tools";
+  return toolSources.length === 0 ? undefined : `From ${toolSources.join(", ")}.`;
 }
 
 // The Test run button and its dialog. Run starts the run and opens its run page; nothing runs on the agent page.
@@ -51,14 +51,14 @@ export function AgentTestRun({ agentId, agentName, entries, toolSources, tools, 
   const [amount, setAmount] = useState("1.00");
   const [currency, setCurrency] = useState(CURRENCIES[0]!);
   const [pending, setPending] = useState(false);
-  const [refusal, setRefusal] = useState<string>();
+  const [refusal, setRefusal] = useState<{ message: string; findings?: true }>();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
     const problem = inputProblem(prompt, amount);
     if (problem !== undefined) {
-      setRefusal(problem);
+      setRefusal({ message: problem });
       return;
     }
     setPending(true);
@@ -73,7 +73,7 @@ export function AgentTestRun({ agentId, agentName, entries, toolSources, tools, 
       return;
     }
     setPending(false);
-    setRefusal(result.message);
+    setRefusal({ message: result.message, ...(result.findings ? { findings: true as const } : {}) });
   }
 
   return (
@@ -112,7 +112,8 @@ export function AgentTestRun({ agentId, agentName, entries, toolSources, tools, 
                 <span className="break-all font-mono">{tool}</span>
               </label>
             ))}
-            <p className="m-0 text-xs text-muted-foreground">{toolNote(tools, toolSources)}</p>
+            {toolNote(tools, toolSources) === undefined ? null
+              : <p className="m-0 text-xs text-muted-foreground">{toolNote(tools, toolSources)}</p>}
           </fieldset>
           <div className="grid grid-cols-[minmax(0,1fr)_7rem] gap-3">
             <label className="grid min-w-0 gap-1.5 text-sm font-semibold">
@@ -140,15 +141,17 @@ export function AgentTestRun({ agentId, agentName, entries, toolSources, tools, 
               </select>
             </label>
           </div>
-          {refusal === undefined ? null : <p className="notice m-0" role="alert">{refusal}</p>}
+          {refusal === undefined ? null : (
+            <p className="notice m-0" role="alert">
+              {refusal.message}
+              {refusal.findings ? <> <Link href={`/agents/${encodeURIComponent(agentId)}?tab=findings`}>Findings</Link></> : null}
+            </p>
+          )}
           <div className="grid gap-2 border-t border-border pt-4">
             <div className="flex justify-end gap-2">
               <DialogClose asChild><Button disabled={pending} type="button" variant="outline">Cancel</Button></DialogClose>
               <Button disabled={pending} type="submit">{pending ? "Starting…" : "Run"}</Button>
             </div>
-            <p className="m-0 text-right text-xs text-muted-foreground">
-              Run opens the run page with its status, grant, tool calls and outputs.
-            </p>
           </div>
         </form>
       </DialogContent>
