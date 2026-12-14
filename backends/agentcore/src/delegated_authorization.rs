@@ -28,8 +28,10 @@ pub struct AuthorizationRequest {
     pub connection_id: String,
     pub connection_resource_version: String,
     pub subject_ref: String,
-    /// The subject's provider-verified sign-in email, present while the connection compares accounts.
+    /// The subject's provider-verified sign-in email, present exactly while the connection compares accounts.
     pub subject_email: Option<String>,
+    /// The checks the control plane applied when it created the request; they must be the connection's.
+    pub identity_checks: IdentityChecks,
     pub phase: AuthorizationPhase,
     pub session_uri: Option<String>,
 }
@@ -57,14 +59,16 @@ pub struct DelegatedConnection {
 }
 
 /// Which checks of the consenting account the admin kept on for a connection. Every check is on unless the admin
-/// turned it off. Whether the sign-in email must be provider-verified is the control plane's check.
+/// turned it off. Whether the sign-in email must be provider-verified is checked by the control plane before
+/// consent starts; the backend holds the request to the same value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IdentityChecks {
     /// The consenting account must show an email.
     pub account_email: bool,
-    /// The consenting account's email must be the person's sign-in email. Comparing needs the account's email,
-    /// so this check reads it whatever `account_email` says.
+    /// The consenting account's email must be the person's sign-in email. It needs the other two checks.
     pub same_as_sign_in: bool,
+    /// The person's sign-in email must be verified by their identity provider.
+    pub verified_sign_in_email: bool,
 }
 
 impl Default for IdentityChecks {
@@ -72,15 +76,16 @@ impl Default for IdentityChecks {
         Self {
             account_email: true,
             same_as_sign_in: true,
+            verified_sign_in_email: true,
         }
     }
 }
 
 impl IdentityChecks {
-    /// Reads the connection's checks: absent means all on; anything but known checks set to true or false is
-    /// not taken.
-    fn from_authorization(authorization: &Value) -> Option<Self> {
-        let Some(checks) = authorization.get("identityChecks") else {
+    /// Reads checks as a connection or a request carries them: absent means all on. Anything but the known
+    /// checks set to true or false, or matching kept on without both checks it needs, is not taken.
+    fn from_value(checks: Option<&Value>) -> Option<Self> {
+        let Some(checks) = checks else {
             return Some(Self::default());
         };
         let checks = checks.as_object()?;
@@ -93,12 +98,13 @@ impl IdentityChecks {
             None => Some(true),
             Some(value) => value.as_bool(),
         };
-        // The control plane's check is still read, so a value that isn't true or false is refused here too.
-        check("verifiedSignInEmail")?;
-        Some(Self {
+        let parsed = Self {
             account_email: check("accountEmail")?,
             same_as_sign_in: check("sameAsSignIn")?,
-        })
+            verified_sign_in_email: check("verifiedSignInEmail")?,
+        };
+        (!parsed.same_as_sign_in || (parsed.account_email && parsed.verified_sign_in_email))
+            .then_some(parsed)
     }
 }
 
@@ -128,8 +134,10 @@ impl AuthorizationWork {
                 let connection = connections.get(&request.connection_id)?.clone();
                 if request.connection_resource_version != connection.resource_version
                     || request.subject_ref != connection.subject_ref
-                    || (connection.identity_checks.same_as_sign_in
-                        && request.subject_email.is_none())
+                    // The request carries exactly the connection's checks, and the sign-in email exactly while
+                    // the connection compares accounts.
+                    || request.identity_checks != connection.identity_checks
+                    || request.subject_email.is_some() != connection.identity_checks.same_as_sign_in
                 {
                     return None;
                 }
@@ -179,6 +187,7 @@ impl AuthorizationRequest {
                 None => None,
                 Some(email) => Some(email.as_str()?.to_owned()),
             },
+            identity_checks: IdentityChecks::from_value(spec.get("identityChecks"))?,
             phase,
             session_uri: status
                 .get("sessionUri")
@@ -221,7 +230,8 @@ impl DelegatedConnection {
                     .filter(|scopes| valid_scopes(scopes))?,
             ),
         };
-        let identity_checks = IdentityChecks::from_authorization(spec.get("authorization")?)?;
+        let identity_checks =
+            IdentityChecks::from_value(spec.get("authorization")?.get("identityChecks"))?;
         let parameters = match spec.get("parameters") {
             None => BTreeMap::new(),
             Some(parameters) => parameters

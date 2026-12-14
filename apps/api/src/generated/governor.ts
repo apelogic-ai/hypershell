@@ -4910,6 +4910,12 @@ export interface components {
                  * @constant
                  */
                 consentOwner?: "backend";
+                /** @description Strict because the backend holds consent to exactly these checks: the connection's identity checks as the control plane applied them when it created this request, each true or false. Present only for backend-owned consent; the backend refuses a request whose checks are not its connection's, and one that carries subjectEmail while sameAsSignIn is false or lacks it while true. Absent on a request made before these checks existed, which means every check is on. */
+                identityChecks?: {
+                    accountEmail: boolean;
+                    sameAsSignIn: boolean;
+                    verifiedSignInEmail: boolean;
+                };
             } & unknown;
             status: components["schemas"]["resourceStatus"] & {
                 /** @description Known values are Pending, AwaitingConfirmation, Confirmed, CodeReceived, Completed and Cancelled; consumers must handle unknown values. */

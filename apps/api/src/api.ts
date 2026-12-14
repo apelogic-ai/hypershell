@@ -3435,7 +3435,11 @@ class PortalStore {
           },
           subjectRef: identity.userId,
           ...(backendOwned
-            ? { consentOwner: "backend" as const, ...(subjectEmail === undefined ? {} : { subjectEmail }) }
+            ? {
+              consentOwner: "backend" as const,
+              identityChecks: checks,
+              ...(subjectEmail === undefined ? {} : { subjectEmail }),
+            }
             : {}),
         },
         status: { observedGeneration: 1, conditions: [], phase: "Pending" },

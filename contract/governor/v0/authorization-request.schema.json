@@ -19,12 +19,23 @@
         "connectionRef": { "$ref": "common.schema.json#/$defs/strictObjectReference" },
         "subjectRef": { "type": "string", "minLength": 1, "description": "The one tenant user this request acts for." },
         "subjectEmail": { "type": "string", "minLength": 3, "maxLength": 320, "description": "The subject's normalized provider-verified sign-in email, present only for backend-owned consent and only while the connection compares the consenting provider account with it (its sameAsSignIn identity check, on unless the admin turned it off)." },
-        "consentOwner": { "const": "backend", "description": "Present only when the backend vault owns the provider consent session and callback." }
+        "consentOwner": { "const": "backend", "description": "Present only when the backend vault owns the provider consent session and callback." },
+        "identityChecks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["accountEmail", "sameAsSignIn", "verifiedSignInEmail"],
+          "description": "Strict because the backend holds consent to exactly these checks: the connection's identity checks as the control plane applied them when it created this request, each true or false. Present only for backend-owned consent; the backend refuses a request whose checks are not its connection's, and one that carries subjectEmail while sameAsSignIn is false or lacks it while true. Absent on a request made before these checks existed, which means every check is on.",
+          "properties": {
+            "accountEmail": { "type": "boolean" },
+            "sameAsSignIn": { "type": "boolean" },
+            "verifiedSignInEmail": { "type": "boolean" }
+          }
+        }
       },
       "allOf": [
         {
           "if": { "properties": { "consentOwner": { "const": "backend" } }, "required": ["consentOwner"] },
-          "else": { "not": { "required": ["subjectEmail"] } }
+          "else": { "allOf": [{ "not": { "required": ["subjectEmail"] } }, { "not": { "required": ["identityChecks"] } }] }
         }
       ]
     },

@@ -533,7 +533,13 @@ test("a vault backend owns delegated consent without exposing tokens to HyperShe
   // The verified subject email goes only to backend-owned consent, and only while the admin keeps the comparison.
   assert.ok(backendSubject);
   assert.equal(backendSubject.then, undefined);
-  assert.deepEqual(backendSubject.else, { not: { required: ["subjectEmail"] } });
+  assert.deepEqual(backendSubject.else, {
+    allOf: [{ not: { required: ["subjectEmail"] } }, { not: { required: ["identityChecks"] } }],
+  });
+  // The backend holds consent to exactly the checks applied, all three named.
+  const checks = request.properties.spec.properties.identityChecks;
+  assert.equal(checks.additionalProperties, false);
+  assert.deepEqual([...checks.required].sort(), ["accountEmail", "sameAsSignIn", "verifiedSignInEmail"]);
   const status = request.properties.status.allOf[1].properties;
   assert.equal(status.authorizationUrl.format, "uri");
   assert.equal(status.sessionUri.type, "string");

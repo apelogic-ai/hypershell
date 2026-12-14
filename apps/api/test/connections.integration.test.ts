@@ -1458,7 +1458,7 @@ test("an admin's identity checks decide what backend-owned consent requires, eac
   );
   const pendingRequest = async (requestId: string) => (await (await fetch(`${baseUrl}/api/v1/governor/resources?limit=100`, {
     headers: { authorization: `Bearer ${backend.credential}`, ...backend.headers },
-  })).json() as { items: Array<{ metadata: { id: string }; spec: { subjectEmail?: string } }> })
+  })).json() as { items: Array<{ metadata: { id: string }; spec: { subjectEmail?: string; identityChecks?: unknown } }> })
     .items.find((item) => item.metadata.id === requestId);
 
   // By default every check is on: an unverified sign-in email cannot start consent.
@@ -1472,8 +1472,11 @@ test("an admin's identity checks decide what backend-owned consent requires, eac
   const started = await start(relaxed.metadata.id, unverified, `checks-relaxed-${run}`);
   assert.equal(started.status, 201, await started.clone().text());
   const { authorizationRequestId } = await started.json() as { authorizationRequestId: string };
-  assert.equal((await pendingRequest(authorizationRequestId))?.spec.subjectEmail, undefined,
+  const pending = await pendingRequest(authorizationRequestId);
+  assert.equal(pending?.spec.subjectEmail, undefined,
     "nothing compares accounts, so the sign-in email is not handed to the backend");
+  assert.deepEqual(pending?.spec.identityChecks, { accountEmail: true, sameAsSignIn: false, verifiedSignInEmail: false },
+    "the backend receives exactly the checks applied, to hold consent to them");
 });
 
 test("a vault backend owns consent while HyperShell binds confirmation to the same user", async (t) => {
@@ -1555,7 +1558,7 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
   const pending = (await (await list()).json() as { items: Array<{
     kind: string;
     metadata: { id: string; resourceVersion: string };
-    spec: { consentOwner?: string; subjectRef?: string; subjectEmail?: string };
+    spec: { consentOwner?: string; subjectRef?: string; subjectEmail?: string; identityChecks?: unknown };
     status: { phase?: string };
   }> }).items.find((item) => item.metadata.id === accepted.authorizationRequestId);
   assert.equal(pending?.kind, "AuthorizationRequest");
@@ -1563,6 +1566,8 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
   assert.equal(pending?.spec.subjectRef, member.userId);
   assert.equal(pending?.spec.subjectEmail, decodeJwt(member.token).email,
     "the assigned backend receives only the subject's provider-verified normalized email");
+  assert.deepEqual(pending?.spec.identityChecks, { accountEmail: true, sameAsSignIn: true, verifiedSignInEmail: true },
+    "by default every check is on, and the backend holds consent to all of them");
   assert.equal(pending?.status.phase, "Pending");
 
   const report = (body: unknown, actor = backend, requestId = accepted.authorizationRequestId) => fetch(

@@ -25,6 +25,7 @@ fn work(phase: AuthorizationPhase) -> AuthorizationWork {
             connection_resource_version: "connection-version-1".to_owned(),
             subject_ref: "user-1".to_owned(),
             subject_email: Some(" person@example.com ".to_owned()),
+            identity_checks: IdentityChecks::default(),
             phase,
             session_uri: (phase == AuthorizationPhase::Confirmed).then(|| SESSION.to_owned()),
         },
@@ -248,6 +249,7 @@ fn every_identity_check_is_on_unless_the_admin_turned_it_off() {
         IdentityChecks {
             account_email: true,
             same_as_sign_in: true,
+            verified_sign_in_email: true,
         }
     );
 }
@@ -290,6 +292,7 @@ async fn with_both_account_checks_off_the_accounts_email_is_never_read() {
     work.connection.identity_checks = IdentityChecks {
         account_email: false,
         same_as_sign_in: false,
+        verified_sign_in_email: true,
     };
     work.request.subject_email = None;
     let vault = FakeVault::default();
@@ -341,65 +344,82 @@ async fn comparing_with_the_sign_in_email_still_needs_the_accounts_email() {
     );
 }
 
+fn checks_connection(checks: Option<Value>) -> Value {
+    let mut authorization = json!({ "mode": "delegated", "subjectRef": "user-1" });
+    if let Some(checks) = checks {
+        authorization["identityChecks"] = checks;
+    }
+    json!({
+        "apiVersion": "v0", "kind": "Connection",
+        "metadata": { "id": "connection-1", "resourceVersion": "connection-version-1", "generation": 1 },
+        "spec": {
+            "connectionKind": "jira",
+            "parameters": { "cloudId": "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
+            "authorization": authorization
+        },
+        "status": { "phase": "AwaitingAuthorization", "credentialProviderRef": "provider-ref", "targetRef": "target-ref" }
+    })
+}
+
+fn checks_request(checks: Option<Value>, subject_email: Option<&str>) -> Value {
+    let mut spec = json!({
+        "connectionRef": { "id": "connection-1", "resourceVersion": "connection-version-1" },
+        "subjectRef": "user-1",
+        "consentOwner": "backend",
+    });
+    if let Some(checks) = checks {
+        spec["identityChecks"] = checks;
+    }
+    if let Some(email) = subject_email {
+        spec["subjectEmail"] = json!(email);
+    }
+    json!({
+        "apiVersion": "v0", "kind": "AuthorizationRequest",
+        "metadata": { "id": "request-1", "resourceVersion": "request-version-1", "generation": 1 },
+        "spec": spec,
+        "status": { "phase": "Pending" }
+    })
+}
+
+fn joined_checks(connection: Value, request: Value) -> Option<IdentityChecks> {
+    AuthorizationWork::from_resources(&[connection, request], &[JIRA_DELEGATED])
+        .first()
+        .map(|work| work.connection.identity_checks)
+}
+
+const ALL_ON: fn() -> Value =
+    || json!({ "accountEmail": true, "sameAsSignIn": true, "verifiedSignInEmail": true });
+const ALL_OFF: fn() -> Value =
+    || json!({ "accountEmail": false, "sameAsSignIn": false, "verifiedSignInEmail": false });
+
 #[test]
 fn a_connections_identity_checks_come_from_its_spec() {
-    let connection = |checks: Option<Value>| {
-        let mut authorization = json!({ "mode": "delegated", "subjectRef": "user-1" });
-        if let Some(checks) = checks {
-            authorization["identityChecks"] = checks;
-        }
-        json!({
-            "apiVersion": "v0", "kind": "Connection",
-            "metadata": { "id": "connection-1", "resourceVersion": "connection-version-1", "generation": 1 },
-            "spec": {
-                "connectionKind": "jira",
-                "parameters": { "cloudId": "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
-                "authorization": authorization
-            },
-            "status": { "phase": "AwaitingAuthorization", "credentialProviderRef": "provider-ref", "targetRef": "target-ref" }
-        })
-    };
-    let request = |subject_email: Option<&str>| {
-        let mut spec = json!({
-            "connectionRef": { "id": "connection-1", "resourceVersion": "connection-version-1" },
-            "subjectRef": "user-1",
-            "consentOwner": "backend",
-        });
-        if let Some(email) = subject_email {
-            spec["subjectEmail"] = json!(email);
-        }
-        json!({
-            "apiVersion": "v0", "kind": "AuthorizationRequest",
-            "metadata": { "id": "request-1", "resourceVersion": "request-version-1", "generation": 1 },
-            "spec": spec,
-            "status": { "phase": "Pending" }
-        })
-    };
-    let checks_of = |connection: Value, request: Value| {
-        AuthorizationWork::from_resources(&[connection, request], &[JIRA_DELEGATED])
-            .first()
-            .map(|work| work.connection.identity_checks)
-    };
-
-    // Absent, or listed with nothing turned off: every check is on.
+    // Absent on both, or the request naming them all on: every check is on.
     assert_eq!(
-        checks_of(connection(None), request(Some("person@example.com"))),
+        joined_checks(
+            checks_connection(None),
+            checks_request(None, Some("person@example.com"))
+        ),
         Some(IdentityChecks::default())
     );
     assert_eq!(
-        checks_of(
-            connection(Some(
-                json!({ "accountEmail": false, "sameAsSignIn": false, "verifiedSignInEmail": false })
-            )),
-            request(None)
+        joined_checks(
+            checks_connection(None),
+            checks_request(Some(ALL_ON()), Some("person@example.com"))
+        ),
+        Some(IdentityChecks::default())
+    );
+    assert_eq!(
+        joined_checks(
+            checks_connection(Some(ALL_OFF())),
+            checks_request(Some(ALL_OFF()), None)
         ),
         Some(IdentityChecks {
             account_email: false,
             same_as_sign_in: false,
+            verified_sign_in_email: false,
         })
     );
-    // While the sign-in email is compared, a request without it is refused before the vault.
-    assert_eq!(checks_of(connection(None), request(None)), None);
     // A check that isn't true or false, or a member that isn't a check: the connection is not taken.
     for malformed in [
         json!({ "sameAsSignIn": "no" }),
@@ -407,14 +427,87 @@ fn a_connections_identity_checks_come_from_its_spec() {
         json!(false),
     ] {
         assert_eq!(
-            checks_of(
-                connection(Some(malformed.clone())),
-                request(Some("person@example.com"))
+            joined_checks(
+                checks_connection(Some(malformed.clone())),
+                checks_request(None, Some("person@example.com"))
             ),
             None,
             "{malformed}"
         );
     }
+}
+
+#[test]
+fn a_connection_that_keeps_matching_without_what_it_needs_is_not_taken() {
+    // Matching needs the account's email and a verified sign-in email; turning either off without turning
+    // matching off is inconsistent, so the backend refuses it rather than give it another meaning.
+    for checks in [
+        json!({ "verifiedSignInEmail": false }),
+        json!({ "accountEmail": false }),
+    ] {
+        assert_eq!(
+            joined_checks(
+                checks_connection(Some(checks.clone())),
+                checks_request(Some(checks.clone()), Some("person@example.com"))
+            ),
+            None,
+            "{checks}"
+        );
+    }
+}
+
+#[test]
+fn a_request_must_carry_exactly_the_connections_checks() {
+    // Each check forged on the request alone: refused before the vault.
+    for member in ["accountEmail", "sameAsSignIn", "verifiedSignInEmail"] {
+        let mut forged = ALL_OFF();
+        forged[member] = json!(true);
+        if member == "sameAsSignIn" {
+            forged["accountEmail"] = json!(true);
+            forged["verifiedSignInEmail"] = json!(true);
+        }
+        let email = (member == "sameAsSignIn").then_some("person@example.com");
+        assert_eq!(
+            joined_checks(
+                checks_connection(Some(ALL_OFF())),
+                checks_request(Some(forged), email)
+            ),
+            None,
+            "{member} forged on"
+        );
+        let mut relaxed = ALL_ON();
+        relaxed[member] = json!(false);
+        relaxed["sameAsSignIn"] = json!(false);
+        assert_eq!(
+            joined_checks(checks_connection(None), checks_request(Some(relaxed), None)),
+            None,
+            "{member} forged off"
+        );
+    }
+    // A request without checks means every check is on, so it does not match a relaxed connection.
+    assert_eq!(
+        joined_checks(
+            checks_connection(Some(ALL_OFF())),
+            checks_request(None, None)
+        ),
+        None
+    );
+    // The sign-in email is present exactly while the connection compares accounts: missing while matching, or
+    // handed over while not matching, is refused.
+    assert_eq!(
+        joined_checks(
+            checks_connection(None),
+            checks_request(Some(ALL_ON()), None)
+        ),
+        None
+    );
+    assert_eq!(
+        joined_checks(
+            checks_connection(Some(ALL_OFF())),
+            checks_request(Some(ALL_OFF()), Some("person@example.com"))
+        ),
+        None
+    );
 }
 
 #[tokio::test]

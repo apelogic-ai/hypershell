@@ -1149,6 +1149,11 @@ pub struct AuthorizationRequestSpec {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub consent_owner: ::std::option::Option<::serde_json::Value>,
+    #[serde(
+        rename = "identityChecks",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub identity_checks: ::std::option::Option<AuthorizationRequestSpecIdentityChecks>,
     #[doc = "The subject's normalized provider-verified sign-in email, present only for backend-owned consent and only while the connection compares the consenting provider account with it (its sameAsSignIn identity check, on unless the admin turned it off)."]
     #[serde(
         rename = "subjectEmail",
@@ -1158,6 +1163,17 @@ pub struct AuthorizationRequestSpec {
     #[doc = "The one tenant user this request acts for."]
     #[serde(rename = "subjectRef")]
     pub subject_ref: std::string::String,
+}
+#[doc = "Strict because the backend holds consent to exactly these checks: the connection's identity checks as the control plane applied them when it created this request, each true or false. Present only for backend-owned consent; the backend refuses a request whose checks are not its connection's, and one that carries subjectEmail while sameAsSignIn is false or lacks it while true. Absent on a request made before these checks existed, which means every check is on."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationRequestSpecIdentityChecks {
+    #[serde(rename = "accountEmail")]
+    pub account_email: bool,
+    #[serde(rename = "sameAsSignIn")]
+    pub same_as_sign_in: bool,
+    #[serde(rename = "verifiedSignInEmail")]
+    pub verified_sign_in_email: bool,
 }
 #[doc = "The subject's normalized provider-verified sign-in email, present only for backend-owned consent and only while the connection compares the consenting provider account with it (its sameAsSignIn identity check, on unless the admin turned it off)."]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
