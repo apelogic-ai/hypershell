@@ -47,6 +47,7 @@ describe("connection actions", () => {
       name: "tracker-oauth",
       displayName: "Tracker OAuth",
       parameters: {},
+      scopes: ["work:read"],
       encryptedValue: {
         format: "encrypted",
         version: 2,
@@ -70,6 +71,7 @@ describe("connection actions", () => {
       name: "tracker-oauth",
       displayName: "Tracker OAuth",
       parameters: {},
+      scopes: ["work:read"],
       encryptedValue: {
         format: "encrypted", version: 2, issuedAt: 1_796_817_600,
         suite: "RSA-OAEP-256+A256GCM",

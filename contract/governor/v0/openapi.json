@@ -2112,7 +2112,12 @@
             "properties": {
               "mode": { "type": "string", "minLength": 1, "description": "service or delegated, as on the Connection." },
               "subjectRef": { "type": "string", "minLength": 1 },
-              "requestedScopes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }
+              "requestedScopes": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 },
+                "uniqueItems": true,
+                "description": "The scopes the connection's credential asks for, chosen by the admin and asked for exactly, in this order. Each is scope text: printable ASCII without spaces, listed once. Absent on a connection made before admins chose scopes, which uses its backend's defaultScopes for its mode."
+              }
             },
             "allOf": [
               {
@@ -2794,6 +2799,11 @@
                           "description": "The fields an admin supplies for this system's credential, by names only, such as email and api_token; never values."
                         },
                         "parameters": {"type": "array", "description": "The non-secret values a connection to this system needs besides its secret, such as which site of the system it reaches. A connection request must carry exactly these, by name. Never a credential.", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$"}, "description": {"type": "string", "maxLength": 256, "description": "What the value is, for the person who enters it."}, "format": {"type": "string", "minLength": 1, "description": "The shape the value must have. Known values are uuid and text; a value of an unknown format is held to the rules for text. Consumers must handle unknown values."}}}},
+                        "defaultScopes": {
+                          "type": "object",
+                          "description": "Each mode's suggested scopes, by mode: they only prefill the admin's choice. A connection asks for the scopes in its own requestedScopes; delegatedAuthorization.scopes is the suggestion for delegated consent.",
+                          "additionalProperties": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }
+                        },
                         "tools": {
                           "type": "array",
                           "uniqueItems": true,

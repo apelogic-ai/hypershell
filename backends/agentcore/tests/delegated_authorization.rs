@@ -43,6 +43,7 @@ fn work(phase: AuthorizationPhase) -> AuthorizationWork {
                 "cloudId".to_owned(),
                 "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b".to_owned(),
             )]),
+            scopes: None,
         },
         recipe: JIRA_DELEGATED,
     }
@@ -51,6 +52,7 @@ fn work(phase: AuthorizationPhase) -> AuthorizationWork {
 #[derive(Default)]
 struct FakeVault {
     started: Mutex<usize>,
+    asked_scopes: Mutex<Vec<Vec<String>>>,
     issued: Mutex<usize>,
     completed: Mutex<Vec<(String, String)>>,
     deleted: Mutex<Vec<String>>,
@@ -62,10 +64,14 @@ impl AuthorizationVault for FakeVault {
         &self,
         _: &str,
         _: &str,
-        _: &[&str],
+        scopes: &[&str],
         _: &str,
     ) -> Result<ConsentStart, AuthorizationError> {
         *self.started.lock().expect("started") += 1;
+        self.asked_scopes
+            .lock()
+            .expect("scopes")
+            .push(scopes.iter().map(|scope| (*scope).to_owned()).collect());
         Ok(ConsentStart {
             authorization_url: "https://id.example.test/authorize".to_owned(),
             session_uri: SESSION.to_owned(),
@@ -76,10 +82,14 @@ impl AuthorizationVault for FakeVault {
         &self,
         _: &str,
         _: &str,
-        _: &[&str],
+        scopes: &[&str],
         _: &str,
         _: &str,
     ) -> Result<SecretString, AuthorizationError> {
+        self.asked_scopes
+            .lock()
+            .expect("scopes")
+            .push(scopes.iter().map(|scope| (*scope).to_owned()).collect());
         assert!(
             !self.completed.lock().expect("completed").is_empty(),
             "the consent session must be completed before its token is requested"
@@ -129,6 +139,90 @@ impl ConsenterVerifier for FakeVerifier {
         assert_eq!(verifier.operation_id, "getCurrentUser");
         assert_eq!(verifier.email_field, "emailAddress");
         Ok(self.0.map(str::to_owned))
+    }
+}
+
+#[tokio::test]
+async fn consent_asks_for_exactly_the_scopes_the_admin_chose() {
+    let chosen = vec!["read:jira-work".to_owned(), "offline_access".to_owned()];
+    for (scopes, asked) in [
+        (Some(chosen.clone()), chosen.clone()),
+        // A connection made before admins chose scopes keeps the recipe's defaults.
+        (
+            None,
+            JIRA_DELEGATED
+                .scopes
+                .iter()
+                .map(|scope| (*scope).to_owned())
+                .collect(),
+        ),
+    ] {
+        for phase in [AuthorizationPhase::Pending, AuthorizationPhase::Confirmed] {
+            let mut work = work(phase);
+            work.connection.scopes.clone_from(&scopes);
+            let vault = FakeVault::default();
+            advance_authorization(
+                &work,
+                &vault,
+                &FakeVerifier(Some("person@example.com")),
+                "https://portal.example.test/connections",
+            )
+            .await;
+            assert_eq!(
+                vault.asked_scopes.lock().expect("scopes").first(),
+                Some(&asked),
+                "{phase:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_connections_scopes_come_from_its_spec_and_a_malformed_list_is_not_taken() {
+    let connection = |scopes: Value| {
+        json!({
+            "apiVersion": "v0", "kind": "Connection",
+            "metadata": { "id": "connection-1", "resourceVersion": "connection-version-1", "generation": 1 },
+            "spec": {
+                "connectionKind": "jira",
+                "parameters": { "cloudId": "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b" },
+                "authorization": { "mode": "delegated", "subjectRef": "user-1", "requestedScopes": scopes }
+            },
+            "status": {
+                "phase": "AwaitingAuthorization",
+                "credentialProviderRef": "provider-ref",
+                "targetRef": "target-ref"
+            }
+        })
+    };
+    let request = json!({
+        "apiVersion": "v0", "kind": "AuthorizationRequest",
+        "metadata": { "id": "request-1", "resourceVersion": "request-version-1", "generation": 1 },
+        "spec": {
+            "connectionRef": { "id": "connection-1", "resourceVersion": "connection-version-1" },
+            "subjectRef": "user-1",
+            "consentOwner": "backend",
+            "subjectEmail": "person@example.com",
+        },
+        "status": { "phase": "Pending" }
+    });
+    let works = AuthorizationWork::from_resources(
+        &[connection(json!(["read:jira-work"])), request.clone()],
+        &[JIRA_DELEGATED],
+    );
+    assert_eq!(
+        works[0].connection.scopes,
+        Some(vec!["read:jira-work".to_owned()])
+    );
+    for malformed in [json!("read:jira-work"), json!([1]), json!(["read jira"])] {
+        assert!(
+            AuthorizationWork::from_resources(
+                &[connection(malformed.clone()), request.clone()],
+                &[JIRA_DELEGATED],
+            )
+            .is_empty(),
+            "{malformed}"
+        );
     }
 }
 

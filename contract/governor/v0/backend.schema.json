@@ -156,6 +156,11 @@
                           }
                         }
                       },
+                      "defaultScopes": {
+                        "type": "object",
+                        "description": "Each mode's suggested scopes, by mode: they only prefill the admin's choice. A connection asks for the scopes in its own requestedScopes; delegatedAuthorization.scopes is the suggestion for delegated consent.",
+                        "additionalProperties": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }
+                      },
                       "tools": {
                         "type": "array",
                         "uniqueItems": true,

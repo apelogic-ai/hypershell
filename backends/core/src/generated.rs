@@ -1349,6 +1349,16 @@ pub struct BackendSpecCapabilities {
 pub enum BackendSpecCapabilitiesConnectionKindsItem {
     String(std::string::String),
     Object {
+        #[doc = "Each mode's suggested scopes, by mode: they only prefill the admin's choice. A connection asks for the scopes in its own requestedScopes; delegatedAuthorization.scopes is the suggestion for delegated consent."]
+        #[serde(
+            rename = "defaultScopes",
+            default,
+            skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+        )]
+        default_scopes: ::std::collections::HashMap<
+            ::std::string::String,
+            ::std::vec::Vec<std::string::String>,
+        >,
         #[doc = "Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange."]
         #[serde(
             rename = "delegatedAuthorization",
@@ -1802,6 +1812,7 @@ pub struct ConnectionSpec {
 pub struct ConnectionSpecAuthorization {
     #[doc = "Known values are service, the bound agent's own credential with its own identity, which never names a user; and delegated, a user's authorization, which names that contributing user in subjectRef. Consumers must handle unknown values."]
     pub mode: ::std::string::String,
+    #[doc = "The scopes the connection's credential asks for, chosen by the admin and asked for exactly, in this order. Each is scope text: printable ASCII without spaces, listed once. Absent on a connection made before admins chose scopes, which uses its backend's defaultScopes for its mode."]
     #[serde(
         rename = "requestedScopes",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -2690,6 +2701,16 @@ pub struct RegistrationRequestCapabilities {
 pub enum RegistrationRequestCapabilitiesConnectionKindsItem {
     String(std::string::String),
     Object {
+        #[doc = "Each mode's suggested scopes, by mode: they only prefill the admin's choice. A connection asks for the scopes in its own requestedScopes; delegatedAuthorization.scopes is the suggestion for delegated consent."]
+        #[serde(
+            rename = "defaultScopes",
+            default,
+            skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+        )]
+        default_scopes: ::std::collections::HashMap<
+            ::std::string::String,
+            ::std::vec::Vec<std::string::String>,
+        >,
         #[doc = "Strict because unknown authorization fields could change who owns delegated consent. A backend with a token vault owns consent and returns only its authorization URL and opaque session reference; otherwise the HyperShell API owns the provider callback and PKCE exchange."]
         #[serde(
             rename = "delegatedAuthorization",

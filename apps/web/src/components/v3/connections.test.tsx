@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NotificationsProvider } from "@/components/notifications.tsx";
 import type { ConnectionBackend, ConnectionList, CreateConnectionInput } from "@/lib/connections.ts";
+import { encryptConnectionValue } from "@/lib/connection-value.ts";
 import { Connections } from "./connections";
 
 const refresh = vi.fn();
@@ -46,6 +47,7 @@ const backend: ConnectionBackend = {
       modes: ["service"],
       secretFields: ["clientId", "clientSecret"],
       parameters: [{ name: "siteId", description: "Site ID", format: "uuid" }],
+      defaultScopes: { service: ["items:read", "items:write"] },
     },
     {
       kind: "source-code",
@@ -129,6 +131,7 @@ describe("Connections", () => {
         connections={{ items: [] }}
         canManageConnections
         delegatedConnectionsEnabled
+        currentUserId="person-1"
         createConnection={createConnection}
         deleteConnection={vi.fn()}
       />,
@@ -141,9 +144,19 @@ describe("Connections", () => {
     await user.type(screen.getByLabelText("Name"), "Source code OAuth");
     await user.type(screen.getByLabelText("Client ID"), "browser-id");
     await user.type(screen.getByLabelText("Client secret"), "browser-secret");
+    // Prefilled from the backend's suggestion for this mode; the admin may change it.
+    expect(screen.getByLabelText("Scopes")).toHaveValue("repo:read");
+    await user.type(screen.getByLabelText("Scopes"), " offline_access");
     await user.click(screen.getByRole("button", { name: "Save OAuth app" }));
     await waitFor(() => expect(createConnection).toHaveBeenCalledTimes(1));
     expect(createConnection.mock.calls[0]![0].mode).toBe("delegated");
+    expect(createConnection.mock.calls[0]![0].scopes).toEqual(["repo:read", "offline_access"]);
+    // The value is bound to the person it's for and to the scopes the admin chose.
+    expect(vi.mocked(encryptConnectionValue).mock.lastCall![0]).toMatchObject({
+      mode: "delegated",
+      subjectRef: "person-1",
+      scopes: ["repo:read", "offline_access"],
+    });
     expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
     expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
     expect(notifications().getByRole("status")).toHaveTextContent("Source code OAuth added.");
@@ -356,8 +369,18 @@ describe("Connections", () => {
     await user.type(screen.getByLabelText("Client ID"), "browser-id");
     await user.type(screen.getByLabelText("Client secret"), "browser-secret");
     expect(screen.getByLabelText("Client secret")).toHaveAttribute("type", "password");
-    await user.click(within(screen.getByRole("dialog", { name: "Add Work tracker account" })).getByRole("button", { name: "Add account" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Add Work tracker account" }));
+    expect(dialog.getByLabelText("Scopes")).toHaveValue("items:read items:write");
+    // Refused in the form: a scope listed twice.
+    await user.type(dialog.getByLabelText("Scopes"), " items:read");
+    await user.click(dialog.getByRole("button", { name: "Add account" }));
+    expect(dialog.getByRole("alert")).toHaveTextContent("List each scope once, separated by spaces.");
+    expect(createConnection).not.toHaveBeenCalled();
+    await user.clear(dialog.getByLabelText("Scopes"));
+    await user.type(dialog.getByLabelText("Scopes"), "items:read");
+    await user.click(dialog.getByRole("button", { name: "Add account" }));
     await waitFor(() => expect(createConnection).toHaveBeenCalledTimes(1));
+    expect(createConnection.mock.calls[0]![0].scopes).toEqual(["items:read"]);
     expect(JSON.stringify(createConnection.mock.calls[0]![0])).not.toContain("browser-secret");
     expect(screen.queryByDisplayValue("browser-secret")).toBeNull();
     expect(notifications().getByRole("status")).toHaveTextContent("Work items added.");

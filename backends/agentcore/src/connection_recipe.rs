@@ -301,8 +301,31 @@ impl Recipe {
     }
 }
 
+/// Whether a list of scopes is scope text: each printable ASCII without spaces (an OAuth scope token, RFC 6749
+/// section 3.3), each listed once. Only the
+/// syntax is checked; which scopes a system grants is the system's call.
+#[must_use]
+pub fn valid_scopes(scopes: &[String]) -> bool {
+    scopes.iter().enumerate().all(|(index, scope)| {
+        !scope.is_empty()
+            && scope.bytes().all(|byte| byte.is_ascii_graphic())
+            && !scopes[..index].contains(scope)
+    })
+}
+
+/// The scopes a connection's credential asks for: the admin's list, or the recipe's defaults for a connection
+/// made before admins chose scopes.
+#[must_use]
+pub fn connection_scopes<'a>(chosen: Option<&'a [String]>, recipe: &Recipe) -> Vec<&'a str> {
+    chosen.map_or_else(
+        || recipe.scopes.to_vec(),
+        |scopes| scopes.iter().map(String::as_str).collect(),
+    )
+}
+
 /// Heartbeat declarations grouped by system. A system is one declaration even when recipes give it several
 /// modes, so the control plane cannot select one mode from a duplicate entry that omits its authorization rule.
+/// Each mode's recipe scopes are published as defaultScopes, which only prefill the admin's choice.
 #[must_use]
 pub fn connection_declarations(recipes: &[Recipe]) -> Vec<Value> {
     let mut declarations: Vec<Value> = Vec::new();
@@ -323,6 +346,7 @@ pub fn connection_declarations(recipes: &[Recipe]) -> Vec<Value> {
                     fields.push(json!(field));
                 }
             }
+            declaration["defaultScopes"][recipe.template.mode] = json!(recipe.scopes);
             if recipe.grant == TargetGrant::UserFederation {
                 declaration["delegatedAuthorization"] = json!({
                     "owner": "backend",
@@ -331,6 +355,7 @@ pub fn connection_declarations(recipes: &[Recipe]) -> Vec<Value> {
             }
         } else {
             let mut declaration = recipe.declaration();
+            declaration["defaultScopes"] = json!({ recipe.template.mode: recipe.scopes });
             if recipe.grant == TargetGrant::UserFederation {
                 declaration["delegatedAuthorization"] = json!({
                     "owner": "backend",
@@ -475,6 +500,7 @@ pub async fn set_up(
     store: &impl ConnectionStore,
     names: &ResourceNames,
     parameters: &BTreeMap<String, String>,
+    scopes: &[&str],
     fields: SecretFields,
     recipe: &Recipe,
 ) -> Result<Provisioned, SetupError> {
@@ -510,7 +536,7 @@ pub async fn set_up(
                     &names.target,
                     &provider.reference,
                     &target_schema,
-                    recipe.scopes,
+                    scopes,
                     recipe.grant,
                 )
                 .await?

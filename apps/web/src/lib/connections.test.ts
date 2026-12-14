@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { connectionBackends, connectionName, connectionRequestBody, systemName, visibleConnections, type ConnectionList, type ConnectionsBackendList, type CreateConnectionInput } from "./connections.ts";
+import { connectionBackends, connectionName, connectionRequestBody, parseScopes, suggestedScopes, systemName, visibleConnections, type ConnectionList, type ConnectionsBackendList, type CreateConnectionInput } from "./connections.ts";
 
 const key = {
   keyId: "connection-key-v1",
@@ -23,12 +23,14 @@ const list: ConnectionsBackendList = {
               modes: ["service"],
               secretFields: ["clientId", "clientSecret"],
               parameters: [{ name: "siteId", format: "uuid" }],
+              defaultScopes: { service: ["items:read", "items:write"] },
             },
             {
               kind: "source-code",
               modes: ["delegated"],
               secretFields: ["clientId", "clientSecret"],
               parameters: [],
+              defaultScopes: { delegated: ["repo:read", "user:read"], service: ["bad scope"] },
               delegatedAuthorization: { owner: "backend", scopes: ["repo:read", "user:read"] },
             },
             "future-system",
@@ -61,6 +63,11 @@ test("backends and systems come only from each backend declaration", () => {
     owner: "backend",
     scopes: ["repo:read", "user:read"],
   });
+  // Each mode's suggestion only prefills the form; a suggestion that isn't scope text is dropped.
+  assert.deepEqual(suggestedScopes(backends[0]!.kinds[0]!, "service"), ["items:read", "items:write"]);
+  assert.deepEqual(suggestedScopes(backends[0]!.kinds[1]!, "delegated"), ["repo:read", "user:read"]);
+  assert.deepEqual(suggestedScopes(backends[0]!.kinds[1]!, "service"), []);
+  assert.deepEqual(suggestedScopes(backends[0]!.kinds[2]!, "service"), []);
   assert.deepEqual(backends[1]?.kinds, []);
   assert.equal(backends[1]?.lastHeartbeat, undefined);
   assert.equal(systemName("work-tracker"), "Work tracker");
@@ -91,7 +98,14 @@ test("the page query removes Deleted connections but keeps Deleting service and 
   );
 });
 
-test("the server derives delegated subject and scopes and strips client authority", () => {
+test("the admin's scopes are parsed from the form as scope text, each listed once", () => {
+  assert.deepEqual(parseScopes("  repo:read\n user:read  offline_access "), ["repo:read", "user:read", "offline_access"]);
+  assert.deepEqual(parseScopes("   "), []);
+  assert.equal(parseScopes("repo:read repo:read"), undefined);
+  assert.equal(parseScopes("répo:read"), undefined);
+});
+
+test("the server derives the delegated subject and keeps the admin's scopes as given", () => {
   const input = {
     backendId: "ready",
     connectionKind: "source-code",
@@ -113,18 +127,23 @@ test("the server derives delegated subject and scopes and strips client authorit
       ciphertext: "ciphertext",
     },
     subjectRef: "attacker-selected-subject",
-    requestedScopes: ["admin"],
+    scopes: ["repo:read", "admin:org", "offline_access"],
   } as unknown as CreateConnectionInput;
   const subjectRef = "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
   const body = connectionRequestBody(input, list, subjectRef);
   assert.deepEqual(body?.authorization, {
     mode: "delegated",
     subjectRef,
-    requestedScopes: ["repo:read", "user:read"],
+    requestedScopes: ["repo:read", "admin:org", "offline_access"],
   });
-  assert.doesNotMatch(JSON.stringify(body), /attacker-selected-subject|admin/u);
+  assert.doesNotMatch(JSON.stringify(body), /attacker-selected-subject/u);
   assert.equal(connectionRequestBody(input, list), undefined);
   assert.equal(connectionRequestBody(input, list, "not-a-uuid"), undefined);
+  // Refused: scopes that aren't a list of scope text, each listed once.
+  for (const scopes of [undefined, "repo:read", ["repo read"], [""], ["repo:read", "repo:read"]]) {
+    assert.equal(connectionRequestBody({ ...input, scopes } as unknown as CreateConnectionInput, list, subjectRef), undefined,
+      JSON.stringify(scopes));
+  }
 });
 
 test("connection names are stable contract slugs", () => {
@@ -158,6 +177,7 @@ test("the server rebuilds only a declared service request and strips plaintext e
       plaintext: { clientSecret: "must-not-pass" },
     },
     clientSecret: "must-not-pass",
+    scopes: ["items:read"],
   } as unknown as CreateConnectionInput;
   const body = connectionRequestBody(input, list);
   assert.deepEqual(body, {
@@ -181,9 +201,11 @@ test("the server rebuilds only a declared service request and strips plaintext e
       nonce: "nonce",
       ciphertext: "ciphertext",
     },
-    authorization: { mode: "service" },
+    authorization: { mode: "service", requestedScopes: ["items:read"] },
   });
   assert.doesNotMatch(JSON.stringify(body), /must-not-pass/u);
+  assert.deepEqual(connectionRequestBody({ ...input, scopes: [] } as CreateConnectionInput, list)?.authorization,
+    { mode: "service", requestedScopes: [] });
   assert.equal(connectionRequestBody({ ...input, connectionKind: "undeclared" } as CreateConnectionInput, list), undefined);
   assert.equal(connectionRequestBody({ ...input, mode: "delegated" } as CreateConnectionInput, list), undefined);
   assert.equal(connectionRequestBody({ ...input, backendId: "foreign" } as CreateConnectionInput, list), undefined);

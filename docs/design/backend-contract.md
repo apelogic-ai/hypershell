@@ -224,9 +224,11 @@ talks to the control plane holds the backend's credential: it finds a
 connection waiting for its value, fetches the encrypted value and reports the
 result, and it cannot decrypt. The part that can ask the backend's key to
 unwrap a value holds no control-plane credential and is told only the
-connection's system, name and mode and the encrypted value; it cannot be told
-which gateway, scope or resource name to use, because those come only from the
-backend's fixed recipe for that system. It looks up the recipe first, so a value
+connection's system, name, mode, parameters and scopes and the encrypted value;
+it cannot be told which gateway or resource name to use, because those come
+only from the backend's fixed recipe for that system. The scopes are the ones
+the admin chose, and they are bound to the value, so a changed list does not
+open it. It looks up the recipe first, so a value
 for a system the backend cannot set up is never opened, and it runs every check
 that needs no key (version, mode, freshness, size, the named key and suite)
 before the key is asked for anything. The opened value must carry exactly the
@@ -241,13 +243,20 @@ when it is shaped like one, so whoever supplies it cannot write log lines.
 
 A backend sets a connection up from a fixed recipe for its system and mode. The
 recipe, not the request, decides the secret fields and parameters a connection
-has, what is created, under which names, with which operations and which scope.
+has, what is created, under which names, and with which operations. The admin
+decides the scopes: the connection's target asks for exactly the scopes the
+admin chose, in their order. The backend publishes each mode's suggested scopes
+as `defaultScopes`, which only prefill the admin's form, and only their syntax
+is checked (printable text without spaces, each listed once). A connection made
+before admins chose scopes keeps the recipe's suggestion.
 The AgentCore backend's first recipe is an issue tracker reached with a service
 account's OAuth client (`clientId`, `clientSecret`, and the site's `cloudId` as a
 parameter); its definition is in `backends/agentcore/src/connection_recipe.rs`. It stores the client secret in the install's secret store, creates
 a credential provider that refers to it, and adds a target to the install's
-tool gateway with two read operations (search work items, read one) and the
-read scope. Every name is derived from the connection's identifier and the
+tool gateway with two read operations (search work items, read one), an edit
+operation, and the scopes the admin chose. It suggests read and write access to
+work items for a service account, and also user-profile read and offline access
+for delegated consent. Every name is derived from the connection's identifier and the
 install's prefix, so a second attempt after a failure finds what the first one
 made and finishes instead of making it twice. When all three exist the
 connection is reported active with two opaque references; a failure the

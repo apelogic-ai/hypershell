@@ -18,6 +18,7 @@ const vector = await readJson("vectors/connection-value/suite-a.json");
 const vector_ = vector;
 const delegatedVector = await readJson("vectors/connection-value/suite-a-delegated.json");
 const parametersVector = await readJson("vectors/connection-value/suite-a-parameters.json");
+const scopesVector = await readJson("vectors/connection-value/suite-a-scopes.json");
 const SLUG_PATTERN = "^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$";
 
 async function validator(schemaName) {
@@ -74,6 +75,25 @@ test("a service connection is the agent's own credential and never names a user;
 
   const connection = await readJson("connection.schema.json");
   assert.match(connection.properties.spec.properties.authorization.properties.mode.description, /service.*delegated/su);
+});
+
+test("an admin chooses a connection's scopes in either mode, with no count limit", async () => {
+  const validate = await validator("connection.schema.json");
+  const example = await readJson("examples/connection.valid.json");
+  const withScopes = (mode, requestedScopes) => ({
+    ...example,
+    spec: { ...example.spec, authorization: { mode, ...(mode === "delegated" ? { subjectRef: "user-1" } : {}), requestedScopes } },
+  });
+  for (const mode of ["service", "delegated"]) {
+    for (const scopes of [[], ["read:items"], ["read:items", "write:items", "offline_access"], Array.from({ length: 64 }, (_, index) => `scope:${index}`)]) {
+      assert.equal(validate(withScopes(mode, scopes)), true, `${mode} ${JSON.stringify(scopes)}: ${JSON.stringify(validate.errors)}`);
+    }
+    assert.equal(validate(withScopes(mode, ["read:items", "read:items"])), false, `${mode}: a scope listed twice is refused`);
+  }
+  // The API and the backend check the rest of the syntax, as the contract says.
+  const connection = await readJson("connection.schema.json");
+  assert.match(connection.properties.spec.properties.authorization.properties.requestedScopes.description,
+    /chosen by the admin.*printable ASCII without spaces, listed once/su);
 });
 
 test("a connection's status keeps the identity its system verified apart from what was declared", async () => {
@@ -208,8 +228,9 @@ test("the size limit is one contract number, and the schema's ciphertext limit f
   );
 });
 
-for (const [label, vector] of [["service", vector_], ["delegated", delegatedVector], ["parameters", parametersVector]]) {
+for (const [label, vector] of [["service", vector_], ["delegated", delegatedVector], ["parameters", parametersVector], ["scopes", scopesVector]]) {
   test(`the shared ${label} vector decrypts to its plaintext only with its own binding, and re-encrypts to the same bytes`, () => {
+    const delegated = label === "delegated" || label === "scopes";
     const suite = limits.suites[vector.encryptedValue.suite];
     const decode = (value) => Buffer.from(value, "base64url");
     const [recipient] = vector.encryptedValue.recipients;
@@ -217,9 +238,9 @@ for (const [label, vector] of [["service", vector_], ["delegated", delegatedVect
     // The user is bound exactly when the connection is delegated, and never otherwise.
     assert.deepEqual(
       Object.keys(vector.binding).sort(),
-      ["backendId", "connectionKind", "issuedAt", "keyIds", "mode", "name", ...(label === "parameters" ? ["parameters"] : []), ...(label === "delegated" ? ["subjectRef"] : []), "suite", "version"],
+      ["backendId", "connectionKind", "issuedAt", "keyIds", "mode", "name", ...(label === "parameters" || label === "scopes" ? ["parameters"] : []), ...(label === "scopes" ? ["scopes"] : []), ...(delegated ? ["subjectRef"] : []), "suite", "version"],
     );
-    assert.equal(vector.binding.mode, label === "delegated" ? "delegated" : "service");
+    assert.equal(vector.binding.mode, delegated ? "delegated" : "service");
     assert.equal(vector.binding.version, vector.encryptedValue.version);
     assert.equal(vector.binding.issuedAt, vector.encryptedValue.issuedAt);
     assert.deepEqual(vector.binding.keyIds, vector.encryptedValue.recipients.map((entry) => entry.keyId));
@@ -250,7 +271,7 @@ for (const [label, vector] of [["service", vector_], ["delegated", delegatedVect
       ["backendId", "backend-other"],
       ["connectionKind", "other-system"],
       ["name", "other-connection"],
-      ["mode", label === "delegated" ? "service" : "delegated"],
+      ["mode", delegated ? "service" : "delegated"],
       ["keyIds", ["other-key"]],
       ["suite", "A-LATER-SUITE"],
       ["version", 3],
@@ -258,7 +279,7 @@ for (const [label, vector] of [["service", vector_], ["delegated", delegatedVect
     ]) {
       assert.throws(() => open(canonicalize({ ...vector.binding, [member]: other })), `${member} is bound`);
     }
-    if (label === "delegated") {
+    if (delegated) {
       // A value one person submitted cannot be opened under another person's connection in the same slot, nor
       // with the user left out.
       assert.throws(() => open(canonicalize({ ...vector.binding, subjectRef: "another-user" })));
@@ -267,6 +288,14 @@ for (const [label, vector] of [["service", vector_], ["delegated", delegatedVect
     } else {
       // A service value does not open when a user is added to its binding.
       assert.throws(() => open(canonicalize({ ...vector.binding, subjectRef: "a-user" })));
+    }
+    if (label === "scopes") {
+      // The admin's scopes are bound as a list in order: another, a reordered, an empty list, or none fails.
+      assert.throws(() => open(canonicalize({ ...vector.binding, scopes: [...vector.binding.scopes, "delete:items"] })));
+      assert.throws(() => open(canonicalize({ ...vector.binding, scopes: [...vector.binding.scopes].reverse() })));
+      assert.throws(() => open(canonicalize({ ...vector.binding, scopes: [] })));
+      const { scopes: _scopes, ...withoutScopes } = vector.binding;
+      assert.throws(() => open(canonicalize(withoutScopes)));
     }
     if (label === "parameters") {
       // The connection's parameters are bound: another site, one left out, one added, or none at all fails.

@@ -5,6 +5,8 @@ const CONNECTION_NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const BASE64URL = /^[A-Za-z0-9_-]+$/u;
 const PRINTABLE = /^[\u0020-\u007E]{1,256}$/u;
+// Scope text: printable ASCII without spaces. Only the syntax is checked; the system decides what it grants.
+const SCOPE_TEXT = /^[\u0021-\u007E]+$/u;
 
 export interface ConnectionParameter {
   name: string;
@@ -16,6 +18,8 @@ export interface ConnectionKindDeclaration {
   modes: string[];
   secretFields: string[];
   parameters: ConnectionParameter[];
+  // Each mode's suggested scopes, which only prefill the admin's choice.
+  defaultScopes?: Record<string, string[]>;
   delegatedAuthorization?: { owner: "backend"; scopes: string[] };
 }
 interface ConnectionsBackend {
@@ -25,8 +29,9 @@ interface ConnectionsBackend {
     encryptionKeys?: ConnectionEncryptionKey[];
     capabilities?: {
       connectionKinds?: Array<
-        string | (Omit<ConnectionKindDeclaration, "modes" | "secretFields" | "parameters" | "delegatedAuthorization"> &
-          Partial<Pick<ConnectionKindDeclaration, "modes" | "secretFields" | "parameters" | "delegatedAuthorization">>)
+        string | (Omit<ConnectionKindDeclaration, "modes" | "secretFields" | "parameters" | "defaultScopes" | "delegatedAuthorization"> &
+          Partial<Pick<ConnectionKindDeclaration, "modes" | "secretFields" | "parameters" | "delegatedAuthorization">> &
+          { defaultScopes?: Record<string, unknown> })
       >;
     };
   };
@@ -50,7 +55,7 @@ export interface ConnectionSummary {
     displayName: string;
     connectionKind: string;
     backendRef: { id: string };
-    authorization: { mode: string; subjectRef?: string };
+    authorization: { mode: string; subjectRef?: string; requestedScopes?: string[] };
     parameters?: Record<string, string>;
   };
   status: {
@@ -74,13 +79,39 @@ export interface CreateConnectionInput {
   name: string;
   displayName: string;
   parameters: Record<string, string>;
+  // The scopes the admin chose for this connection's credential.
+  scopes: string[];
   encryptedValue: EncryptedConnectionValue;
 }
-export type ConnectionRequestBody = Omit<CreateConnectionInput, "mode"> & {
+export type ConnectionRequestBody = Omit<CreateConnectionInput, "mode" | "scopes"> & {
   authorization:
-    | { mode: "service" }
+    | { mode: "service"; requestedScopes: string[] }
     | { mode: "delegated"; subjectRef: string; requestedScopes: string[] };
 };
+
+function isScopeList(value: unknown): value is string[] {
+  return Array.isArray(value) &&
+    value.every((scope) => typeof scope === "string" && SCOPE_TEXT.test(scope)) &&
+    new Set(value).size === value.length;
+}
+
+// The admin's scopes from the form: separated by spaces or new lines. Undefined when one is listed twice or
+// isn't scope text.
+export function parseScopes(text: string): string[] | undefined {
+  const scopes = text.split(/\s+/u).filter((scope) => scope.length > 0);
+  return isScopeList(scopes) ? scopes : undefined;
+}
+
+// What the form starts from for a mode: the backend's suggestion, or nothing.
+export function suggestedScopes(kind: ConnectionKindDeclaration, mode: string): string[] {
+  return kind.defaultScopes?.[mode] ?? (mode === "delegated" ? kind.delegatedAuthorization?.scopes : undefined) ?? [];
+}
+
+function defaultScopes(value: Record<string, unknown> | undefined): Record<string, string[]> | undefined {
+  if (value === undefined || typeof value !== "object" || value === null) return undefined;
+  const entries = Object.entries(value).filter((entry): entry is [string, string[]] => isScopeList(entry[1]));
+  return entries.length === 0 ? undefined : Object.fromEntries(entries.map(([mode, scopes]) => [mode, [...scopes]]));
+}
 
 export function systemName(kind: string): string {
   const words = kind
@@ -106,6 +137,10 @@ export function connectionBackends(list: ConnectionsBackendList, now = Date.now(
               modes: item.modes ?? [],
               secretFields: item.secretFields ?? [],
               parameters: item.parameters ?? [],
+              ...(() => {
+                const scopes = defaultScopes(item.defaultScopes);
+                return scopes === undefined ? {} : { defaultScopes: scopes };
+              })(),
               ...(item.delegatedAuthorization?.owner === "backend" &&
               Array.isArray(item.delegatedAuthorization.scopes) &&
               item.delegatedAuthorization.scopes.length > 0 &&
@@ -165,6 +200,7 @@ export function connectionRequestBody(
     !CONNECTION_NAME.test(input.name) ||
     !displayName ||
     !parametersMatch(input.parameters ?? {}, declaration.parameters) ||
+    !isScopeList(input.scopes) ||
     value?.format !== "encrypted" ||
     value.version !== 2 ||
     value.suite !== CONNECTION_VALUE_SUITE ||
@@ -200,11 +236,11 @@ export function connectionRequestBody(
       ciphertext: value.ciphertext,
     },
     authorization: input.mode === "service"
-      ? { mode: "service" }
+      ? { mode: "service", requestedScopes: [...input.scopes] }
       : {
           mode: "delegated",
           subjectRef: subjectRef!,
-          requestedScopes: [...declaration.delegatedAuthorization!.scopes],
+          requestedScopes: [...input.scopes],
         },
   };
 }

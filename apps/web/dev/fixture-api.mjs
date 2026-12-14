@@ -1018,7 +1018,11 @@ function backendList() {
             ],
             secretFields: ["clientId", "clientSecret"],
             parameters: [{ name: "cloudId", description: "The Jira site's cloud ID.", format: "uuid" }],
-            delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "read:jira-user", "offline_access"] },
+            defaultScopes: {
+              service: ["read:jira-work", "write:jira-work"],
+              delegated: ["read:jira-work", "write:jira-work", "read:jira-user", "offline_access"],
+            },
+            delegatedAuthorization: { owner: "backend", scopes: ["read:jira-work", "write:jira-work", "read:jira-user", "offline_access"] },
           }],
         },
       },
