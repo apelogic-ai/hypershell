@@ -358,9 +358,30 @@ function Metadata({ detail, launcher, now }: { detail: AgentDetail; launcher?: A
   );
 }
 
-export function AgentDetailView({ detail, launcher, runs, tab, canManage, isLauncher, now, actions }: {
+// What a test run may grant: a registered agent's envelope, or for a discovered runtime run as itself, the tools
+// its backend offers it. Names of the entries that start the agent and of where its tools come from, as reported.
+function testRunFacts(agent: AgentReadItem, runtime: AgentLauncher | undefined, graph: GovernanceGraph | undefined,
+  node: GovernanceNode | undefined) {
+  const tools = agent.assurance === "vouched" ? agent.tools ?? [] : runtime?.tools.map(({ name }) => name) ?? [];
+  if (graph === undefined || node === undefined) return { tools, entries: [], toolSources: [] };
+  const names = (ids: string[]) => [...new Set(ids.map((id) => nodeName(graph, id)))];
+  const roleOf = (id: string) => graph.nodes.find((candidate) => candidate.id === id)?.role;
+  return {
+    tools,
+    entries: names(graph.edges
+      .filter((edge) => edge.relation === "starts" && edge.targetNodeId === node.id && roleOf(edge.sourceNodeId) === "entry")
+      .map((edge) => edge.sourceNodeId)),
+    toolSources: names(graph.edges
+      .filter((edge) => edge.relation === "reachesToolsVia" && edge.sourceNodeId === node.id)
+      .map((edge) => edge.targetNodeId)),
+  };
+}
+
+export function AgentDetailView({ detail, launcher, runtime, runs, tab, canManage, isLauncher, now, actions }: {
   detail: AgentDetail;
   launcher?: AgentLauncher;
+  // This agent as a runtime its backend reports, when it is one: what it may be test-run with as itself.
+  runtime?: AgentLauncher;
   runs: RunDetail[];
   tab: AgentTab;
   canManage: boolean;
@@ -383,7 +404,12 @@ export function AgentDetailView({ detail, launcher, runs, tab, canManage, isLaun
       {isLauncher ? (
         <Button asChild variant="outline"><Link href={`/agents/register?launcher=${encodeURIComponent(agent.agentId)}`}>Add agent to this launcher</Link></Button>
       ) : null}
-      <Button asChild><Link href="#test-run">Test run</Link></Button>
+      <AgentTestRun
+        agentId={agent.agentId}
+        agentName={agent.displayName}
+        {...testRunFacts(agent, runtime, graph, node)}
+        start={actions.start}
+      />
       {vouched ? <Button asChild variant="outline"><Link href="#manage-agent">Edit tools</Link></Button> : null}
       {vouched ? <Button asChild variant="outline"><Link href="#manage-agent">Unregister</Link></Button> : null}
     </>
@@ -411,9 +437,8 @@ export function AgentDetailView({ detail, launcher, runs, tab, canManage, isLaun
       ) : null}
       {current === "runs" ? <Runs runs={runs} canManage={canManage} stop={actions.stop} now={now} /> : null}
       {canManage ? (
-        <div className={`grid gap-8 border-t border-border pt-6 ${vouched ? "lg:grid-cols-2" : ""}`}>
-          <div id="test-run"><AgentTestRun agentId={agent.agentId} envelopeTools={agent.tools ?? []} start={actions.start} /></div>
-          {vouched ? (
+        vouched ? (
+          <div className="grid gap-8 border-t border-border pt-6">
             <div id="manage-agent"><AgentManagement
               agentId={agent.agentId}
               availableTools={launcher?.tools ?? (agent.tools ?? []).map((name) => ({ name }))}
@@ -421,8 +446,8 @@ export function AgentDetailView({ detail, launcher, runs, tab, canManage, isLaun
               edit={actions.edit}
               remove={actions.remove}
             /></div>
-          ) : null}
-        </div>
+          </div>
+        ) : null
       ) : null}
     </>
   );

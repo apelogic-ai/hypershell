@@ -210,7 +210,10 @@ describe("AgentDetailView", () => {
       expect(screen.queryByRole("heading", { name: removed })).toBeNull();
     }
     expect(screen.queryByText("Register agent", { exact: true })).toBeNull();
-    expect(screen.getByRole("link", { name: "Test run" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Test run" })).toBeVisible();
+    // Nothing runs on the agent page: the prompt and spend cap live only in the Test run dialog.
+    expect(screen.queryByLabelText("Prompt")).toBeNull();
+    expect(screen.queryByLabelText("Spend cap")).toBeNull();
     expect(screen.getByRole("link", { name: "Edit tools" })).toBeVisible();
     expect(screen.getByRole("link", { name: "Unregister" })).toBeVisible();
   });
@@ -269,7 +272,7 @@ describe("AgentDetailView", () => {
     const rendered = view("findings", false);
     expect(screen.getByText("Starts are recorded but not enforced.")).toBeVisible();
     expect(screen.getByText("Enforce the start boundary.")).toBeVisible();
-    expect(screen.queryByRole("link", { name: "Test run" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Test run" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Unregister" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Edit tools" })).toBeNull();
 

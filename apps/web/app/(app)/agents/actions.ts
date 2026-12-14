@@ -76,12 +76,24 @@ export async function editAgentEnvelope(agentId: string, tools: string[]): Promi
   }
 }
 
+// A prompt, and a spend cap the owner entered: a decimal amount above zero and a three-letter currency.
+function isTestRunInput(input: AgentTestRunInput): boolean {
+  const amount = input.spendCap.amount.trim();
+  return input.prompt.trim().length > 0
+    && /^(0|[1-9][0-9]*)(\.[0-9]+)?$/u.test(amount)
+    && Number(amount) > 0
+    && /^[A-Z]{3}$/u.test(input.spendCap.currency.trim());
+}
+
 export async function startAgentTestRun(
   agentId: string,
   input: AgentTestRunInput,
 ): Promise<AgentTestRunResult> {
   const session = await ownerSession();
   if (session === undefined) return OWNER_REFUSAL;
+  if (!isTestRunInput(input)) {
+    return { kind: "refused", message: "Enter a prompt and a spend cap with its currency." };
+  }
   try {
     const started = await userApiRequest<{ requestId: string; phase: "Pending" }>(
       readWebConfig(),
@@ -108,6 +120,12 @@ export async function startAgentTestRun(
     if (error instanceof UserApiError && error.status === 403) return OWNER_REFUSAL;
     if (error instanceof UserApiError && error.status === 404) {
       return { kind: "refused", message: "That agent was not found." };
+    }
+    if (error instanceof UserApiError && error.status === 400) {
+      return { kind: "refused", message: "Choose tools from this agent's tools, then try again." };
+    }
+    if (error instanceof UserApiError && error.status === 409) {
+      return { kind: "refused", message: "This agent can't be test-run until its starts go through a checked entry." };
     }
     return { kind: "refused", message: "The test run could not be started. Try again." };
   }

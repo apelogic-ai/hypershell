@@ -37,7 +37,7 @@ test.describe("at desktop width", () => {
     await page.goto(RUNTIME_AGENT);
     await expect(page.getByRole("heading", { name: "Ticket triage agent", level: 1 })).toBeVisible();
     await expect(page.getByRole("link", { name: "Add agent to this launcher" })).toHaveCount(0);
-    await expect(page.getByRole("link", { name: "Test run" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Test run" })).toBeVisible();
     await screenshot(page, "agent-runtime-desktop.png");
 
     await page.goto(LAUNCHER_AGENT);
@@ -179,37 +179,55 @@ test.describe("at desktop width", () => {
     await expect(page.getByRole("link", { name: "Release reviewer" })).not.toBeVisible();
   });
 
-  test("starts a test run from the agent envelope", async ({ page }) => {
+  test("starts a test run from its dialog and lands on the run page", async ({ page }) => {
+    await setFixture("agents=reset");
     await page.goto("/agents/deployment-reviewer");
-    const form = page.getByRole("heading", { name: "Test run" }).locator("..");
-    await form.getByRole("checkbox", { name: "getIssue" }).check();
-    await form.getByLabel("Prompt").fill("Summarize the open issues.");
-    await form.getByLabel("Spend cap").fill("1.00");
-    await form.getByLabel("Currency").fill("USD");
-    await form.getByRole("button", { name: "Run" }).click();
+    // Nothing runs on the agent page itself.
+    await expect(page.getByLabel("Prompt")).toHaveCount(0);
+    await page.getByRole("button", { name: "Test run" }).click();
+    const dialog = page.getByRole("dialog", { name: "Test run" });
+    await dialog.getByLabel("Prompt").fill("Summarize the open issues assigned to me.");
+    await dialog.getByRole("checkbox", { name: "getIssue" }).check();
+    await dialog.getByLabel("Spend cap").fill("1.00");
+    await dialog.getByLabel("Currency").selectOption("USD");
+    await screenshot(page, "agent-test-run-dialog-desktop.png");
 
-    await expect(page.getByText("Waiting for the backend…")).toBeVisible();
-    await expect(page.getByText("Status: Pending.")).toBeVisible();
-    const link = page.getByRole("link", { name: "View run" });
-    await expect(link).toHaveAttribute("href", "/runs/test-run-1");
-    if (screenshotDirectory !== undefined) {
-      await page.screenshot({ path: join(screenshotDirectory, "agent-test-run-desktop.png"), fullPage: true });
-    }
-    await link.click();
+    // Refused in the dialog: a spend cap of 0.
+    await dialog.getByLabel("Spend cap").fill("0");
+    await dialog.getByRole("button", { name: "Run" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText("Enter a spend cap above 0.");
+    // Escape closes it without running; the entries are kept.
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole("button", { name: "Test run" }).click();
+    await dialog.getByLabel("Spend cap").fill("1.00");
+    await dialog.getByRole("button", { name: "Run" }).click();
+
     await expect(page).toHaveURL(/\/runs\/test-run-1$/u);
     await expect(page.getByText("Waiting for the backend…")).toBeVisible();
-    await expect(page.getByText("Pending", { exact: true })).toBeVisible();
-    await expect(page.getByText("This page could not be found.")).not.toBeVisible();
-    await setFixture("testRun=materialized");
+    await setFixture("testRun=done");
     await page.reload();
     await expect(page.getByRole("heading", { name: "Run", exact: true })).toBeVisible();
-    await expect(page.getByText("Running", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("run-status")).toHaveText("Done");
+    const facts = page.getByRole("group", { name: "Run facts" });
+    await expect(facts).toContainText("Tools: getIssue · expires");
+    await expect(facts).toContainText("0.03 USD");
+    const calls = page.getByRole("table", { name: "Tool calls" });
+    await expect(calls).toContainText("getIssue");
+    await expect(calls).toContainText("Allowed");
+    await expect(calls).toContainText("searchIssues");
+    await expect(calls).toContainText("Refused");
+    await screenshot(page, "run-page-desktop.png");
+
+    // The run is listed on the agent's Runs tab.
+    await page.goto("/agents/deployment-reviewer?tab=runs");
+    await expect(page.getByRole("link", { name: "test-run-1" }).first()).toBeVisible();
   });
 
   test("hides test runs from members", async ({ context, page, baseURL }) => {
     await signIn(context, baseURL, "member");
     await page.goto("/agents/deployment-reviewer");
-    await expect(page.getByRole("heading", { name: "Test run" })).not.toBeVisible();
+    await expect(page.getByRole("button", { name: "Test run" })).toHaveCount(0);
   });
 });
 
@@ -303,24 +321,34 @@ test.describe("at phone width", () => {
     }
   });
 
-  test("starts a test run without cutting the phone page", async ({ page }) => {
+  test("starts a test run from a full-screen dialog on a phone", async ({ page }) => {
+    await setFixture("agents=reset");
     await page.goto("/agents/deployment-reviewer");
-    const form = page.getByRole("heading", { name: "Test run" }).locator("..");
-    await form.getByRole("checkbox", { name: "editIssue" }).check();
-    await form.getByLabel("Prompt").fill("Check the release issue.");
-    await form.getByLabel("Spend cap").fill("2.50");
-    await form.getByLabel("Currency").fill("USD");
-    await form.getByRole("button", { name: "Run" }).click();
-
-    await expect(page.getByText("Waiting for the backend…")).toBeVisible();
-    await expect(page.getByText("Status: Pending.")).toBeVisible();
-    await expect(page.getByRole("link", { name: "View run" })).toHaveAttribute("href", "/runs/test-run-1");
+    await page.getByRole("button", { name: "Test run" }).click();
+    const dialog = page.getByRole("dialog", { name: "Test run" });
+    await dialog.getByLabel("Prompt").fill("Summarize the open issues assigned to me.");
+    await dialog.getByRole("checkbox", { name: "getIssue" }).check();
+    await dialog.getByLabel("Spend cap").fill("1.00");
+    const box = await dialog.boundingBox();
+    expect(box?.width).toBe(400);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
-    const fontSizes = await form.locator("h2, p, legend, label, input, textarea, button").evaluateAll((elements) =>
+    const fontSizes = await dialog.locator("h2, p, legend, label, input, textarea, select, button").evaluateAll((elements) =>
       elements.map((element) => Number.parseFloat(getComputedStyle(element).fontSize)));
     expect(Math.min(...fontSizes)).toBeGreaterThanOrEqual(10.67);
-    if (screenshotDirectory !== undefined) {
-      await page.screenshot({ path: join(screenshotDirectory, "agent-test-run-phone.png"), fullPage: true });
+    // The dialog fills the phone's screen, so this one is the screen, not the whole page behind it.
+    if (agentStateScreenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(agentStateScreenshotDirectory, "agent-test-run-dialog-phone.png") });
     }
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole("button", { name: "Test run" }).click();
+    await dialog.getByRole("button", { name: "Run" }).click();
+
+    await expect(page).toHaveURL(/\/runs\/test-run-1$/u);
+    await setFixture("testRun=done");
+    await page.reload();
+    await expect(page.getByTestId("run-status")).toHaveText("Done");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400);
+    await screenshot(page, "run-page-phone.png");
   });
 });
