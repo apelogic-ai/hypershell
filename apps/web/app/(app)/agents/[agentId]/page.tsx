@@ -75,6 +75,7 @@ async function AgentSummary({ session, agentId, returnPath, tab }: {
   let launchers = [];
   let agentItems: AgentReadItem[] = [];
   let launcher;
+  let runtime;
   let runs: RunDetail[] = [];
   try {
     [launchers, runs, agentItems] = await Promise.all([
@@ -85,6 +86,7 @@ async function AgentSummary({ session, agentId, returnPath, tab }: {
         : Promise.resolve([]),
     ]);
     launcher = launchers.find((item) => item.launcherArn === detail.agent.launcherArn);
+    runtime = launchers.find((item) => item.launcherArn === detail.agent.agentId);
   } catch (error) {
     if (error instanceof UserSignInRequired) return <SignInAgain returnPath={returnPath} />;
     throw error;
@@ -94,6 +96,7 @@ async function AgentSummary({ session, agentId, returnPath, tab }: {
     <AgentDetailView
       detail={detail}
       launcher={launcher}
+      runtime={runtime}
       runs={runs}
       tab={tab}
       canManage={canManage}

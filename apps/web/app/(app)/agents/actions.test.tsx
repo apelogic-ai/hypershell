@@ -16,6 +16,8 @@ vi.mock("@/lib/user-api.ts", () => ({
   userApiRequestVoid: mocks.userApiRequestVoid,
 }));
 
+import { UserApiError } from "@/lib/user-api.ts";
+
 import { editAgentEnvelope, registerAgent, startAgentTestRun, unregisterAgent } from "./actions.ts";
 
 describe("agent actions", () => {
@@ -74,6 +76,49 @@ describe("agent actions", () => {
     await expect(unregisterAgent("review-agent")).resolves.toEqual(refused);
     expect(mocks.userApiRequest).not.toHaveBeenCalled();
     expect(mocks.userApiRequestVoid).not.toHaveBeenCalled();
+  });
+
+  it("refuses a test run without a prompt or a spend cap, before calling the API", async () => {
+    for (const input of [
+      { tools: [], prompt: "  ", spendCap: { amount: "1.00", currency: "USD" } },
+      { tools: [], prompt: "Read the open item.", spendCap: { amount: "", currency: "USD" } },
+      { tools: [], prompt: "Read the open item.", spendCap: { amount: "-1", currency: "USD" } },
+      { tools: [], prompt: "Read the open item.", spendCap: { amount: "0", currency: "USD" } },
+      { tools: [], prompt: "Read the open item.", spendCap: { amount: "1.00", currency: "" } },
+    ]) {
+      await expect(startAgentTestRun("review-agent", input)).resolves.toEqual({
+        kind: "refused",
+        message: "Enter a prompt and a spend cap with its currency.",
+      });
+    }
+    expect(mocks.userApiRequest).not.toHaveBeenCalled();
+  });
+
+  it("starts a prompt-only test run with no tools", async () => {
+    mocks.userApiRequest.mockResolvedValue({ requestId: "run-request-2", phase: "Pending" });
+
+    await expect(startAgentTestRun("review-agent", {
+      tools: [],
+      prompt: "Say hello.",
+      spendCap: { amount: "0.50", currency: "USD" },
+    })).resolves.toEqual({ kind: "started", requestId: "run-request-2", status: "Pending" });
+    expect(JSON.parse(mocks.userApiRequest.mock.calls[0]![3].body as string)).toMatchObject({ tools: [] });
+  });
+
+  it("explains a tool or input the API refuses", async () => {
+    // The mocked error class ignores its argument; the status is set on the instance.
+    const refused = new UserApiError(400);
+    Object.assign(refused, { status: 400 });
+    mocks.userApiRequest.mockRejectedValue(refused);
+
+    await expect(startAgentTestRun("review-agent", {
+      tools: ["deleteEverything"],
+      prompt: "Read the open item.",
+      spendCap: { amount: "1.00", currency: "USD" },
+    })).resolves.toEqual({
+      kind: "refused",
+      message: "Choose tools from this agent's tools, then try again.",
+    });
   });
 
   it("starts a test run with only the entered authority", async () => {

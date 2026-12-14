@@ -958,6 +958,8 @@ function resetActiveRun() {
   delete run.stop;
 }
 const testRunRequests = new Map();
+// The tools each test run asked for, as the request named them.
+const testRunTools = new Map();
 const toolCallEvent = (eventId, effect, reason, status) => ({
   eventId,
   sequence: 1,
@@ -1100,6 +1102,10 @@ async function handle(request, response) {
           runEvents.delete(requestId);
         }
         testRunRequests.clear();
+        testRunTools.clear();
+        for (let index = runSummaries.length - 1; index >= 0; index -= 1) {
+          if (runSummaries[index].runId.startsWith("test-run-")) runSummaries.splice(index, 1);
+        }
         registeredAgents.clear();
         registeredAgents.set(registeredAgent.agentId, structuredClone(registeredAgent));
       }
@@ -1114,7 +1120,7 @@ async function handle(request, response) {
           requestedAt: ago(0),
         };
       }
-      if (key === "testRun" && value === "materialized") {
+      if (key === "testRun" && (value === "materialized" || value === "done")) {
         for (const request of testRunRequests.values()) {
           const summary = {
             runId: request.requestId,
@@ -1124,17 +1130,28 @@ async function handle(request, response) {
             status: "Running",
             startedAt: new Date().toISOString(),
           };
+          const done = value === "done";
+          const tools = testRunTools.get(request.requestId) ?? [];
+          if (done) summary.status = "completed";
           runDetails.set(request.requestId, {
             ...summary,
-            canStop: true,
+            canStop: !done,
             connections: [],
             admission: { decision: "allowed" },
-            runToken: {},
+            runToken: { tools, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() },
             approvals: [],
-            outputs: [],
+            outputs: done ? [{ name: "answer", mediaType: "text/plain" }] : [],
             artifactAccessRequests: [],
           });
-          runEvents.set(request.requestId, []);
+          // A finished run: one granted call allowed, one call outside its tools refused, and what the model cost.
+          runEvents.set(request.requestId, done ? [
+            { eventId: "usage-1", sequence: 1, eventType: "modelUsage", occurredAt: ago(1), modelUsage: { model: "example-model", cost: { amount: 0.01, currency: "USD" } } },
+            { ...toolCallEvent("call-1", "allow", "The tool is in the run's tools.", "succeeded"), sequence: 2, toolCall: { toolName: tools[0] ?? "getIssue", decision: { effect: "allow", reason: "The tool is in the run's tools." }, outcome: { status: "succeeded" } } },
+            { ...toolCallEvent("call-2", "deny", "Not in this run's tools.", "notExecuted"), sequence: 3, toolCall: { toolName: "searchIssues", decision: { effect: "deny", reason: "Not in this run's tools." }, outcome: { status: "notExecuted" } } },
+            { eventId: "usage-2", sequence: 4, eventType: "modelUsage", occurredAt: ago(0), modelUsage: { model: "example-model", cost: { amount: 0.02, currency: "USD" } } },
+          ] : []);
+          if (!runSummaries.some((item) => item.runId === request.requestId)) runSummaries.unshift(summary);
+          else Object.assign(runSummaries.find((item) => item.runId === request.requestId), summary);
           Object.assign(request, { phase: "Running", runId: request.requestId });
         }
       }
@@ -1385,11 +1402,12 @@ async function handle(request, response) {
   const agentTestRun = url.pathname.match(/^\/api\/v1\/agents\/([^/]+)\/test-runs$/u);
   if (agentTestRun && request.method === "POST") {
     const agentId = decodeURIComponent(agentTestRun[1]);
-    await body(request);
+    const input = JSON.parse(await body(request) || "{}");
     const requestId = "test-run-1";
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
     const view = { requestId, agentId, phase: "Pending", expiresAt };
     testRunRequests.set(requestId, view);
+    testRunTools.set(requestId, Array.isArray(input?.tools) ? input.tools : []);
     return send(202, view);
   }
   const testRun = url.pathname.match(/^\/api\/v1\/test-runs\/([^/]+)$/u);

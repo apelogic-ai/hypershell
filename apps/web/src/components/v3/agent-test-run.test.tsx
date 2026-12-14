@@ -1,71 +1,120 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { NotificationsProvider } from "@/components/notifications.tsx";
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
+
 import { AgentTestRun } from "./agent-test-run.tsx";
 
-function renderTestRun(props: ComponentProps<typeof AgentTestRun>) {
-  return render(<NotificationsProvider><AgentTestRun {...props} /></NotificationsProvider>);
+function renderTestRun(overrides: Partial<ComponentProps<typeof AgentTestRun>> = {}) {
+  const props: ComponentProps<typeof AgentTestRun> = {
+    agentId: "review-agent",
+    agentName: "Review agent",
+    entries: ["Example entry"],
+    toolSources: ["Example tools"],
+    tools: ["readItem", "editItem"],
+    start: vi.fn(async () => ({ kind: "started" as const, requestId: "run-request-1", status: "Pending" as const })),
+    ...overrides,
+  };
+  render(<AgentTestRun {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Test run" }));
+  return { props, dialog: screen.getByRole("dialog", { name: "Test run" }) };
+}
+
+function fill(dialog: HTMLElement, { prompt = "Read the open item.", amount = "1.00", currency = "USD" } = {}) {
+  fireEvent.change(within(dialog).getByLabelText("Prompt"), { target: { value: prompt } });
+  fireEvent.change(within(dialog).getByLabelText("Spend cap"), { target: { value: amount } });
+  fireEvent.change(within(dialog).getByLabelText("Currency"), { target: { value: currency } });
 }
 
 describe("agent test run", () => {
-  it("uses plain text when the agent has no tools", () => {
-    renderTestRun({
-      agentId: "review-agent",
-      envelopeTools: [],
-      start: vi.fn(),
-    });
+  beforeEach(() => router.push.mockReset());
 
-    expect(screen.getByText("This agent has no tools.")).toBeVisible();
-    expect(screen.queryByText(/envelope/iu)).toBeNull();
+  it("opens a dialog naming the agent, its entry and where its tools come from", () => {
+    const { dialog } = renderTestRun();
+
+    expect(within(dialog).getByText("Review agent · through Example entry")).toBeVisible();
+    expect(within(dialog).getAllByRole("checkbox").map((item) => item.getAttribute("aria-label")))
+      .toEqual(["readItem", "editItem"]);
+    expect(within(dialog).getByText(
+      "From Example tools. With none chosen, the run uses only the prompt, and every tool call is refused.",
+    )).toBeVisible();
   });
 
-  it("requires an envelope tool, prompt, amount, and currency before starting", async () => {
-    const start = vi.fn(async () => ({ kind: "started" as const, requestId: "run-request-1", status: "Pending" as const }));
-    renderTestRun({
-      agentId: "review-agent",
-      envelopeTools: ["readItem", "editItem"],
-      start,
-    });
+  it("says plainly that an agent with no tools runs with the prompt only", () => {
+    const { dialog } = renderTestRun({ tools: [], toolSources: [] });
 
-    const run = screen.getByRole("button", { name: "Run" });
-    expect(run).toBeDisabled();
-    expect(screen.getAllByRole("checkbox").map((item) => item.getAttribute("aria-label")))
-      .toEqual(["readItem", "editItem"]);
+    expect(within(dialog).queryAllByRole("checkbox")).toHaveLength(0);
+    expect(within(dialog).getByText(
+      "This agent has no tools. The run uses only the prompt, and every tool call is refused.",
+    )).toBeVisible();
+  });
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "readItem" }));
-    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Read the open item." } });
-    fireEvent.change(screen.getByLabelText("Spend cap"), { target: { value: "1.00" } });
-    fireEvent.change(screen.getByLabelText("Currency"), { target: { value: "usd" } });
-    expect(run).toBeEnabled();
-    fireEvent.click(run);
+  it("refuses to run without a prompt or a spend cap above 0, and says why", async () => {
+    const { dialog, props } = renderTestRun();
+    const run = within(dialog).getByRole("button", { name: "Run" });
 
-    await waitFor(() => expect(start).toHaveBeenCalledWith("review-agent", {
-      tools: ["readItem"],
+    for (const [input, message] of [
+      [{ prompt: "   " }, "Enter a prompt."],
+      [{ amount: "" }, "Enter a spend cap above 0."],
+      [{ amount: "0" }, "Enter a spend cap above 0."],
+      [{ amount: "one" }, "Enter a spend cap above 0."],
+      [{ amount: "-1" }, "Enter a spend cap above 0."],
+    ] as const) {
+      fill(dialog, input);
+      fireEvent.click(run);
+      await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent(message));
+    }
+    expect(props.start).not.toHaveBeenCalled();
+  });
+
+  it("closes on Cancel and on Escape without starting a run", () => {
+    const { dialog, props } = renderTestRun();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Test run" }));
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Test run" }), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(props.start).not.toHaveBeenCalled();
+  });
+
+  it("starts a prompt-only run and opens its run page", async () => {
+    const { dialog, props } = renderTestRun();
+    fill(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run" }));
+
+    await waitFor(() => expect(props.start).toHaveBeenCalledWith("review-agent", {
+      tools: [],
       prompt: "Read the open item.",
       spendCap: { amount: "1.00", currency: "USD" },
     }));
-    const notifications = screen.getByRole("region", { name: "Notifications" });
-    expect(notifications).toHaveTextContent("Waiting for the backend…");
-    expect(notifications).toHaveTextContent("Status: Pending.");
-    expect(screen.getByRole("link", { name: "View run" })).toHaveAttribute("href", "/runs/run-request-1");
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/runs/run-request-1"));
   });
 
-  it("shows a refusal without linking to a run", async () => {
-    renderTestRun({
-      agentId: "review-agent",
-      envelopeTools: ["readItem"],
-      start: vi.fn(async () => ({ kind: "refused" as const, message: "Only the organization owner can manage agents." })),
+  it("sends only the chosen tools", async () => {
+    const { dialog, props } = renderTestRun();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "editItem" }));
+    fill(dialog, { amount: "2.50", currency: "EUR" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run" }));
+
+    await waitFor(() => expect(props.start).toHaveBeenCalledWith("review-agent", {
+      tools: ["editItem"],
+      prompt: "Read the open item.",
+      spendCap: { amount: "2.50", currency: "EUR" },
+    }));
+  });
+
+  it("keeps the dialog open with the reason when the run is refused", async () => {
+    const { dialog } = renderTestRun({
+      start: vi.fn(async () => ({ kind: "refused" as const, message: "Choose tools from this agent's tools, then try again." })),
     });
+    fill(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run" }));
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "readItem" }));
-    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Read the open item." } });
-    fireEvent.change(screen.getByLabelText("Spend cap"), { target: { value: "1.00" } });
-    fireEvent.change(screen.getByLabelText("Currency"), { target: { value: "USD" } });
-    fireEvent.click(screen.getByRole("button", { name: "Run" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("Only the organization owner can manage agents.");
-    expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Choose tools from this agent's tools, then try again.");
+    expect(router.push).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Test run" })).toBeVisible();
   });
 });
