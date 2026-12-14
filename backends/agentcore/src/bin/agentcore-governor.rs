@@ -81,13 +81,6 @@ const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const GRANT_SNAPSHOT_VALID_FOR_ENV: &str = "HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS";
 const PRIVATE_NETWORK_VPC_ENV: &str = "HYPERSHELL_PRIVATE_NETWORK_VPC_ID";
 const RUN_CANCEL_URL_ENV: &str = "HYPERSHELL_RUN_CANCEL_URL";
-const VALIDATE_PRIVATE_NETWORK_OPERATION: &str = "validatePrivateNetwork";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RenewalOperation {
-    Renew,
-    ValidatePrivateNetwork,
-}
 
 #[derive(Clone)]
 struct RenewalDiscovery {
@@ -340,13 +333,9 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             run_stops: renewal_run_stops(&api_url, &sdk_config)?,
             test_runs,
         };
-        return lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
-            invoke_renew(
-                startup.clone(),
-                secret_store.clone(),
-                discovery.clone(),
-                event.payload,
-            )
+        // Every invocation of the renewal function renews; its payload is not read.
+        return lambda_runtime::run(service_fn(move |_event: LambdaEvent<Value>| {
+            invoke_renew(startup.clone(), secret_store.clone(), discovery.clone())
         }))
         .await;
     }
@@ -393,12 +382,7 @@ async fn invoke_renew(
     startup: StartupConfig,
     secret_store: SecretsManagerCredentialSource,
     discovery: RenewalDiscovery,
-    invocation: Value,
 ) -> Result<(), lambda_runtime::Error> {
-    if renewal_operation(&invocation) == RenewalOperation::ValidatePrivateNetwork {
-        discovery.scanner.validate_private_network().await?;
-        return Ok(());
-    }
     let stored = load_registration_credential(&startup, secret_store).await?;
     let registration = RegistrationSecret::from_json(&stored)?;
     if let Err(error) = renew_registration(&registration, discovery.lease.clone()).await {
@@ -629,16 +613,6 @@ fn renewal_approval_sync(
     }))
 }
 
-fn renewal_operation(invocation: &Value) -> RenewalOperation {
-    if invocation.get("operation").and_then(Value::as_str)
-        == Some(VALIDATE_PRIVATE_NETWORK_OPERATION)
-    {
-        RenewalOperation::ValidatePrivateNetwork
-    } else {
-        RenewalOperation::Renew
-    }
-}
-
 fn renewal_private_network() -> Result<Option<PrivateNetworkBoundary>, io::Error> {
     let vpc_id = env::var(PRIVATE_NETWORK_VPC_ENV)
         .ok()
@@ -772,27 +746,4 @@ fn required_env(name: &str) -> Result<String, io::Error> {
         .ok()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| io::Error::other("Required Governor configuration is missing."))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selects_only_the_private_network_check_operation() {
-        assert_eq!(
-            renewal_operation(&serde_json::json!({
-                "operation": "validatePrivateNetwork"
-            })),
-            RenewalOperation::ValidatePrivateNetwork
-        );
-        assert_eq!(
-            renewal_operation(&serde_json::json!({})),
-            RenewalOperation::Renew
-        );
-        assert_eq!(
-            renewal_operation(&serde_json::json!({ "operation": "unknown" })),
-            RenewalOperation::Renew
-        );
-    }
 }
