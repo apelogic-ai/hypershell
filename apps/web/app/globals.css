@@ -12,6 +12,11 @@
 @media (prefers-reduced-motion: reduce) {
   .react-flow__edge.map-edge-animated path { animation: none; }
 }
+
+/* No text on screen below 8pt (11px); the library's attribution is 10px by default. */
+.react-flow__attribution {
+  font-size: 11px;
+}
 @import "tw-animate-css";
 
 /* HyperShell v3 control plane theme. Values are ported from the owner's v3 prototype, which follows
