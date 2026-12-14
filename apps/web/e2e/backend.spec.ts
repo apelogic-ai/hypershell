@@ -15,6 +15,36 @@ test.beforeEach(async ({ context, baseURL }) => {
 const rowTexts = async (table: Locator) =>
   (await table.getByRole("row").all()).slice(1).map((row) => row.getByRole("cell").allInnerTexts());
 
+// 8pt, the smallest text the map may show on screen.
+const MIN_TEXT_PX = 11;
+
+// Every visible text inside the root that shows smaller than 8pt on screen, scaled by the transforms above it (the map's
+// zoom). Empty when all of it is readable.
+async function textBelow8pt(root: Locator) {
+  return root.evaluate((element, minimum) => {
+    const scaleOf = (start: Element) => {
+      let scale = 1;
+      for (let item: Element | null = start; item !== null; item = item.parentElement) {
+        const transform = getComputedStyle(item).transform;
+        if (transform !== "none") scale *= new DOMMatrix(transform).a;
+      }
+      return scale;
+    };
+    const small: string[] = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const text = node.textContent?.trim() ?? "";
+      const parent = node.parentElement;
+      if (text === "" || parent === null || parent.getClientRects().length === 0) continue;
+      const style = getComputedStyle(parent);
+      if (style.visibility === "hidden") continue;
+      const px = Number.parseFloat(style.fontSize) * scaleOf(parent);
+      if (px < minimum - 0.01) small.push(`${px.toFixed(1)}px "${text.slice(0, 40)}"`);
+    }
+    return small;
+  }, MIN_TEXT_PX);
+}
+
 async function expectReadOnly(page: Page) {
   await expect(page.locator("main").getByRole("textbox")).toHaveCount(0);
   const buttons = page.locator("main").getByRole("button");
@@ -131,6 +161,19 @@ test("the backend opens on the complete neutral relationship map", async ({ page
   await expect(canvas.getByRole("button", { name: "Agent Ticket triage agent" })).toHaveAttribute("data-dimmed", "true");
   await expectReadOnly(page);
 });
+
+for (const inventory of ["reported", "harness"]) {
+  test(`no text on the ${inventory} map is smaller than 8pt at the default view`, async ({ page }) => {
+    await setFixture(`backends=one&inventory=${inventory}&scans=reset`);
+    await page.goto(PRODUCTION);
+    const canvas = page.getByTestId("backend-map-canvas");
+    await expect(canvas.locator(".react-flow__node").first()).toBeVisible();
+    expect(await textBelow8pt(page.locator("main"))).toEqual([]);
+    if (screenshotDirectory !== undefined) {
+      await page.screenshot({ path: join(screenshotDirectory, `text-size-${inventory}-desktop.png`), fullPage: true });
+    }
+  });
+}
 
 test("the Inventory tab lists resources, coverage and details", async ({ page }) => {
   await page.goto(`${PRODUCTION}?tab=inventory`);
@@ -333,6 +376,19 @@ test.describe("at phone width", () => {
     await expect(page.getByRole("complementary", { name: "Customer support agent details" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
+
+  for (const inventory of ["reported", "harness"]) {
+    test(`no text on the ${inventory} map is smaller than 8pt on a phone`, async ({ page }) => {
+      await setFixture(`backends=one&inventory=${inventory}&scans=reset`);
+      await page.goto(PRODUCTION);
+      await expect(page.getByTestId("backend-map-mobile").getByRole("button").first()).toBeVisible();
+      expect(await textBelow8pt(page.locator("main"))).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      if (screenshotDirectory !== undefined) {
+        await page.screenshot({ path: join(screenshotDirectory, `text-size-${inventory}-phone.png`), fullPage: true });
+      }
+    });
+  }
 
   test("the neutral Inventory tables stay inside the phone viewport", async ({ page }) => {
     await page.goto(`${PRODUCTION}?tab=inventory`);
