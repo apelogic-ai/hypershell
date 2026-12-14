@@ -55,7 +55,7 @@ export interface ConnectionSummary {
     displayName: string;
     connectionKind: string;
     backendRef: { id: string };
-    authorization: { mode: string; subjectRef?: string; requestedScopes?: string[] };
+    authorization: { mode: string; subjectRef?: string; requestedScopes?: string[]; identityChecks?: Partial<IdentityChecks> };
     parameters?: Record<string, string>;
   };
   status: {
@@ -81,13 +81,34 @@ export interface CreateConnectionInput {
   parameters: Record<string, string>;
   // The scopes the admin chose for this connection's credential.
   scopes: string[];
+  // How a delegated connection checks the account a person consents with; each is on unless turned off.
+  identityChecks?: IdentityChecks;
   encryptedValue: EncryptedConnectionValue;
 }
-export type ConnectionRequestBody = Omit<CreateConnectionInput, "mode" | "scopes"> & {
+export interface IdentityChecks {
+  accountEmail: boolean;
+  sameAsSignIn: boolean;
+  verifiedSignInEmail: boolean;
+}
+export const IDENTITY_CHECKS_ON: IdentityChecks = { accountEmail: true, sameAsSignIn: true, verifiedSignInEmail: true };
+export type ConnectionRequestBody = Omit<CreateConnectionInput, "mode" | "scopes" | "identityChecks"> & {
   authorization:
     | { mode: "service"; requestedScopes: string[] }
-    | { mode: "delegated"; subjectRef: string; requestedScopes: string[] };
+    | { mode: "delegated"; subjectRef: string; requestedScopes: string[]; identityChecks?: Partial<IdentityChecks> };
 };
+
+// Only the checks the admin turned off are sent; undefined when the checks are malformed or matching emails is
+// kept without what it needs.
+function relaxedChecks(value: unknown): Partial<IdentityChecks> | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "object" || value === null) return null;
+  const entries = Object.entries(value);
+  if (entries.some(([name, check]) => !Object.hasOwn(IDENTITY_CHECKS_ON, name) || typeof check !== "boolean")) return null;
+  const checks = { ...IDENTITY_CHECKS_ON, ...(value as Partial<IdentityChecks>) };
+  if (checks.sameAsSignIn && (!checks.accountEmail || !checks.verifiedSignInEmail)) return null;
+  const off = Object.fromEntries(Object.entries(checks).filter(([, check]) => !check));
+  return Object.keys(off).length === 0 ? undefined : off;
+}
 
 function isScopeList(value: unknown): value is string[] {
   return Array.isArray(value) &&
@@ -201,6 +222,8 @@ export function connectionRequestBody(
     !displayName ||
     !parametersMatch(input.parameters ?? {}, declaration.parameters) ||
     !isScopeList(input.scopes) ||
+    (input.mode === "service" && input.identityChecks !== undefined) ||
+    relaxedChecks(input.identityChecks) === null ||
     value?.format !== "encrypted" ||
     value.version !== 2 ||
     value.suite !== CONNECTION_VALUE_SUITE ||
@@ -241,6 +264,10 @@ export function connectionRequestBody(
           mode: "delegated",
           subjectRef: subjectRef!,
           requestedScopes: [...input.scopes],
+          ...(() => {
+            const off = relaxedChecks(input.identityChecks);
+            return off === undefined || off === null ? {} : { identityChecks: off };
+          })(),
         },
   };
 }

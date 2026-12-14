@@ -2545,8 +2545,40 @@ export interface ConnectionCreate {
   name: string;
   displayName?: string;
   encryptedValue?: components["schemas"]["ConnectionCreateRequest"]["encryptedValue"];
-  authorization: { mode: string; subjectRef?: string; requestedScopes?: string[] };
+  authorization: { mode: string; subjectRef?: string; requestedScopes?: string[]; identityChecks?: IdentityChecks };
   parameters?: Record<string, string>;
+}
+
+// How a delegated connection checks the account a person consents with. Each check is on unless the admin set
+// it to false; absent means on.
+interface IdentityChecks {
+  accountEmail?: boolean;
+  sameAsSignIn?: boolean;
+  verifiedSignInEmail?: boolean;
+}
+
+function identityChecks(value: unknown): IdentityChecks {
+  const input = record(value);
+  if (input === undefined) throw new ApiError(400, "INVALID_REQUEST", "The identityChecks field must be an object.");
+  exactProperties(input, ["accountEmail", "sameAsSignIn", "verifiedSignInEmail"], "identityChecks");
+  if (Object.values(input).some((check) => typeof check !== "boolean")) {
+    throw new ApiError(400, "INVALID_REQUEST", "Each identity check must be true or false.");
+  }
+  const checks = input as IdentityChecks;
+  if (effectiveIdentityChecks(checks).sameAsSignIn &&
+    (checks.accountEmail === false || checks.verifiedSignInEmail === false)) {
+    throw new ApiError(400, "INVALID_REQUEST",
+      "Comparing with the sign-in email needs the account's email and a verified sign-in email.");
+  }
+  return checks;
+}
+
+function effectiveIdentityChecks(checks: IdentityChecks | undefined): Required<IdentityChecks> {
+  return {
+    accountEmail: checks?.accountEmail ?? true,
+    sameAsSignIn: checks?.sameAsSignIn ?? true,
+    verifiedSignInEmail: checks?.verifiedSignInEmail ?? true,
+  };
 }
 
 function agentRegistrationRequest(value: unknown): RegisteredAgent {
@@ -2638,7 +2670,7 @@ export function connectionCreateRequest(value: unknown): ConnectionCreate {
   }
   const authorization = record(input.authorization);
   if (authorization === undefined) throw new ApiError(400, "INVALID_REQUEST", "The authorization field must be an object.");
-  exactProperties(authorization, ["mode", "subjectRef", "requestedScopes"], "connection authorization");
+  exactProperties(authorization, ["mode", "subjectRef", "requestedScopes", "identityChecks"], "connection authorization");
   const mode = requiredString(authorization.mode, "authorization mode");
   const subjectRef = authorization.subjectRef === undefined ? undefined : requiredString(authorization.subjectRef, "subjectRef");
   if (mode === "service" && subjectRef !== undefined) {
@@ -2646,6 +2678,10 @@ export function connectionCreateRequest(value: unknown): ConnectionCreate {
   }
   if (mode === "delegated" && subjectRef === undefined) {
     throw new ApiError(400, "INVALID_REQUEST", "A delegated connection names its contributing user in subjectRef.");
+  }
+  const checks = authorization.identityChecks === undefined ? undefined : identityChecks(authorization.identityChecks);
+  if (checks !== undefined && mode !== "delegated") {
+    throw new ApiError(400, "INVALID_REQUEST", "Only a delegated connection checks the account a person consents with.");
   }
   // The admin's own choice for either mode, kept as given; absent leaves the backend's default for the mode.
   const requestedScopes = authorization.requestedScopes === undefined
@@ -2675,6 +2711,7 @@ export function connectionCreateRequest(value: unknown): ConnectionCreate {
       mode,
       ...(subjectRef === undefined ? {} : { subjectRef }),
       ...(requestedScopes === undefined ? {} : { requestedScopes }),
+      ...(checks === undefined ? {} : { identityChecks: checks }),
     },
   };
 }
@@ -3328,7 +3365,10 @@ class PortalStore {
       const scopes = connection.spec.authorization.requestedScopes ?? authorization.scopes;
       const apiAuthorization = "owner" in authorization ? undefined : authorization;
       const backendOwned = apiAuthorization === undefined;
-      if (backendOwned && (identity.email === undefined || identity.emailVerified !== true)) {
+      const checks = effectiveIdentityChecks(connection.spec.authorization.identityChecks);
+      // The sign-in email is handed to the backend only while it compares accounts.
+      const subjectEmail = backendOwned && checks.sameAsSignIn ? identity.email : undefined;
+      if (backendOwned && checks.verifiedSignInEmail && (identity.email === undefined || identity.emailVerified !== true)) {
         throw new ApiError(
           403,
           "PERMISSION_DENIED",
@@ -3344,9 +3384,10 @@ class PortalStore {
       const digest = hashSecret(canonicalJson({
         connectionId,
         subjectRef: identity.userId,
-        ...(backendOwned ? { subjectEmail: identity.email } : {}),
+        ...(subjectEmail === undefined ? {} : { subjectEmail }),
         authorization,
         scopes,
+        identityChecks: checks,
         ...(clientId === undefined ? {} : { clientId }),
       }));
       await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`${identity.tenantId}:${idempotencyKey}`}, 0))`;
@@ -3394,7 +3435,7 @@ class PortalStore {
           },
           subjectRef: identity.userId,
           ...(backendOwned
-            ? { consentOwner: "backend" as const, subjectEmail: identity.email! }
+            ? { consentOwner: "backend" as const, ...(subjectEmail === undefined ? {} : { subjectEmail }) }
             : {}),
         },
         status: { observedGeneration: 1, conditions: [], phase: "Pending" },

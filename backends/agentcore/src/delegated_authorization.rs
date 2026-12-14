@@ -28,7 +28,8 @@ pub struct AuthorizationRequest {
     pub connection_id: String,
     pub connection_resource_version: String,
     pub subject_ref: String,
-    pub subject_email: String,
+    /// The subject's provider-verified sign-in email, present while the connection compares accounts.
+    pub subject_email: Option<String>,
     pub phase: AuthorizationPhase,
     pub session_uri: Option<String>,
 }
@@ -52,6 +53,53 @@ pub struct DelegatedConnection {
     pub parameters: BTreeMap<String, String>,
     /// The scopes the admin chose; absent on a connection made before admins chose scopes.
     pub scopes: Option<Vec<String>>,
+    pub identity_checks: IdentityChecks,
+}
+
+/// Which checks of the consenting account the admin kept on for a connection. Every check is on unless the admin
+/// turned it off. Whether the sign-in email must be provider-verified is the control plane's check.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IdentityChecks {
+    /// The consenting account must show an email.
+    pub account_email: bool,
+    /// The consenting account's email must be the person's sign-in email. Comparing needs the account's email,
+    /// so this check reads it whatever `account_email` says.
+    pub same_as_sign_in: bool,
+}
+
+impl Default for IdentityChecks {
+    fn default() -> Self {
+        Self {
+            account_email: true,
+            same_as_sign_in: true,
+        }
+    }
+}
+
+impl IdentityChecks {
+    /// Reads the connection's checks: absent means all on; anything but known checks set to true or false is
+    /// not taken.
+    fn from_authorization(authorization: &Value) -> Option<Self> {
+        let Some(checks) = authorization.get("identityChecks") else {
+            return Some(Self::default());
+        };
+        let checks = checks.as_object()?;
+        if checks.keys().any(|key| {
+            !["accountEmail", "sameAsSignIn", "verifiedSignInEmail"].contains(&key.as_str())
+        }) {
+            return None;
+        }
+        let check = |name: &str| match checks.get(name) {
+            None => Some(true),
+            Some(value) => value.as_bool(),
+        };
+        // The control plane's check is still read, so a value that isn't true or false is refused here too.
+        check("verifiedSignInEmail")?;
+        Some(Self {
+            account_email: check("accountEmail")?,
+            same_as_sign_in: check("sameAsSignIn")?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,6 +128,8 @@ impl AuthorizationWork {
                 let connection = connections.get(&request.connection_id)?.clone();
                 if request.connection_resource_version != connection.resource_version
                     || request.subject_ref != connection.subject_ref
+                    || (connection.identity_checks.same_as_sign_in
+                        && request.subject_email.is_none())
                 {
                     return None;
                 }
@@ -125,7 +175,10 @@ impl AuthorizationRequest {
                 .as_str()?
                 .to_owned(),
             subject_ref: spec.get("subjectRef")?.as_str()?.to_owned(),
-            subject_email: spec.get("subjectEmail")?.as_str()?.to_owned(),
+            subject_email: match spec.get("subjectEmail") {
+                None => None,
+                Some(email) => Some(email.as_str()?.to_owned()),
+            },
             phase,
             session_uri: status
                 .get("sessionUri")
@@ -168,6 +221,7 @@ impl DelegatedConnection {
                     .filter(|scopes| valid_scopes(scopes))?,
             ),
         };
+        let identity_checks = IdentityChecks::from_authorization(spec.get("authorization")?)?;
         let parameters = match spec.get("parameters") {
             None => BTreeMap::new(),
             Some(parameters) => parameters
@@ -194,6 +248,7 @@ impl DelegatedConnection {
             target_ref: status.get("targetRef")?.as_str()?.to_owned(),
             parameters,
             scopes,
+            identity_checks,
         })
     }
 }
@@ -402,6 +457,12 @@ pub async fn advance_authorization(
             return failed_after_provider_cleanup(work, vault, DIFFERENT_ACCOUNT_REASON).await;
         }
     };
+    let checks = work.connection.identity_checks;
+    // With both account checks off, the account is whatever the person approved with: nothing is read.
+    if !checks.account_email && !checks.same_as_sign_in {
+        drop(access_token);
+        return AuthorizationOutcome::Active;
+    }
     let vendor_email = match verifier
         .email(&access_token, &work.recipe, &work.connection.parameters)
         .await
@@ -413,16 +474,20 @@ pub async fn advance_authorization(
             return failed_after_provider_cleanup(work, vault, DIFFERENT_ACCOUNT_REASON).await;
         }
     };
+    drop(access_token);
     let Some(vendor_email) = vendor_email else {
-        drop(access_token);
         return failed_after_provider_cleanup(work, vault, MISSING_EMAIL_REASON).await;
     };
-    let matches = vendor_email
-        .trim()
-        .eq_ignore_ascii_case(work.request.subject_email.trim());
-    drop(access_token);
-    if !matches {
-        return failed_after_provider_cleanup(work, vault, DIFFERENT_ACCOUNT_REASON).await;
+    if checks.same_as_sign_in {
+        // The request was joined only with the sign-in email while this check is on.
+        let matches = work
+            .request
+            .subject_email
+            .as_deref()
+            .is_some_and(|email| vendor_email.trim().eq_ignore_ascii_case(email.trim()));
+        if !matches {
+            return failed_after_provider_cleanup(work, vault, DIFFERENT_ACCOUNT_REASON).await;
+        }
     }
     AuthorizationOutcome::Active
 }
