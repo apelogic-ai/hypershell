@@ -34,6 +34,7 @@ use hypershell_agentcore::{
     governor::{RunInput, execute_durably},
     grant_sync::{HttpFlowGrantClient, sync_flow_grants},
     held_run::{HttpHeldRunReporter, report_held_runs},
+    run_admission_report::{HttpAdmittedRunReporter, report_admitted_runs},
     run_stop::{AwsRunCanceller, HttpRunStopControl, reconcile_run_stops},
     startup::{
         RegistrationInvocationResult, RegistrationSecret, StartupConfig, StartupMode,
@@ -80,13 +81,6 @@ const GRANT_TABLE_ENV: &str = "HYPERSHELL_GRANT_TABLE";
 const GRANT_SNAPSHOT_VALID_FOR_ENV: &str = "HYPERSHELL_GRANT_SNAPSHOT_VALID_FOR_SECONDS";
 const PRIVATE_NETWORK_VPC_ENV: &str = "HYPERSHELL_PRIVATE_NETWORK_VPC_ID";
 const RUN_CANCEL_URL_ENV: &str = "HYPERSHELL_RUN_CANCEL_URL";
-const VALIDATE_PRIVATE_NETWORK_OPERATION: &str = "validatePrivateNetwork";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RenewalOperation {
-    Renew,
-    ValidatePrivateNetwork,
-}
 
 #[derive(Clone)]
 struct RenewalDiscovery {
@@ -99,6 +93,7 @@ struct RenewalDiscovery {
     grant_sync: Option<RenewalGrantSync>,
     entry_gateway: Option<RenewalEntryGateway>,
     held_reports: Option<RenewalHeldReports>,
+    admission_reports: Option<RenewalAdmissionReports>,
     approval_sync: Option<RenewalApprovalSync>,
     connections: Option<RenewalConnections>,
     authorization: Option<RenewalAuthorization>,
@@ -147,6 +142,12 @@ struct RenewalEntryGateway {
     updater: EntryGatewayUpdater,
     gateway_id: String,
     interceptor_arn: String,
+}
+
+#[derive(Clone)]
+struct RenewalAdmissionReports {
+    reporter: HttpAdmittedRunReporter,
+    store: DynamoAuthorityStore,
 }
 
 #[derive(Clone)]
@@ -302,6 +303,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             grant_sync,
             entry_gateway,
             held_reports: renewal_held_reports(&api_url, DynamoClient::new(&sdk_config)),
+            admission_reports: renewal_admission_reports(&api_url, DynamoClient::new(&sdk_config)),
             connections: env::var(CONNECTION_PROVISIONER_FUNCTION_ENV)
                 .ok()
                 .filter(|value| !value.is_empty())
@@ -331,13 +333,9 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             run_stops: renewal_run_stops(&api_url, &sdk_config)?,
             test_runs,
         };
-        return lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
-            invoke_renew(
-                startup.clone(),
-                secret_store.clone(),
-                discovery.clone(),
-                event.payload,
-            )
+        // Every invocation of the renewal function renews; its payload is not read.
+        return lambda_runtime::run(service_fn(move |_event: LambdaEvent<Value>| {
+            invoke_renew(startup.clone(), secret_store.clone(), discovery.clone())
         }))
         .await;
     }
@@ -384,12 +382,7 @@ async fn invoke_renew(
     startup: StartupConfig,
     secret_store: SecretsManagerCredentialSource,
     discovery: RenewalDiscovery,
-    invocation: Value,
 ) -> Result<(), lambda_runtime::Error> {
-    if renewal_operation(&invocation) == RenewalOperation::ValidatePrivateNetwork {
-        discovery.scanner.validate_private_network().await?;
-        return Ok(());
-    }
     let stored = load_registration_credential(&startup, secret_store).await?;
     let registration = RegistrationSecret::from_json(&stored)?;
     if let Err(error) = renew_registration(&registration, discovery.lease.clone()).await {
@@ -441,6 +434,22 @@ async fn invoke_renew(
             &held_reports.reporter,
         )
         .await?;
+    }
+    // Runs the entry admitted reach the control plane from here, never from the run path. A run that cannot be
+    // reported now is tried again next time and never ends the renewal.
+    if let Some(admission_reports) = &discovery.admission_reports
+        && let Err(error) = report_admitted_runs(
+            &registration,
+            discovery
+                .test_runs
+                .as_ref()
+                .map(|test_runs| test_runs.principal.as_str()),
+            &admission_reports.store,
+            &admission_reports.reporter,
+        )
+        .await
+    {
+        eprintln!("{error}");
     }
     let mut schedule = discovery.schedule.lock().await;
     let discovery_result = run_discovery(
@@ -542,6 +551,19 @@ async fn invoke_provisioner(
     }
 }
 
+fn renewal_admission_reports(
+    api_url: &str,
+    dynamo: DynamoClient,
+) -> Option<RenewalAdmissionReports> {
+    let table_name = env::var(AUTHORITY_TABLE_ENV)
+        .ok()
+        .filter(|value| !value.is_empty())?;
+    Some(RenewalAdmissionReports {
+        reporter: HttpAdmittedRunReporter::new(api_url),
+        store: DynamoAuthorityStore::new(dynamo, table_name),
+    })
+}
+
 fn renewal_held_reports(api_url: &str, dynamo: DynamoClient) -> Option<RenewalHeldReports> {
     let table_name = env::var(AUTHORITY_TABLE_ENV)
         .ok()
@@ -589,16 +611,6 @@ fn renewal_approval_sync(
         store: DynamoAuthorityStore::new(dynamo, table_name),
         keys,
     }))
-}
-
-fn renewal_operation(invocation: &Value) -> RenewalOperation {
-    if invocation.get("operation").and_then(Value::as_str)
-        == Some(VALIDATE_PRIVATE_NETWORK_OPERATION)
-    {
-        RenewalOperation::ValidatePrivateNetwork
-    } else {
-        RenewalOperation::Renew
-    }
 }
 
 fn renewal_private_network() -> Result<Option<PrivateNetworkBoundary>, io::Error> {
@@ -734,27 +746,4 @@ fn required_env(name: &str) -> Result<String, io::Error> {
         .ok()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| io::Error::other("Required Governor configuration is missing."))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selects_only_the_private_network_check_operation() {
-        assert_eq!(
-            renewal_operation(&serde_json::json!({
-                "operation": "validatePrivateNetwork"
-            })),
-            RenewalOperation::ValidatePrivateNetwork
-        );
-        assert_eq!(
-            renewal_operation(&serde_json::json!({})),
-            RenewalOperation::Renew
-        );
-        assert_eq!(
-            renewal_operation(&serde_json::json!({ "operation": "unknown" })),
-            RenewalOperation::Renew
-        );
-    }
 }

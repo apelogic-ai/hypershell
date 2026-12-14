@@ -297,13 +297,6 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
 
   assert {
     condition = (
-      aws_lambda_invocation.private_network_check[0].function_name == aws_lambda_function.governor_renewal.function_name &&
-      jsondecode(aws_lambda_invocation.private_network_check[0].input) == {
-        operation = "validatePrivateNetwork"
-      } &&
-      aws_lambda_invocation.private_network_check[0].lifecycle_scope == "CREATE_ONLY" &&
-      toset(keys(aws_lambda_invocation.private_network_check[0].triggers)) == toset(["governed_runtime_arns", "vpc_id"]) &&
-      aws_lambda_invocation.private_network_check[0].triggers.vpc_id == local.private_network.vpc_id &&
       # Names carry one trailing dot, the form the service stores, so a later plan shows no change.
       toset(aws_route53_resolver_firewall_domain_list.runtime_allowed[0].domains) == toset([
         "updates.example.invalid.",
@@ -330,45 +323,17 @@ run "allows_only_required_and_declared_dns_domains_in_the_runtime_vpc" {
     error_message = "The Runtime VPC must allow only required and declared domains before blocking every other query."
   }
 
-  assert {
-    condition = length(regexall(
-      "resource\\s+\"aws_route53_resolver_firewall_rule_group_association\"\\s+\"runtime\"\\s+\\{.*depends_on\\s*=\\s*\\[[^]]*aws_lambda_invocation\\.private_network_check",
-      replace(file("${path.module}/network.tf"), "\n", " ")
-    )) == 1
-    error_message = "The DNS firewall association must wait for the private-network Runtime check."
-  }
-
-  assert {
-    condition = length(regexall(
-      "resource\\s+\"aws_lambda_invocation\"\\s+\"private_network_check\"\\s+\\{.*depends_on\\s*=\\s*\\[[^]]*time_sleep\\.renewal_iam_propagation",
-      replace(file("${path.module}/network.tf"), "\n", " ")
-    )) == 1
-    error_message = "The private-network check invokes the renewal role right after its policies change, so it must wait for IAM propagation."
-  }
-}
-
-run "reruns_private_network_check_when_protected_inputs_change" {
-  command = plan
-
-  variables {
-    private_network = merge(var.private_network, {
-      vpc_id = "vpc-11111111111111111"
-    })
-    runtime = null
-    governed_runtimes = [{
-      arn           = "arn:aws:bedrock-agentcore:us-east-2:111122223333:runtime/existing"
-      endpoint_name = "DEFAULT"
-    }]
-  }
-
+  # A governed VPC shared with ungoverned runtimes is a discovery finding with a fix, never an apply refusal: nothing in
+  # the module invokes a check that could fail the apply, and the DNS firewall association waits on no such check.
   assert {
     condition = (
-      aws_lambda_invocation.private_network_check[0].triggers.vpc_id == "vpc-11111111111111111" &&
-      toset(jsondecode(aws_lambda_invocation.private_network_check[0].triggers.governed_runtime_arns)) == toset([
-        "arn:aws:bedrock-agentcore:us-east-2:111122223333:runtime/existing",
-      ])
+      length(regexall("validatePrivateNetwork|private_network_check", join("\n", [for name in fileset(path.module, "*.tf") : file("${path.module}/${name}")]))) == 0 &&
+      length(regexall(
+        "resource\\s+\"aws_route53_resolver_firewall_rule_group_association\"\\s+\"runtime\"\\s+\\{[^}]*depends_on",
+        replace(file("${path.module}/network.tf"), "\n", " ")
+      )) == 0
     )
-    error_message = "Changing the governed VPC or Runtime set must replace and rerun the private-network check."
+    error_message = "A shared governed VPC must be reported by discovery, never refused at apply."
   }
 }
 
@@ -449,7 +414,6 @@ run "allows_discovery_only_without_private_network_inputs" {
       length(aws_bedrockagentcore_agent_runtime.agent) == 0 &&
       length(aws_iam_role_policy.runtime_network_boundary) == 0 &&
       length(aws_route53_resolver_firewall_rule_group.runtime) == 0 &&
-      length(aws_lambda_invocation.private_network_check) == 0 &&
       length(aws_wafv2_web_acl.entry) == 0 &&
       length(aws_vpc_endpoint.runtime_interface) == 0
     )

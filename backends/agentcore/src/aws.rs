@@ -6,6 +6,7 @@ use crate::{
     grant_sync::GrantSnapshotWriter,
     held_run::{HeldRunError, HeldRunStore},
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
+    run_admission_report::{AdmittedRun, AdmittedRunStore, RunReportError},
     run_status::{
         RefusedRunWriter, RunRecord, RunState, RunStatusError, RunStatusReader, RunStatusWriter,
     },
@@ -967,6 +968,183 @@ impl HeldRunStore for DynamoAuthorityStore {
                     return Ok(reports);
                 }
             }
+        }
+    }
+}
+
+// One run-report pass reads at most ADMISSION_SCAN_PAGES pages of ADMISSION_SCAN_PAGE items and returns at most the
+// requested number of reportable runs. Where it stopped is kept in the authority table itself, right after the last
+// run it returned, so the next pass, warm or cold, continues there; after the table's last page it starts over.
+pub const ADMISSION_SCAN_PAGE: i32 = 100;
+pub const ADMISSION_SCAN_PAGES: usize = 10;
+// The one authority-table item that is not a run. It has no caller or runtime, so no run scan or read admits it.
+pub const ADMISSION_REPORT_CURSOR_KEY: &str = "hypershell:run-report-cursor";
+
+impl DynamoAuthorityStore {
+    async fn report_cursor(&self) -> Result<Option<String>, RunReportError> {
+        let output = self
+            .client
+            .get_item()
+            .table_name(&self.table_name)
+            .key(
+                "run_id",
+                AttributeValue::S(ADMISSION_REPORT_CURSOR_KEY.to_owned()),
+            )
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(|_| RunReportError)?;
+        Ok(output
+            .item
+            .and_then(|item| {
+                item.get("after_run_id")
+                    .and_then(|value| value.as_s().ok())
+                    .cloned()
+            })
+            .filter(|value| !value.is_empty()))
+    }
+
+    async fn save_report_cursor(&self, after: Option<String>) -> Result<(), RunReportError> {
+        let update = self.client.update_item().table_name(&self.table_name).key(
+            "run_id",
+            AttributeValue::S(ADMISSION_REPORT_CURSOR_KEY.to_owned()),
+        );
+        let update = match after {
+            Some(run_id) => update
+                .update_expression("SET after_run_id = :after")
+                .expression_attribute_values(":after", AttributeValue::S(run_id)),
+            None => update.update_expression("REMOVE after_run_id"),
+        };
+        update.send().await.map(|_| ()).map_err(|_| RunReportError)
+    }
+}
+
+// A run row the reporter can send: a caller other than the backend's own invoker, a grant digest, and times the report
+// can express. Anything else is skipped here, so it never takes one of the pass's report slots.
+fn reportable_run(
+    item: &HashMap<String, AttributeValue>,
+    own_invoker: Option<&str>,
+) -> Option<AdmittedRun> {
+    let string = |name: &str| {
+        item.get(name)
+            .and_then(|value| value.as_s().ok())
+            .filter(|value| !value.is_empty())
+            .cloned()
+    };
+    let number = |name: &str| {
+        item.get(name)
+            .and_then(|value| value.as_n().ok())
+            .and_then(|value| value.parse::<i64>().ok())
+    };
+    let run_id = string("run_id")?;
+    let caller_principal = string("caller_principal")?;
+    let runtime_arn = string("runtime_arn")?;
+    let created_at = number("created_at")?;
+    let updated_at = number("updated_at").unwrap_or(created_at);
+    let grant_digest = string("grant_digest").or_else(|| string("reported_grant_digest"))?;
+    if own_invoker == Some(caller_principal.as_str())
+        || jiff::Timestamp::from_second(created_at).is_err()
+        || jiff::Timestamp::from_second(updated_at).is_err()
+    {
+        return None;
+    }
+    Some(AdmittedRun {
+        run_id,
+        grant_digest: Some(grant_digest),
+        agent_ref: string("agent_id").unwrap_or(runtime_arn),
+        harness_id: string("harness_id"),
+        caller_principal,
+        state: string("state").unwrap_or_else(|| RunState::Admitted.as_str().to_owned()),
+        created_at,
+        updated_at,
+    })
+}
+
+impl AdmittedRunStore for DynamoAuthorityStore {
+    fn pending_reports(
+        &self,
+        own_invoker: Option<&str>,
+        max: usize,
+    ) -> impl Future<Output = Result<Vec<AdmittedRun>, RunReportError>> + Send {
+        let store = self.clone();
+        let own_invoker = own_invoker.map(str::to_owned);
+        async move {
+            let mut runs = Vec::new();
+            let mut start = store.report_cursor().await?;
+            for _ in 0..ADMISSION_SCAN_PAGES {
+                let output = store
+                    .client
+                    .scan()
+                    .table_name(&store.table_name)
+                    .limit(ADMISSION_SCAN_PAGE)
+                    .filter_expression(
+                        "attribute_exists(caller_principal) AND attribute_exists(runtime_arn) AND (attribute_not_exists(reported_state) OR reported_state <> #state)",
+                    )
+                    .expression_attribute_names("#state", "state")
+                    .set_exclusive_start_key(start.take().map(|run_id| {
+                        HashMap::from([("run_id".to_owned(), AttributeValue::S(run_id))])
+                    }))
+                    .send()
+                    .await
+                    .map_err(|_| RunReportError)?;
+                for item in output.items.unwrap_or_default() {
+                    if let Some(run) = reportable_run(&item, own_invoker.as_deref()) {
+                        let run_id = run.run_id.clone();
+                        runs.push(run);
+                        if runs.len() >= max {
+                            store.save_report_cursor(Some(run_id)).await?;
+                            return Ok(runs);
+                        }
+                    }
+                }
+                start = output.last_evaluated_key.and_then(|key| {
+                    key.get("run_id")
+                        .and_then(|value| value.as_s().ok())
+                        .cloned()
+                });
+                if start.is_none() {
+                    break;
+                }
+            }
+            store.save_report_cursor(start).await?;
+            Ok(runs)
+        }
+    }
+
+    fn mark_reported(
+        &self,
+        run: &AdmittedRun,
+        grant_digest: &str,
+    ) -> impl Future<Output = Result<(), RunReportError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run.run_id.clone();
+        let state = run.state.clone();
+        let grant_digest = grant_digest.to_owned();
+        async move {
+            // Only while the run is still in the reported state: a later change is reported on the next renewal.
+            client
+                .update_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .update_expression(
+                    "SET reported_state = :state, reported_grant_digest = :grant_digest",
+                )
+                // The run must still exist: an update never recreates a deleted run's row.
+                .condition_expression(
+                    "attribute_exists(run_id) AND (#state = :state OR (attribute_not_exists(#state) AND :state = :admitted))",
+                )
+                .expression_attribute_names("#state", "state")
+                .expression_attribute_values(":state", AttributeValue::S(state))
+                .expression_attribute_values(":grant_digest", AttributeValue::S(grant_digest))
+                .expression_attribute_values(
+                    ":admitted",
+                    AttributeValue::S(RunState::Admitted.as_str().to_owned()),
+                )
+                .send()
+                .await
+                .map(|_| ())
+                .map_err(|_| RunReportError)
         }
     }
 }

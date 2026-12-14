@@ -429,7 +429,7 @@ optional boundary.
 - `aws_iam_role_policy.entry_gateway_runtime`, `aws_iam_role_policy.cancel_runtime`, `aws_iam_role_policy.governor_renewal_entry_gateway`, `aws_iam_role_policy.governor_renewal_cancel`
 - `aws_route53_resolver_firewall_domain_list.runtime_allowed`, `aws_route53_resolver_firewall_domain_list.runtime_blocked`
 - `aws_route53_resolver_firewall_rule_group.runtime`, `aws_route53_resolver_firewall_rule.runtime_allowed`, `aws_route53_resolver_firewall_rule.runtime_blocked`, `aws_route53_resolver_firewall_rule_group_association.runtime`
-- `aws_iam_role_policy.runtime_network_boundary`, `aws_lambda_invocation.private_network_check`
+- `aws_iam_role_policy.runtime_network_boundary`
 - `aws_wafv2_ip_set.entry`, `aws_wafv2_web_acl.entry`, `aws_wafv2_web_acl_association.entry`
 
 The backend module can declare `aws_vpc_endpoint.runtime_interface` for its
