@@ -283,13 +283,6 @@ export function RunDetailView({ detail, events, requestStop, context = {} }: {
           ))}</ul>
         </Section>
       )}
-      {detail.outputs.length === 0 ? null : (
-        <Section id="outputs" title="Outputs">
-          <ul className="rows">{detail.outputs.map((output) => (
-            <li key={`${output.name}-${output.mediaType}`}><strong>{output.name}</strong><span>{output.mediaType}</span></li>
-          ))}</ul>
-        </Section>
-      )}
       <details className="rounded-card border border-border bg-background px-4 py-3">
         <summary className="cursor-pointer text-sm font-semibold">Details</summary>
         <div className="mt-3 grid gap-4">
@@ -300,6 +293,13 @@ export function RunDetailView({ detail, events, requestStop, context = {} }: {
             <Section id="connections" title="Connections">
               <ul className="rows">{detail.connections.map((connection) => (
                 <li key={connection.id}><Link href={connectionHref}>{connection.id}</Link></li>
+              ))}</ul>
+            </Section>
+          )}
+          {detail.outputs.length === 0 ? null : (
+            <Section id="outputs" title="Outputs">
+              <ul className="rows">{detail.outputs.map((output) => (
+                <li key={`${output.name}-${output.mediaType}`}><strong>{output.name}</strong><span>{output.mediaType}</span></li>
               ))}</ul>
             </Section>
           )}

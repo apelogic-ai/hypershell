@@ -159,8 +159,11 @@ describe("RunDetailView", () => {
     expect(screen.getAllByText("Needs approval")).toHaveLength(1);
     expect(screen.queryByText("This call needs approval.")).toBeNull();
     expect(screen.getAllByText(/Not executed/u)).toHaveLength(2);
-    expect(screen.getByText("summary")).toBeVisible();
-    expect(screen.getByText("text/plain")).toBeVisible();
+    // Output names alone read as an empty answer, so they sit under Details until the answer itself is shown.
+    const details = screen.getByText("Details").closest("details")!;
+    expect(within(details).getByText("summary")).toBeInTheDocument();
+    expect(within(details).getByText("text/plain")).toBeInTheDocument();
+    expect(screen.getByText("summary")).not.toBeVisible();
     expect(document.body.textContent).not.toContain("artifact://");
   });
 
