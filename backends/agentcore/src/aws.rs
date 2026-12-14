@@ -5,7 +5,7 @@ use crate::{
     grant_source::{FlowGrantStore, GrantReadError, GrantSnapshot},
     grant_sync::GrantSnapshotWriter,
     held_run::{HeldRunError, HeldRunStore},
-    interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
+    interceptor::{AuthorityStore, CallRecorder, HeldRunAuthority, StoreError, ToolVerdict},
     run_admission_report::{AdmittedRun, AdmittedRunStore, RunReportError},
     run_status::{
         RefusedRunWriter, RunRecord, RunState, RunStatusError, RunStatusReader, RunStatusWriter,
@@ -14,6 +14,7 @@ use crate::{
         CredentialSource, LeaseClient, LeaseRenewalError, RegistrationSecret,
         RegistrationSecretWriter,
     },
+    tool_verdict_report::{PendingVerdicts, ToolVerdictStore, VerdictReportError},
 };
 use aws_sdk_bedrockagentcore::Client as RuntimeClient;
 use aws_sdk_bedrockagentcore::operation::invoke_agent_runtime::InvokeAgentRuntimeError;
@@ -982,18 +983,28 @@ pub const ADMISSION_REPORT_CURSOR_KEY: &str = "hypershell:run-report-cursor";
 
 impl DynamoAuthorityStore {
     async fn report_cursor(&self) -> Result<Option<String>, RunReportError> {
+        self.scan_cursor(ADMISSION_REPORT_CURSOR_KEY)
+            .await
+            .map_err(|()| RunReportError)
+    }
+
+    async fn save_report_cursor(&self, after: Option<String>) -> Result<(), RunReportError> {
+        self.save_scan_cursor(ADMISSION_REPORT_CURSOR_KEY, after)
+            .await
+            .map_err(|()| RunReportError)
+    }
+
+    // Where a reporting scan stopped, kept on its own row so a cold renewal continues from there.
+    async fn scan_cursor(&self, key: &str) -> Result<Option<String>, ()> {
         let output = self
             .client
             .get_item()
             .table_name(&self.table_name)
-            .key(
-                "run_id",
-                AttributeValue::S(ADMISSION_REPORT_CURSOR_KEY.to_owned()),
-            )
+            .key("run_id", AttributeValue::S(key.to_owned()))
             .consistent_read(true)
             .send()
             .await
-            .map_err(|_| RunReportError)?;
+            .map_err(|_| ())?;
         Ok(output
             .item
             .and_then(|item| {
@@ -1004,18 +1015,19 @@ impl DynamoAuthorityStore {
             .filter(|value| !value.is_empty()))
     }
 
-    async fn save_report_cursor(&self, after: Option<String>) -> Result<(), RunReportError> {
-        let update = self.client.update_item().table_name(&self.table_name).key(
-            "run_id",
-            AttributeValue::S(ADMISSION_REPORT_CURSOR_KEY.to_owned()),
-        );
+    async fn save_scan_cursor(&self, key: &str, after: Option<String>) -> Result<(), ()> {
+        let update = self
+            .client
+            .update_item()
+            .table_name(&self.table_name)
+            .key("run_id", AttributeValue::S(key.to_owned()));
         let update = match after {
             Some(run_id) => update
                 .update_expression("SET after_run_id = :after")
                 .expression_attribute_values(":after", AttributeValue::S(run_id)),
             None => update.update_expression("REMOVE after_run_id"),
         };
-        update.send().await.map(|_| ()).map_err(|_| RunReportError)
+        update.send().await.map(|_| ()).map_err(|_| ())
     }
 }
 
@@ -1145,6 +1157,194 @@ impl AdmittedRunStore for DynamoAuthorityStore {
                 .await
                 .map(|_| ())
                 .map_err(|_| RunReportError)
+        }
+    }
+}
+
+/// Where the tool-verdict report scan stopped.
+pub const VERDICT_REPORT_CURSOR_KEY: &str = "hypershell:verdict-report-cursor";
+
+/// The most verdicts of one run reported, and removed from its row, in one pass. Reported verdicts leave the row, so
+/// a long run's row never grows toward the item size limit; the rest follow on the next pass.
+pub const VERDICTS_PER_RUN_PASS: usize = 100;
+
+impl CallRecorder for DynamoAuthorityStore {
+    // One atomic append to the run's own row: no counter item, and only an existing run's row is touched.
+    fn record(
+        &self,
+        run_id: &str,
+        verdict: &ToolVerdict,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        let run_id_for_log = run_id.clone();
+        let entry = AttributeValue::M(HashMap::from([
+            (
+                "tool".to_owned(),
+                AttributeValue::S(verdict.tool_name.clone()),
+            ),
+            ("allowed".to_owned(), AttributeValue::Bool(verdict.allowed)),
+            (
+                "reason".to_owned(),
+                AttributeValue::S(verdict.reason.clone()),
+            ),
+            (
+                "at".to_owned(),
+                AttributeValue::N(verdict.occurred_at.to_string()),
+            ),
+        ]));
+        async move {
+            client
+                .update_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .update_expression(
+                    "SET tool_verdicts = list_append(if_not_exists(tool_verdicts, :none), :verdict)",
+                )
+                .condition_expression("attribute_exists(run_id)")
+                .expression_attribute_values(":none", AttributeValue::L(Vec::new()))
+                .expression_attribute_values(":verdict", AttributeValue::L(vec![entry]))
+                .send()
+                .await
+                .map(|_| ())
+                .map_err(|error| {
+                    // A row at the item size limit refuses the append: say so plainly, since that verdict is lost.
+                    if error
+                        .as_service_error()
+                        .and_then(|service| service.meta().message())
+                        .is_some_and(|message| message.contains("size"))
+                    {
+                        eprintln!(
+                            "tool verdict for run {run_id_for_log} not recorded: the run's row is full until the renewal reports its verdicts"
+                        );
+                    }
+                    StoreError
+                })
+        }
+    }
+}
+
+// A row's verdicts not reported yet: the row keeps only those, after `verdicts_reported` already reported and
+// removed. A row with any verdict it cannot read in this pass's share is skipped whole, so the numbering the control
+// plane sees always matches the row.
+fn pending_verdicts_of(item: &HashMap<String, AttributeValue>) -> Option<PendingVerdicts> {
+    let run_id = item.get("run_id")?.as_s().ok()?.clone();
+    let start = match item.get("verdicts_reported") {
+        None => 0,
+        Some(value) => value.as_n().ok()?.parse::<usize>().ok()?,
+    };
+    let all = item.get("tool_verdicts")?.as_l().ok()?;
+    let verdicts = all
+        .iter()
+        .take(VERDICTS_PER_RUN_PASS)
+        .map(|entry| {
+            let entry = entry.as_m().ok()?;
+            Some(ToolVerdict {
+                tool_name: entry.get("tool")?.as_s().ok()?.clone(),
+                allowed: *entry.get("allowed")?.as_bool().ok()?,
+                reason: entry.get("reason")?.as_s().ok()?.clone(),
+                occurred_at: entry.get("at")?.as_n().ok()?.parse().ok()?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!verdicts.is_empty()).then_some(PendingVerdicts {
+        run_id,
+        start,
+        verdicts,
+    })
+}
+
+impl ToolVerdictStore for DynamoAuthorityStore {
+    fn pending_verdicts(
+        &self,
+        max: usize,
+    ) -> impl Future<Output = Result<Vec<PendingVerdicts>, VerdictReportError>> + Send {
+        let store = self.clone();
+        async move {
+            let mut runs = Vec::new();
+            let mut start = store
+                .scan_cursor(VERDICT_REPORT_CURSOR_KEY)
+                .await
+                .map_err(|()| VerdictReportError)?;
+            for _ in 0..ADMISSION_SCAN_PAGES {
+                let output = store
+                    .client
+                    .scan()
+                    .table_name(&store.table_name)
+                    .limit(ADMISSION_SCAN_PAGE)
+                    .filter_expression("size(tool_verdicts) > :none")
+                    .expression_attribute_values(":none", AttributeValue::N("0".to_owned()))
+                    .set_exclusive_start_key(start.take().map(|run_id| {
+                        HashMap::from([("run_id".to_owned(), AttributeValue::S(run_id))])
+                    }))
+                    .send()
+                    .await
+                    .map_err(|_| VerdictReportError)?;
+                for item in output.items.unwrap_or_default() {
+                    if let Some(pending) = pending_verdicts_of(&item) {
+                        let run_id = pending.run_id.clone();
+                        runs.push(pending);
+                        if runs.len() >= max {
+                            store
+                                .save_scan_cursor(VERDICT_REPORT_CURSOR_KEY, Some(run_id))
+                                .await
+                                .map_err(|()| VerdictReportError)?;
+                            return Ok(runs);
+                        }
+                    }
+                }
+                start = output.last_evaluated_key.and_then(|key| {
+                    key.get("run_id")
+                        .and_then(|value| value.as_s().ok())
+                        .cloned()
+                });
+                if start.is_none() {
+                    break;
+                }
+            }
+            store
+                .save_scan_cursor(VERDICT_REPORT_CURSOR_KEY, start)
+                .await
+                .map_err(|()| VerdictReportError)?;
+            Ok(runs)
+        }
+    }
+
+    fn mark_verdicts_reported(
+        &self,
+        run_id: &str,
+        from: usize,
+        to: usize,
+    ) -> impl Future<Output = Result<(), VerdictReportError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run_id.to_owned();
+        // The reported verdicts are the first entries of the row's list: the interceptor only appends after them.
+        let removed = (0..to.saturating_sub(from))
+            .map(|index| format!("tool_verdicts[{index}]"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        async move {
+            if removed.is_empty() {
+                return Ok(());
+            }
+            // Only from where reporting stood, so two renewals never remove or count a verdict twice.
+            client
+                .update_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .update_expression(format!("SET verdicts_reported = :to REMOVE {removed}"))
+                .condition_expression(
+                    "attribute_exists(run_id) AND ((attribute_not_exists(verdicts_reported) AND :from = :zero) OR verdicts_reported = :from)",
+                )
+                .expression_attribute_values(":to", AttributeValue::N(to.to_string()))
+                .expression_attribute_values(":from", AttributeValue::N(from.to_string()))
+                .expression_attribute_values(":zero", AttributeValue::N("0".to_owned()))
+                .send()
+                .await
+                .map(|_| ())
+                .map_err(|_| VerdictReportError)
         }
     }
 }

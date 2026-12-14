@@ -72,9 +72,11 @@ async fn run_tool(sdk_config: &aws_config::SdkConfig) -> Result<(), Error> {
     let table_name = required_env(AUTHORITY_TABLE_ENV)?;
     let store = DynamoAuthorityStore::new(DynamoClient::new(sdk_config), table_name);
     let public_key = load_public_key(&KmsClient::new(sdk_config), &key_id).await?;
+    // Each verdict is kept on its run's row, best-effort, for the renewal to report.
     let interceptor = Arc::new(
-        Interceptor::new(key_id, public_key, settings.issuer, audience, store)
-            .map_err(|_| io::Error::other("The interceptor configuration is invalid."))?,
+        Interceptor::new(key_id, public_key, settings.issuer, audience, store.clone())
+            .map_err(|_| io::Error::other("The interceptor configuration is invalid."))?
+            .with_recorder(store),
     );
     lambda_runtime::run(service_fn(move |event: LambdaEvent<Value>| {
         let interceptor = Arc::clone(&interceptor);

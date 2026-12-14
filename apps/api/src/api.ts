@@ -511,6 +511,9 @@ function portalRunOutputs(value: unknown): Array<{ name: string; mediaType: stri
   }) : [];
 }
 
+// The event ID prefix of a toolCall this control plane built from the gateway's own verdict.
+const GATEWAY_CALL_PREFIX = "gateway-call-";
+
 function portalRunEvent(document: RunEvent): Record<string, unknown> {
   const projected: Record<string, unknown> = {
     eventId: document.eventId,
@@ -535,6 +538,7 @@ function portalRunEvent(document: RunEvent): Record<string, unknown> {
     ) {
       projected.toolCall = {
         toolName: payload.toolName,
+        source: document.eventId.startsWith(GATEWAY_CALL_PREFIX) ? "gateway" : "runtime",
         decision: { effect: decision.effect, reason: decision.reason },
         outcome: {
           status: outcome.status,
@@ -7084,6 +7088,8 @@ class RunStore {
     requestId: string,
     pathRunId: string,
     value: unknown,
+    // "verdicts": the gateway's verdicts, which this control plane turns into toolCall events itself.
+    mode: "events" | "verdicts" = "events",
   ): Promise<{ acceptedEventIds: string[] }> {
     const digest = hashSecret(canonicalJson(value));
     return this.sql.begin(async (transaction) => {
@@ -7144,28 +7150,39 @@ class RunStore {
       if (batch === undefined) {
         throw new ApiError(400, "INVALID_REQUEST", "The event batch must be a JSON object.");
       }
-      exactProperties(batch, ["attemptId", "events"], "event batch");
-      const attemptId = requiredString(batch.attemptId, "attemptId");
-      if (attemptId !== run.attempt_id) {
-        throw new ApiError(409, "RUN_IDENTITY_CONFLICT", "The event batch attempt does not match the Run.");
-      }
-      if (!Array.isArray(batch.events) || batch.events.length === 0) {
-        throw new ApiError(400, "INVALID_REQUEST", "The events field must be a non-empty array.");
-      }
       const maximum = await transaction<{ sequence: number }[]>`
         SELECT coalesce(max(sequence), 0)::integer AS sequence
         FROM run_events WHERE run_id = ${pathRunId}
       `;
       const firstSequence = maximum[0]!.sequence + 1;
+      const fromGateway = mode === "verdicts";
+      let attemptId: string;
+      let events: unknown[];
+      if (fromGateway) {
+        // The control plane assigns each verdict's sequence, the Run's attempt and its policy reference.
+        attemptId = run.attempt_id;
+        events = toolVerdictEvents(batch, pathRunId, attemptId, policySnapshotId, firstSequence);
+      } else {
+        exactProperties(batch, ["attemptId", "events"], "event batch");
+        attemptId = requiredString(batch.attemptId, "attemptId");
+        if (attemptId !== run.attempt_id) {
+          throw new ApiError(409, "RUN_IDENTITY_CONFLICT", "The event batch attempt does not match the Run.");
+        }
+        if (!Array.isArray(batch.events) || batch.events.length === 0) {
+          throw new ApiError(400, "INVALID_REQUEST", "The events field must be a non-empty array.");
+        }
+        events = batch.events;
+      }
       const acceptedEventIds: string[] = [];
       const seenIds = new Set<string>();
       const answerParts: Array<{ part: number; parts: number }> = [];
-      for (const [index, value] of batch.events.entries()) {
+      for (const [index, value] of events.entries()) {
         const event = record(value);
         if (event === undefined) {
           throw new ApiError(400, "INVALID_REQUEST", "Each Run event must be an object.");
         }
-        if (!validateRunEvent(event)) {
+        // Events this control plane built from verdicts carry its own outcome (forwarded) and need no contract check.
+        if (!fromGateway && !validateRunEvent(event)) {
           throw new ApiError(400, "INVALID_REQUEST", "The Run event does not match the contract.");
         }
         exactProperties(
@@ -7215,7 +7232,8 @@ class RunStore {
             throw new ApiError(409, "POLICY_IDENTITY_CONFLICT", "The tool decision policy does not match the Run.");
           }
           const toolName = requiredString(payload.toolName, "toolName");
-          if (!grantedTools.has(toolName)) {
+          // A gateway's refusal may name a tool outside the grant: it claims no authority. Nothing else may.
+          if (!grantedTools.has(toolName) && !(fromGateway && decision.effect === "deny")) {
             throw new ApiError(403, "PERMISSION_DENIED", "The tool is not in the Run's FlowGrant.");
           }
           storedEvent = {
@@ -7253,6 +7271,54 @@ class RunStore {
       return { acceptedEventIds };
     });
   }
+}
+
+const CALL_ID = /^[1-9][0-9]*$/u;
+
+// The gateway's verdicts as toolCall events: the tool, allowed or refused, the reason and the time, never the call's
+// arguments. An allowed call was forwarded to the tool and its result not observed; a refused one was not executed.
+function toolVerdictEvents(
+  batch: Record<string, unknown>,
+  runId: string,
+  attemptId: string,
+  policySnapshotId: string,
+  firstSequence: number,
+): Array<Record<string, unknown>> {
+  exactProperties(batch, ["verdicts"], "tool verdict batch");
+  if (!Array.isArray(batch.verdicts) || batch.verdicts.length === 0) {
+    throw new ApiError(400, "INVALID_REQUEST", "The verdicts field must be a non-empty array.");
+  }
+  return batch.verdicts.map((value, index) => {
+    const verdict = record(value);
+    if (verdict === undefined) throw new ApiError(400, "INVALID_REQUEST", "Each verdict must be an object.");
+    exactProperties(verdict, ["callId", "toolName", "effect", "reason", "occurredAt"], "tool verdict");
+    const callId = requiredString(verdict.callId, "callId");
+    const occurredAt = requiredString(verdict.occurredAt, "occurredAt");
+    if (!CALL_ID.test(callId) || !["allow", "deny"].includes(String(verdict.effect)) ||
+      !Number.isFinite(new Date(occurredAt).getTime())) {
+      throw new ApiError(400, "INVALID_REQUEST", "Each verdict needs a call number, allow or deny, and a time.");
+    }
+    return {
+      apiVersion: "v0",
+      kind: "RunEvent",
+      eventId: `${GATEWAY_CALL_PREFIX}${callId}`,
+      sequence: firstSequence + index,
+      eventType: "toolCall",
+      runRef: { id: runId },
+      attemptId,
+      occurredAt,
+      payload: {
+        callId,
+        toolName: requiredString(verdict.toolName, "toolName"),
+        decision: {
+          effect: verdict.effect,
+          reason: requiredString(verdict.reason, "reason"),
+          policySnapshotRef: { id: policySnapshotId },
+        },
+        outcome: { status: verdict.effect === "allow" ? "forwarded" : "notExecuted" },
+      },
+    };
+  });
 }
 
 async function readJson(request: IncomingMessage): Promise<unknown> {
@@ -8011,6 +8077,23 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
           decodeURIComponent(authorizationResolveMatch[1]!),
           await readJson(request),
         ), { "cache-control": "no-store" });
+        return;
+      }
+
+      const verdictsMatch = url.pathname.match(/^\/api\/v1\/governor\/runs\/([^/]+)\/tool-verdicts$/);
+      if (request.method === "POST" && verdictsMatch !== null) {
+        const requestId = requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        const result = await runs.appendEvents(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          requestId,
+          decodeURIComponent(verdictsMatch[1]!),
+          await readJson(request),
+          "verdicts",
+        );
+        sendJson(response, 200, result);
         return;
       }
 

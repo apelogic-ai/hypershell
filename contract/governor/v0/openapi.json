@@ -1161,6 +1161,29 @@
         }
       }
     },
+    "/api/v1/governor/runs/{run_id}/tool-verdicts": {
+      "post": {
+        "x-hypershell-stability": "internal",
+        "summary": "Record the gateway's verdicts on a Run's tool calls",
+        "description": "Each verdict becomes a toolCall event appended after the Run's events, under the same atomic, idempotent rules as an event batch.",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/RunId" }
+        ],
+        "security": [{ "GovernorCredential": [], "GovernorSession": [], "GovernorLeaseGeneration": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ToolVerdictBatch" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "The verdicts are recorded and their event IDs are returned.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RunEventBatchResponse" } } }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/governor/runs/{run_id}/events": {
       "post": {
         "x-hypershell-stability": "internal",
@@ -3377,6 +3400,10 @@
             "required": ["toolName", "decision", "outcome"],
             "properties": {
               "toolName": { "type": "string" },
+              "source": {
+                "type": "string",
+                "description": "Who reported the call: gateway (the gateway's own verdict) or runtime (the agent's report). Consumers must handle unknown values."
+              },
               "decision": {
                 "type": "object",
                 "required": ["effect", "reason"],
@@ -3444,6 +3471,31 @@
           "events": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/RunEvent" }
+          }
+        }
+      },
+      "ToolVerdictBatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Strict because each verdict becomes an audited tool-call event. The gateway's verdicts on a Run's tool calls, numbered by their position on the Run: the tool, allowed or refused, the reason and the time, never the call's arguments. The control plane records each as a toolCall event, assigning its sequence, the Run's attempt and the Run's policy reference; an allowed call's outcome is forwarded (passed to the tool, its result not observed) and a refused call's is notExecuted. A refused call may name a tool outside the Run's grant; an allowed one may not.",
+        "required": ["verdicts"],
+        "properties": {
+          "verdicts": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Strict because a verdict carries only the tool, its effect, the reason and the time: never the call's arguments.",
+              "required": ["callId", "toolName", "effect", "reason", "occurredAt"],
+              "properties": {
+                "callId": { "type": "string", "pattern": "^[1-9][0-9]*$", "description": "The call's position on the Run, from 1." },
+                "toolName": { "type": "string", "minLength": 1 },
+                "effect": { "enum": ["allow", "deny"], "description": "Strict because the gateway only allows or refuses a call." },
+                "reason": { "type": "string", "minLength": 1 },
+                "occurredAt": { "type": "string", "format": "date-time" }
+              }
+            }
           }
         }
       },

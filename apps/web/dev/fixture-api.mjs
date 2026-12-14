@@ -1155,8 +1155,9 @@ async function handle(request, response) {
           // A finished run: one granted call allowed, one call outside its tools refused, and what the model cost.
           runEvents.set(request.requestId, done ? [
             { eventId: "usage-1", sequence: 1, eventType: "modelUsage", occurredAt: ago(1), modelUsage: { model: "example-model", cost: { amount: 0.01, currency: "USD" } } },
-            { ...toolCallEvent("call-1", "allow", "The tool is in the run's tools.", "succeeded"), sequence: 2, toolCall: { toolName: tools[0] ?? "getIssue", decision: { effect: "allow", reason: "The tool is in the run's tools." }, outcome: { status: "succeeded" } } },
-            { ...toolCallEvent("call-2", "deny", "Not in this run's tools.", "notExecuted"), sequence: 3, toolCall: { toolName: "searchIssues", decision: { effect: "deny", reason: "Not in this run's tools." }, outcome: { status: "notExecuted" } } },
+            // The gateway's own verdicts on the run's calls.
+            { ...toolCallEvent("gateway-call-1", "allow", "The tool is in the run's tools.", "forwarded"), sequence: 2, toolCall: { toolName: tools[0] ?? "getIssue", source: "gateway", decision: { effect: "allow", reason: "The tool is in the run's tools." }, outcome: { status: "forwarded" } } },
+            { ...toolCallEvent("gateway-call-2", "deny", "Not in this run's tools.", "notExecuted"), sequence: 3, toolCall: { toolName: "searchIssues", source: "gateway", decision: { effect: "deny", reason: "Not in this run's tools." }, outcome: { status: "notExecuted" } } },
             { eventId: "usage-2", sequence: 4, eventType: "modelUsage", occurredAt: ago(0), modelUsage: { model: "example-model", cost: { amount: 0.02, currency: "USD" } } },
             // The agent's answer, in two ordered parts.
             { eventId: "answer-1", sequence: 5, eventType: "answer", occurredAt: ago(0), answer: { text: "You have 2 open items:\n", part: 1, parts: 2 } },

@@ -91,6 +91,8 @@ export interface RunEvent {
   step?: { name: string; phase: string; reason?: string };
   toolCall?: {
     toolName: string;
+    // Who reported the call: the gateway's own verdict, or the agent's report.
+    source?: string;
     decision: { effect: string; reason: string };
     outcome: { status: string; reason?: string };
   };

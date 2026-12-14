@@ -218,9 +218,13 @@ export function RunDetailView({ detail, events, requestStop, context = {} }: {
   requestStop?: StopRunAction;
   context?: RunContext;
 }) {
+  // The gateway's verdicts are the record of a run's calls when it reported any; the agent's own reports of the same
+  // calls would only list them twice.
+  const gatewayReported = events.some((event) => event.toolCall?.source === "gateway");
   const calls = events.flatMap((event) => {
     const call = toolCall(event);
-    return call === undefined ? [] : [{ event, call }];
+    if (call === undefined || (gatewayReported && event.toolCall?.source !== "gateway")) return [];
+    return [{ event, call }];
   });
   const status = runStatus(detail);
   const connectionHref = `/connections?backend=${encodeURIComponent(detail.backendId)}`;

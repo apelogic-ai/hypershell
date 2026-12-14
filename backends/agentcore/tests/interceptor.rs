@@ -5,7 +5,8 @@ use aws_lc_rs::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_agentcore::interceptor::{
-    AuthorityStore, HeldRunAuthority, Interceptor, StoreError,
+    AuthorityStore, CallRecorder, HeldRunAuthority, Interceptor, RECORD_TIMEOUT, StoreError,
+    ToolVerdict,
 };
 use hypershell_agentcore::run_status::RunState;
 use serde_json::{Value, json};
@@ -428,4 +429,147 @@ async fn refuses_a_token_without_an_audience() {
         .expect("fails closed");
 
     assert!(output.pointer("/mcp/transformedGatewayResponse").is_some());
+}
+
+/// Remembers what was recorded; can be told to fail or to take far longer than the record bound.
+#[derive(Clone, Default)]
+struct Recorded {
+    verdicts: Arc<Mutex<Vec<(String, ToolVerdict)>>>,
+    fail: bool,
+    slow: bool,
+}
+
+impl CallRecorder for Recorded {
+    async fn record(&self, run_id: &str, verdict: &ToolVerdict) -> Result<(), StoreError> {
+        if self.slow {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+        if self.fail {
+            return Err(StoreError);
+        }
+        self.verdicts
+            .lock()
+            .expect("verdicts")
+            .push((run_id.to_owned(), verdict.clone()));
+        Ok(())
+    }
+}
+
+fn recording(
+    public_key: Vec<u8>,
+    store: MemoryStore,
+    recorder: Recorded,
+) -> Interceptor<MemoryStore, Recorded> {
+    interceptor(public_key, store).with_recorder(recorder)
+}
+
+#[tokio::test]
+async fn records_each_tool_verdict_of_a_verified_run_and_never_its_arguments() {
+    let (public_key, token) = token_fixture();
+    let recorder = Recorded::default();
+    let interceptor = recording(
+        public_key,
+        MemoryStore(Some(stored(GRANT_DIGEST))),
+        recorder.clone(),
+    );
+
+    let allowed = interceptor
+        .handle(call_event(&token, "allowed-tool"))
+        .await
+        .unwrap();
+    let refused = interceptor
+        .handle(call_event(&token, "other-tool"))
+        .await
+        .unwrap();
+    assert!(allowed.pointer("/mcp/transformedGatewayRequest").is_some());
+    assert!(refused.pointer("/mcp/transformedGatewayResponse").is_some());
+
+    let verdicts = recorder.verdicts.lock().unwrap().clone();
+    assert_eq!(
+        verdicts
+            .iter()
+            .map(|(run, verdict)| (
+                run.as_str(),
+                verdict.tool_name.as_str(),
+                verdict.allowed,
+                verdict.reason.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "run-1",
+                "allowed-tool",
+                true,
+                "The tool is in the run's tools."
+            ),
+            ("run-1", "other-tool", false, "Not in this run's tools."),
+        ]
+    );
+    // The call's arguments ("hello") never reach a record.
+    assert!(!format!("{verdicts:?}").contains("hello"));
+}
+
+#[tokio::test]
+async fn records_nothing_without_a_verified_run_or_for_discovery() {
+    let (public_key, token) = token_fixture();
+    let (_, foreign_token) = token_fixture();
+    let recorder = Recorded::default();
+    let interceptor = recording(
+        public_key.clone(),
+        MemoryStore(Some(stored(GRANT_DIGEST))),
+        recorder.clone(),
+    );
+    // A token signed by another key, no token, and discovery: nothing is recorded.
+    interceptor
+        .handle(call_event(&foreign_token, "allowed-tool"))
+        .await
+        .unwrap();
+    let mut unsigned = call_event(&token, "allowed-tool");
+    unsigned["mcp"]["gatewayRequest"]["headers"] = json!({});
+    interceptor.handle(unsigned).await.unwrap();
+    interceptor
+        .handle(event_with_method(&token, "tools/list"))
+        .await
+        .unwrap();
+    // A run the authority table doesn't hold: nothing is recorded either.
+    let unknown = recording(public_key, MemoryStore(None), recorder.clone());
+    unknown
+        .handle(call_event(&token, "allowed-tool"))
+        .await
+        .unwrap();
+    assert!(recorder.verdicts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_or_slow_record_never_changes_or_holds_the_decision() {
+    let (public_key, token) = token_fixture();
+    for recorder in [
+        Recorded {
+            fail: true,
+            ..Recorded::default()
+        },
+        Recorded {
+            slow: true,
+            ..Recorded::default()
+        },
+    ] {
+        let interceptor = recording(
+            public_key.clone(),
+            MemoryStore(Some(stored(GRANT_DIGEST))),
+            recorder,
+        );
+        let started = std::time::Instant::now();
+        let allowed = interceptor
+            .handle(call_event(&token, "allowed-tool"))
+            .await
+            .unwrap();
+        let refused = interceptor
+            .handle(call_event(&token, "other-tool"))
+            .await
+            .unwrap();
+        assert!(allowed.pointer("/mcp/transformedGatewayRequest").is_some());
+        assert!(refused.pointer("/mcp/transformedGatewayResponse").is_some());
+        // Two decisions, each waiting at most the record bound.
+        assert!(started.elapsed() < RECORD_TIMEOUT * 2 + std::time::Duration::from_millis(400));
+    }
 }
