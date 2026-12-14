@@ -6,6 +6,7 @@ use crate::{
     grant_sync::GrantSnapshotWriter,
     held_run::{HeldRunError, HeldRunStore},
     interceptor::{AuthorityStore, HeldRunAuthority, StoreError},
+    run_admission_report::{AdmittedRun, AdmittedRunStore, RunReportError},
     run_status::{
         RefusedRunWriter, RunRecord, RunState, RunStatusError, RunStatusReader, RunStatusWriter,
     },
@@ -967,6 +968,111 @@ impl HeldRunStore for DynamoAuthorityStore {
                     return Ok(reports);
                 }
             }
+        }
+    }
+}
+
+// At most this many runs are reported per renewal; the rest follow on the next one.
+const ADMISSION_REPORTS_PER_PASS: usize = 100;
+
+impl AdmittedRunStore for DynamoAuthorityStore {
+    fn pending_reports(
+        &self,
+    ) -> impl Future<Output = Result<Vec<AdmittedRun>, RunReportError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        async move {
+            let mut runs = Vec::new();
+            let mut cursor = None;
+            loop {
+                let output = client
+                    .scan()
+                    .table_name(&table_name)
+                    .filter_expression(
+                        "attribute_exists(caller_principal) AND attribute_exists(runtime_arn) AND (attribute_not_exists(reported_state) OR reported_state <> #state)",
+                    )
+                    .expression_attribute_names("#state", "state")
+                    .set_exclusive_start_key(cursor)
+                    .send()
+                    .await
+                    .map_err(|_| RunReportError)?;
+                for item in output.items.unwrap_or_default() {
+                    let string = |name: &str| {
+                        item.get(name)
+                            .and_then(|value| value.as_s().ok())
+                            .filter(|value| !value.is_empty())
+                            .cloned()
+                    };
+                    let number = |name: &str| {
+                        item.get(name)
+                            .and_then(|value| value.as_n().ok())
+                            .and_then(|value| value.parse::<i64>().ok())
+                    };
+                    let (Some(run_id), Some(caller_principal), Some(runtime_arn), Some(created_at)) = (
+                        string("run_id"),
+                        string("caller_principal"),
+                        string("runtime_arn"),
+                        number("created_at"),
+                    ) else {
+                        continue;
+                    };
+                    runs.push(AdmittedRun {
+                        run_id,
+                        grant_digest: string("grant_digest")
+                            .or_else(|| string("reported_grant_digest")),
+                        agent_ref: string("agent_id").unwrap_or(runtime_arn),
+                        harness_id: string("harness_id"),
+                        caller_principal,
+                        state: string("state")
+                            .unwrap_or_else(|| RunState::Admitted.as_str().to_owned()),
+                        created_at,
+                        updated_at: number("updated_at").unwrap_or(created_at),
+                    });
+                    if runs.len() >= ADMISSION_REPORTS_PER_PASS {
+                        return Ok(runs);
+                    }
+                }
+                cursor = output.last_evaluated_key;
+                if cursor.as_ref().is_none_or(HashMap::is_empty) {
+                    return Ok(runs);
+                }
+            }
+        }
+    }
+
+    fn mark_reported(
+        &self,
+        run: &AdmittedRun,
+        grant_digest: &str,
+    ) -> impl Future<Output = Result<(), RunReportError>> + Send {
+        let client = self.client.clone();
+        let table_name = self.table_name.clone();
+        let run_id = run.run_id.clone();
+        let state = run.state.clone();
+        let grant_digest = grant_digest.to_owned();
+        async move {
+            // Only while the run is still in the reported state: a later change is reported on the next renewal.
+            client
+                .update_item()
+                .table_name(table_name)
+                .key("run_id", AttributeValue::S(run_id))
+                .update_expression(
+                    "SET reported_state = :state, reported_grant_digest = :grant_digest",
+                )
+                .condition_expression(
+                    "#state = :state OR (attribute_not_exists(#state) AND :state = :admitted)",
+                )
+                .expression_attribute_names("#state", "state")
+                .expression_attribute_values(":state", AttributeValue::S(state))
+                .expression_attribute_values(":grant_digest", AttributeValue::S(grant_digest))
+                .expression_attribute_values(
+                    ":admitted",
+                    AttributeValue::S(RunState::Admitted.as_str().to_owned()),
+                )
+                .send()
+                .await
+                .map(|_| ())
+                .map_err(|_| RunReportError)
         }
     }
 }

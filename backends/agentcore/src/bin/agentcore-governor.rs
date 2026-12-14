@@ -34,6 +34,7 @@ use hypershell_agentcore::{
     governor::{RunInput, execute_durably},
     grant_sync::{HttpFlowGrantClient, sync_flow_grants},
     held_run::{HttpHeldRunReporter, report_held_runs},
+    run_admission_report::{HttpAdmittedRunReporter, report_admitted_runs},
     run_stop::{AwsRunCanceller, HttpRunStopControl, reconcile_run_stops},
     startup::{
         RegistrationInvocationResult, RegistrationSecret, StartupConfig, StartupMode,
@@ -99,6 +100,7 @@ struct RenewalDiscovery {
     grant_sync: Option<RenewalGrantSync>,
     entry_gateway: Option<RenewalEntryGateway>,
     held_reports: Option<RenewalHeldReports>,
+    admission_reports: Option<RenewalAdmissionReports>,
     approval_sync: Option<RenewalApprovalSync>,
     connections: Option<RenewalConnections>,
     authorization: Option<RenewalAuthorization>,
@@ -147,6 +149,12 @@ struct RenewalEntryGateway {
     updater: EntryGatewayUpdater,
     gateway_id: String,
     interceptor_arn: String,
+}
+
+#[derive(Clone)]
+struct RenewalAdmissionReports {
+    reporter: HttpAdmittedRunReporter,
+    store: DynamoAuthorityStore,
 }
 
 #[derive(Clone)]
@@ -302,6 +310,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
             grant_sync,
             entry_gateway,
             held_reports: renewal_held_reports(&api_url, DynamoClient::new(&sdk_config)),
+            admission_reports: renewal_admission_reports(&api_url, DynamoClient::new(&sdk_config)),
             connections: env::var(CONNECTION_PROVISIONER_FUNCTION_ENV)
                 .ok()
                 .filter(|value| !value.is_empty())
@@ -442,6 +451,22 @@ async fn invoke_renew(
         )
         .await?;
     }
+    // Runs the entry admitted reach the control plane from here, never from the run path. A run that cannot be
+    // reported now is tried again next time and never ends the renewal.
+    if let Some(admission_reports) = &discovery.admission_reports
+        && let Err(error) = report_admitted_runs(
+            &registration,
+            discovery
+                .test_runs
+                .as_ref()
+                .map(|test_runs| test_runs.principal.as_str()),
+            &admission_reports.store,
+            &admission_reports.reporter,
+        )
+        .await
+    {
+        eprintln!("{error}");
+    }
     let mut schedule = discovery.schedule.lock().await;
     let discovery_result = run_discovery(
         &mut schedule,
@@ -540,6 +565,19 @@ async fn invoke_provisioner(
             Ok(ProvisionerOutcome::Delete(outcome))
         }
     }
+}
+
+fn renewal_admission_reports(
+    api_url: &str,
+    dynamo: DynamoClient,
+) -> Option<RenewalAdmissionReports> {
+    let table_name = env::var(AUTHORITY_TABLE_ENV)
+        .ok()
+        .filter(|value| !value.is_empty())?;
+    Some(RenewalAdmissionReports {
+        reporter: HttpAdmittedRunReporter::new(api_url),
+        store: DynamoAuthorityStore::new(dynamo, table_name),
+    })
 }
 
 fn renewal_held_reports(api_url: &str, dynamo: DynamoClient) -> Option<RenewalHeldReports> {
