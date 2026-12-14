@@ -215,15 +215,12 @@ variable "runtime" {
     # The CI identity tokens that admit runs, all optional: without an issuer and audience, CI run admission is off.
     # The keys URL defaults to the issuer's OpenID discovery; the algorithms and the claims naming the repository and
     # the workflow default to the API's built-in profile.
-    ci_oidc_issuer           = optional(string)
-    ci_oidc_audience         = optional(string)
-    ci_oidc_jwks_uri         = optional(string)
-    ci_oidc_algorithms       = optional(list(string))
-    ci_oidc_repository_claim = optional(string)
-    ci_oidc_workflow_claim   = optional(string)
-    # The earlier names of the same two settings, read for one release when the neutral ones are not set.
-    github_oidc_issuer         = optional(string)
-    github_oidc_audience       = optional(string)
+    ci_oidc_issuer             = optional(string)
+    ci_oidc_audience           = optional(string)
+    ci_oidc_jwks_uri           = optional(string)
+    ci_oidc_algorithms         = optional(list(string))
+    ci_oidc_repository_claim   = optional(string)
+    ci_oidc_workflow_claim     = optional(string)
     run_token_key_id           = string
     run_token_audience         = string
     run_token_valid_seconds    = number
@@ -264,8 +261,8 @@ variable "runtime" {
   validation {
     condition = (
       alltrue([
-        for issuer_set in [trimspace(coalesce(var.runtime.ci_oidc_issuer, var.runtime.github_oidc_issuer, " ")) != ""] :
-        issuer_set == (trimspace(coalesce(var.runtime.ci_oidc_audience, var.runtime.github_oidc_audience, " ")) != "") && (
+        for issuer_set in [trimspace(coalesce(var.runtime.ci_oidc_issuer, " ")) != ""] :
+        issuer_set == (trimspace(coalesce(var.runtime.ci_oidc_audience, " ")) != "") && (
           issuer_set || var.runtime.ci_oidc_algorithms == null && alltrue([for value in [
             var.runtime.ci_oidc_jwks_uri, var.runtime.ci_oidc_repository_claim, var.runtime.ci_oidc_workflow_claim,
           ] : value == null])

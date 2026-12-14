@@ -134,9 +134,8 @@ The caller needs the same four Data API actions and access to the named secret.
 No database URL, VPC attachment, or connection pool is used for this check.
 
 CI run admission is optional and set by the admin. Without `runtime.ci_oidc_issuer` and
-`runtime.ci_oidc_audience` (set both or neither; the earlier field names are still read for one release)
-the API runs as usual and refuses every CI run. With them, runs are admitted only with tokens from that
-issuer for that audience. The rest of the profile is optional too:
+`runtime.ci_oidc_audience` (set both or neither) the API runs as usual and refuses every CI run. With
+them, runs are admitted only with tokens from that issuer for that audience. The rest of the profile is optional too:
 
 - `ci_oidc_jwks_uri`: where the signing keys are. Default: the `jwks_uri` from the issuer's OpenID discovery.
 - `ci_oidc_algorithms`: the accepted asymmetric algorithms. Default: `["RS256"]`.
