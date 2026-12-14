@@ -2766,6 +2766,12 @@ export interface components {
                 /** @description service or delegated, as on the Connection. */
                 mode: string;
                 subjectRef?: string;
+                /** @description Strict because each member relaxes how a delegated connection's consenting account is checked. Each check is on unless the admin set it to false. accountEmail: the consenting account must show an email. sameAsSignIn: that email must be the person's sign-in email, which needs the other two checks. verifiedSignInEmail: the person's sign-in email must be verified by their identity provider. */
+                identityChecks?: {
+                    accountEmail?: boolean;
+                    sameAsSignIn?: boolean;
+                    verifiedSignInEmail?: boolean;
+                };
                 /** @description The scopes the connection's credential asks for, chosen by the admin and asked for exactly, in this order. Each is scope text: printable ASCII without spaces, listed once. Absent on a connection made before admins chose scopes, which uses its backend's defaultScopes for its mode. */
                 requestedScopes?: string[];
             } & (unknown & unknown);
@@ -4509,6 +4515,12 @@ export interface components {
                     mode: string;
                     /** @description The contributing user a delegated connection acts for. */
                     subjectRef?: string;
+                    /** @description Strict because each member relaxes how a delegated connection's consenting account is checked. Each check is on unless the admin set it to false. accountEmail: the consenting account must show an email. sameAsSignIn: that email must be the person's sign-in email, which needs the other two checks. verifiedSignInEmail: the person's sign-in email must be verified by their identity provider. */
+                    identityChecks?: {
+                        accountEmail?: boolean;
+                        sameAsSignIn?: boolean;
+                        verifiedSignInEmail?: boolean;
+                    };
                     /** @description The scopes the connection's credential asks for, chosen by the admin and asked for exactly, in this order. Each is scope text: printable ASCII without spaces, listed once. Absent on a connection made before admins chose scopes, which uses its backend's defaultScopes for its mode. */
                     requestedScopes?: string[];
                 } & (unknown & unknown);
@@ -4891,13 +4903,19 @@ export interface components {
                 connectionRef: components["schemas"]["strictObjectReference"];
                 /** @description The one tenant user this request acts for. */
                 subjectRef: string;
-                /** @description The subject's normalized provider-verified sign-in email, present only for backend-owned consent so the backend can compare it with the consenting provider account. */
+                /** @description The subject's normalized provider-verified sign-in email, present only for backend-owned consent and only while the connection compares the consenting provider account with it (its sameAsSignIn identity check, on unless the admin turned it off). */
                 subjectEmail?: string;
                 /**
                  * @description Present only when the backend vault owns the provider consent session and callback.
                  * @constant
                  */
                 consentOwner?: "backend";
+                /** @description Strict because the backend holds consent to exactly these checks: the connection's identity checks as the control plane applied them when it created this request, each true or false. Present only for backend-owned consent; the backend refuses a request whose checks are not its connection's, and one that carries subjectEmail while sameAsSignIn is false or lacks it while true. Absent on a request made before these checks existed, which means every check is on. */
+                identityChecks?: {
+                    accountEmail: boolean;
+                    sameAsSignIn: boolean;
+                    verifiedSignInEmail: boolean;
+                };
             } & unknown;
             status: components["schemas"]["resourceStatus"] & {
                 /** @description Known values are Pending, AwaitingConfirmation, Confirmed, CodeReceived, Completed and Cancelled; consumers must handle unknown values. */

@@ -162,6 +162,60 @@ describe("Connections", () => {
     expect(notifications().getByRole("status")).toHaveTextContent("Source code OAuth added.");
   });
 
+  it("lets an admin relax each delegated identity check, saying what it allows", async () => {
+    const user = userEvent.setup();
+    const createConnection = vi.fn(async (_input: CreateConnectionInput) => ({
+      kind: "created" as const,
+      name: "Source code OAuth",
+      phase: "Provisioning",
+    }));
+    render(
+      <Connections
+        backends={[backend]}
+        connections={{ items: [] }}
+        canManageConnections
+        delegatedConnectionsEnabled
+        currentUserId="person-1"
+        createConnection={createConnection}
+        deleteConnection={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Set up Source code OAuth app" }));
+    const accountEmail = screen.getByRole("checkbox", { name: "Require an email on the account" });
+    const verified = screen.getByRole("checkbox", { name: "Require a verified sign-in email" });
+    const same = screen.getByRole("checkbox", { name: "Require the account's email to match the sign-in email" });
+    for (const check of [accountEmail, verified, same]) expect(check).toBeChecked();
+    expect(screen.getByText("Off: anyone who signs in here can approve with any account, and the agent then acts as that account.")).toBeVisible();
+
+    // Matching needs the account's email, so turning that off turns matching off too; turning matching on again
+    // turns it back on.
+    await user.click(accountEmail);
+    expect(same).not.toBeChecked();
+    await user.click(same);
+    expect(accountEmail).toBeChecked();
+    await user.click(same);
+    await user.click(accountEmail);
+
+    await user.type(screen.getByLabelText("Name"), "Source code OAuth");
+    await user.type(screen.getByLabelText("Client ID"), "browser-id");
+    await user.type(screen.getByLabelText("Client secret"), "browser-secret");
+    await user.click(screen.getByRole("button", { name: "Save OAuth app" }));
+    await waitFor(() => expect(createConnection).toHaveBeenCalledTimes(1));
+    expect(createConnection.mock.calls[0]![0].identityChecks).toEqual({
+      accountEmail: false,
+      sameAsSignIn: false,
+      verifiedSignInEmail: true,
+    });
+  });
+
+  it("shows no identity checks for a service account", async () => {
+    const user = userEvent.setup();
+    render(<Connections backends={[backend]} selectedBackendId="backend-1" connections={{ items: [] }} createConnection={vi.fn()} deleteConnection={vi.fn()} />);
+    await user.click(within(screen.getByRole("region", { name: "Service accounts" })).getByRole("button", { name: "Add account" }));
+    await user.click(screen.getByRole("button", { name: "Work tracker" }));
+    expect(screen.queryByRole("checkbox", { name: "Require an email on the account" })).toBeNull();
+  });
+
   it("hides delegated setup while the feature flag is off", () => {
     render(
       <Connections

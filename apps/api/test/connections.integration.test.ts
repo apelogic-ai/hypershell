@@ -249,7 +249,7 @@ interface Connection {
     name: string;
     connectionKind: string;
     backendRef: { id: string };
-    authorization: { mode: string; subjectRef?: string; requestedScopes?: string[] };
+    authorization: { mode: string; subjectRef?: string; requestedScopes?: string[]; identityChecks?: Record<string, boolean> };
     credentialRef?: string;
     parameters?: Record<string, string>;
   };
@@ -1399,6 +1399,86 @@ test("the named user starts one PKCE authorization and its backend resolves only
   })).status, 409, "cleared authorization material cannot be resolved again");
 });
 
+test("an admin's identity checks decide what backend-owned consent requires, each on by default", async () => {
+  const { owner, member } = await tenantPeople(tenants.one);
+  const backend = await insertProvisioningBackend(tenants.one, [{
+    kind: "vault-system",
+    modes: ["service", "delegated"],
+    secretFields: ["client_secret"],
+    delegatedAuthorization: { owner: "backend", scopes: ["work:read"] },
+  }]);
+  const body = (name: string, authorization: Record<string, unknown>) => ({
+    backendId: backend.backendId,
+    connectionKind: "vault-system",
+    name: `${name}-${run}`,
+    authorization,
+  });
+  const delegated = (identityChecks?: unknown) => ({
+    mode: "delegated",
+    subjectRef: member.userId,
+    requestedScopes: ["work:read"],
+    ...(identityChecks === undefined ? {} : { identityChecks }),
+  });
+
+  // Refused: checks on a service connection, a check that isn't true or false, an unknown member, and comparing
+  // with the sign-in email while one of the two checks it needs is off.
+  for (const [label, authorization] of [
+    ["service", { mode: "service", identityChecks: { sameAsSignIn: false } }],
+    ["not boolean", delegated({ sameAsSignIn: "no" })],
+    ["unknown", delegated({ skipEverything: true })],
+    ["no account email", delegated({ accountEmail: false })],
+    ["unverified sign-in", delegated({ verifiedSignInEmail: false, sameAsSignIn: true })],
+  ] as const) {
+    const refused = await call(owner.token, "POST", "/api/v1/connections", body(`bad-checks-${label.replaceAll(" ", "-")}`, authorization));
+    assert.equal(refused.status, 400, label);
+  }
+
+  const memberClaims = decodeJwt(member.token);
+  const unverified = await new SignJWT({
+    tenant_id: memberClaims.tenant_id,
+    client_id: memberClaims.client_id,
+    user_id: member.userId,
+    role: memberClaims.role,
+    email: String(memberClaims.email),
+    email_verified: false,
+  })
+    .setProtectedHeader({ alg: "ES256", kid: "token-key-one" })
+    .setIssuer("https://api.example.test")
+    .setAudience("portal-audience")
+    .setSubject(member.userId)
+    .setIssuedAt()
+    .setExpirationTime("5m")
+    .sign(createPrivateKey(readFileSync(tokenKeyFile)));
+  const start = async (connectionId: string, token: string, key: string) => fetch(
+    `${baseUrl}/api/v1/connections/${connectionId}/authorization-requests`,
+    {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "x-acting-user": member.userId, "idempotency-key": key },
+    },
+  );
+  const pendingRequest = async (requestId: string) => (await (await fetch(`${baseUrl}/api/v1/governor/resources?limit=100`, {
+    headers: { authorization: `Bearer ${backend.credential}`, ...backend.headers },
+  })).json() as { items: Array<{ metadata: { id: string }; spec: { subjectEmail?: string; identityChecks?: unknown } }> })
+    .items.find((item) => item.metadata.id === requestId);
+
+  // By default every check is on: an unverified sign-in email cannot start consent.
+  const checked = await create(owner.token, body("checks-default", delegated()));
+  assert.equal(checked.spec.authorization.identityChecks, undefined);
+  assert.equal((await start(checked.metadata.id, unverified, `checks-default-${run}`)).status, 403);
+
+  // With the comparison and the verified sign-in check off, it starts, and the backend receives no email.
+  const relaxed = await create(owner.token, body("checks-relaxed", delegated({ sameAsSignIn: false, verifiedSignInEmail: false })));
+  assert.deepEqual(relaxed.spec.authorization.identityChecks, { sameAsSignIn: false, verifiedSignInEmail: false });
+  const started = await start(relaxed.metadata.id, unverified, `checks-relaxed-${run}`);
+  assert.equal(started.status, 201, await started.clone().text());
+  const { authorizationRequestId } = await started.json() as { authorizationRequestId: string };
+  const pending = await pendingRequest(authorizationRequestId);
+  assert.equal(pending?.spec.subjectEmail, undefined,
+    "nothing compares accounts, so the sign-in email is not handed to the backend");
+  assert.deepEqual(pending?.spec.identityChecks, { accountEmail: true, sameAsSignIn: false, verifiedSignInEmail: false },
+    "the backend receives exactly the checks applied, to hold consent to them");
+});
+
 test("a vault backend owns consent while HyperShell binds confirmation to the same user", async (t) => {
   const logLines: string[] = [];
   t.mock.method(console, "log", (...values: unknown[]) => {
@@ -1478,7 +1558,7 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
   const pending = (await (await list()).json() as { items: Array<{
     kind: string;
     metadata: { id: string; resourceVersion: string };
-    spec: { consentOwner?: string; subjectRef?: string; subjectEmail?: string };
+    spec: { consentOwner?: string; subjectRef?: string; subjectEmail?: string; identityChecks?: unknown };
     status: { phase?: string };
   }> }).items.find((item) => item.metadata.id === accepted.authorizationRequestId);
   assert.equal(pending?.kind, "AuthorizationRequest");
@@ -1486,6 +1566,8 @@ test("a vault backend owns consent while HyperShell binds confirmation to the sa
   assert.equal(pending?.spec.subjectRef, member.userId);
   assert.equal(pending?.spec.subjectEmail, decodeJwt(member.token).email,
     "the assigned backend receives only the subject's provider-verified normalized email");
+  assert.deepEqual(pending?.spec.identityChecks, { accountEmail: true, sameAsSignIn: true, verifiedSignInEmail: true },
+    "by default every check is on, and the backend holds consent to all of them");
   assert.equal(pending?.status.phase, "Pending");
 
   const report = (body: unknown, actor = backend, requestId = accepted.authorizationRequestId) => fetch(

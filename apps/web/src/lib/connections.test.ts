@@ -146,6 +146,34 @@ test("the server derives the delegated subject and keeps the admin's scopes as g
   }
 });
 
+test("a delegated connection carries only the identity checks the admin turned off", () => {
+  const input = {
+    backendId: "ready",
+    connectionKind: "source-code",
+    mode: "delegated",
+    name: "source-code-oauth",
+    displayName: "Source code OAuth",
+    parameters: {},
+    scopes: ["repo:read"],
+    encryptedValue: {
+      format: "encrypted", version: 2, issuedAt: 1_796_817_600, suite: "RSA-OAEP-256+A256GCM",
+      recipients: [{ keyId: "connection-key-v1", algorithm: "RSA-OAEP-256", encapsulation: "wrapped" }],
+      nonce: "nonce", ciphertext: "ciphertext",
+    },
+  } as unknown as CreateConnectionInput;
+  const subjectRef = "3f2b8c1e-5d4a-4b6f-9a7e-0c1d2e3f4a5b";
+  const checks = (identityChecks: unknown) =>
+    connectionRequestBody({ ...input, identityChecks } as unknown as CreateConnectionInput, list, subjectRef)?.authorization;
+
+  assert.equal((checks(undefined) as { identityChecks?: unknown }).identityChecks, undefined);
+  assert.deepEqual((checks({ accountEmail: true, sameAsSignIn: false, verifiedSignInEmail: true }) as { identityChecks?: unknown }).identityChecks,
+    { sameAsSignIn: false });
+  // Refused: a check that isn't true or false, an unknown check, and comparing emails without what it needs.
+  for (const bad of [{ sameAsSignIn: "no" }, { skip: true }, { accountEmail: false, sameAsSignIn: true, verifiedSignInEmail: true }]) {
+    assert.equal(checks(bad), undefined, JSON.stringify(bad));
+  }
+});
+
 test("connection names are stable contract slugs", () => {
   assert.equal(connectionName(" Work Items – Europe "), "work-items-europe");
   assert.equal(connectionName("A".repeat(40)), "a".repeat(32));

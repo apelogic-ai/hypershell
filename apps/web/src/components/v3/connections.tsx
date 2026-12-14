@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { encryptConnectionValue } from "@/lib/connection-value.ts";
 import { DELEGATED_AUTHORIZATION_STORAGE_KEY, serializeDelegatedAuthorizationState } from "@/lib/delegated-authorization.ts";
 import {
+  IDENTITY_CHECKS_ON,
   connectionName,
   parseScopes,
   suggestedScopes,
@@ -19,6 +20,7 @@ import {
   type ConnectionList,
   type ConnectionSummary,
   type CreateConnectionInput,
+  type IdentityChecks,
 } from "@/lib/connections.ts";
 import { CopyButton } from "./copy-button.tsx";
 import styles from "./connections.module.css";
@@ -118,6 +120,7 @@ export function Connections({
   const [authorizationMode, setAuthorizationMode] = useState<"service" | "delegated">("service");
   const [values, setValues] = useState<Record<string, string>>({});
   const [scopesText, setScopesText] = useState("");
+  const [checks, setChecks] = useState<IdentityChecks>(IDENTITY_CHECKS_ON);
   const [pending, setPending] = useState(false);
   const [formMessage, setFormMessage] = useState<string>();
   const [confirming, setConfirming] = useState<string>();
@@ -170,6 +173,7 @@ export function Connections({
       setAuthorizationMode("service");
       setValues({});
       setScopesText("");
+      setChecks(IDENTITY_CHECKS_ON);
       setFormMessage(undefined);
     }
   };
@@ -208,6 +212,7 @@ export function Connections({
         displayName,
         parameters,
         scopes,
+        ...(authorizationMode === "delegated" ? { identityChecks: checks } : {}),
         encryptedValue,
       });
       if (result.kind === "refused") {
@@ -295,6 +300,7 @@ export function Connections({
                   setAuthorizationMode("delegated");
                   setKind(item);
                   setScopesText((connection?.spec.authorization.requestedScopes ?? suggestedScopes(item, "delegated")).join(" "));
+                  setChecks({ ...IDENTITY_CHECKS_ON, ...connection?.spec.authorization.identityChecks });
                   if (connection !== undefined) {
                     setValues({
                       displayName: connection.spec.displayName,
@@ -416,6 +422,7 @@ export function Connections({
                   }
                 />
               ))}
+              {authorizationMode === "delegated" ? <IdentityCheckFields checks={checks} onChange={setChecks} /> : null}
               <Field
                 optional
                 hint="The scopes this connection asks for, separated by spaces. Filled in with the backend's suggestion; change them to match your app."
@@ -744,6 +751,50 @@ function ServiceAccountsTable({
     </table>
   );
 }
+const IDENTITY_CHECK_FIELDS: Array<{ name: keyof IdentityChecks; label: string; off: string }> = [
+  {
+    name: "accountEmail",
+    label: "Require an email on the account",
+    off: "Off: people can connect an account that hides its email.",
+  },
+  {
+    name: "verifiedSignInEmail",
+    label: "Require a verified sign-in email",
+    off: "Off: people whose sign-in email isn't verified can connect.",
+  },
+  {
+    name: "sameAsSignIn",
+    label: "Require the account's email to match the sign-in email",
+    off: "Off: anyone who signs in here can approve with any account, and the agent then acts as that account.",
+  },
+];
+
+// Each check is on unless the admin turns it off. Matching emails needs the other two, so turning either off
+// turns matching off, and turning matching on turns both back on.
+function IdentityCheckFields({ checks, onChange }: { checks: IdentityChecks; onChange(checks: IdentityChecks): void }) {
+  function set(name: keyof IdentityChecks, on: boolean) {
+    if (name === "sameAsSignIn") {
+      onChange(on ? { accountEmail: true, sameAsSignIn: true, verifiedSignInEmail: true } : { ...checks, sameAsSignIn: false });
+      return;
+    }
+    onChange({ ...checks, [name]: on, sameAsSignIn: on && checks.sameAsSignIn });
+  }
+  return (
+    <fieldset className="grid gap-2">
+      <legend className="mb-1 text-sm font-semibold">Account checks</legend>
+      {IDENTITY_CHECK_FIELDS.map(({ name, label, off }) => (
+        <div key={name} className="grid gap-0.5">
+          <label className="flex items-center gap-2 text-sm">
+            <input checked={checks[name]} type="checkbox" onChange={(event) => set(name, event.target.checked)} />
+            {label}
+          </label>
+          <span className="pl-6 text-xs text-muted-foreground">{off}</span>
+        </div>
+      ))}
+    </fieldset>
+  );
+}
+
 function Field({
   label,
   value,

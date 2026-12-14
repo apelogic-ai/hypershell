@@ -201,8 +201,8 @@ suite is a new name, not a new format.
 A value is bound to where and when it may be used. Its authenticated data
 covers the format version, the suite, the key names, the backend, the
 connection's system, name and mode, the time it was encrypted, for a
-delegated connection the user it acts for, and the connection's parameters
-when it has any. A value therefore opens only for that backend and that
+delegated connection the user it acts for, the connection's parameters
+when it has any, and the scopes the admin chose. A value therefore opens only for that backend and that
 connection slot, a delegated value only under its own user's connection, and
 changing any of these, including the time or a parameter, makes it
 unreadable. Until a backend can provision a delegated connection from a
@@ -263,6 +263,17 @@ connection is reported active with two opaque references; a failure the
 backend cannot get past is reported with a fixed reason, and anything
 temporary is tried again on the next pass. The recipe cannot delete what it
 made and cannot read a secret back.
+
+When a person completes delegated consent, the backend checks the account they
+approved with, as the admin set the connection's `identityChecks`. Each check is
+on unless the admin turned it off: the account must show an email
+(`accountEmail`), the person's sign-in email must be verified by their identity
+provider (`verifiedSignInEmail`, checked by the control plane before consent
+starts), and the account's email must match that sign-in email
+(`sameAsSignIn`). Matching needs the other two, so it is off whenever either of
+them is. With matching off, the control plane does not hand the sign-in email to
+the backend, and anyone who can start consent for the connection can approve
+with any account. The portal says this next to the check.
 
 What the recipe does not check: that the site identifier is the person's site
 (see above), and that the client can actually sign in to that system. A wrong client

@@ -2112,6 +2112,16 @@
             "properties": {
               "mode": { "type": "string", "minLength": 1, "description": "service or delegated, as on the Connection." },
               "subjectRef": { "type": "string", "minLength": 1 },
+              "identityChecks": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Strict because each member relaxes how a delegated connection's consenting account is checked. Each check is on unless the admin set it to false. accountEmail: the consenting account must show an email. sameAsSignIn: that email must be the person's sign-in email, which needs the other two checks. verifiedSignInEmail: the person's sign-in email must be verified by their identity provider.",
+                "properties": {
+                  "accountEmail": { "type": "boolean" },
+                  "sameAsSignIn": { "type": "boolean" },
+                  "verifiedSignInEmail": { "type": "boolean" }
+                }
+              },
               "requestedScopes": {
                 "type": "array",
                 "items": { "type": "string", "minLength": 1 },

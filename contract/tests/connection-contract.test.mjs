@@ -96,6 +96,25 @@ test("an admin chooses a connection's scopes in either mode, with no count limit
     /chosen by the admin.*printable ASCII without spaces, listed once/su);
 });
 
+test("a delegated connection's identity checks are the admin's settings, each on unless turned off", async () => {
+  const validate = await validator("connection.schema.json");
+  const example = await readJson("examples/connection.valid.json");
+  const withChecks = (identityChecks) => ({
+    ...example,
+    spec: { ...example.spec, authorization: { mode: "delegated", subjectRef: "user-1", identityChecks } },
+  });
+  for (const checks of [{}, { sameAsSignIn: false }, { accountEmail: false, sameAsSignIn: false, verifiedSignInEmail: false }]) {
+    assert.equal(validate(withChecks(checks)), true, `${JSON.stringify(checks)}: ${JSON.stringify(validate.errors)}`);
+  }
+  // Only these three checks, each true or false.
+  for (const checks of [{ sameAsSignIn: "no" }, { skipEverything: true }, false]) {
+    assert.equal(validate(withChecks(checks)), false, `${JSON.stringify(checks)} is refused`);
+  }
+  const connection = await readJson("connection.schema.json");
+  assert.match(connection.properties.spec.properties.authorization.properties.identityChecks.description,
+    /on unless the admin set it to false/u);
+});
+
 test("a connection's status keeps the identity its system verified apart from what was declared", async () => {
   const connection = await readJson("connection.schema.json");
   const status = connection.properties.status;
@@ -507,12 +526,20 @@ test("a vault backend owns delegated consent without exposing tokens to HyperShe
   const request = await readJson("authorization-request.schema.json");
   assert.equal(request.properties.spec.properties.consentOwner.const, "backend");
   assert.equal(request.properties.spec.properties.subjectEmail.type, "string");
-  assert.match(request.properties.spec.properties.subjectEmail.description, /provider-verified/u);
+  assert.match(request.properties.spec.properties.subjectEmail.description, /provider-verified.*sameAsSignIn/su);
   const backendSubject = request.properties.spec.allOf.find((candidate) =>
     candidate.if?.properties?.consentOwner?.const === "backend"
   );
-  assert.ok(backendSubject, "backend-owned consent requires the verified subject email");
-  assert.deepEqual(backendSubject.then.required, ["subjectEmail"]);
+  // The verified subject email goes only to backend-owned consent, and only while the admin keeps the comparison.
+  assert.ok(backendSubject);
+  assert.equal(backendSubject.then, undefined);
+  assert.deepEqual(backendSubject.else, {
+    allOf: [{ not: { required: ["subjectEmail"] } }, { not: { required: ["identityChecks"] } }],
+  });
+  // The backend holds consent to exactly the checks applied, all three named.
+  const checks = request.properties.spec.properties.identityChecks;
+  assert.equal(checks.additionalProperties, false);
+  assert.deepEqual([...checks.required].sort(), ["accountEmail", "sameAsSignIn", "verifiedSignInEmail"]);
   const status = request.properties.status.allOf[1].properties;
   assert.equal(status.authorizationUrl.format, "uri");
   assert.equal(status.sessionUri.type, "string");
