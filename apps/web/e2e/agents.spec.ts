@@ -229,6 +229,20 @@ test.describe("at desktop width", () => {
     await expect(page.getByRole("link", { name: "test-run-1" }).first()).toBeVisible();
   });
 
+  test("runs with the dialog's defaults once a prompt is typed", async ({ page }) => {
+    await setFixture("agents=reset");
+    await page.goto("/agents/deployment-reviewer");
+    await page.getByRole("button", { name: "Test run" }).click();
+    const dialog = page.getByRole("dialog", { name: "Test run" });
+    // The spend cap and currency start filled in, so the prompt is all a run needs.
+    await expect(dialog.getByLabel("Spend cap")).toHaveValue("1.00");
+    await expect(dialog.getByLabel("Currency")).toHaveValue("USD");
+    await dialog.getByLabel("Prompt").fill("Say hello.");
+    await dialog.getByRole("button", { name: "Run" }).click();
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/runs\/test-run-1$/u);
+  });
+
   test("hides test runs from members", async ({ context, page, baseURL }) => {
     await signIn(context, baseURL, "member");
     await page.goto("/agents/deployment-reviewer");
