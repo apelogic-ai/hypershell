@@ -1119,9 +1119,12 @@ run "passes_the_ci_identity_issuer_and_audience_to_the_api" {
   assert {
     condition = (
       aws_lambda_function.api.environment[0].variables.CI_OIDC_ISSUER == "https://token.actions.example.test" &&
-      aws_lambda_function.api.environment[0].variables.CI_OIDC_AUDIENCE == "hypershell-api"
+      aws_lambda_function.api.environment[0].variables.CI_OIDC_AUDIENCE == "hypershell-api" &&
+      # Unset profile settings never reach the API, so it keeps its default profile: today's inputs plan no change.
+      toset([for name in keys(aws_lambda_function.api.environment[0].variables) : name if startswith(name, "CI_OIDC_")]) ==
+      toset(["CI_OIDC_ISSUER", "CI_OIDC_AUDIENCE"])
     )
-    error_message = "The API must receive the CI identity issuer and audience."
+    error_message = "The API must receive the CI identity issuer and audience, and no unset profile setting."
   }
 }
 
@@ -1156,7 +1159,8 @@ run "accepts_the_earlier_ci_identity_field_names_for_one_release" {
   }
 }
 
-run "refuses_a_missing_ci_identity" {
+# CI run admission is optional: without an issuer and audience the plan succeeds and the API gets no CI setting.
+run "plans_without_a_ci_identity" {
   command = plan
 
   variables {
@@ -1172,6 +1176,77 @@ run "refuses_a_missing_ci_identity" {
       portal_token_valid_seconds        = 300
       public_origin                     = "https://api.example.test"
     }
+  }
+
+  assert {
+    condition = length([
+      for name in keys(aws_lambda_function.api.environment[0].variables) : name if startswith(name, "CI_OIDC_")
+    ]) == 0
+    error_message = "Without a CI identity the API must receive no CI setting."
+  }
+}
+
+# The admin's CI identity profile reaches the API exactly as set.
+run "passes_an_admin_set_ci_identity_profile" {
+  command = plan
+
+  variables {
+    runtime = merge(var.runtime, {
+      ci_oidc_jwks_uri         = "https://keys.example.test/jwks"
+      ci_oidc_algorithms       = ["ES256", "RS256"]
+      ci_oidc_repository_claim = "project_id"
+      ci_oidc_workflow_claim   = "ci_config_ref_uri"
+    })
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.api.environment[0].variables.CI_OIDC_JWKS_URI == "https://keys.example.test/jwks" &&
+      aws_lambda_function.api.environment[0].variables.CI_OIDC_ALGORITHMS == "ES256,RS256" &&
+      aws_lambda_function.api.environment[0].variables.CI_OIDC_REPOSITORY_CLAIM == "project_id" &&
+      aws_lambda_function.api.environment[0].variables.CI_OIDC_WORKFLOW_CLAIM == "ci_config_ref_uri"
+    )
+    error_message = "The API must receive the admin's CI identity profile."
+  }
+}
+
+run "refuses_ci_identity_settings_without_an_issuer" {
+  command = plan
+
+  variables {
+    runtime = {
+      authority_admission_bearer_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      authority_key_id                  = "authority-key-1"
+      authority_freshness_seconds       = 60
+      governor_lease_seconds            = 90
+      ci_oidc_workflow_claim            = "workflow"
+      run_token_key_id                  = "run-token-key-1"
+      run_token_audience                = "hypershell-gateway"
+      run_token_valid_seconds           = 300
+      portal_token_audience             = "hypershell-portal"
+      portal_token_valid_seconds        = 300
+      public_origin                     = "https://api.example.test"
+    }
+  }
+
+  expect_failures = [var.runtime]
+}
+
+run "refuses_a_plain_http_ci_keys_url" {
+  command = plan
+
+  variables {
+    runtime = merge(var.runtime, { ci_oidc_jwks_uri = "http://keys.example.test/jwks" })
+  }
+
+  expect_failures = [var.runtime]
+}
+
+run "refuses_a_symmetric_ci_algorithm" {
+  command = plan
+
+  variables {
+    runtime = merge(var.runtime, { ci_oidc_algorithms = ["HS256"] })
   }
 
   expect_failures = [var.runtime]

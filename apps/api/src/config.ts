@@ -1,5 +1,7 @@
 import type { DatabaseConfiguration } from "./database.ts";
+import type { CiIdentityProfile } from "./ci-identity.ts";
 import { ALLOWED_PROVIDER_ALGORITHMS, type IdentityProvider } from "./identity.ts";
+import { defaultCiIdentityProfile } from "./systems/registry.ts";
 import { readModelGateways, type ModelGateway } from "./inference-route.ts";
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -17,8 +19,7 @@ export interface ServerConfig {
   authorityOverlapKeys?: Readonly<Record<string, unknown>>;
   authorityFreshnessValidForSeconds: number;
   authorityAdmissionBearerDigest: Buffer;
-  ciOidcIssuer: string;
-  ciOidcAudience: string;
+  ciIdentity?: CiIdentityProfile;
   runTokenSigningPrivateKeyFile: string;
   runTokenSigningKeyId: string;
   runTokenAudience: string;
@@ -278,6 +279,54 @@ function portalClients(environment: Environment): readonly PortalClientConfig[] 
 }
 
 // Entries are checked as Ed25519 public keys when the API loads its signing key.
+const CI_IDENTITY_SETTINGS = [
+  "CI_OIDC_JWKS_URI",
+  "CI_OIDC_ALGORITHMS",
+  "CI_OIDC_REPOSITORY_CLAIM",
+  "CI_OIDC_WORKFLOW_CLAIM",
+] as const;
+
+function claimName(environment: Environment, name: string, fallback: string): string {
+  const value = environment[name];
+  if (value === undefined || value.length === 0) return fallback;
+  if (!/^[A-Za-z0-9_.:-]+$/u.test(value)) throw new Error(`${name} must be one claim name.`);
+  return value;
+}
+
+// The CI identity token profile. CI run admission is optional: without an issuer and audience the API refuses every
+// CI run. The admin sets the rest; anything left unset takes the default profile.
+function ciIdentity(environment: Environment): CiIdentityProfile | undefined {
+  const issuer = environment.CI_OIDC_ISSUER || undefined;
+  const audience = environment.CI_OIDC_AUDIENCE || undefined;
+  if (issuer === undefined && audience === undefined) {
+    const stray = CI_IDENTITY_SETTINGS.find((name) => (environment[name] ?? "") !== "");
+    if (stray !== undefined) {
+      throw new Error(`${stray} needs CI_OIDC_ISSUER and CI_OIDC_AUDIENCE.`);
+    }
+    return undefined;
+  }
+  if (issuer === undefined || audience === undefined) {
+    throw new Error("CI_OIDC_ISSUER and CI_OIDC_AUDIENCE must be set together.");
+  }
+  if (!httpsUrl(issuer)) throw new Error("CI_OIDC_ISSUER must be an HTTPS URL.");
+  const jwksUri = environment.CI_OIDC_JWKS_URI || undefined;
+  if (jwksUri !== undefined && !httpsUrl(jwksUri)) throw new Error("CI_OIDC_JWKS_URI must be an HTTPS URL.");
+  const algorithms = environment.CI_OIDC_ALGORITHMS
+    ? environment.CI_OIDC_ALGORITHMS.split(/[\s,]+/u).filter((value) => value.length > 0)
+    : [...defaultCiIdentityProfile.algorithms];
+  if (algorithms.length === 0 || !algorithms.every((algorithm) => ALLOWED_PROVIDER_ALGORITHMS.has(algorithm))) {
+    throw new Error("CI_OIDC_ALGORITHMS must list asymmetric signature algorithms.");
+  }
+  return {
+    issuer,
+    audience,
+    ...(jwksUri === undefined ? {} : { jwksUri }),
+    algorithms,
+    repositoryClaim: claimName(environment, "CI_OIDC_REPOSITORY_CLAIM", defaultCiIdentityProfile.repositoryClaim),
+    workflowClaim: claimName(environment, "CI_OIDC_WORKFLOW_CLAIM", defaultCiIdentityProfile.workflowClaim),
+  };
+}
+
 function authorityOverlapKeys(environment: Environment): Record<string, unknown> | undefined {
   const source = environment.AUTHORITY_OVERLAP_KEYS_JSON;
   if (source === undefined || source.length === 0) return undefined;
@@ -311,6 +360,7 @@ export function readServerConfig(environment: Environment = process.env): Server
     throw new Error("DELEGATED_AUTHORIZATION_HMAC_KEY_FILE must name a file when it is set.");
   }
   const overlapKeys = authorityOverlapKeys(environment);
+  const configuredCiIdentity = ciIdentity(environment);
   return {
     database: readDatabaseConfiguration(environment, 10),
     leaseDurationSeconds: integer(environment, "GOVERNOR_LEASE_DURATION_SECONDS", {
@@ -331,8 +381,7 @@ export function readServerConfig(environment: Environment = process.env): Server
       { minimum: 1 },
     ),
     authorityAdmissionBearerDigest: Buffer.from(digest, "hex"),
-    ciOidcIssuer: requiredValue(environment, "CI_OIDC_ISSUER"),
-    ciOidcAudience: requiredValue(environment, "CI_OIDC_AUDIENCE"),
+    ...(configuredCiIdentity === undefined ? {} : { ciIdentity: configuredCiIdentity }),
     runTokenSigningPrivateKeyFile: requiredValue(
       environment,
       "RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE",

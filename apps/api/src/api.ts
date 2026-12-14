@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import { withInferenceRoutes, type ModelGateway } from "./inference-route.ts";
-import { createCiIdentityVerifier } from "./systems/registry.ts";
+import { type CiIdentityProfile, createCiIdentityVerifier } from "./ci-identity.ts";
 
 import canonicalize from "canonicalize";
 import Ajv2020Module from "ajv/dist/2020.js";
@@ -99,8 +99,8 @@ export interface ApiConfig {
   authorityOverlapKeys?: Readonly<Record<string, unknown>>;
   authorityFreshnessValidForSeconds: number;
   authorityAdmissionBearerDigest: Buffer;
-  ciOidcIssuer?: string;
-  ciOidcAudience?: string;
+  // Without a CI identity profile the API runs as usual and refuses every CI run admission.
+  ciIdentity?: CiIdentityProfile;
   ciIdentityVerifier?: CiIdentityVerifier;
   runTokenSigningPrivateKeyFile: string;
   runTokenSigningKeyId: string;
@@ -7270,13 +7270,8 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
   const authorityRuntime = loadAuthorityRuntime(config);
   const runTokenRuntime = loadRunTokenRuntime(config);
   const ciIdentityVerifier = config.ciIdentityVerifier ?? (
-    config.ciOidcIssuer !== undefined && config.ciOidcAudience !== undefined
-      ? createCiIdentityVerifier(config.ciOidcIssuer, config.ciOidcAudience)
-      : undefined
+    config.ciIdentity === undefined ? undefined : createCiIdentityVerifier(config.ciIdentity)
   );
-  if (ciIdentityVerifier === undefined) {
-    throw new Error("The CI identity issuer and audience are required.");
-  }
   const sql = createDatabase(config.database, config.dataApiClient, {
     ...(config.databaseResumeRetryDelaysMs === undefined
       ? {}
@@ -7740,6 +7735,7 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         const idempotencyKey = requiredHeader(request, "idempotency-key", "Idempotency-Key");
         let identity: CiIdentity;
         try {
+          if (ciIdentityVerifier === undefined) throw new Error("No CI identity profile is configured.");
           identity = await ciIdentityVerifier.verify(jwtBearer(request));
         } catch {
           throw new ApiError(401, "AUTHENTICATION_FAILED", "The request could not be authenticated.");

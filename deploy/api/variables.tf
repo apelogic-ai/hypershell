@@ -212,9 +212,15 @@ variable "runtime" {
     authority_key_id                  = string
     authority_freshness_seconds       = number
     governor_lease_seconds            = number
-    # The issuer and audience of the CI identity tokens that admit runs.
-    ci_oidc_issuer   = optional(string)
-    ci_oidc_audience = optional(string)
+    # The CI identity tokens that admit runs, all optional: without an issuer and audience, CI run admission is off.
+    # The keys URL defaults to the issuer's OpenID discovery; the algorithms and the claims naming the repository and
+    # the workflow default to the API's built-in profile.
+    ci_oidc_issuer           = optional(string)
+    ci_oidc_audience         = optional(string)
+    ci_oidc_jwks_uri         = optional(string)
+    ci_oidc_algorithms       = optional(list(string))
+    ci_oidc_repository_claim = optional(string)
+    ci_oidc_workflow_claim   = optional(string)
     # The earlier names of the same two settings, read for one release when the neutral ones are not set.
     github_oidc_issuer         = optional(string)
     github_oidc_audience       = optional(string)
@@ -244,8 +250,6 @@ variable "runtime" {
       alltrue([
         for value in [
           var.runtime.authority_key_id,
-          coalesce(var.runtime.ci_oidc_issuer, var.runtime.github_oidc_issuer, " "),
-          coalesce(var.runtime.ci_oidc_audience, var.runtime.github_oidc_audience, " "),
           var.runtime.run_token_key_id,
           var.runtime.run_token_audience,
           var.runtime.portal_token_audience,
@@ -253,6 +257,37 @@ variable "runtime" {
       ])
     )
     error_message = "runtime must contain non-empty identifiers, distinct token audiences, positive durations, and a lowercase SHA-256 admission digest."
+  }
+
+  # The CI identity profile is the admin's; these checks are only its format. The issuer and audience come together,
+  # the other settings need them, URLs are HTTPS, algorithms are asymmetric, and each claim is one claim name.
+  validation {
+    condition = (
+      alltrue([
+        for issuer_set in [trimspace(coalesce(var.runtime.ci_oidc_issuer, var.runtime.github_oidc_issuer, " ")) != ""] :
+        issuer_set == (trimspace(coalesce(var.runtime.ci_oidc_audience, var.runtime.github_oidc_audience, " ")) != "") && (
+          issuer_set || var.runtime.ci_oidc_algorithms == null && alltrue([for value in [
+            var.runtime.ci_oidc_jwks_uri, var.runtime.ci_oidc_repository_claim, var.runtime.ci_oidc_workflow_claim,
+          ] : value == null])
+        )
+      ]) &&
+      alltrue([
+        for value in [var.runtime.ci_oidc_issuer, var.runtime.ci_oidc_jwks_uri] :
+        value == null || length(regexall("^https://[^/@[:space:]]+(/[^[:space:]]*)?$", coalesce(value, " "))) == 1
+      ]) &&
+      (
+        var.runtime.ci_oidc_algorithms == null ||
+        length(coalesce(var.runtime.ci_oidc_algorithms, [])) > 0 && alltrue([
+          for algorithm in coalesce(var.runtime.ci_oidc_algorithms, []) :
+          contains(["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"], algorithm)
+        ])
+      ) &&
+      alltrue([
+        for value in [var.runtime.ci_oidc_repository_claim, var.runtime.ci_oidc_workflow_claim] :
+        value == null || length(regexall("^[A-Za-z0-9_.:-]+$", coalesce(value, " "))) == 1
+      ])
+    )
+    error_message = "runtime CI identity: set ci_oidc_issuer and ci_oidc_audience together (or neither, which turns CI run admission off); the other ci_oidc_* settings need them; ci_oidc_issuer and ci_oidc_jwks_uri are HTTPS URLs; ci_oidc_algorithms lists asymmetric algorithms; each claim setting is one claim name."
   }
 }
 

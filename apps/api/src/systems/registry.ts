@@ -1,4 +1,4 @@
 // The system adapters this API uses. Shared code imports them from here, so it names no system itself.
 
-// Verifies the CI identity tokens that admit runs.
-export { createCiIdentityVerifier } from "./github/ci-identity.ts";
+// The CI identity token profile used when an install sets none of its own.
+export { defaultCiIdentityProfile } from "./github/ci-identity.ts";

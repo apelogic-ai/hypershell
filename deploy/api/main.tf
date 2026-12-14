@@ -18,6 +18,18 @@ locals {
   database_resource_arn                     = local.data_api ? aws_rds_cluster.api[0].arn : null
   function_timeout                          = local.data_api ? max(var.function.timeout, local.data_api_statement_timeout_seconds + 15) : var.function.timeout
   public_origin_environment                 = var.runtime.public_origin == null ? {} : { PUBLIC_ORIGIN = var.runtime.public_origin }
+  # CI run admission is optional. Each setting reaches the API only when the admin sets it; the API takes its default
+  # profile for the rest.
+  ci_oidc_issuer   = try(coalesce(var.runtime.ci_oidc_issuer, var.runtime.github_oidc_issuer), null)
+  ci_oidc_audience = try(coalesce(var.runtime.ci_oidc_audience, var.runtime.github_oidc_audience), null)
+  ci_identity_environment = local.ci_oidc_issuer == null ? {} : { for name, value in {
+    CI_OIDC_ISSUER           = local.ci_oidc_issuer
+    CI_OIDC_AUDIENCE         = local.ci_oidc_audience
+    CI_OIDC_JWKS_URI         = var.runtime.ci_oidc_jwks_uri
+    CI_OIDC_ALGORITHMS       = var.runtime.ci_oidc_algorithms == null ? null : join(",", var.runtime.ci_oidc_algorithms)
+    CI_OIDC_REPOSITORY_CLAIM = var.runtime.ci_oidc_repository_claim
+    CI_OIDC_WORKFLOW_CLAIM   = var.runtime.ci_oidc_workflow_claim
+  } : name => value if value != null }
   database_environment = local.node_postgres ? {
     DATABASE_SECRET_ARN = local.database_secret_arn
     DATABASE_NAME       = var.database_name
@@ -238,7 +250,7 @@ resource "aws_lambda_function" "api" {
   }
 
   environment {
-    variables = merge(local.database_environment, local.public_origin_environment, length(var.runtime.authority_overlap_keys) == 0 ? {} : {
+    variables = merge(local.database_environment, local.public_origin_environment, local.ci_identity_environment, length(var.runtime.authority_overlap_keys) == 0 ? {} : {
       AUTHORITY_OVERLAP_KEYS_JSON = jsonencode(var.runtime.authority_overlap_keys)
       }, {
       AWS_LWA_ASYNC_INIT                       = "true"
@@ -248,8 +260,6 @@ resource "aws_lambda_function" "api" {
       AUTHORITY_SIGNING_KEY_ID                 = var.runtime.authority_key_id
       AUTHORITY_FRESHNESS_VALID_FOR_SECONDS    = tostring(var.runtime.authority_freshness_seconds)
       AUTHORITY_ADMISSION_BEARER_SHA256        = var.runtime.authority_admission_bearer_sha256
-      CI_OIDC_ISSUER                           = coalesce(var.runtime.ci_oidc_issuer, var.runtime.github_oidc_issuer)
-      CI_OIDC_AUDIENCE                         = coalesce(var.runtime.ci_oidc_audience, var.runtime.github_oidc_audience)
       RUN_TOKEN_SIGNING_KEY_ID                 = var.runtime.run_token_key_id
       RUN_TOKEN_AUDIENCE                       = var.runtime.run_token_audience
       RUN_TOKEN_VALID_FOR_SECONDS              = tostring(var.runtime.run_token_valid_seconds)
