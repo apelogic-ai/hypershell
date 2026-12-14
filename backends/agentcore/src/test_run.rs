@@ -557,9 +557,14 @@ fn normalized_event_batch(
     run_id: &str,
     prompt: &str,
 ) -> Result<Value, HttpTestRunError> {
-    // An agent that reports no events has only its answer to report.
-    let Some(events) = result.result.get("events") else {
-        return Ok(serde_json::json!({ "attemptId": run_id, "events": [] }));
+    // An agent that reports no events, or an empty list of them, has only its answer to report. With no answer
+    // either, the report refuses: a run must leave something to show.
+    let events = match result.result.get("events") {
+        None => return Ok(serde_json::json!({ "attemptId": run_id, "events": [] })),
+        Some(Value::Array(events)) if events.is_empty() => {
+            return Ok(serde_json::json!({ "attemptId": run_id, "events": [] }));
+        }
+        Some(events) => events,
     };
     // The events never repeat the prompt; the answer may, since it answers it.
     if contains_text(events, prompt) {

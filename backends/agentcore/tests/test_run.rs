@@ -8,7 +8,7 @@ use hypershell_agentcore::{
     startup::RegistrationSecret,
     test_run::{
         ANSWER_PART_CHARS, EntryRunResult, HttpTestRunControl, RunTarget, TestRunControl,
-        TestRunInvoker, TestRunReconcileError, reconcile_test_runs,
+        TestRunInvoker, TestRunReconcileError, entry_result, reconcile_test_runs,
     },
 };
 use hypershell_governor_core::generated::RunRequest;
@@ -575,5 +575,63 @@ async fn an_agent_that_reports_only_an_answer_is_recorded() {
     assert_eq!(
         calls[1].2["events"][0]["payload"],
         json!({ "text": "{ \"reply\": \"Hello.\" }", "part": 1, "parts": 1 })
+    );
+}
+
+#[tokio::test]
+async fn an_answer_with_an_empty_event_list_is_recorded() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route("/api/v1/governor/runs/{id}", put(capture_report))
+        .route("/api/v1/governor/runs/{id}/events", post(capture_events))
+        .with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let control = HttpTestRunControl::new(format!("http://{address}"));
+    // The combined shape: an answer field next to an empty event list, read as the runtime returned it.
+    let result = entry_result(
+        "provider-session".into(),
+        r#"{"answer":"done","events":[]}"#,
+    );
+    assert_eq!(result.answer.as_deref(), Some("done"));
+
+    control
+        .report(
+            &registration(),
+            &request("Prepared", "2099-01-01T00:00:00Z"),
+            &result,
+        )
+        .await
+        .unwrap();
+    server.abort();
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(
+        calls.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(),
+        ["run", "events"]
+    );
+    assert_eq!(calls[1].2["events"][0]["eventType"], "answer");
+    assert_eq!(calls[1].2["events"][0]["sequence"], 1);
+    assert_eq!(
+        calls[1].2["events"][0]["payload"],
+        json!({ "text": "done", "part": 1, "parts": 1 })
+    );
+}
+
+#[tokio::test]
+async fn a_response_with_neither_events_nor_an_answer_is_refused() {
+    let control = HttpTestRunControl::new("http://127.0.0.1:9".to_owned());
+    let result = entry_result("provider-session".into(), r#"{"events":[]}"#);
+    assert_eq!(result.answer, None);
+    assert!(
+        control
+            .report(
+                &registration(),
+                &request("Prepared", "2099-01-01T00:00:00Z"),
+                &result
+            )
+            .await
+            .is_err()
     );
 }
