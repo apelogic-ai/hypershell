@@ -1042,6 +1042,13 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
   assert.equal(runRead.status, 200, await runRead.clone().text());
   const runView = await runRead.json() as Record<string, any>;
   assert.deepEqual(runView.startedBy, { kind: "person", id: owner });
+  // The Run page shows what the owner asked for: the prompt, the tools, the spend cap and when the grant expires.
+  assert.deepEqual(runView.testRun, {
+    prompt: input.prompt,
+    tools: ["issues.read"],
+    spendCap: input.spendCap,
+    expiresAt: request.spec.notAfter,
+  });
   assert.equal("roleRef" in runView, false);
   // A test run is recorded only after its call returned, so its Run is finished and has nothing left to stop.
   assert.equal(runView.status, "Succeeded");
@@ -2361,6 +2368,7 @@ test("signed-in tenant members list and read runs without exposing another tenan
   assert.equal(read.runId, runId);
   assert.deepEqual(read.admission, { decision: "allowed" });
   assert.deepEqual(read.runToken, {});
+  assert.equal(read.testRun, undefined, "a Run that did not come from a test run has no test-run details");
   assert.deepEqual(read.approvals, []);
   assert.deepEqual(read.outputs, [{ name: "summary", mediaType: "text/plain" }]);
   assert.deepEqual(read.artifactAccessRequests, []);

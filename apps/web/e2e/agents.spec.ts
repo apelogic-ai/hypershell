@@ -213,7 +213,8 @@ test.describe("at desktop width", () => {
     await expect(page.getByTestId("run-status")).toHaveText("Done");
     const facts = page.getByRole("group", { name: "Run facts" });
     await expect(facts).toContainText("Tools: getIssue · expires");
-    await expect(facts).toContainText("0.03 USD");
+    await expect(facts).toContainText("0.03 of 1.00 USD");
+    await expect(page.getByRole("region", { name: "Prompt" })).toContainText("Summarize the open issues assigned to me.");
     const calls = page.getByRole("table", { name: "Tool calls" });
     await expect(calls).toContainText("getIssue");
     await expect(calls).toContainText("Allowed");

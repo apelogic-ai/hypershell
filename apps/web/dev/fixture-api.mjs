@@ -960,6 +960,8 @@ function resetActiveRun() {
 const testRunRequests = new Map();
 // The tools each test run asked for, as the request named them.
 const testRunTools = new Map();
+// What each test run asked for: its prompt and spend cap.
+const testRunInputs = new Map();
 const toolCallEvent = (eventId, effect, reason, status) => ({
   eventId,
   sequence: 1,
@@ -1103,6 +1105,7 @@ async function handle(request, response) {
         }
         testRunRequests.clear();
         testRunTools.clear();
+        testRunInputs.clear();
         for (let index = runSummaries.length - 1; index >= 0; index -= 1) {
           if (runSummaries[index].runId.startsWith("test-run-")) runSummaries.splice(index, 1);
         }
@@ -1138,7 +1141,13 @@ async function handle(request, response) {
             canStop: !done,
             connections: [],
             admission: { decision: "allowed" },
-            runToken: { tools, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() },
+            // As the API returns it: the run token is empty, and the test run carries what the owner asked for.
+            runToken: {},
+            testRun: {
+              ...testRunInputs.get(request.requestId),
+              tools,
+              expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+            },
             approvals: [],
             outputs: done ? [{ name: "answer", mediaType: "text/plain" }] : [],
             artifactAccessRequests: [],
@@ -1408,6 +1417,7 @@ async function handle(request, response) {
     const view = { requestId, agentId, phase: "Pending", expiresAt };
     testRunRequests.set(requestId, view);
     testRunTools.set(requestId, Array.isArray(input?.tools) ? input.tools : []);
+    testRunInputs.set(requestId, { prompt: String(input?.prompt ?? ""), spendCap: input?.spendCap ?? { amount: "1.00", currency: "USD" } });
     return send(202, view);
   }
   const testRun = url.pathname.match(/^\/api\/v1\/test-runs\/([^/]+)$/u);

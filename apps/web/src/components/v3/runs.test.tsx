@@ -196,6 +196,113 @@ describe("RunDetailView", () => {
   });
 });
 
+describe("RunDetailView, as the Run page a test run opens", () => {
+  const detail = {
+    ...run,
+    status: "running",
+    canStop: true,
+    connections: [],
+    admission: { decision: "allowed" },
+    runToken: { tools: ["getIssue"], expiresAt: "2026-12-12T10:15:00.000Z" },
+    approvals: [],
+    outputs: [],
+    artifactAccessRequests: [],
+  };
+  const usage = (eventId: string, amount: number) => ({
+    eventId,
+    sequence: 1,
+    eventType: "modelUsage",
+    occurredAt: "2026-12-12T10:00:01.000Z",
+    modelUsage: { model: "example-model", cost: { amount, currency: "USD" } },
+  });
+  const call = (eventId: string, toolName: string, effect: string, reason: string) => ({
+    eventId,
+    sequence: 2,
+    eventType: "toolCall",
+    occurredAt: "2026-12-12T10:00:02.000Z",
+    toolCall: { toolName, decision: { effect, reason }, outcome: { status: effect === "allow" ? "succeeded" : "notExecuted" } },
+  });
+
+  it("shows the status as a chip, the grant, the spend and each tool call's result", () => {
+    render(<RunDetailView detail={detail} events={[
+      usage("usage-one", 0.01),
+      usage("usage-two", 0.02),
+      call("call-one", "getIssue", "allow", "The tool is in the run envelope."),
+      call("call-two", "searchIssues", "deny", "Not in this run's tools."),
+    ]} />);
+
+    expect(screen.getByTestId("run-status")).toHaveTextContent("Running");
+    const facts = screen.getByRole("group", { name: "Run facts" });
+    expect(within(facts).getByText(/^Tools: getIssue · expires /u)).toBeVisible();
+    expect(within(facts).getByText("0.03 USD")).toBeVisible();
+    const calls = screen.getByRole("table", { name: "Tool calls" });
+    expect(within(calls).getByText("getIssue")).toBeVisible();
+    expect(within(calls).getByText("Allowed")).toBeVisible();
+    expect(within(calls).getByText("searchIssues")).toBeVisible();
+    expect(within(calls).getByText("Refused")).toBeVisible();
+    expect(within(calls).getByText("Not in this run's tools.")).toBeVisible();
+  });
+
+  it("names a finished run Done and says plainly when nothing was spent or granted", () => {
+    render(<RunDetailView detail={{ ...detail, status: "completed", canStop: false, runToken: { tools: [] } }} events={[]} />);
+    expect(screen.getByTestId("run-status")).toHaveTextContent("Done");
+    const facts = screen.getByRole("group", { name: "Run facts" });
+    expect(within(facts).getByText("No tools")).toBeVisible();
+    expect(within(facts).getByText("No spend recorded")).toBeVisible();
+    expect(screen.getByText("No tool calls yet")).toBeVisible();
+  });
+});
+
+describe("RunDetailView, for a run that came from a test run", () => {
+  it("shows the prompt, the spend against its cap and the tools it was granted", () => {
+    render(<RunDetailView detail={{
+      ...run,
+      status: "completed",
+      canStop: false,
+      connections: [],
+      admission: { decision: "allowed" },
+      runToken: {},
+      testRun: {
+        prompt: "Summarize the open issues assigned to me.",
+        tools: ["getIssue"],
+        spendCap: { amount: "1.00", currency: "USD" },
+        expiresAt: "2026-12-12T10:15:00.000Z",
+      },
+      approvals: [],
+      outputs: [],
+      artifactAccessRequests: [],
+    }} events={[{
+      eventId: "usage-one",
+      sequence: 1,
+      eventType: "modelUsage",
+      occurredAt: "2026-12-12T10:00:01.000Z",
+      modelUsage: { model: "example-model", cost: { amount: 0.03, currency: "USD" } },
+    }]} />);
+
+    expect(screen.getByRole("region", { name: "Prompt" })).toHaveTextContent("Summarize the open issues assigned to me.");
+    const facts = screen.getByRole("group", { name: "Run facts" });
+    expect(within(facts).getByText("0.03 of 1.00 USD")).toBeVisible();
+    expect(within(facts).getByText(/^Tools: getIssue · expires /u)).toBeVisible();
+  });
+
+  it("says when a prompt-only test run was granted no tools and nothing was spent", () => {
+    render(<RunDetailView detail={{
+      ...run,
+      canStop: false,
+      connections: [],
+      admission: { decision: "allowed" },
+      runToken: {},
+      testRun: { prompt: "Say hello.", tools: [], spendCap: { amount: "0.50", currency: "EUR" } },
+      approvals: [],
+      outputs: [],
+      artifactAccessRequests: [],
+    }} events={[]} />);
+    const facts = screen.getByRole("group", { name: "Run facts" });
+    expect(within(facts).getByText("No tools")).toBeVisible();
+    expect(within(facts).getByText("0 of 0.50 EUR")).toBeVisible();
+  });
+});
+
 describe("PendingTestRunView", () => {
   it("shows the safe request status while the same-ID run is not materialized", () => {
     render(<PendingTestRunView request={{

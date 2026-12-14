@@ -149,20 +149,25 @@ function runStatus(detail: RunDetail): Chip {
   }
 }
 
+// The tools the run may call and when that ends: from the run token, or from the test run that started it.
 function grantText(detail: RunDetail): string {
-  const token = detail.runToken;
-  if (token.tools === undefined) return NOT_RECORDED;
-  const tools = token.tools.length === 0 ? "No tools" : `Tools: ${token.tools.join(", ")}`;
-  return token.expiresAt === undefined ? tools : `${tools} · expires ${dateTime(token.expiresAt)}`;
+  const grant = detail.runToken.tools === undefined ? detail.testRun : detail.runToken;
+  if (grant?.tools === undefined) return NOT_RECORDED;
+  const tools = grant.tools.length === 0 ? "No tools" : `Tools: ${grant.tools.join(", ")}`;
+  return grant.expiresAt === undefined ? tools : `${tools} · expires ${dateTime(grant.expiresAt)}`;
 }
 
-// What the run's model calls cost, summed per currency from the events the backend reported.
-function spendText(events: RunEvent[]): string {
+// What the run's model calls cost, summed per currency from the events the backend reported, against a test run's
+// spend cap when it has one.
+function spendText(events: RunEvent[], cap: { amount: string; currency: string } | undefined): string {
   const totals = new Map<string, number>();
   for (const event of events) {
     const cost = event.modelUsage?.cost as { amount?: unknown; currency?: unknown } | undefined;
     if (typeof cost?.amount !== "number" || typeof cost.currency !== "string") continue;
     totals.set(cost.currency, (totals.get(cost.currency) ?? 0) + cost.amount);
+  }
+  if (cap !== undefined && [...totals.keys()].every((currency) => currency === cap.currency)) {
+    return `${Number((totals.get(cap.currency) ?? 0).toFixed(6))} of ${cap.amount} ${cap.currency}`;
   }
   if (totals.size === 0) return "No spend recorded";
   return [...totals].map(([currency, amount]) => `${Number(amount.toFixed(6))} ${currency}`).join(", ");
@@ -241,10 +246,16 @@ export function RunDetailView({ detail, events, requestStop, context = {} }: {
         {context.testRun?.entries.length ? <Row label="Entry">{context.testRun.entries.join(", ")}</Row> : null}
         {detail.roleRef === undefined ? null : <Row label="Role">{detail.roleRef}</Row>}
         {grant === NOT_RECORDED ? null : <Row label="Grant">{grant}</Row>}
-        <Row label="Spend">{spendText(events)}</Row>
+        <Row label="Spend">{spendText(events, detail.testRun?.spendCap)}</Row>
         {detail.result === undefined ? null : <Row label="Result">{title(detail.result)}</Row>}
         <Row label="Started"><time dateTime={detail.startedAt}>{dateTime(detail.startedAt)}</time></Row>
       </dl>
+      {detail.testRun === undefined ? null : (
+        <section aria-label="Prompt" className="grid gap-2 rounded-card border border-border bg-background p-4">
+          <h2 className="m-0">Prompt</h2>
+          <p className="m-0 whitespace-pre-wrap text-sm">{detail.testRun.prompt}</p>
+        </section>
+      )}
       <Section id="tool-calls" title="Tool calls">
         <DataTable
           label="Tool calls"

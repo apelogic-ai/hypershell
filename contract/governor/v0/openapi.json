@@ -3245,6 +3245,17 @@
                 "type": "boolean",
                 "description": "Whether the signed-in tenant user may request a stop for this active Run."
               },
+              "testRun": {
+                "type": "object",
+                "description": "What the owner asked for when this Run came from a test run: the prompt, the tools it may call, its spend cap, and when its grant expires. Absent for any other Run. Read only inside the Run's tenant.",
+                "required": ["prompt", "tools", "spendCap"],
+                "properties": {
+                  "prompt": { "type": "string", "minLength": 1 },
+                  "tools": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+                  "spendCap": { "$ref": "#/components/schemas/Money" },
+                  "expiresAt": { "type": "string", "format": "date-time" }
+                }
+              },
               "connections": {
                 "type": "array",
                 "description": "The connection references recorded on this Run.",

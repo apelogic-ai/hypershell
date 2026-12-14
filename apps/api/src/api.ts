@@ -447,6 +447,25 @@ function portalRunResult(row: PortalRunRow): string | undefined {
 
 // A Run created from a test-run request is recorded only after its call returned, so it is finished, whatever phase
 // an older record still shows. Its ID is the request's, not the run ID the backend's authority holds.
+// What the owner asked for when a Run came from a test run in this tenant: the request has the Run's ID.
+async function testRunDetail(
+  transaction: TransactionSql,
+  tenantId: string,
+  runId: string,
+): Promise<{ prompt: string; tools: string[]; spendCap: { amount: string; currency: string }; expiresAt?: string } | undefined> {
+  const rows = await transaction<Array<{ resource: RunRequestResource }>>`
+    SELECT resource FROM run_requests WHERE request_id = ${runId} AND tenant_id = ${tenantId}
+  `;
+  const spec = rows[0]?.resource.spec;
+  if (spec === undefined) return undefined;
+  return {
+    prompt: spec.prompt,
+    tools: spec.tools,
+    spendCap: spec.spendCap,
+    ...(spec.notAfter === undefined ? {} : { expiresAt: spec.notAfter }),
+  };
+}
+
 async function fromTestRunRequest(transaction: TransactionSql, runId: string): Promise<boolean> {
   const rows = await transaction<Array<{ found: boolean }>>`
     SELECT EXISTS (SELECT 1 FROM run_requests WHERE request_id = ${runId}) AS found
@@ -4819,10 +4838,12 @@ class PortalStore {
       const revoked = row.document.status.conditions.some((condition) =>
         condition.type === "Revoked" && condition.status === "True"
       );
+      const testRun = await testRunDetail(transaction, identity.tenantId, runId);
       await this.audit(transaction, identity, "runs.read", runId);
       return {
         ...portalRunSummary(row),
         canStop: privileged && !terminal && row.document.spec.desiredState !== "Cancelled",
+        ...(testRun === undefined ? {} : { testRun }),
         connections: row.document.spec.connectionRefs.map((connection) => ({ id: connection.id })),
         ...(stopRequest === undefined ? {} : {
           stop: {
