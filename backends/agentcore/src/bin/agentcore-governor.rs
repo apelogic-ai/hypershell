@@ -41,6 +41,7 @@ use hypershell_agentcore::{
         load_registration_credential, register_handler, renew_registration,
     },
     test_run::{AwsTestRunInvoker, HttpTestRunControl, reconcile_test_runs},
+    tool_verdict_report::{HttpToolVerdictReporter, report_tool_verdicts},
 };
 use hypershell_governor_core::{
     HttpControlPlane,
@@ -147,6 +148,7 @@ struct RenewalEntryGateway {
 #[derive(Clone)]
 struct RenewalAdmissionReports {
     reporter: HttpAdmittedRunReporter,
+    verdict_reporter: HttpToolVerdictReporter,
     store: DynamoAuthorityStore,
 }
 
@@ -451,6 +453,17 @@ async fn invoke_renew(
     {
         eprintln!("{error}");
     }
+    // The gateway's tool verdicts follow their runs: a run not reported yet is refused and tried again next time.
+    if let Some(admission_reports) = &discovery.admission_reports
+        && let Err(error) = report_tool_verdicts(
+            &registration,
+            &admission_reports.store,
+            &admission_reports.verdict_reporter,
+        )
+        .await
+    {
+        eprintln!("{error}");
+    }
     let mut schedule = discovery.schedule.lock().await;
     let discovery_result = run_discovery(
         &mut schedule,
@@ -560,6 +573,7 @@ fn renewal_admission_reports(
         .filter(|value| !value.is_empty())?;
     Some(RenewalAdmissionReports {
         reporter: HttpAdmittedRunReporter::new(api_url),
+        verdict_reporter: HttpToolVerdictReporter::new(api_url),
         store: DynamoAuthorityStore::new(dynamo, table_name),
     })
 }

@@ -1031,6 +1031,51 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
     const refused = await postEvents(answerEvent(4, "extra", part, parts));
     assert.equal(refused.status, 400, label);
   }
+  // The gateway's verdicts: the tool, allowed or refused, the reason and the time. Never the arguments.
+  const postVerdicts = (requestKey: string, verdicts: unknown[]) => fetch(`${baseUrl}/api/v1/governor/runs/${requestId}/tool-verdicts`, {
+    method: "POST",
+    headers: { ...governorHeaders(backend), "content-type": "application/json", "x-request-id": requestKey },
+    body: JSON.stringify({ verdicts }),
+  });
+  const occurredAt = new Date().toISOString();
+  // An ordinary event cannot take a gateway verdict's identity, so it can neither pose as one nor block one.
+  // A tool call that is otherwise valid (granted tool, the Run's policy, the next sequence).
+  const posing = { ...structuredClone(runEvent), eventId: "gateway-call-1", sequence: 4 };
+  const posed = await postEvents(posing);
+  assert.equal(posed.status, 400, await posed.clone().text());
+  assert.match((await posed.json() as { reason: string }).reason, /reserved/u);
+  // Another backend cannot report verdicts for this backend's Run, and nothing is written.
+  const foreignVerdicts = await fetch(`${baseUrl}/api/v1/governor/runs/${requestId}/tool-verdicts`, {
+    method: "POST",
+    headers: { ...governorHeaders(foreignBackend), "content-type": "application/json" },
+    body: JSON.stringify({ verdicts: [
+      { callId: "1", toolName: "issues.read", effect: "allow", reason: "Allowed.", occurredAt },
+    ] }),
+  });
+  assert.equal(foreignVerdicts.status, 404);
+  const [{ gatewayEvents }] = await sql<Array<{ gatewayEvents: string }>>`
+    SELECT count(*)::text AS "gatewayEvents" FROM run_events WHERE run_id = ${requestId} AND event_id LIKE 'gateway-call-%'
+  `;
+  assert.equal(gatewayEvents, "0");
+  const verdicts = [
+    { callId: "1", toolName: "issues.read", effect: "allow", reason: "The tool is in the run's tools.", occurredAt },
+    // A refused call may name a tool outside the grant: a refusal claims no authority.
+    { callId: "2", toolName: "issues.delete", effect: "deny", reason: "Not in this run's tools.", occurredAt },
+  ];
+  const recorded = await postVerdicts(`verdicts-${requestId}`, verdicts);
+  assert.equal(recorded.status, 200, await recorded.clone().text());
+  const recordedIds = (await recorded.json() as { acceptedEventIds: string[] }).acceptedEventIds;
+  assert.deepEqual(recordedIds, ["gateway-call-1", "gateway-call-2"]);
+  // The same request again is the same answer, not a second record.
+  assert.deepEqual(await (await postVerdicts(`verdicts-${requestId}`, verdicts)).json(), { acceptedEventIds: recordedIds });
+  // Refused: an allowed call outside the grant, a verdict carrying arguments, and a call already recorded.
+  assert.equal((await postVerdicts(`outside-${requestId}`, [
+    { callId: "3", toolName: "issues.delete", effect: "allow", reason: "Allowed.", occurredAt },
+  ])).status, 403);
+  assert.equal((await postVerdicts(`arguments-${requestId}`, [
+    { callId: "3", toolName: "issues.read", effect: "allow", reason: "Allowed.", occurredAt, arguments: { text: "private" } },
+  ])).status, 400);
+  assert.equal((await postVerdicts(`again-${requestId}`, [verdicts[0]])).status, 409);
   const completed = await updateStatus(runningRequest.metadata.resourceVersion, "Succeeded", {
     runRef: { id: requestId },
   });
@@ -1110,12 +1155,27 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
   const readEvents = (await eventRead.json() as Record<string, any>).items;
   assert.deepEqual(readEvents[0].toolCall, {
     toolName: "issues.read",
+    source: "runtime",
     decision: { effect: "allow", reason: "The tool is in the run envelope." },
     outcome: { status: "succeeded" },
   });
-  assert.deepEqual(readEvents.slice(1).map((event: Record<string, any>) => event.answer), [
+  assert.deepEqual(readEvents.slice(1, 3).map((event: Record<string, any>) => event.answer), [
     { text: "You have 2 open items:\n", part: 1, parts: 2 },
     { text: "  • one\n  • two", part: 2, parts: 2 },
+  ]);
+  assert.deepEqual(readEvents.slice(3).map((event: Record<string, any>) => event.toolCall), [
+    {
+      toolName: "issues.read",
+      source: "gateway",
+      decision: { effect: "allow", reason: "The tool is in the run's tools." },
+      outcome: { status: "forwarded" },
+    },
+    {
+      toolName: "issues.delete",
+      source: "gateway",
+      decision: { effect: "deny", reason: "Not in this run's tools." },
+      outcome: { status: "notExecuted" },
+    },
   ]);
   assert.equal((await fetch(`${baseUrl}/api/v1/test-runs/${requestId}`, {
     headers: portalHeaders(foreignToken, foreignOwner),
@@ -2421,6 +2481,7 @@ test("signed-in tenant members list and read runs without exposing another tenan
     occurredAt: toolEvent.occurredAt,
     toolCall: {
       toolName: "issues.read",
+      source: "runtime",
       decision: { effect: "allow", reason: "The tool is in the run envelope." },
       outcome: { status: "succeeded" },
     },

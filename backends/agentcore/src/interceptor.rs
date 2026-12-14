@@ -2,7 +2,7 @@ use crate::admission::RunTokenVerifier;
 use crate::run_status::RunState;
 use hypershell_governor_core::authority::SystemClock;
 use serde_json::{Value, json};
-use std::{error::Error, fmt, future::Future};
+use std::{error::Error, fmt, future::Future, time::Duration};
 
 pub(crate) const DENIED_MESSAGE: &str = "This tool call is not authorized.";
 
@@ -26,6 +26,43 @@ pub struct HeldRunAuthority {
     pub expires_at: i64,
     pub allowed_tools: Vec<String>,
 }
+
+/// One decision on a tool call, as the run's page shows it: the tool, allowed or refused, why, and when. Never the
+/// call's arguments: a customer's tool data stays in their account.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ToolVerdict {
+    pub tool_name: String,
+    pub allowed: bool,
+    pub reason: String,
+    pub occurred_at: i64,
+}
+
+/// Keeps each verdict with its run so the renewal can report it.
+pub trait CallRecorder: Send + Sync {
+    fn record(
+        &self,
+        run_id: &str,
+        verdict: &ToolVerdict,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+/// Records nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoRecorder;
+
+impl CallRecorder for NoRecorder {
+    async fn record(&self, _run_id: &str, _verdict: &ToolVerdict) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+/// The longest a decision waits for its record. Recording is best-effort: a write that fails or takes longer is
+/// logged and dropped, and the decision stands.
+pub const RECORD_TIMEOUT: Duration = Duration::from_millis(100);
+
+const ALLOWED_REASON: &str = "The tool is in the run's tools.";
+const NOT_GRANTED_REASON: &str = "Not in this run's tools.";
+const MALFORMED_REASON: &str = "The call was not in the expected form.";
 
 #[derive(Clone, Debug)]
 pub struct StoreError;
@@ -59,12 +96,13 @@ impl fmt::Display for InterceptorError {
 
 impl Error for InterceptorError {}
 
-pub struct Interceptor<S> {
+pub struct Interceptor<S, R = NoRecorder> {
     verifier: RunTokenVerifier<SystemClock>,
     store: S,
+    recorder: R,
 }
 
-impl<S> Interceptor<S>
+impl<S> Interceptor<S, NoRecorder>
 where
     S: AuthorityStore,
 {
@@ -83,7 +121,42 @@ where
             SystemClock,
         )
         .map_err(|_| InterceptorError::configuration())?;
-        Ok(Self { verifier, store })
+        Ok(Self {
+            verifier,
+            store,
+            recorder: NoRecorder,
+        })
+    }
+
+    /// Records each tool verdict of a verified run with `recorder`.
+    #[must_use]
+    pub fn with_recorder<R: CallRecorder>(self, recorder: R) -> Interceptor<S, R> {
+        Interceptor {
+            verifier: self.verifier,
+            store: self.store,
+            recorder,
+        }
+    }
+}
+
+impl<S, R> Interceptor<S, R>
+where
+    S: AuthorityStore,
+    R: CallRecorder,
+{
+    // Best-effort and bounded: the decision never waits longer than RECORD_TIMEOUT for its record.
+    async fn record(&self, run_id: &str, tool_name: &str, allowed: bool, reason: &'static str) {
+        let verdict = ToolVerdict {
+            tool_name: tool_name.to_owned(),
+            allowed,
+            reason: reason.to_owned(),
+            occurred_at: jiff::Timestamp::now().as_second(),
+        };
+        match tokio::time::timeout(RECORD_TIMEOUT, self.recorder.record(run_id, &verdict)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => eprintln!("tool verdict for run {run_id} not recorded"),
+            Err(_) => eprintln!("tool verdict for run {run_id} not recorded in time"),
+        }
     }
 
     pub async fn handle(&self, event: Value) -> Result<Value, InterceptorError> {
@@ -115,7 +188,24 @@ where
             // Discovery remains available to an admitted run. The Gateway
             // applies its configured discovery behavior before the response.
             Some("tools/list") => Ok(passthrough(body.clone())),
-            Some("tools/call") => authorize_call(body, claims.run_id(), &held.allowed_tools),
+            Some("tools/call") => {
+                let decision = authorize_call(body, claims.run_id(), &held.allowed_tools);
+                if let Some(tool) = body.pointer("/params/name").and_then(Value::as_str) {
+                    let (allowed, reason) = match &decision {
+                        Ok(output)
+                            if output.pointer("/mcp/transformedGatewayRequest").is_some() =>
+                        {
+                            (true, ALLOWED_REASON)
+                        }
+                        _ if held.allowed_tools.iter().any(|allowed| allowed == tool) => {
+                            (false, MALFORMED_REASON)
+                        }
+                        _ => (false, NOT_GRANTED_REASON),
+                    };
+                    self.record(claims.run_id(), tool, allowed, reason).await;
+                }
+                decision
+            }
             _ => Ok(deny(request_id)),
         }
     }

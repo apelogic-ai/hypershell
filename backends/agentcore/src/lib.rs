@@ -25,6 +25,7 @@ pub mod run_token_settings;
 pub mod startup;
 pub mod test_run;
 pub mod tool_target;
+pub mod tool_verdict_report;
 
 use hypershell_governor_core::{
     Driver,

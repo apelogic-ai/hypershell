@@ -385,6 +385,43 @@ describe("the answer on a test run's page", () => {
   });
 });
 
+describe("tool calls the gateway reported", () => {
+  const gatewayCall = (sequence: number, toolName: string, effect: string, status: string) => ({
+    eventId: `gateway-call-${sequence}`,
+    sequence,
+    eventType: "toolCall",
+    occurredAt: "2026-12-12T10:00:02.000Z",
+    toolCall: {
+      toolName,
+      source: "gateway",
+      decision: { effect, reason: effect === "allow" ? "The tool is in the run's tools." : "Not in this run's tools." },
+      outcome: { status },
+    },
+  });
+
+  it("lists the gateway's verdicts once, in place of the agent's own reports of the same calls", () => {
+    render(<RunDetailView detail={detailOf({ status: "completed" })} events={[
+      call("runtime-call", "getIssue", "allow", "The tool is in the run envelope."),
+      gatewayCall(3, "getIssue", "allow", "forwarded"),
+      gatewayCall(4, "deleteIssue", "deny", "notExecuted"),
+    ]} />);
+
+    const calls = screen.getByRole("table", { name: "Tool calls" });
+    expect(within(calls).getAllByRole("row")).toHaveLength(3);
+    expect(within(calls).queryByText("The tool is in the run envelope.")).toBeNull();
+    expect(within(calls).getByText(/Outcome: Forwarded/u)).toBeVisible();
+    expect(within(calls).getByText("deleteIssue")).toBeVisible();
+    expect(within(calls).getByText("Refused")).toBeVisible();
+  });
+
+  it("keeps the agent's own reports when the gateway reported none", () => {
+    render(<RunDetailView detail={detailOf({ status: "completed" })} events={[
+      call("runtime-call", "getIssue", "allow", "The tool is in the run envelope."),
+    ]} />);
+    expect(within(screen.getByRole("table", { name: "Tool calls" })).getByText("The tool is in the run envelope.")).toBeVisible();
+  });
+});
+
 describe("PendingTestRunView", () => {
   it("shows the safe request status while the same-ID run is not materialized", () => {
     render(<PendingTestRunView request={{

@@ -1723,6 +1723,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/governor/runs/{run_id}/tool-verdicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record the gateway's verdicts on a Run's tool calls
+         * @description Each verdict becomes a toolCall event appended after the Run's events, under the same atomic, idempotent rules as an event batch.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "X-Request-Id": components["parameters"]["XRequestId"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ToolVerdictBatch"];
+                };
+            };
+            responses: {
+                /** @description The verdicts are recorded and their event IDs are returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RunEventBatchResponse"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/governor/runs/{run_id}/events": {
         parameters: {
             query?: never;
@@ -3400,6 +3448,8 @@ export interface components {
             };
             toolCall?: {
                 toolName: string;
+                /** @description Who reported the call: gateway (the gateway's own verdict) or runtime (the agent's report). Consumers must handle unknown values. */
+                source?: string;
                 decision: {
                     effect: string;
                     reason: string;
@@ -3432,6 +3482,22 @@ export interface components {
         RunEventBatch: {
             attemptId: string;
             events: components["schemas"]["RunEvent"][];
+        };
+        /** @description Strict because each verdict becomes an audited tool-call event. The gateway's verdicts on a Run's tool calls, numbered by their position on the Run: the tool, allowed or refused, the reason and the time, never the call's arguments. The control plane records each as a toolCall event, assigning its sequence, the Run's attempt and the Run's policy reference; an allowed call's outcome is forwarded (passed to the tool, its result not observed) and a refused call's is notExecuted. A refused call may name a tool outside the Run's grant; an allowed one may not. The event IDs gateway-call-<callId> are reserved for these events: an event batch that uses one is refused. */
+        ToolVerdictBatch: {
+            verdicts: {
+                /** @description The call's position on the Run, from 1. */
+                callId: string;
+                toolName: string;
+                /**
+                 * @description Strict because the gateway only allows or refuses a call.
+                 * @enum {unknown}
+                 */
+                effect: "allow" | "deny";
+                reason: string;
+                /** Format: date-time */
+                occurredAt: string;
+            }[];
         };
         RunEventBatchResponse: {
             acceptedEventIds: string[];

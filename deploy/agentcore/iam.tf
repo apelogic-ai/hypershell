@@ -257,8 +257,9 @@ locals {
           Resource = var.discovery_only ? [] : ["${one(aws_cloudwatch_log_group.interceptor[*].arn)}:*"]
         },
         {
-          Effect   = "Allow"
-          Action   = ["dynamodb:GetItem"]
+          Effect = "Allow"
+          # Reads held run authority, and appends each tool verdict to its run's row (best-effort, never arguments).
+          Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
           Resource = [one(aws_dynamodb_table.authority[*].arn)]
         },
         {

@@ -1880,6 +1880,7 @@ run "enforces_sensitive_role_permissions" {
           ])
           interceptor = [
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|kms:GetPublicKey|${aws_kms_key.run_token[0].arn}",
           ]
           runtime     = []
@@ -2068,6 +2069,7 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           interceptor = [
             "Allow|dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+            "Allow|dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
             "Allow|kms:GetPublicKey|${aws_kms_key.run_token[0].arn}",
           ]
           runtime     = []
@@ -3295,13 +3297,14 @@ run "grants_each_admission_action_to_only_its_role" {
     condition = toset(flatten([
       for statement in jsondecode(aws_iam_role_policy.execution["interceptor"].policy).Statement : [
         for action in statement.Action : [for resource in statement.Resource : "${action}|${resource}"]
-        if contains(["kms:GetPublicKey", "dynamodb:GetItem"], action)
+        if !startswith(action, "logs:")
       ]
       ])) == toset([
       "kms:GetPublicKey|${aws_kms_key.run_token[0].arn}",
       "dynamodb:GetItem|${aws_dynamodb_table.authority[0].arn}",
+      "dynamodb:UpdateItem|${aws_dynamodb_table.authority[0].arn}",
     ])
-    error_message = "Tool interception may read only the run-token public key and held run authority."
+    error_message = "Tool interception may read only the run-token public key and held run authority, and append each tool verdict to its run's row."
   }
 
   assert {
