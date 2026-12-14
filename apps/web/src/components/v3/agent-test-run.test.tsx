@@ -80,6 +80,21 @@ describe("agent test run", () => {
     expect(props.start).not.toHaveBeenCalled();
   });
 
+  it("starts with a spend cap of 1.00 USD, so typing a prompt is enough to run", async () => {
+    const { dialog, props } = renderTestRun();
+    expect(within(dialog).getByLabelText("Spend cap")).toHaveValue("1.00");
+    expect(within(dialog).getByLabelText("Currency")).toHaveValue("USD");
+    fireEvent.change(within(dialog).getByLabelText("Prompt"), { target: { value: "Say hello." } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run" }));
+
+    await waitFor(() => expect(props.start).toHaveBeenCalledWith("review-agent", {
+      tools: [],
+      prompt: "Say hello.",
+      spendCap: { amount: "1.00", currency: "USD" },
+    }));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/runs/run-request-1"));
+  });
+
   it("starts a prompt-only run and opens its run page", async () => {
     const { dialog, props } = renderTestRun();
     fill(dialog);

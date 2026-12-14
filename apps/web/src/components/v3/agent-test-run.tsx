@@ -47,7 +47,8 @@ export function AgentTestRun({ agentId, agentName, entries, toolSources, tools, 
   const [open, setOpen] = useState(false);
   const [chosen, setChosen] = useState<string[]>([]);
   const [prompt, setPrompt] = useState("");
-  const [amount, setAmount] = useState("");
+  // Filled in, as in the design: a placeholder would read as a value the run doesn't have.
+  const [amount, setAmount] = useState("1.00");
   const [currency, setCurrency] = useState(CURRENCIES[0]!);
   const [pending, setPending] = useState(false);
   const [refusal, setRefusal] = useState<string>();
@@ -89,7 +90,7 @@ export function AgentTestRun({ agentId, agentName, entries, toolSources, tools, 
           <label className="grid gap-1.5 text-sm font-semibold">
             Prompt
             <textarea
-              className="min-h-28 rounded-control border border-input bg-background px-3 py-2 text-sm font-normal"
+              className="min-h-28 rounded-control border border-input bg-background px-3 py-2 text-sm font-normal placeholder:text-muted-foreground/50"
               name="prompt"
               required
               value={prompt}
@@ -119,6 +120,7 @@ export function AgentTestRun({ agentId, agentName, entries, toolSources, tools, 
               <Input
                 inputMode="decimal"
                 name="amount"
+                className="placeholder:text-muted-foreground/50"
                 placeholder="1.00"
                 required
                 value={amount}
