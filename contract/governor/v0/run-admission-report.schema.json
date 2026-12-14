@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "run-admission-report.schema.json",
+  "title": "RunAdmissionReport",
+  "type": "object",
+  "additionalProperties": false,
+  "description": "Strict because no task content, tenant, backend, token or other undeclared data may ride along with a backend's report of a run its entry admitted, or of that run's later state. The run ID in the request path is the entry's own run ID and the key of the report; the tenant and backend come only from the authenticated Governor session.",
+  "required": ["grantDigest", "agentRef", "caller", "state", "startedAt", "updatedAt"],
+  "properties": {
+    "grantDigest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "The signed digest of the FlowGrant that admitted the run, as lowercase hex. It must name a grant of the reporting backend."
+    },
+    "agentRef": {
+      "$ref": "common.schema.json#/$defs/strictObjectReference",
+      "description": "The agent the run started: the registered agent, or the runtime itself for a runtime run as itself."
+    },
+    "harnessId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The harness the run started on, for a registered agent's run."
+    },
+    "caller": {
+      "type": "object",
+      "description": "Harness-neutral identity fields of the caller that started the run. Known field: principal. Values are flat strings so no structured task content can be carried.",
+      "required": ["principal"],
+      "properties": {
+        "principal": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": { "type": "string" }
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The run's state at the backend. Known values: admitted, running, held, responded, completed, failed, refused, cancelled. An open set: the control plane keeps the Run's phase for a state it does not know."
+    },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}

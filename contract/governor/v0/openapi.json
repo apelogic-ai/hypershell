@@ -1482,6 +1482,53 @@
         }
       }
     },
+    "/api/v1/governor/runs/{run_id}/admission": {
+      "put": {
+        "x-hypershell-stability": "internal",
+        "summary": "Report a run the entry admitted",
+        "description": "Reports a run the backend's entry admitted, and later the run's state, so it appears among the tenant's Runs and can be stopped. The run ID is the entry's own run ID and the key of the report. The first report creates the Run from the FlowGrant its grant digest names; later reports move its phase forward only. The tenant and backend come only from the authenticated Governor session. Delivery is at-least-once.",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/RunId" }
+        ],
+        "security": [
+          {
+            "GovernorCredential": [],
+            "GovernorSession": [],
+            "GovernorLeaseGeneration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RunAdmissionReport" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The Run already reflects the report, or its phase moved forward.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Run" }
+              }
+            }
+          },
+          "201": {
+            "description": "The Run is created.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Run" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/governor/runs/{run_id}/hold": {
       "put": {
         "x-hypershell-stability": "internal",
@@ -2615,6 +2662,7 @@
       "BudgetLeaseAdmissionRequest": { "$ref": "./budget-lease.schema.json#/$defs/signed" },
       "ApprovalRecordAdmissionRequest": { "$ref": "./approval-record.schema.json#/$defs/signed" },
       "HeldRunReport": { "$ref": "./held-run-report.schema.json" },
+      "RunAdmissionReport": { "$ref": "./run-admission-report.schema.json" },
       "HeldRunView": {
         "type": "object",
         "required": [

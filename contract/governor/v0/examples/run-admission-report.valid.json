@@ -1,0 +1,9 @@
+{
+  "grantDigest": "sha256:4f2a1c9d0e7b8a6f5c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b",
+  "agentRef": { "id": "agent-1" },
+  "harnessId": "harness-1",
+  "caller": { "principal": "arn:aws:iam::123456789012:role/example-caller" },
+  "state": "running",
+  "startedAt": "2026-12-13T10:00:00Z",
+  "updatedAt": "2026-12-13T10:00:05Z"
+}

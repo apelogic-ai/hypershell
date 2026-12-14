@@ -62,6 +62,9 @@ const validateAgentInventory = runEventAjv.compile(
 const validateHeldRunReportSchema = runEventAjv.compile(
   JSON.parse(readFileSync(new URL("held-run-report.schema.json", contractDirectory), "utf8")),
 );
+const validateRunAdmissionReportSchema = runEventAjv.compile(
+  JSON.parse(readFileSync(new URL("run-admission-report.schema.json", contractDirectory), "utf8")),
+);
 
 export type RegistrationRequest = components["schemas"]["RegistrationRequest"];
 export type RegistrationResponse = Omit<
@@ -2405,6 +2408,53 @@ function validateInventory(value: unknown): AgentInventory {
   }
   return value as AgentInventory;
 }
+
+interface RunAdmissionReport {
+  grantDigest: string;
+  agentRef: { id: string };
+  harnessId?: string;
+  caller: { principal: string } & Record<string, string>;
+  state: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
+function validateRunAdmissionReport(value: unknown): RunAdmissionReport {
+  if (!validateRunAdmissionReportSchema(value)) {
+    throw new ApiError(400, "INVALID_REQUEST", "The run admission report is not valid.");
+  }
+  const report = value as RunAdmissionReport;
+  if (
+    !Number.isFinite(new Date(report.startedAt).getTime()) ||
+    !Number.isFinite(new Date(report.updatedAt).getTime())
+  ) {
+    throw new ApiError(400, "INVALID_REQUEST", "The run admission report is not valid.");
+  }
+  return report;
+}
+
+// The Run phase a backend's run state means. A state this control plane does not know keeps the Run's phase.
+function admittedRunPhase(state: string): string | undefined {
+  switch (state) {
+    case "held":
+      return "Pending";
+    case "admitted":
+    case "running":
+      return "Running";
+    case "responded":
+    case "completed":
+      return "Succeeded";
+    case "failed":
+    case "refused":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+    default:
+      return undefined;
+  }
+}
+
+const runPhaseRank: Record<string, number> = { Pending: 0, Running: 1, Succeeded: 2, Failed: 2, Lost: 2, Cancelled: 2 };
 
 function validateHeldRunReport(value: unknown): HeldRunReport {
   if (!validateHeldRunReportSchema(value)) {
@@ -6575,6 +6625,145 @@ class RunStore {
     this.tokenRuntime = tokenRuntime;
   }
 
+  // A run the backend's entry admitted, reported by the backend after admission (never on the run path). The first
+  // report creates the Run from the backend's own FlowGrant its digest names, under the entry's run ID, so the Run
+  // appears among the tenant's Runs and the existing Stop path can reach it. Later reports move the phase forward only.
+  // A report never sets a stop request or the Revoked condition, and never touches a CI or test-run Run.
+  async reportAdmission(
+    token: OpaqueToken,
+    sessionId: string,
+    leaseGeneration: string,
+    runId: string,
+    value: unknown,
+  ): Promise<{ status: number; response: RunResource }> {
+    const report = validateRunAdmissionReport(value);
+    if (runId.length === 0 || runId.length > 256) {
+      throw new ApiError(400, "INVALID_REQUEST", "The run ID is not valid.");
+    }
+    return this.sql.begin(async (transaction) => {
+      const backend = await authenticateGovernor(transaction, token, sessionId, leaseGeneration);
+      // One report per run ID at a time, so identical first deliveries replay instead of racing to insert.
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`run-admission:${runId}`}, 0))`;
+      const grants = await transaction<AuthorityRow[]>`
+        SELECT kind, resource_id, backend_id, resource_version, signed_digest,
+               signing_key_id, signing_public_key, document
+        FROM authority_resources
+        WHERE kind = 'FlowGrant' AND backend_id = ${backend.backend_id} AND signed_digest = ${report.grantDigest}
+      `;
+      const grant = grants[0];
+      if (grant === undefined) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The report names no grant of this backend.");
+      }
+      validateStoredAuthority(grant);
+      const signed = record(grant.document.spec.signed);
+      const principal = record(signed?.principal);
+      const policySequence = signed?.policySequence;
+      const userId = record(principal?.userRef)?.id;
+      const roleValue = principal?.roleRef;
+      const roleId = typeof roleValue === "string" ? roleValue : record(roleValue)?.id;
+      if (!Number.isInteger(policySequence) || (policySequence as number) < 1) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The report's grant is not usable for a Run.");
+      }
+      const runPrincipal = typeof userId === "string" && userId.length > 0
+        ? { userRef: { id: userId } }
+        : typeof roleId === "string" && roleId.length > 0
+          ? { roleRef: { id: roleId } }
+          : undefined;
+      if (runPrincipal === undefined) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The report's grant is not usable for a Run.");
+      }
+      const reportedPhase = admittedRunPhase(report.state);
+      // A test run or a CI run owns its ID whether or not its Run exists yet: an entry report never takes it.
+      const otherOrigin = await transaction<Array<{ found: boolean }>>`
+        SELECT EXISTS (SELECT 1 FROM run_requests WHERE request_id = ${runId})
+            OR EXISTS (SELECT 1 FROM run_admission_attempts WHERE run_id = ${runId}) AS found
+      `;
+      if (otherOrigin[0]?.found === true) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The Run was not admitted by this backend's entry.");
+      }
+      // An expired grant admits nothing new. A run it admitted while active may still be reported finished, so the
+      // Run can end; it can never be kept or put back in Pending or Running.
+      const grantActive = flowGrantIsActive(grant, new Date());
+      const existing = await transaction<Array<RunRow & { flow_grant_digest: string }>>`
+        SELECT run_id, attempt_id, backend_id, role_ref, flow_grant_digest, document
+        FROM runs WHERE run_id = ${runId} FOR UPDATE
+      `;
+      const current = existing[0];
+      if (current === undefined && !grantActive) {
+        throw new ApiError(409, "RESOURCE_CONFLICT", "The report's grant is no longer active.");
+      }
+      if (current !== undefined) {
+        if (current.backend_id !== backend.backend_id) {
+          throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested Run was not found.");
+        }
+        if (current.flow_grant_digest !== report.grantDigest) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The Run was not admitted by this backend's entry.");
+        }
+        if (!grantActive && reportedPhase !== undefined && (runPhaseRank[reportedPhase] ?? 0) < 2) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The report's grant is no longer active.");
+        }
+        const phase = current.document.status.phase;
+        if (reportedPhase === undefined || reportedPhase === phase) {
+          return { status: 200, response: current.document };
+        }
+        if ((runPhaseRank[phase] ?? 0) >= 2 || (runPhaseRank[reportedPhase] ?? 0) < (runPhaseRank[phase] ?? 0)) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The Run's phase cannot move back.");
+        }
+        const now = new Date().toISOString();
+        const document: RunResource = {
+          ...current.document,
+          metadata: { ...current.document.metadata, resourceVersion: randomUUID(), updatedAt: now },
+          status: {
+            ...current.document.status,
+            phase: reportedPhase,
+            ...((runPhaseRank[reportedPhase] ?? 0) >= 2 ? { finishedAt: report.updatedAt } : {}),
+          },
+        };
+        await transaction`UPDATE runs SET document = ${transaction.json(document)} WHERE run_id = ${runId}`;
+        return { status: 200, response: document };
+      }
+      const phase = reportedPhase ?? "Running";
+      const document: RunResource = {
+        apiVersion: "v0",
+        kind: "Run",
+        metadata: {
+          id: runId,
+          generation: 1,
+          resourceVersion: randomUUID(),
+          createdAt: report.startedAt,
+          updatedAt: report.updatedAt,
+        },
+        spec: {
+          attemptId: runId,
+          desiredState: "Active",
+          principal: runPrincipal,
+          policySnapshotRef: { id: grant.resource_id, sequence: policySequence as number },
+          connectionRefs: [],
+          agentDefinitionRef: { id: report.agentRef.id },
+          backendRef: { id: backend.backend_id },
+          inputs: {},
+        },
+        status: {
+          observedGeneration: 1,
+          conditions: [],
+          phase,
+          startedAt: report.startedAt,
+          ...((runPhaseRank[phase] ?? 0) >= 2 ? { finishedAt: report.updatedAt } : {}),
+        },
+      };
+      await transaction`
+        INSERT INTO runs (
+          run_id, attempt_id, backend_id, role_ref, flow_grant_id,
+          flow_grant_digest, document, created_at
+        ) VALUES (
+          ${runId}, ${runId}, ${backend.backend_id}, ${null}, ${grant.resource_id},
+          ${report.grantDigest}, ${transaction.json(document)}, ${new Date(report.startedAt)}
+        )
+      `;
+      return { status: 201, response: document };
+    });
+  }
+
   async reportBackendCreated(
     token: OpaqueToken,
     sessionId: string,
@@ -7720,6 +7909,20 @@ export function createApiApplication(config: ApiConfig): ApiApplication {
         return;
       }
 
+      const admissionReportMatch = url.pathname.match(/^\/api\/v1\/governor\/runs\/([^/]+)\/admission$/);
+      if (request.method === "PUT" && admissionReportMatch !== null) {
+        requiredHeader(request, "x-request-id", "X-Request-Id");
+        const identity = governorRequestIdentity(request);
+        const result = await runs.reportAdmission(
+          identity.token,
+          identity.sessionId,
+          identity.leaseGeneration,
+          decodeURIComponent(admissionReportMatch[1]!),
+          await readJson(request),
+        );
+        sendJson(response, result.status, result.response, { "cache-control": "no-store" });
+        return;
+      }
       const backendCreatedRunMatch = url.pathname.match(/^\/api\/v1\/governor\/runs\/([^/]+)$/);
       if (request.method === "PUT" && backendCreatedRunMatch !== null) {
         requiredHeader(request, "x-request-id", "X-Request-Id");

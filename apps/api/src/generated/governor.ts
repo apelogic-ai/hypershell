@@ -2242,6 +2242,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/governor/runs/{run_id}/admission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Report a run the entry admitted
+         * @description Reports a run the backend's entry admitted, and later the run's state, so it appears among the tenant's Runs and can be stopped. The run ID is the entry's own run ID and the key of the report. The first report creates the Run from the FlowGrant its grant digest names; later reports move its phase forward only. The tenant and backend come only from the authenticated Governor session. Delivery is at-least-once.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    "X-Request-Id": components["parameters"]["XRequestId"];
+                };
+                path: {
+                    run_id: components["parameters"]["RunId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["run-admission-report.schema"];
+                };
+            };
+            responses: {
+                /** @description The Run already reflects the report, or its phase moved forward. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["run.schema"];
+                    };
+                };
+                /** @description The Run is created. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["run.schema"];
+                    };
+                };
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                default: components["responses"]["Error"];
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/governor/runs/{run_id}/hold": {
         parameters: {
             query?: never;
@@ -2966,6 +3025,7 @@ export interface components {
         BudgetLeaseAdmissionRequest: components["schemas"]["$defs-signed"];
         ApprovalRecordAdmissionRequest: components["schemas"]["approval-record.schema_$defs-signed"];
         HeldRunReport: components["schemas"]["held-run-report.schema"];
+        RunAdmissionReport: components["schemas"]["run-admission-report.schema"];
         HeldRunView: {
             runId: string;
             agentRef: components["schemas"]["objectReference"];
@@ -4836,6 +4896,30 @@ export interface components {
                 /** @description The backend vault's opaque consent-session reference. It is returned only to the backend and the consent browser, never by the subject read. */
                 sessionUri?: string;
             };
+        };
+        /**
+         * RunAdmissionReport
+         * @description Strict because no task content, tenant, backend, token or other undeclared data may ride along with a backend's report of a run its entry admitted, or of that run's later state. The run ID in the request path is the entry's own run ID and the key of the report; the tenant and backend come only from the authenticated Governor session.
+         */
+        "run-admission-report.schema": {
+            /** @description The signed digest of the FlowGrant that admitted the run, as lowercase hex. It must name a grant of the reporting backend. */
+            grantDigest: string;
+            /** @description The agent the run started: the registered agent, or the runtime itself for a runtime run as itself. */
+            agentRef: components["schemas"]["strictObjectReference"];
+            /** @description The harness the run started on, for a registered agent's run. */
+            harnessId?: string;
+            /** @description Harness-neutral identity fields of the caller that started the run. Known field: principal. Values are flat strings so no structured task content can be carried. */
+            caller: {
+                principal: string;
+            } & {
+                [key: string]: string;
+            };
+            /** @description The run's state at the backend. Known values: admitted, running, held, responded, completed, failed, refused, cancelled. An open set: the control plane keeps the Run's phase for a state it does not know. */
+            state: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            updatedAt: string;
         };
         /** @description Strict because unknown fields would change the meaning of a signed grant. */
         quantity: {
