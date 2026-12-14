@@ -61,8 +61,13 @@ test("server configuration reads required values and defaults only optional sett
         authorityEnvironment.AUTHORITY_ADMISSION_BEARER_SHA256,
         "hex",
       ),
-      ciOidcIssuer: authorityEnvironment.CI_OIDC_ISSUER,
-      ciOidcAudience: authorityEnvironment.CI_OIDC_AUDIENCE,
+      ciIdentity: {
+        issuer: authorityEnvironment.CI_OIDC_ISSUER,
+        audience: authorityEnvironment.CI_OIDC_AUDIENCE,
+        algorithms: ["RS256"],
+        repositoryClaim: "repository_id",
+        workflowClaim: "workflow_ref",
+      },
       runTokenSigningPrivateKeyFile: authorityEnvironment.RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE,
       runTokenSigningKeyId: authorityEnvironment.RUN_TOKEN_SIGNING_KEY_ID,
       runTokenAudience: authorityEnvironment.RUN_TOKEN_AUDIENCE,
@@ -177,8 +182,6 @@ for (const name of [
   "AUTHORITY_SIGNING_KEY_ID",
   "AUTHORITY_FRESHNESS_VALID_FOR_SECONDS",
   "AUTHORITY_ADMISSION_BEARER_SHA256",
-  "CI_OIDC_ISSUER",
-  "CI_OIDC_AUDIENCE",
   "RUN_TOKEN_SIGNING_PRIVATE_KEY_FILE",
   "RUN_TOKEN_SIGNING_KEY_ID",
   "RUN_TOKEN_AUDIENCE",
@@ -347,3 +350,55 @@ test("server configuration reads optional authority overlap keys and refuses a n
     );
   }
 });
+
+function serverEnvironment(overrides: Record<string, string | undefined>): Record<string, string> {
+  const environment: Record<string, string | undefined> = {
+    DATABASE_URL: databaseUrl,
+    GOVERNOR_LEASE_DURATION_SECONDS: "90",
+    ...authorityEnvironment,
+    ...overrides,
+  };
+  return Object.fromEntries(
+    Object.entries(environment).filter((entry): entry is [string, string] => entry[1] !== undefined),
+  );
+}
+
+test("CI run admission is optional: without an issuer and audience there is no CI identity profile", () => {
+  const config = readServerConfig(serverEnvironment({ CI_OIDC_ISSUER: undefined, CI_OIDC_AUDIENCE: undefined }));
+  assert.equal(config.ciIdentity, undefined);
+});
+
+test("the admin sets the CI identity profile's keys, algorithms and identity claims", () => {
+  const config = readServerConfig(serverEnvironment({
+    CI_OIDC_JWKS_URI: "https://keys.example.test/jwks",
+    CI_OIDC_ALGORITHMS: "ES256, RS256",
+    CI_OIDC_REPOSITORY_CLAIM: "project_id",
+    CI_OIDC_WORKFLOW_CLAIM: "ci_config_ref_uri",
+  }));
+  assert.deepEqual(config.ciIdentity, {
+    issuer: authorityEnvironment.CI_OIDC_ISSUER,
+    audience: authorityEnvironment.CI_OIDC_AUDIENCE,
+    jwksUri: "https://keys.example.test/jwks",
+    algorithms: ["ES256", "RS256"],
+    repositoryClaim: "project_id",
+    workflowClaim: "ci_config_ref_uri",
+  });
+});
+
+for (const [settings, message] of [
+  [{ CI_OIDC_AUDIENCE: undefined }, /CI_OIDC_ISSUER and CI_OIDC_AUDIENCE must be set together/],
+  [{ CI_OIDC_ISSUER: undefined }, /CI_OIDC_ISSUER and CI_OIDC_AUDIENCE must be set together/],
+  [
+    { CI_OIDC_ISSUER: undefined, CI_OIDC_AUDIENCE: undefined, CI_OIDC_WORKFLOW_CLAIM: "workflow" },
+    /CI_OIDC_WORKFLOW_CLAIM needs CI_OIDC_ISSUER and CI_OIDC_AUDIENCE/,
+  ],
+  [{ CI_OIDC_ISSUER: "http://token.example.test" }, /CI_OIDC_ISSUER must be an HTTPS URL/],
+  [{ CI_OIDC_JWKS_URI: "http://keys.example.test/jwks" }, /CI_OIDC_JWKS_URI must be an HTTPS URL/],
+  [{ CI_OIDC_ALGORITHMS: "HS256" }, /CI_OIDC_ALGORITHMS must list asymmetric signature algorithms/],
+  [{ CI_OIDC_ALGORITHMS: "RS256,none" }, /CI_OIDC_ALGORITHMS must list asymmetric signature algorithms/],
+  [{ CI_OIDC_REPOSITORY_CLAIM: "two claims" }, /CI_OIDC_REPOSITORY_CLAIM must be one claim name/],
+] as const) {
+  test(`CI identity profile refuses ${JSON.stringify(settings)}`, () => {
+    assert.throws(() => readServerConfig(serverEnvironment(settings)), message);
+  });
+}

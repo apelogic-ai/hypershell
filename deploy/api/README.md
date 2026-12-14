@@ -133,7 +133,16 @@ bun run api:test:integration
 The caller needs the same four Data API actions and access to the named secret.
 No database URL, VPC attachment, or connection pool is used for this check.
 
-Runs are admitted only with the configured CI identity audience (`runtime.ci_oidc_issuer` and
-`runtime.ci_oidc_audience`; the earlier field names are still read for one release). A scheduled
-workflow uses the same identity path as any other CI workflow; there is no
-separate human start route.
+CI run admission is optional and set by the admin. Without `runtime.ci_oidc_issuer` and
+`runtime.ci_oidc_audience` (set both or neither; the earlier field names are still read for one release)
+the API runs as usual and refuses every CI run. With them, runs are admitted only with tokens from that
+issuer for that audience. The rest of the profile is optional too:
+
+- `ci_oidc_jwks_uri`: where the signing keys are. Default: the `jwks_uri` from the issuer's OpenID discovery.
+- `ci_oidc_algorithms`: the accepted asymmetric algorithms. Default: `["RS256"]`.
+- `ci_oidc_repository_claim` and `ci_oidc_workflow_claim`: the claims that name the repository and the
+  workflow that ran, which a CI FlowGrant's principal is matched against. Defaults: `repository_id` and
+  `workflow_ref`.
+
+The plan checks only the format: HTTPS URLs, asymmetric algorithms, one claim name each. A scheduled
+workflow uses the same identity path as any other CI workflow; there is no separate human start route.

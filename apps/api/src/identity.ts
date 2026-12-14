@@ -161,7 +161,7 @@ export async function verifyProviderToken(
   };
 }
 
-async function discoveredJwksUri(issuer: string): Promise<string> {
+export async function discoveredJwksUri(issuer: string): Promise<string> {
   const response = await fetch(`${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`);
   if (!response.ok) throw new Error("The identity provider configuration could not be read.");
   const configuration = await response.json() as { jwks_uri?: unknown };
