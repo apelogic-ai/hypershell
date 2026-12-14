@@ -105,23 +105,24 @@ the deployment keeps snapshots fresh for twice the renewal interval.
 
 ## Private network ownership
 
-The governed private network must use a dedicated VPC. Its DNS firewall is
-associated with the whole VPC, so sharing that VPC with unrelated workloads
-would apply the governed DNS policy to those workloads too.
+A dedicated VPC is recommended for the governed private network. Its DNS
+firewall is associated with the whole VPC, so sharing that VPC with unrelated
+workloads applies the governed DNS policy to those workloads too. Which VPC to
+use is the admin's choice; the install never refuses it.
 
 The full profile gives that VPC private endpoint paths for the AgentCore tool
 Gateway, both ECR APIs used to retrieve the Runtime image, CloudWatch Logs, and
 the regional S3 service used for image layers. The DNS firewall allows those
 regional service names before blocking other queries.
 
-Before Terraform associates the DNS firewall, the renewal function lists the
-account's AgentCore Runtimes, reads their network configuration, and resolves
-their subnets to VPCs. The apply refuses with a plain list of runtime names when
-an ungoverned Runtime resolves to the governed VPC, including when it uses
-different subnets. Discovery reports the same condition as a network finding
-for the configured VPC. AgentCore does not inventory arbitrary VPC workloads,
-so the install cannot prove that other services are absent; the dedicated-VPC
-requirement remains mandatory.
+Discovery lists the account's AgentCore Runtimes, reads their network
+configuration, and resolves their subnets to VPCs. When an ungoverned Runtime
+resolves to the governed VPC, including through different subnets, the scan
+reports a High `runtime.network.shared-governed-vpc` finding for that VPC,
+naming each runtime, with a fix: govern the runtime or move it to another VPC.
+The apply does not check this and never fails on it. AgentCore does not
+inventory arbitrary VPC workloads, so discovery cannot see other services in
+the VPC; keeping it to governed runtimes stays the admin's call.
 
 The tool and entry Gateways each invoke a stable Lambda alias rather than an
 unqualified interceptor function ARN. Each normal apply publishes the

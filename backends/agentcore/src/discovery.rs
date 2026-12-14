@@ -1106,28 +1106,12 @@ struct SharedPrivateNetworkRuntime {
     name: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PrivateNetworkBoundaryError {
-    runtimes: Vec<SharedPrivateNetworkRuntime>,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RuntimeVpcEvidenceError {
     NetworkConfiguration,
     VpcConfiguration,
     VpcSubnetConfiguration,
     VpcSubnetEvidence,
-}
-
-impl RuntimeVpcEvidenceError {
-    const fn evidence(self) -> &'static str {
-        match self {
-            Self::NetworkConfiguration => "network configuration",
-            Self::VpcConfiguration => "VPC configuration",
-            Self::VpcSubnetConfiguration => "VPC subnet configuration",
-            Self::VpcSubnetEvidence => "VPC subnet evidence",
-        }
-    }
 }
 
 impl PrivateNetworkBoundary {
@@ -1155,19 +1139,6 @@ impl PrivateNetworkBoundary {
             arn: runtime_arn.to_owned(),
             name: runtime_name.to_owned(),
         })
-    }
-
-    fn validate(
-        &self,
-        runtimes: &[SharedPrivateNetworkRuntime],
-    ) -> Result<(), PrivateNetworkBoundaryError> {
-        if runtimes.is_empty() {
-            Ok(())
-        } else {
-            Err(PrivateNetworkBoundaryError {
-                runtimes: sorted_shared_runtimes(runtimes),
-            })
-        }
     }
 
     fn finding(&self, runtimes: &[SharedPrivateNetworkRuntime]) -> Option<AgentInventoryFinding> {
@@ -1200,23 +1171,6 @@ fn sorted_shared_runtimes(
     runtimes.dedup_by(|left, right| left.arn == right.arn);
     runtimes
 }
-
-impl fmt::Display for PrivateNetworkBoundaryError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names = self
-            .runtimes
-            .iter()
-            .map(|runtime| runtime.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        write!(
-            formatter,
-            "The governed private network is also used by ungoverned AgentCore runtimes: {names}."
-        )
-    }
-}
-
-impl Error for PrivateNetworkBoundaryError {}
 
 impl ExpectedInterceptors {
     #[must_use]
@@ -2062,48 +2016,6 @@ impl AwsDiscoveryScanner {
         sort_findings(&mut inventory.findings);
         attach_governance_graph_with_release(&mut inventory, self.release.as_deref());
         Ok(inventory)
-    }
-
-    pub async fn validate_private_network(&self) -> Result<(), PrivateNetworkCheckError> {
-        let Some(private_network) = &self.private_network else {
-            return Ok(());
-        };
-        let mut shared = Vec::new();
-        for runtime in self
-            .list_runtimes()
-            .await
-            .map_err(|_| PrivateNetworkCheckError::Discovery)?
-        {
-            let details = self
-                .client
-                .get_agent_runtime()
-                .agent_runtime_id(runtime.agent_runtime_id())
-                .agent_runtime_version(runtime.agent_runtime_version())
-                .send()
-                .await
-                .map_err(|_| PrivateNetworkCheckError::MissingEvidence {
-                    runtime_name: runtime.agent_runtime_name().to_owned(),
-                    evidence: "runtime detail",
-                })?;
-            let vpc_id =
-                Self::runtime_vpc_id(&private_network.ec2_client, details.network_configuration())
-                    .await
-                    .map_err(|error| PrivateNetworkCheckError::MissingEvidence {
-                        runtime_name: runtime.agent_runtime_name().to_owned(),
-                        evidence: error.evidence(),
-                    })?;
-            if let Some(runtime) = private_network.boundary.shared_runtime(
-                runtime.agent_runtime_arn(),
-                runtime.agent_runtime_name(),
-                vpc_id.as_deref(),
-            ) {
-                shared.push(runtime);
-            }
-        }
-        private_network
-            .boundary
-            .validate(&shared)
-            .map_err(PrivateNetworkCheckError::Shared)
     }
 
     async fn runtime_vpc_id(
@@ -3115,36 +3027,6 @@ impl fmt::Display for DiscoveryError {
 }
 
 impl Error for DiscoveryError {}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PrivateNetworkCheckError {
-    Discovery,
-    MissingEvidence {
-        runtime_name: String,
-        evidence: &'static str,
-    },
-    Shared(PrivateNetworkBoundaryError),
-}
-
-impl fmt::Display for PrivateNetworkCheckError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Discovery => formatter.write_str(
-                "The governed private network could not be checked against AgentCore runtimes.",
-            ),
-            Self::MissingEvidence {
-                runtime_name,
-                evidence,
-            } => write!(
-                formatter,
-                "The governed private network could not be checked because AgentCore Runtime {runtime_name} has no readable {evidence}."
-            ),
-            Self::Shared(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl Error for PrivateNetworkCheckError {}
 
 #[derive(Clone, Debug)]
 pub struct DiscoverySchedule {
@@ -6224,7 +6106,7 @@ mod tests {
     }
 
     #[test]
-    fn private_network_boundary_names_ungoverned_runtimes_and_reports_the_shared_vpc() {
+    fn private_network_boundary_reports_ungoverned_runtimes_in_the_governed_vpc_as_a_finding() {
         let boundary = PrivateNetworkBoundary::new("vpc-example", [RUNTIME_ARN.to_owned()]);
         let shared = [
             boundary.shared_runtime(RUNTIME_ARN, "governed", Some("vpc-example")),
@@ -6243,13 +6125,6 @@ mod tests {
         .flatten()
         .collect::<Vec<_>>();
 
-        let error = boundary
-            .validate(&shared)
-            .expect_err("the ungoverned runtime must block the association");
-        assert_eq!(
-            error.to_string(),
-            "The governed private network is also used by ungoverned AgentCore runtimes: other-runtime."
-        );
         let finding = boundary.finding(&shared).expect("shared VPC finding");
         assert_eq!(finding.topic, "network");
         assert_eq!(finding.code, RUNTIME_NETWORK_SHARED_GOVERNED_VPC);
@@ -6264,7 +6139,7 @@ mod tests {
     }
 
     #[test]
-    fn private_network_boundary_allows_only_governed_or_unrelated_runtimes() {
+    fn private_network_boundary_reports_nothing_for_governed_or_unrelated_runtimes() {
         let boundary = PrivateNetworkBoundary::new("vpc-example", [RUNTIME_ARN.to_owned()]);
         let shared = [
             boundary.shared_runtime(RUNTIME_ARN, "governed", Some("vpc-example")),
@@ -6278,9 +6153,7 @@ mod tests {
         .flatten()
         .collect::<Vec<_>>();
 
-        boundary
-            .validate(&shared)
-            .expect("governed-only VPC is accepted");
+        assert!(shared.is_empty());
         assert!(boundary.finding(&shared).is_none());
     }
 
