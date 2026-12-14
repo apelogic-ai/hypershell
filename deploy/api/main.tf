@@ -20,8 +20,8 @@ locals {
   public_origin_environment                 = var.runtime.public_origin == null ? {} : { PUBLIC_ORIGIN = var.runtime.public_origin }
   # CI run admission is optional. Each setting reaches the API only when the admin sets it; the API takes its default
   # profile for the rest.
-  ci_oidc_issuer   = try(coalesce(var.runtime.ci_oidc_issuer, var.runtime.github_oidc_issuer), null)
-  ci_oidc_audience = try(coalesce(var.runtime.ci_oidc_audience, var.runtime.github_oidc_audience), null)
+  ci_oidc_issuer   = try(coalesce(var.runtime.ci_oidc_issuer), null)
+  ci_oidc_audience = try(coalesce(var.runtime.ci_oidc_audience), null)
   ci_identity_environment = local.ci_oidc_issuer == null ? {} : { for name, value in {
     CI_OIDC_ISSUER           = local.ci_oidc_issuer
     CI_OIDC_AUDIENCE         = local.ci_oidc_audience

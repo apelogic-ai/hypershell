@@ -1128,37 +1128,6 @@ run "passes_the_ci_identity_issuer_and_audience_to_the_api" {
   }
 }
 
-# For one release, an install that still sets the earlier field names gets the same settings. The neutral
-# names win where both are set.
-run "accepts_the_earlier_ci_identity_field_names_for_one_release" {
-  command = plan
-
-  variables {
-    runtime = {
-      authority_admission_bearer_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-      authority_key_id                  = "authority-key-1"
-      authority_freshness_seconds       = 60
-      governor_lease_seconds            = 90
-      github_oidc_issuer                = "https://token.actions.example.test"
-      github_oidc_audience              = "hypershell-api"
-      run_token_key_id                  = "run-token-key-1"
-      run_token_audience                = "hypershell-gateway"
-      run_token_valid_seconds           = 300
-      portal_token_audience             = "hypershell-portal"
-      portal_token_valid_seconds        = 300
-      public_origin                     = "https://api.example.test"
-    }
-  }
-
-  assert {
-    condition = (
-      aws_lambda_function.api.environment[0].variables.CI_OIDC_ISSUER == "https://token.actions.example.test" &&
-      aws_lambda_function.api.environment[0].variables.CI_OIDC_AUDIENCE == "hypershell-api"
-    )
-    error_message = "The earlier field names must still configure the CI identity for one release."
-  }
-}
-
 # CI run admission is optional: without an issuer and audience the plan succeeds and the API gets no CI setting.
 run "plans_without_a_ci_identity" {
   command = plan
