@@ -1,3 +1,5 @@
+import type { GovernanceGraph } from "./backend-detail.ts";
+
 export interface RunActor {
   kind: string;
   id: string;
@@ -79,4 +81,16 @@ export interface RunFilters {
   backend?: string;
   status?: string;
   role?: string;
+}
+
+// The names of the entries that start an agent, as its backend's graph reports them.
+export function agentEntries(graph: GovernanceGraph | undefined, agentId: string): string[] {
+  if (graph === undefined) return [];
+  const agent = graph.nodes.find((node) => node.role === "agent" && (node.id === agentId || node.nativeRef === agentId));
+  if (agent === undefined) return [];
+  const names = graph.edges
+    .filter((edge) => edge.relation === "starts" && edge.targetNodeId === agent.id)
+    .flatMap((edge) => graph.nodes.filter((node) => node.id === edge.sourceNodeId && node.role === "entry"))
+    .map((node) => node.displayName);
+  return [...new Set(names)];
 }

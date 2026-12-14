@@ -33,11 +33,14 @@ test("lists runs with filters and opens a recorded run", async ({ page }) => {
   }
   await page.getByRole("link", { name: "run-5c2e9a" }).click();
   await expect(page).toHaveURL(/\/runs\/run-5c2e9a$/u);
-  await expect(page.getByRole("heading", { name: "Admission" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "run-5c2e9a" })).toBeVisible();
   await expect(page.getByText("Needs approval", { exact: true })).toBeVisible();
   await expect(page.getByText("This call needs approval.")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Held" })).toBeVisible();
-  await expect(page.getByText("No artifact access requests recorded.")).toBeVisible();
+  // Nothing unrecorded is spelled out; the rest is under Details.
+  await expect(page.getByText("Not recorded")).toHaveCount(0);
+  await page.getByText("Details", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Admission" })).toBeVisible();
   if (screenshotDirectory !== undefined) {
     await page.screenshot({ path: join(screenshotDirectory, "desktop-run.png"), fullPage: true });
   }
@@ -47,7 +50,7 @@ test("the run page fits a phone without hiding its verdict", async ({ page }) =>
   await page.setViewportSize({ width: 400, height: 860 });
   await page.goto("/runs/run-5c2e9a");
   await expect(page.getByText("Needs approval", { exact: true })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Run token" }).getByText("Not recorded").first()).toBeVisible();
+  await expect(page.getByText("Not recorded")).toHaveCount(0);
   const width = await page.evaluate(() => ({ body: document.body.scrollWidth, viewport: window.innerWidth }));
   expect(width.body).toBeLessThanOrEqual(width.viewport);
   if (screenshotDirectory !== undefined) {

@@ -40,64 +40,121 @@ describe("RunListView", () => {
   });
 });
 
+const detailOf = (overrides: Record<string, unknown> = {}) => ({
+  ...run,
+  canStop: false,
+  connections: [],
+  admission: { decision: "allowed" },
+  runToken: {},
+  approvals: [],
+  outputs: [],
+  artifactAccessRequests: [],
+  ...overrides,
+}) as Parameters<typeof RunDetailView>[0]["detail"];
+
+const usage = (eventId: string, amount: number) => ({
+  eventId,
+  sequence: 1,
+  eventType: "modelUsage",
+  occurredAt: "2026-12-12T10:00:01.000Z",
+  modelUsage: { model: "example-model", cost: { amount, currency: "USD" } },
+});
+
+const call = (eventId: string, toolName: string, effect: string, reason: string) => ({
+  eventId,
+  sequence: 2,
+  eventType: "toolCall",
+  occurredAt: "2026-12-12T10:00:02.000Z",
+  toolCall: { toolName, decision: { effect, reason }, outcome: { status: effect === "allow" ? "succeeded" : "notExecuted" } },
+});
+
 describe("RunDetailView", () => {
-  it("shows the admission, recorded token fields and per-tool verdicts in plain language", () => {
-    render(<RunDetailView detail={{
-      ...run,
-      canStop: false,
-      connections: [],
-      admission: { decision: "allowed" },
-      runToken: { tools: ["issues.read"] },
-      approvals: [{ state: "held", runId: "run-one" }],
-      outputs: [],
-      artifactAccessRequests: [],
-    }} events={[{
-      eventId: "event-one",
-      sequence: 1,
-      eventType: "toolCall",
-      occurredAt: "2026-12-12T04:00:01.000Z",
-      toolCall: {
-        toolName: "issues.read",
-        decision: { effect: "allow", reason: "The tool is in the run envelope." },
-        outcome: { status: "succeeded" },
-      },
-    }]} requestStop={vi.fn()} />);
-    const admission = screen.getByRole("heading", { name: "Admission" }).closest("section")!;
-    expect(within(admission).getByText("Allowed")).toBeVisible();
-    const token = screen.getByRole("region", { name: "Run token" });
-    expect(within(token).getByText("issues.read")).toBeVisible();
-    expect(within(token).getAllByText("Not recorded").length).toBeGreaterThanOrEqual(3);
-    expect(screen.getByText("issues.read", { selector: "strong" })).toBeVisible();
-    expect(screen.getByText("Allowed", { selector: "span" })).toBeVisible();
-    expect(screen.getByText("The tool is in the run envelope.")).toBeVisible();
-    expect(screen.getByRole("link", { name: "Held" })).toHaveAttribute("href", "/held-runs/run-one");
-    expect(screen.getByText("No outputs recorded.")).toBeVisible();
-    expect(screen.getByText("No artifact access requests recorded.")).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "Stop run" })).toBeNull();
+  it("titles the page with the run and its status, and shows compact facts, the grant, the spend and the tool calls", () => {
+    render(<RunDetailView
+      detail={detailOf({ status: "running", runToken: { tools: ["getIssue"], expiresAt: "2026-12-12T10:15:00.000Z" } })}
+      events={[
+        usage("usage-one", 0.01),
+        usage("usage-two", 0.02),
+        call("call-one", "getIssue", "allow", "The tool is in the run envelope."),
+        call("call-two", "searchIssues", "deny", "Not in this run's tools."),
+      ]}
+    />);
+
+    expect(screen.getByRole("heading", { level: 1, name: "run-one" })).toBeVisible();
+    expect(screen.getByTestId("run-status")).toHaveTextContent("Running");
+    expect(screen.getByRole("link", { name: "← Runs" })).toHaveAttribute("href", "/runs");
+    const facts = screen.getByRole("group", { name: "Run facts" });
+    expect(within(facts).getByRole("link", { name: "agent-one" })).toHaveAttribute("href", "/agents/agent-one");
+    expect(within(facts).getByText(/^Tools: getIssue · expires /u)).toBeVisible();
+    expect(within(facts).getByText("0.03 USD")).toBeVisible();
+    const calls = screen.getByRole("table", { name: "Tool calls" });
+    expect(within(calls).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Tool call", "Result"]);
+    expect(within(calls).getByText("Allowed")).toBeVisible();
+    expect(within(calls).getByText("Refused")).toBeVisible();
+    expect(within(calls).getByText("Not in this run's tools.")).toBeVisible();
+  });
+
+  it("leaves out what wasn't recorded and keeps the rest under Details", () => {
+    render(<RunDetailView detail={detailOf({ status: "completed", roleRef: undefined, runToken: {} })} events={[]} />);
+
+    expect(screen.getByTestId("run-status")).toHaveTextContent("Done");
+    expect(screen.queryByText("Not recorded")).toBeNull();
+    const facts = screen.getByRole("group", { name: "Run facts" });
+    for (const missing of ["Role", "Grant", "Result"]) expect(within(facts).queryByText(missing)).toBeNull();
+    expect(within(facts).getByText("No spend recorded")).toBeVisible();
+    expect(screen.getByText("No tool calls yet")).toBeVisible();
+    for (const empty of ["Approvals", "Outputs", "Connections", "Artifact access requests"]) {
+      expect(screen.queryByRole("heading", { name: empty })).toBeNull();
+    }
+    const details = screen.getByText("Details").closest("details")!;
+    expect(details.open).toBe(false);
+    expect(within(details).getByRole("heading", { name: "Admission" })).toBeInTheDocument();
+    expect(within(details).queryByRole("region", { name: "Run token" })).toBeNull();
+  });
+
+  it("names the viewer and leads back to the agent when the run came from its test run", () => {
+    render(<RunDetailView
+      detail={detailOf({ startedBy: { kind: "person", id: "person-one" } })}
+      events={[]}
+      context={{
+        viewer: { id: "person-one", name: "Alex Example" },
+        testRun: { agentName: "Review agent", entries: ["Example entry"] },
+      }}
+    />);
+
+    expect(screen.getByRole("link", { name: "← Review agent" })).toHaveAttribute("href", "/agents/agent-one");
+    const facts = screen.getByRole("group", { name: "Run facts" });
+    expect(within(facts).getByRole("link", { name: "Review agent" })).toBeVisible();
+    expect(within(facts).getByText("Alex Example · test run")).toBeVisible();
+    expect(within(facts).getByText("Example entry")).toBeVisible();
+    expect(screen.queryByText("person-one")).toBeNull();
+  });
+
+  it("never shows another person's raw identifier as who started a run", () => {
+    render(<RunDetailView
+      detail={detailOf({ startedBy: { kind: "person", id: "person-two" } })}
+      events={[]}
+      context={{ viewer: { id: "person-one", name: "Alex Example" } }}
+    />);
+    expect(within(screen.getByRole("group", { name: "Run facts" })).getByText("Another person")).toBeVisible();
+    expect(screen.queryByText("person-two")).toBeNull();
   });
 
   it("shows held tool calls once in plain language and omits private output references", () => {
-    render(<RunDetailView detail={{
-      ...run,
-      canStop: false,
-      connections: [],
-      result: "notExecuted",
-      admission: { decision: "held" },
-      runToken: {},
-      approvals: [],
-      outputs: [{ name: "summary", mediaType: "text/plain" }],
-      artifactAccessRequests: [],
-    }} events={[{
-      eventId: "event-held",
-      sequence: 1,
-      eventType: "toolCall",
-      occurredAt: "2026-12-12T04:00:01.000Z",
-      toolCall: {
-        toolName: "issues.read",
-        decision: { effect: "ask", reason: "This call needs approval." },
-        outcome: { status: "notExecuted" },
-      },
-    }]} />);
+    render(<RunDetailView
+      detail={detailOf({ result: "notExecuted", admission: { decision: "held" }, outputs: [{ name: "summary", mediaType: "text/plain" }] })}
+      events={[{
+        eventId: "event-held",
+        sequence: 1,
+        eventType: "toolCall",
+        occurredAt: "2026-12-12T04:00:01.000Z",
+        toolCall: {
+          toolName: "issues.read",
+          decision: { effect: "ask", reason: "This call needs approval." },
+          outcome: { status: "notExecuted" },
+        },
+      }]}
+    />);
 
     expect(screen.getAllByText("Needs approval")).toHaveLength(1);
     expect(screen.queryByText("This call needs approval.")).toBeNull();
@@ -108,94 +165,31 @@ describe("RunDetailView", () => {
   });
 
   it("shows stopping and revoked only from the neutral stop record, with usable links", () => {
-    const detail = {
-      ...run,
-      canStop: false,
+    const detail = detailOf({
       connections: [{ id: "connection-one" }],
+      approvals: [{ state: "held", runId: "run-one" }],
       stop: {
         state: "stopping",
         requestedBy: { id: "person-one" },
         reason: "No longer needed.",
         requestedAt: "2026-12-12T10:01:00.000Z",
       },
-      admission: { decision: "allowed" },
-      runToken: {},
-      approvals: [],
-      outputs: [],
-      artifactAccessRequests: [],
-    };
+    });
     const { rerender } = render(<RunDetailView detail={detail} events={[]} />);
 
-    expect(screen.getByText("Stopping")).toBeVisible();
+    expect(screen.getByTestId("run-status")).toHaveTextContent("Stopping");
     expect(screen.queryByText("Revoked")).toBeNull();
-    expect(screen.getByText("person-one")).toBeVisible();
     expect(screen.getByText("No longer needed.")).toBeVisible();
-    expect(screen.getByRole("link", { name: "agent-one" })).toHaveAttribute("href", "/agents/agent-one");
-    expect(screen.getByRole("link", { name: "backend-one" })).toHaveAttribute("href", "/backends/backend-one");
-    expect(screen.getByRole("link", { name: "connection-one" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Held" })).toHaveAttribute("href", "/held-runs/run-one");
+    const details = screen.getByText("Details").closest("details")!;
+    expect(within(details).getByRole("link", { name: "backend-one" })).toHaveAttribute("href", "/backends/backend-one");
+    expect(within(details).getByRole("link", { name: "connection-one" })).toHaveAttribute(
       "href",
       "/connections?backend=backend-one",
     );
 
-    rerender(<RunDetailView detail={{ ...detail, stop: { ...detail.stop, state: "revoked" } }} events={[]} />);
-    expect(screen.getByText("Revoked")).toBeVisible();
-  });
-});
-
-describe("RunDetailView, as the Run page a test run opens", () => {
-  const detail = {
-    ...run,
-    status: "running",
-    canStop: true,
-    connections: [],
-    admission: { decision: "allowed" },
-    runToken: { tools: ["getIssue"], expiresAt: "2026-12-12T10:15:00.000Z" },
-    approvals: [],
-    outputs: [],
-    artifactAccessRequests: [],
-  };
-  const usage = (eventId: string, amount: number) => ({
-    eventId,
-    sequence: 1,
-    eventType: "modelUsage",
-    occurredAt: "2026-12-12T10:00:01.000Z",
-    modelUsage: { model: "example-model", cost: { amount, currency: "USD" } },
-  });
-  const call = (eventId: string, toolName: string, effect: string, reason: string) => ({
-    eventId,
-    sequence: 2,
-    eventType: "toolCall",
-    occurredAt: "2026-12-12T10:00:02.000Z",
-    toolCall: { toolName, decision: { effect, reason }, outcome: { status: effect === "allow" ? "succeeded" : "notExecuted" } },
-  });
-
-  it("shows the status as a chip, the grant, the spend and each tool call's result", () => {
-    render(<RunDetailView detail={detail} events={[
-      usage("usage-one", 0.01),
-      usage("usage-two", 0.02),
-      call("call-one", "getIssue", "allow", "The tool is in the run envelope."),
-      call("call-two", "searchIssues", "deny", "Not in this run's tools."),
-    ]} />);
-
-    expect(screen.getByTestId("run-status")).toHaveTextContent("Running");
-    const facts = screen.getByRole("group", { name: "Run facts" });
-    expect(within(facts).getByText(/^Tools: getIssue · expires /u)).toBeVisible();
-    expect(within(facts).getByText("0.03 USD")).toBeVisible();
-    const calls = screen.getByRole("table", { name: "Tool calls" });
-    expect(within(calls).getByText("getIssue")).toBeVisible();
-    expect(within(calls).getByText("Allowed")).toBeVisible();
-    expect(within(calls).getByText("searchIssues")).toBeVisible();
-    expect(within(calls).getByText("Refused")).toBeVisible();
-    expect(within(calls).getByText("Not in this run's tools.")).toBeVisible();
-  });
-
-  it("names a finished run Done and says plainly when nothing was spent or granted", () => {
-    render(<RunDetailView detail={{ ...detail, status: "completed", canStop: false, runToken: { tools: [] } }} events={[]} />);
-    expect(screen.getByTestId("run-status")).toHaveTextContent("Done");
-    const facts = screen.getByRole("group", { name: "Run facts" });
-    expect(within(facts).getByText("No tools")).toBeVisible();
-    expect(within(facts).getByText("No spend recorded")).toBeVisible();
-    expect(screen.getByText("No tool calls yet")).toBeVisible();
+    rerender(<RunDetailView detail={{ ...detail, stop: { ...detail.stop!, state: "revoked" } }} events={[]} />);
+    expect(screen.getByTestId("run-status")).toHaveTextContent("Revoked");
   });
 });
 

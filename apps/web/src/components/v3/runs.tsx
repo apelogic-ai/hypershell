@@ -149,7 +149,8 @@ function runStatus(detail: RunDetail): Chip {
   }
 }
 
-function grantText(token: RunDetail["runToken"]): string {
+function grantText(detail: RunDetail): string {
+  const token = detail.runToken;
   if (token.tools === undefined) return NOT_RECORDED;
   const tools = token.tools.length === 0 ? "No tools" : `Tools: ${token.tools.join(", ")}`;
   return token.expiresAt === undefined ? tools : `${tools} · expires ${dateTime(token.expiresAt)}`;
@@ -175,10 +176,36 @@ function Section({ id, title: heading, children }: {
   return <section aria-labelledby={id} className="grid gap-3"><h2 id={id}>{heading}</h2>{children}</section>;
 }
 
-export function RunDetailView({ detail, events, requestStop }: {
+// What the run page knows beyond the run itself: who the viewer is, and for a test run, the agent it ran and the
+// entries that start it, so the page can name them and lead back to the agent.
+export interface RunContext {
+  viewer?: { id: string; name?: string };
+  testRun?: { agentName: string; entries: string[] };
+}
+
+function startedByText(detail: RunDetail, context: RunContext): string | undefined {
+  const actor = detail.startedBy;
+  if (actor === undefined) return undefined;
+  const who = actor.kind === "person"
+    ? actor.id === context.viewer?.id ? context.viewer.name ?? "You" : "Another person"
+    : actor.id;
+  return context.testRun === undefined ? who : `${who} · test run`;
+}
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <>
+      <dt className="text-sm text-muted-foreground">{label}</dt>
+      <dd className="m-0 min-w-0 text-sm [overflow-wrap:anywhere]">{children}</dd>
+    </>
+  );
+}
+
+export function RunDetailView({ detail, events, requestStop, context = {} }: {
   detail: RunDetail;
   events: RunEvent[];
   requestStop?: StopRunAction;
+  context?: RunContext;
 }) {
   const calls = events.flatMap((event) => {
     const call = toolCall(event);
@@ -186,34 +213,49 @@ export function RunDetailView({ detail, events, requestStop }: {
   });
   const status = runStatus(detail);
   const connectionHref = `/connections?backend=${encodeURIComponent(detail.backendId)}`;
+  const agentHref = `/agents/${encodeURIComponent(detail.agentId)}`;
+  const agentName = context.testRun?.agentName ?? detail.agentId;
+  const startedBy = startedByText(detail, context);
+  const grant = grantText(detail);
+  const tokenRows = ([
+    ["Run", detail.runToken.runId],
+    ["Envelope", detail.runToken.envelope],
+    ["Agent", detail.runToken.agent],
+    ["Launcher", detail.runToken.launcher],
+    ["Harness", detail.runToken.harness],
+    ["Tools", detail.runToken.tools?.length ? detail.runToken.tools.join(", ") : undefined],
+    ["Expires", detail.runToken.expiresAt === undefined ? undefined : dateTime(detail.runToken.expiresAt)],
+  ] as Array<[string, string | undefined]>).filter((row): row is [string, string] => row[1] !== undefined && row[1].length > 0);
   return (
     <>
       <PageHeader
-        title="Run"
-        back={{ href: "/runs", label: "← Runs" }}
+        title={detail.runId}
+        back={context.testRun === undefined
+          ? { href: "/runs", label: "← Runs" }
+          : { href: agentHref, label: `← ${agentName}` }}
         badges={<span data-testid="run-status"><ToneChip chip={status} /></span>}
       />
-      <Facts label="Run facts">
-        <Fact label="Run" mono>{detail.runId}</Fact>
-        <Fact label="Agent" mono><Link href={`/agents/${encodeURIComponent(detail.agentId)}`}>{detail.agentId}</Link></Fact>
-        <Fact label="Role" mono>{display(detail.roleRef)}</Fact>
-        <Fact label="Started by">{display(detail.startedBy?.id)}</Fact>
-        <Fact label="Grant">{grantText(detail.runToken)}</Fact>
-        <Fact label="Spend">{spendText(events)}</Fact>
-        <Fact label="Result">{detail.result === undefined ? NOT_RECORDED : title(detail.result)}</Fact>
-        <Fact label="Started">{dateTime(detail.startedAt)}</Fact>
-      </Facts>
+      <dl aria-label="Run facts" role="group" className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5">
+        <Row label="Agent"><Link href={agentHref}>{agentName}</Link></Row>
+        {startedBy === undefined ? null : <Row label="Started by">{startedBy}</Row>}
+        {context.testRun?.entries.length ? <Row label="Entry">{context.testRun.entries.join(", ")}</Row> : null}
+        {detail.roleRef === undefined ? null : <Row label="Role">{detail.roleRef}</Row>}
+        {grant === NOT_RECORDED ? null : <Row label="Grant">{grant}</Row>}
+        <Row label="Spend">{spendText(events)}</Row>
+        {detail.result === undefined ? null : <Row label="Result">{title(detail.result)}</Row>}
+        <Row label="Started"><time dateTime={detail.startedAt}>{dateTime(detail.startedAt)}</time></Row>
+      </dl>
       <Section id="tool-calls" title="Tool calls">
         <DataTable
           label="Tool calls"
-          columns="minmax(0,1fr) 130px minmax(0,1.6fr)"
-          head={["Tool call", "Result", "Detail"]}
+          columns="minmax(0,1fr) minmax(0,1.4fr)"
+          head={["Tool call", "Result"]}
           empty="No tool calls yet"
           stackOnPhone
           rows={calls.map(({ event, call }) => [
             <strong key="tool" className="break-all font-mono text-sm">{call.toolName}</strong>,
-            <ToneChip key="result" chip={{ label: verdict(call.effect), tone: call.effect === "allow" ? "good" : "warn" }} />,
-            <span key="detail" className="grid gap-0.5 text-sm">
+            <span key="result" className="grid justify-items-start gap-1 text-sm">
+              <ToneChip chip={{ label: verdict(call.effect), tone: call.effect === "allow" ? "good" : "warn" }} />
               {call.effect === "ask" ? null : <span>{call.reason}</span>}
               <span className="text-xs text-muted-foreground">
                 Outcome: {title(call.outcome)} · <time dateTime={event.occurredAt}>{dateTime(event.occurredAt)}</time>
@@ -225,7 +267,7 @@ export function RunDetailView({ detail, events, requestStop }: {
       {detail.stop === undefined ? null : (
         <Section id="stop" title="Stop">
           <dl>
-            <dt>Requested by</dt><dd>{detail.stop.requestedBy.id}</dd>
+            <dt>Requested by</dt><dd>{detail.stop.requestedBy.id === context.viewer?.id ? context.viewer.name ?? "You" : detail.stop.requestedBy.id}</dd>
             <dt>Reason</dt><dd>{detail.stop.reason}</dd>
             <dt>Requested</dt><dd><time dateTime={detail.stop.requestedAt}>{dateTime(detail.stop.requestedAt)}</time></dd>
           </dl>
@@ -234,50 +276,49 @@ export function RunDetailView({ detail, events, requestStop }: {
       {detail.canStop && requestStop !== undefined
         ? <RunStop runId={detail.runId} stop={requestStop} />
         : null}
-      <Section id="connections" title="Connections">
-        {detail.connections.length === 0 ? <p className="notice">No connections recorded.</p> : (
-          <ul className="rows">{detail.connections.map((connection) => (
-            <li key={connection.id}><Link href={connectionHref}>{connection.id}</Link></li>
-          ))}</ul>
-        )}
-      </Section>
-      <Section id="admission" title="Admission">
-        <p className="m-0"><strong>{title(detail.admission.decision)}</strong>{detail.admission.reason ? ` — ${detail.admission.reason}` : ""}</p>
-      </Section>
-      <section aria-label="Run token" className="grid gap-3">
-        <h2>Run token</h2>
-        <dl>
-          <dt>Run</dt><dd>{display(detail.runToken.runId)}</dd>
-          <dt>Envelope</dt><dd>{display(detail.runToken.envelope)}</dd>
-          <dt>Agent</dt><dd>{display(detail.runToken.agent)}</dd>
-          <dt>Launcher</dt><dd>{display(detail.runToken.launcher)}</dd>
-          <dt>Harness</dt><dd>{display(detail.runToken.harness)}</dd>
-          <dt>Tools</dt><dd>{detail.runToken.tools?.length ? detail.runToken.tools.join(", ") : NOT_RECORDED}</dd>
-          <dt>Expires</dt><dd>{detail.runToken.expiresAt ? dateTime(detail.runToken.expiresAt) : NOT_RECORDED}</dd>
-        </dl>
-      </section>
-      <Section id="approvals" title="Approvals">
-        {detail.approvals.length === 0 ? <p className="notice">No approvals recorded.</p> : (
+      {detail.approvals.length === 0 ? null : (
+        <Section id="approvals" title="Approvals">
           <ul className="rows">{detail.approvals.map((approval) => (
             <li key={`${approval.runId}-${approval.state}`}><Link href={`/held-runs/${encodeURIComponent(approval.runId)}`}>{title(approval.state)}</Link></li>
           ))}</ul>
-        )}
-      </Section>
-      <Section id="outputs" title="Outputs">
-        {detail.outputs.length === 0 ? <p className="notice">No outputs recorded.</p> : (
+        </Section>
+      )}
+      {detail.outputs.length === 0 ? null : (
+        <Section id="outputs" title="Outputs">
           <ul className="rows">{detail.outputs.map((output) => (
             <li key={`${output.name}-${output.mediaType}`}><strong>{output.name}</strong><span>{output.mediaType}</span></li>
           ))}</ul>
-        )}
-      </Section>
-      <Section id="artifact-access" title="Artifact access requests">
-        {detail.artifactAccessRequests.length === 0
-          ? <p className="notice">No artifact access requests recorded.</p>
-          : <p className="notice">{detail.artifactAccessRequests.length} recorded.</p>}
-      </Section>
-      <Section id="backend" title="Backend">
-        <dl><dt>Backend</dt><dd className="break-all font-mono text-sm"><Link href={`/backends/${encodeURIComponent(detail.backendId)}`}>{detail.backendId}</Link></dd></dl>
-      </Section>
+        </Section>
+      )}
+      <details className="rounded-card border border-border bg-background px-4 py-3">
+        <summary className="cursor-pointer text-sm font-semibold">Details</summary>
+        <div className="mt-3 grid gap-4">
+          <Section id="admission" title="Admission">
+            <p className="m-0"><strong>{title(detail.admission.decision)}</strong>{detail.admission.reason ? ` — ${detail.admission.reason}` : ""}</p>
+          </Section>
+          {detail.connections.length === 0 ? null : (
+            <Section id="connections" title="Connections">
+              <ul className="rows">{detail.connections.map((connection) => (
+                <li key={connection.id}><Link href={connectionHref}>{connection.id}</Link></li>
+              ))}</ul>
+            </Section>
+          )}
+          {tokenRows.length === 0 ? null : (
+            <section aria-label="Run token" className="grid gap-3">
+              <h2>Run token</h2>
+              <dl>{tokenRows.map(([label, value]) => <Row key={label} label={label}>{value}</Row>)}</dl>
+            </section>
+          )}
+          {detail.artifactAccessRequests.length === 0 ? null : (
+            <Section id="artifact-access" title="Artifact access requests">
+              <p className="notice">{detail.artifactAccessRequests.length} recorded.</p>
+            </Section>
+          )}
+          <Section id="backend" title="Backend">
+            <p className="m-0 break-all font-mono text-sm"><Link href={`/backends/${encodeURIComponent(detail.backendId)}`}>{detail.backendId}</Link></p>
+          </Section>
+        </div>
+      </details>
     </>
   );
 }

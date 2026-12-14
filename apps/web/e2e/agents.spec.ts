@@ -207,7 +207,9 @@ test.describe("at desktop width", () => {
     await expect(page.getByText("Waiting for the backend…")).toBeVisible();
     await setFixture("testRun=done");
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Run", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "test-run-1" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "← deployment-reviewer" })).toHaveAttribute("href", "/agents/deployment-reviewer");
+    await expect(page.getByRole("group", { name: "Run facts" })).toContainText("Alex Example · test run");
     await expect(page.getByTestId("run-status")).toHaveText("Done");
     const facts = page.getByRole("group", { name: "Run facts" });
     await expect(facts).toContainText("Tools: getIssue · expires");

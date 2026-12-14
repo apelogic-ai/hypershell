@@ -2,16 +2,8 @@ import type { ReactNode } from "react";
 
 // The prototype's facts strip: equal cells divided by hairlines, wrapping on narrow screens. Used by the backend page's
 // Governor tab.
-export function Facts({ children, label }: { children: ReactNode; label?: string }) {
-  return (
-    <div
-      aria-label={label}
-      className="flex flex-wrap overflow-hidden rounded-card border border-border bg-background"
-      role={label === undefined ? undefined : "group"}
-    >
-      {children}
-    </div>
-  );
+export function Facts({ children }: { children: ReactNode }) {
+  return <div className="flex flex-wrap overflow-hidden rounded-card border border-border bg-background">{children}</div>;
 }
 
 export function Fact({ label, children, mono = false }: { label: string; children: ReactNode; mono?: boolean }) {
