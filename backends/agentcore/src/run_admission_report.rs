@@ -73,6 +73,9 @@ fn timestamp(seconds: i64) -> Result<String, RunReportError> {
         .map_err(|_| RunReportError)
 }
 
+/// At most this many runs are reported per renewal; the rest follow on the next one.
+pub const REPORTS_PER_PASS: usize = 100;
+
 /// Reports every pending run. A run the control plane refuses is logged and tried again on the next renewal; it never
 /// ends the renewal or holds back the next run. The backend's own test runs are left to the test-run path.
 ///
@@ -88,6 +91,7 @@ where
     S: AdmittedRunStore,
     R: AdmittedRunReporter,
 {
+    let mut sent = 0;
     for run in store.pending_reports().await? {
         if own_invoker == Some(run.caller_principal.as_str()) {
             continue;
@@ -95,6 +99,11 @@ where
         let Some(grant_digest) = run.grant_digest.as_deref() else {
             continue;
         };
+        // Only reports count toward the cap: rows skipped above never hold back a later run.
+        if sent == REPORTS_PER_PASS {
+            break;
+        }
+        sent += 1;
         let reported = match report_body(&run, grant_digest) {
             Ok(body) => reporter.report(registration, &run.run_id, &body).await,
             Err(error) => Err(error),

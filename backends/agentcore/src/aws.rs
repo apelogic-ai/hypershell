@@ -52,7 +52,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU8, Ordering},
     },
 };
@@ -540,6 +540,8 @@ impl LeaseClient for HttpLeaseClient {
 pub struct DynamoAuthorityStore {
     client: DynamoClient,
     table_name: String,
+    // Where the run-report scan stopped: the next pass resumes there, so a bounded pass still reaches every row.
+    report_cursor: Arc<Mutex<Option<HashMap<String, AttributeValue>>>>,
 }
 
 impl DynamoAuthorityStore {
@@ -553,6 +555,7 @@ impl DynamoAuthorityStore {
         Self {
             client,
             table_name: table_name.into(),
+            report_cursor: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -972,8 +975,10 @@ impl HeldRunStore for DynamoAuthorityStore {
     }
 }
 
-// At most this many runs are reported per renewal; the rest follow on the next one.
-const ADMISSION_REPORTS_PER_PASS: usize = 100;
+// One run-report pass reads at most ADMISSION_SCAN_PAGES pages of ADMISSION_SCAN_PAGE items. The next pass resumes
+// where this one stopped and starts over after the last page, so a bounded pass still reaches every row.
+pub const ADMISSION_SCAN_PAGE: i32 = 100;
+pub const ADMISSION_SCAN_PAGES: usize = 10;
 
 impl AdmittedRunStore for DynamoAuthorityStore {
     fn pending_reports(
@@ -981,13 +986,15 @@ impl AdmittedRunStore for DynamoAuthorityStore {
     ) -> impl Future<Output = Result<Vec<AdmittedRun>, RunReportError>> + Send {
         let client = self.client.clone();
         let table_name = self.table_name.clone();
+        let report_cursor = Arc::clone(&self.report_cursor);
         async move {
             let mut runs = Vec::new();
-            let mut cursor = None;
-            loop {
+            let mut cursor = report_cursor.lock().map_err(|_| RunReportError)?.take();
+            for _ in 0..ADMISSION_SCAN_PAGES {
                 let output = client
                     .scan()
                     .table_name(&table_name)
+                    .limit(ADMISSION_SCAN_PAGE)
                     .filter_expression(
                         "attribute_exists(caller_principal) AND attribute_exists(runtime_arn) AND (attribute_not_exists(reported_state) OR reported_state <> #state)",
                     )
@@ -1028,15 +1035,14 @@ impl AdmittedRunStore for DynamoAuthorityStore {
                         created_at,
                         updated_at: number("updated_at").unwrap_or(created_at),
                     });
-                    if runs.len() >= ADMISSION_REPORTS_PER_PASS {
-                        return Ok(runs);
-                    }
                 }
-                cursor = output.last_evaluated_key;
-                if cursor.as_ref().is_none_or(HashMap::is_empty) {
-                    return Ok(runs);
+                cursor = output.last_evaluated_key.filter(|key| !key.is_empty());
+                if cursor.is_none() {
+                    break;
                 }
             }
+            *report_cursor.lock().map_err(|_| RunReportError)? = cursor;
+            Ok(runs)
         }
     }
 
@@ -1059,8 +1065,9 @@ impl AdmittedRunStore for DynamoAuthorityStore {
                 .update_expression(
                     "SET reported_state = :state, reported_grant_digest = :grant_digest",
                 )
+                // The run must still exist: an update never recreates a deleted run's row.
                 .condition_expression(
-                    "#state = :state OR (attribute_not_exists(#state) AND :state = :admitted)",
+                    "attribute_exists(run_id) AND (#state = :state OR (attribute_not_exists(#state) AND :state = :admitted))",
                 )
                 .expression_attribute_names("#state", "state")
                 .expression_attribute_values(":state", AttributeValue::S(state))
