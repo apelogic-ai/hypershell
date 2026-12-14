@@ -281,7 +281,11 @@ describe("AgentDetailView", () => {
         <AgentDetailView
           detail={{ agent, graph, graphStatus: { status: "reported" }, findings: [] }}
           launcher={{ launcherArn: "launcher-one", name: "Review launcher", backendName: "Primary backend", tools: [] }}
-          runs={[run]}
+          runs={[
+            run,
+            { ...run, runId: "run-two", startedBy: { kind: "person", id: "person-two", name: "Sam Example" } },
+            { ...run, runId: "run-three", startedBy: { kind: "person", id: "person-three" } },
+          ]}
           tab="runs"
           canManage={false}
           isLauncher={false}
@@ -292,6 +296,10 @@ describe("AgentDetailView", () => {
     );
     expect(screen.getByRole("link", { name: "run-one" })).toHaveAttribute("href", "/runs/run-one");
     expect(screen.getByText("operator-one")).toBeVisible();
+    expect(screen.getByText("Sam Example")).toBeVisible();
+    expect(screen.getByText("Another person")).toBeVisible();
+    expect(screen.queryByText("person-two")).toBeNull();
+    expect(screen.queryByText("person-three")).toBeNull();
     expect(screen.queryByText("Harness", { exact: true })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Stop run" })).toBeNull();
   });

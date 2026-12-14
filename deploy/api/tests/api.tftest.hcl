@@ -830,7 +830,7 @@ run "passes_trusted_identity_providers_to_the_api" {
         audiences       = ["accounts-client"]
         jwks_uri        = "https://accounts.example.test/keys"
         algorithms      = ["RS256", "ES256"]
-        claims          = { email = "mail" }
+        claims          = { email = "mail", name = "display_name" }
         required_claims = { hd = "example.test" }
       },
     ]
@@ -857,7 +857,7 @@ run "passes_trusted_identity_providers_to_the_api" {
         audiences         = ["accounts-client"]
         jwksUri           = "https://accounts.example.test/keys"
         algorithms        = ["RS256", "ES256"]
-        claims            = { email = "mail" }
+        claims            = { email = "mail", name = "display_name" }
         requiredClaims    = { hd = "example.test" }
         emailVerification = "required"
         linkByEmail       = false

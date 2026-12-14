@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import type { RunDetail, RunEvent, RunFilters, RunSummary, TestRunRequest } from "@/lib/runs.ts";
+import { startedByLabel, type RunDetail, type RunEvent, type RunFilters, type RunSummary, type RunViewer, type TestRunRequest } from "@/lib/runs.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { DataTable } from "./data-table.tsx";
@@ -35,10 +35,11 @@ function nextPageHref(filters: RunFilters, cursor: string): string {
   return `/runs?${query.toString()}`;
 }
 
-export function RunListView({ items, filters, nextCursor }: {
+export function RunListView({ items, filters, nextCursor, viewer }: {
   items: RunSummary[];
   filters: RunFilters;
   nextCursor?: string;
+  viewer?: RunViewer;
 }) {
   return (
     <>
@@ -72,7 +73,7 @@ export function RunListView({ items, filters, nextCursor }: {
           </span>,
           <span key="agent" className="block truncate" title={run.agentId}>{run.agentId}</span>,
           <span key="backend" className="block truncate" title={run.backendId}>{run.backendId}</span>,
-          <span key="actor" className="block truncate" title={run.startedBy?.id}>{display(run.startedBy?.id)}</span>,
+          <span key="actor" className="block truncate" title={startedByLabel(run.startedBy, viewer)}>{display(startedByLabel(run.startedBy, viewer))}</span>,
           <span key="harness" className="block truncate" title={run.harness}>{display(run.harness)}</span>,
           <span key="status">{run.status}</span>,
           <span key="result">{run.result === undefined ? NOT_RECORDED : title(run.result)}</span>,
@@ -179,16 +180,14 @@ function Section({ id, title: heading, children }: {
 // What the run page knows beyond the run itself: who the viewer is, and for a test run, the agent it ran and the
 // entries that start it, so the page can name them and lead back to the agent.
 export interface RunContext {
-  viewer?: { id: string; name?: string };
+  viewer?: RunViewer;
   testRun?: { agentName: string; entries: string[] };
 }
 
 function startedByText(detail: RunDetail, context: RunContext): string | undefined {
   const actor = detail.startedBy;
   if (actor === undefined) return undefined;
-  const who = actor.kind === "person"
-    ? actor.id === context.viewer?.id ? context.viewer.name ?? "You" : "Another person"
-    : actor.id;
+  const who = startedByLabel(actor, context.viewer)!;
   return context.testRun === undefined ? who : `${who} · test run`;
 }
 

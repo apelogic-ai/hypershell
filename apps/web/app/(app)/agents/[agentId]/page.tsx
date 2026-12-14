@@ -102,6 +102,7 @@ async function AgentSummary({ session, agentId, returnPath, tab }: {
       canManage={canManage}
       isLauncher={agentItems.some((item) => item.launcherArn === detail.agent.agentId)}
       now={Date.now()}
+      viewer={{ id: session.userId, ...(session.name === undefined ? {} : { name: session.name }) }}
       actions={{
         edit: editAgentEnvelope,
         remove: unregisterAgent,

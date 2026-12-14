@@ -378,6 +378,8 @@ interface PortalRunRow {
   created_at: Date;
   latest_step_phase: string | null;
   approval_state: string | null;
+  // The starting person's name from this tenant's users, when one is recorded.
+  starter_name?: string | null;
 }
 
 interface PortalRunApprovalRow {
@@ -406,7 +408,7 @@ interface PortalRunSummary {
   agentId: string;
   backendId: string;
   roleRef?: string;
-  startedBy?: { kind: string; id: string };
+  startedBy?: { kind: string; id: string; name?: string };
   status: string;
   result?: string;
   startedAt: string;
@@ -459,7 +461,11 @@ function portalRunSummary(row: PortalRunRow): PortalRunSummary {
   const principal = row.document.spec.principal;
   const startedBy = principal.userRef === undefined
     ? principal.roleRef === undefined ? undefined : { kind: "service", id: principal.roleRef.id }
-    : { kind: "person", id: principal.userRef.id };
+    : {
+      kind: "person",
+      id: principal.userRef.id,
+      ...(typeof row.starter_name === "string" ? { name: row.starter_name } : {}),
+    };
   return {
     runId: row.run_id,
     agentId: row.document.spec.agentDefinitionRef.id,
@@ -4723,7 +4729,13 @@ class PortalStore {
                  FROM held_runs AS held
                  LEFT JOIN held_run_decisions AS decision USING (run_id)
                  WHERE held.run_id = run.run_id AND held.tenant_id = ${identity.tenantId}
-               ) AS approval_state
+               ) AS approval_state,
+               (
+                 SELECT person.display_name
+                 FROM end_users AS person
+                 WHERE person.user_id::text = run.document #>> '{spec,principal,userRef,id}'
+                   AND person.tenant_id = ${identity.tenantId}
+               ) AS starter_name
         FROM runs AS run
         JOIN backend_registrations AS backend_registration
           ON backend_registration.backend_id = run.backend_id
@@ -4774,7 +4786,13 @@ class PortalStore {
                  FROM held_runs AS held
                  LEFT JOIN held_run_decisions AS decision USING (run_id)
                  WHERE held.run_id = run.run_id AND held.tenant_id = ${identity.tenantId}
-               ) AS approval_state
+               ) AS approval_state,
+               (
+                 SELECT person.display_name
+                 FROM end_users AS person
+                 WHERE person.user_id::text = run.document #>> '{spec,principal,userRef,id}'
+                   AND person.tenant_id = ${identity.tenantId}
+               ) AS starter_name
         FROM runs AS run
         JOIN backend_registrations AS backend_registration
           ON backend_registration.backend_id = run.backend_id
@@ -8210,6 +8228,7 @@ export async function migrateDatabase(
     await sql.file(fileURLToPath(new URL("../migrations/018_run_requests.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/019_person_started_runs.sql", import.meta.url)));
     await sql.file(fileURLToPath(new URL("../migrations/020_run_status_updates.sql", import.meta.url)));
+    await sql.file(fileURLToPath(new URL("../migrations/021_end_user_display_name.sql", import.meta.url)));
   } finally {
     await sql.end();
   }

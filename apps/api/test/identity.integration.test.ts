@@ -43,7 +43,7 @@ function provider(
     issuer: `https://${providerId}.example.test`,
     audiences: [`${providerId}-portal`],
     algorithms: ["RS256"],
-    claims: { subject: "sub", email: "email", emailVerified: "email_verified" },
+    claims: { subject: "sub", email: "email", emailVerified: "email_verified", name: "name" },
     requiredClaims: {},
     emailVerification: "required",
     linkByEmail: true,
@@ -282,4 +282,29 @@ test("a user token acts for its user on portal routes and refuses a different ac
   });
   assert.equal(other.status, 403);
   assert.equal((await other.json()).code, "PERMISSION_DENIED");
+});
+
+async function displayName(userId: string): Promise<string | null> {
+  const rows = await sql<Array<{ display_name: string | null }>>`
+    SELECT display_name FROM end_users WHERE user_id = ${sql.uuid(userId)}
+  `;
+  return rows[0]!.display_name;
+}
+
+test("each sign-in records the provider's name for the person, and never needs one", async () => {
+  const subject = randomUUID();
+  const email = `${randomUUID()}@example.test`;
+  const userId = await userIdFor("workspace", { sub: subject, email });
+  assert.equal(await displayName(userId), null);
+
+  await userIdFor("workspace", { sub: subject, email, name: " Alex Example " });
+  assert.equal(await displayName(userId), "Alex Example");
+
+  await userIdFor("workspace", { sub: subject, email, name: "Alex Renamed" });
+  assert.equal(await displayName(userId), "Alex Renamed");
+
+  // A sign-in without a usable name keeps the last one and still succeeds.
+  await userIdFor("workspace", { sub: subject, email });
+  await userIdFor("workspace", { sub: subject, email, name: "Alex\u0000Renamed" });
+  assert.equal(await displayName(userId), "Alex Renamed");
 });

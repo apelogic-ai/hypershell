@@ -3296,6 +3296,8 @@ export interface components {
                 /** @description Known values are person and service; clients handle unknown values. */
                 kind: string;
                 id: string;
+                /** @description The person's name as their identity provider last gave it at sign-in, from this tenant's own users. Present only for a person whose name is recorded. */
+                name?: string;
             };
             harness?: string;
             status: string;
