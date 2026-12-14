@@ -24,9 +24,12 @@ pub struct AdmittedRun {
 }
 
 pub trait AdmittedRunStore: Send + Sync {
-    /// Runs whose state has not been reported yet.
+    /// At most `max` runs whose state has not been reported yet, leaving out the backend's own test runs and any row
+    /// the report cannot carry, continuing after the last run the previous call returned.
     fn pending_reports(
         &self,
+        own_invoker: Option<&str>,
+        max: usize,
     ) -> impl Future<Output = Result<Vec<AdmittedRun>, RunReportError>> + Send;
 
     /// Records that this state was reported, with the grant digest used, only if the run is still in that state.
@@ -77,7 +80,8 @@ fn timestamp(seconds: i64) -> Result<String, RunReportError> {
 pub const REPORTS_PER_PASS: usize = 100;
 
 /// Reports every pending run. A run the control plane refuses is logged and tried again on the next renewal; it never
-/// ends the renewal or holds back the next run. The backend's own test runs are left to the test-run path.
+/// ends the renewal or holds back the next run. The store leaves out the backend's own test runs (the test-run path
+/// reports those) and rows a report cannot carry.
 ///
 /// # Errors
 /// Only when the pending runs cannot be read.
@@ -91,19 +95,11 @@ where
     S: AdmittedRunStore,
     R: AdmittedRunReporter,
 {
-    let mut sent = 0;
-    for run in store.pending_reports().await? {
-        if own_invoker == Some(run.caller_principal.as_str()) {
-            continue;
-        }
+    // The store returns only reportable runs, at most one pass's worth: every one of them is sent.
+    for run in store.pending_reports(own_invoker, REPORTS_PER_PASS).await? {
         let Some(grant_digest) = run.grant_digest.as_deref() else {
             continue;
         };
-        // Only reports count toward the cap: rows skipped above never hold back a later run.
-        if sent == REPORTS_PER_PASS {
-            break;
-        }
-        sent += 1;
         let reported = match report_body(&run, grant_digest) {
             Ok(body) => reporter.report(registration, &run.run_id, &body).await,
             Err(error) => Err(error),

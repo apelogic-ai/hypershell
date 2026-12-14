@@ -6,7 +6,10 @@ use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
 use aws_smithy_types::body::SdkBody;
 use http::{Request, Response};
 use hypershell_agentcore::{
-    aws::{ADMISSION_SCAN_PAGE, ADMISSION_SCAN_PAGES, DynamoAuthorityStore},
+    aws::{
+        ADMISSION_REPORT_CURSOR_KEY, ADMISSION_SCAN_PAGE, ADMISSION_SCAN_PAGES,
+        DynamoAuthorityStore,
+    },
     run_admission_report::{
         AdmittedRun, AdmittedRunReporter, AdmittedRunStore, HttpAdmittedRunReporter,
         REPORTS_PER_PASS, RunReportError, report_admitted_runs, report_body,
@@ -47,17 +50,24 @@ fn run(run_id: &str, caller: &str, state: &str) -> AdmittedRun {
     }
 }
 
+// What the reporter asked the store for: the invoker it leaves out and the most runs it wants.
+type Asked = (Option<String>, usize);
+
 #[derive(Clone, Default)]
 struct MemoryStore {
     pending: Arc<Mutex<Vec<AdmittedRun>>>,
     marked: Arc<Mutex<Vec<(String, String, String)>>>,
     mark_fails_for: Option<String>,
+    asked: Arc<Mutex<Option<Asked>>>,
 }
 
 impl AdmittedRunStore for MemoryStore {
     fn pending_reports(
         &self,
+        own_invoker: Option<&str>,
+        max: usize,
     ) -> impl Future<Output = Result<Vec<AdmittedRun>, RunReportError>> + Send {
+        *self.asked.lock().expect("asked") = Some((own_invoker.map(str::to_owned), max));
         let pending = self.pending.lock().expect("pending").clone();
         async move { Ok(pending) }
     }
@@ -145,6 +155,10 @@ async fn a_run_is_marked_reported_only_after_the_control_plane_accepts_it() {
 
     assert_eq!(reporter.sent.lock().expect("sent").len(), 1);
     assert_eq!(
+        *store.asked.lock().expect("asked"),
+        Some((Some(INVOKER.to_owned()), REPORTS_PER_PASS))
+    );
+    assert_eq!(
         *store.marked.lock().expect("marked"),
         [(
             "run-1".into(),
@@ -184,26 +198,6 @@ async fn a_refused_report_is_not_marked_and_does_not_hold_back_the_next_run() {
 
 // The backend's own test runs are reported by the test-run path, under the request's ID.
 #[tokio::test]
-async fn the_backends_own_test_runs_and_runs_without_a_grant_digest_are_not_reported() {
-    let store = MemoryStore::default();
-    let mut no_digest = run("run-3", CALLER, "cancelled");
-    no_digest.grant_digest = None;
-    store
-        .pending
-        .lock()
-        .expect("pending")
-        .extend([run("run-own", INVOKER, "running"), no_digest]);
-    let reporter = MemoryReporter::default();
-
-    report_admitted_runs(&registration(), Some(INVOKER), &store, &reporter)
-        .await
-        .expect("reports");
-
-    assert!(reporter.sent.lock().expect("sent").is_empty());
-    assert!(store.marked.lock().expect("marked").is_empty());
-}
-
-#[tokio::test]
 async fn a_failed_marker_still_reports_the_next_run_and_the_renewal_goes_on() {
     let store = MemoryStore {
         mark_fails_for: Some("run-1".into()),
@@ -221,29 +215,6 @@ async fn a_failed_marker_still_reports_the_next_run_and_the_renewal_goes_on() {
 
     assert_eq!(reporter.sent.lock().expect("sent").len(), 2);
     assert_eq!(store.marked.lock().expect("marked").len(), 1);
-}
-
-#[tokio::test]
-async fn reports_are_capped_per_pass_and_skipped_rows_never_use_the_cap() {
-    let store = MemoryStore::default();
-    {
-        let mut pending = store.pending.lock().expect("pending");
-        pending.extend(
-            (0..REPORTS_PER_PASS).map(|index| run(&format!("own-{index}"), INVOKER, "running")),
-        );
-        pending.extend(
-            (0..=REPORTS_PER_PASS).map(|index| run(&format!("run-{index}"), CALLER, "running")),
-        );
-    }
-    let reporter = MemoryReporter::default();
-
-    report_admitted_runs(&registration(), Some(INVOKER), &store, &reporter)
-        .await
-        .expect("reports");
-
-    let sent = reporter.sent.lock().expect("sent");
-    assert_eq!(sent.len(), REPORTS_PER_PASS);
-    assert!(sent.iter().all(|(run_id, _)| run_id.starts_with("run-")));
 }
 
 fn dynamo(http: StaticReplayClient) -> DynamoClient {
@@ -276,66 +247,8 @@ fn dynamo_event(status: u16, body: &serde_json::Value, error: Option<&str>) -> R
     )
 }
 
-fn scan_page(items: &serde_json::Value, next: Option<&str>) -> ReplayEvent {
-    let mut body = json!({ "Items": items, "Count": 1, "ScannedCount": ADMISSION_SCAN_PAGE });
-    if let Some(next) = next {
-        body["LastEvaluatedKey"] = json!({ "run_id": { "S": next } });
-    }
-    dynamo_event(200, &body, None)
-}
-
 fn request_json(body: Option<&[u8]>) -> serde_json::Value {
     serde_json::from_slice(body.expect("body")).expect("JSON body")
-}
-
-#[tokio::test]
-async fn the_scan_reads_bounded_pages_and_the_next_pass_resumes_where_it_stopped() {
-    let row = json!([{
-        "run_id": { "S": "run-1" }, "caller_principal": { "S": CALLER },
-        "runtime_arn": { "S": "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example" },
-        "state": { "S": "cancelled" }, "created_at": { "N": "1765620000" },
-        "reported_grant_digest": { "S": "sha256:kept" }
-    }]);
-    let mut events: Vec<ReplayEvent> = (0..ADMISSION_SCAN_PAGES)
-        .map(|page| {
-            let items = if page == 0 { row.clone() } else { json!([]) };
-            scan_page(&items, Some(&format!("key-{page}")))
-        })
-        .collect();
-    events.push(scan_page(&json!([]), None));
-    let http = StaticReplayClient::new(events);
-    let store = DynamoAuthorityStore::new(dynamo(http.clone()), "authority");
-
-    let first = store.pending_reports().await.expect("first pass");
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0].grant_digest.as_deref(), Some("sha256:kept"));
-    assert_eq!(first[0].state, "cancelled");
-    assert_eq!(
-        http.actual_requests().count(),
-        ADMISSION_SCAN_PAGES,
-        "one pass reads at most the page budget"
-    );
-
-    store.pending_reports().await.expect("second pass");
-    let requests = http.actual_requests().collect::<Vec<_>>();
-    assert_eq!(requests.len(), ADMISSION_SCAN_PAGES + 1);
-    let first_request = request_json(requests[0].body().bytes());
-    assert_eq!(first_request["TableName"], "authority");
-    assert_eq!(first_request["Limit"], ADMISSION_SCAN_PAGE);
-    assert_eq!(
-        first_request["FilterExpression"],
-        "attribute_exists(caller_principal) AND attribute_exists(runtime_arn) AND (attribute_not_exists(reported_state) OR reported_state <> #state)"
-    );
-    assert!(first_request.get("ExclusiveStartKey").is_none());
-    assert_eq!(
-        request_json(requests[1].body().bytes())["ExclusiveStartKey"],
-        json!({ "run_id": { "S": "key-0" } })
-    );
-    // The next pass picks up from the last key the first one saw.
-    assert_eq!(
-        request_json(requests[ADMISSION_SCAN_PAGES].body().bytes())["ExclusiveStartKey"],
-        json!({ "run_id": { "S": format!("key-{}", ADMISSION_SCAN_PAGES - 1) } })
-    );
 }
 
 #[tokio::test]
@@ -475,4 +388,161 @@ async fn the_http_reporter_puts_the_report_on_the_governor_session_and_marks_onl
         .expect("body")
     );
     assert!(requests[1].starts_with("PUT /api/v1/governor/runs/run-2/admission HTTP/1.1\r\n"));
+}
+
+fn row(run_id: &str, caller: &str) -> serde_json::Value {
+    json!({
+        "run_id": { "S": run_id }, "caller_principal": { "S": caller },
+        "runtime_arn": { "S": "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/example" },
+        "state": { "S": "running" }, "created_at": { "N": "1765620000" },
+        "grant_digest": { "S": "sha256:digest" }
+    })
+}
+
+fn cursor_item(after: Option<&str>) -> ReplayEvent {
+    let body = match after {
+        Some(after) => json!({ "Item": {
+            "run_id": { "S": ADMISSION_REPORT_CURSOR_KEY }, "after_run_id": { "S": after }
+        } }),
+        None => json!({}),
+    };
+    dynamo_event(200, &body, None)
+}
+
+fn page(items: Vec<serde_json::Value>, next: Option<&str>) -> ReplayEvent {
+    let mut body = json!({ "Items": items, "Count": 1, "ScannedCount": ADMISSION_SCAN_PAGE });
+    if let Some(next) = next {
+        body["LastEvaluatedKey"] = json!({ "run_id": { "S": next } });
+    }
+    dynamo_event(200, &body, None)
+}
+
+// More reportable rows than one pass reports, behind rows the report skips, read by one store and then by a new store
+// (a cold renewal): the second pass continues right after the last run the first one returned, so none is skipped.
+#[tokio::test]
+async fn a_pass_reports_only_reportable_runs_and_the_next_pass_even_cold_continues_after_the_last_one()
+ {
+    let mut first_page: Vec<serde_json::Value> = Vec::new();
+    for index in 0..30 {
+        first_page.push(row(&format!("own-{index}"), INVOKER));
+    }
+    for index in 0..10 {
+        let mut no_digest = row(&format!("nodigest-{index}"), CALLER);
+        no_digest
+            .as_object_mut()
+            .expect("row")
+            .remove("grant_digest");
+        first_page.push(no_digest);
+    }
+    for index in 0..5 {
+        let mut malformed = row(&format!("malformed-{index}"), CALLER);
+        malformed["created_at"] = json!({ "N": i64::MAX.to_string() });
+        first_page.push(malformed);
+    }
+    for index in 0..55 {
+        first_page.push(row(&format!("run-{index:03}"), CALLER));
+    }
+    let second_page: Vec<serde_json::Value> = (55..115)
+        .map(|index| row(&format!("run-{index:03}"), CALLER))
+        .collect();
+    let resumed_page: Vec<serde_json::Value> = (100..115)
+        .map(|index| row(&format!("run-{index:03}"), CALLER))
+        .collect();
+    let http = StaticReplayClient::new(vec![
+        cursor_item(None),
+        page(first_page, Some("last-of-first-page")),
+        page(second_page, None),
+        dynamo_event(200, &json!({}), None),
+        cursor_item(Some("run-099")),
+        page(resumed_page, None),
+        dynamo_event(200, &json!({}), None),
+    ]);
+
+    let first = DynamoAuthorityStore::new(dynamo(http.clone()), "authority")
+        .pending_reports(Some(INVOKER), REPORTS_PER_PASS)
+        .await
+        .expect("first pass");
+    assert_eq!(first.len(), REPORTS_PER_PASS);
+    assert!(first.iter().all(|run| run.run_id.starts_with("run-")));
+    assert_eq!(first.last().expect("last").run_id, "run-099");
+
+    let second = DynamoAuthorityStore::new(dynamo(http.clone()), "authority")
+        .pending_reports(Some(INVOKER), REPORTS_PER_PASS)
+        .await
+        .expect("second pass, from a new store");
+    assert_eq!(
+        second
+            .iter()
+            .map(|run| run.run_id.as_str())
+            .collect::<Vec<_>>(),
+        (100..115)
+            .map(|index| format!("run-{index:03}"))
+            .collect::<Vec<_>>()
+    );
+
+    let requests = http.actual_requests().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 7);
+    let get = request_json(requests[0].body().bytes());
+    assert_eq!(
+        get["Key"],
+        json!({ "run_id": { "S": ADMISSION_REPORT_CURSOR_KEY } })
+    );
+    let scan = request_json(requests[1].body().bytes());
+    assert_eq!(scan["Limit"], ADMISSION_SCAN_PAGE);
+    assert_eq!(
+        scan["FilterExpression"],
+        "attribute_exists(caller_principal) AND attribute_exists(runtime_arn) AND (attribute_not_exists(reported_state) OR reported_state <> #state)"
+    );
+    assert!(scan.get("ExclusiveStartKey").is_none());
+    assert_eq!(
+        request_json(requests[2].body().bytes())["ExclusiveStartKey"],
+        json!({ "run_id": { "S": "last-of-first-page" } })
+    );
+    let saved = request_json(requests[3].body().bytes());
+    assert_eq!(
+        saved["Key"],
+        json!({ "run_id": { "S": ADMISSION_REPORT_CURSOR_KEY } })
+    );
+    assert_eq!(saved["UpdateExpression"], "SET after_run_id = :after");
+    assert_eq!(
+        saved["ExpressionAttributeValues"][":after"],
+        json!({ "S": "run-099" })
+    );
+    assert_eq!(
+        request_json(requests[5].body().bytes())["ExclusiveStartKey"],
+        json!({ "run_id": { "S": "run-099" } })
+    );
+    // After the table's last page the next pass starts over.
+    assert_eq!(
+        request_json(requests[6].body().bytes())["UpdateExpression"],
+        "REMOVE after_run_id"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_reads_at_most_its_page_budget_and_saves_where_it_stopped() {
+    let mut events = vec![cursor_item(None)];
+    events.extend(
+        (0..ADMISSION_SCAN_PAGES).map(|index| page(Vec::new(), Some(&format!("key-{index}")))),
+    );
+    events.push(dynamo_event(200, &json!({}), None));
+    let http = StaticReplayClient::new(events);
+
+    let runs = DynamoAuthorityStore::new(dynamo(http.clone()), "authority")
+        .pending_reports(Some(INVOKER), REPORTS_PER_PASS)
+        .await
+        .expect("pass");
+
+    assert!(runs.is_empty());
+    let requests = http.actual_requests().collect::<Vec<_>>();
+    assert_eq!(
+        requests.len(),
+        ADMISSION_SCAN_PAGES + 2,
+        "one read of the cursor, the page budget, one save"
+    );
+    let saved = request_json(requests[ADMISSION_SCAN_PAGES + 1].body().bytes());
+    assert_eq!(
+        saved["ExpressionAttributeValues"][":after"],
+        json!({ "S": format!("key-{}", ADMISSION_SCAN_PAGES - 1) })
+    );
 }
