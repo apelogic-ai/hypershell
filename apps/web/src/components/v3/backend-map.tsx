@@ -20,7 +20,7 @@ import {
 } from "@xyflow/react";
 import ELK from "elkjs/lib/elk.bundled.js";
 import { Minus, Plus, RotateCcw, X } from "lucide-react";
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";

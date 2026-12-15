@@ -268,6 +268,22 @@ test.describe("at desktop width", () => {
 test.describe("at phone width", () => {
   test.use({ viewport: { width: 400, height: 860 } });
 
+  test("test-runs a harness agent and opens its run page on a phone", async ({ page }) => {
+    await setFixture("backends=one&inventory=harness&agents=reset");
+    await page.goto(MANAGED_HARNESS);
+    await page.getByRole("button", { name: "Test run" }).click();
+    const dialog = page.getByRole("dialog", { name: "Test run" });
+    await dialog.getByLabel("Prompt").fill("Say hello.");
+    // The dialog fades in; the screenshot waits until it is fully shown.
+    await expect.poll(() => dialog.evaluate((element) => getComputedStyle(element).opacity)).toBe("1");
+    await screenshot(page, "agent-test-run-harness-phone.png");
+    await dialog.getByRole("button", { name: "Run" }).click();
+    await expect(page).toHaveURL(/\/runs\/test-run-1$/u);
+    await expect(page.getByRole("group", { name: "Run facts" })).toContainText("Pending");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await screenshot(page, "agent-test-run-harness-run-page-phone.png");
+  });
+
   test("renders each agent kind without cutting the page", async ({ page }) => {
     for (const [path, heading, screenshotName] of [
       [RUNTIME_AGENT, "Ticket triage agent", "agent-runtime-phone.png"],

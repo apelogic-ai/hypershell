@@ -434,7 +434,7 @@ describe("a run's live status", () => {
       vi.advanceTimersByTime(PENDING_REFRESH_MS * 2);
       expect(navigation.refresh).toHaveBeenCalledTimes(2);
       navigation.refresh.mockClear();
-      for (const status of ["Completed", "Failed", "Refused"]) {
+      for (const status of ["Completed", "Failed", "Refused", "Lost"]) {
         rerender(<RunDetailView detail={detailOf({ status })} events={[]} />);
         vi.advanceTimersByTime(PENDING_REFRESH_MS * 2);
       }
@@ -453,7 +453,8 @@ describe("the run list's live status", () => {
       vi.advanceTimersByTime(PENDING_REFRESH_MS);
       expect(navigation.refresh).toHaveBeenCalledTimes(1);
       navigation.refresh.mockClear();
-      rerender(<RunListView items={[{ ...run, status: "Completed" }, { ...run, runId: "request-two", status: "Failed" }]} filters={{}} />);
+      rerender(<RunListView items={[{ ...run, status: "Completed" }, { ...run, runId: "request-two", status: "Failed" },
+        { ...run, runId: "run-three", status: "Lost" }]} filters={{}} />);
       vi.advanceTimersByTime(PENDING_REFRESH_MS * 2);
       expect(navigation.refresh).not.toHaveBeenCalled();
     } finally {

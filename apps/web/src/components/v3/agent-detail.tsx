@@ -1,5 +1,5 @@
 import { Check, Minus, X } from "lucide-react";
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 import type { ComponentProps, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button.tsx";

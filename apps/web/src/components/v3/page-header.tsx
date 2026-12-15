@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 import type { ReactNode } from "react";
 
 // The prototype's page heading: an optional back link, the title in hunter with any badges beside it, actions on

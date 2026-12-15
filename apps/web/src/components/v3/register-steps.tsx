@@ -1,7 +1,7 @@
 "use client";
 
 import { formatDistanceStrict } from "date-fns";
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { useNotifications } from "@/components/notifications.tsx";

@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 
 import { runAnswer, startedByLabel, type RunDetail, type RunEvent, type RunFilters, type RunSummary, type RunViewer, type TestRunRequest } from "@/lib/runs.ts";
 import { Button } from "@/components/ui/button.tsx";
@@ -135,7 +135,7 @@ function verdict(effect: string): string {
 
 // The run's status as the Run page shows it: the stop record wins, then the backend's status in plain words.
 // A run's last states: its page stops refreshing once it reaches one.
-const FINAL_RUN_STATUSES = new Set(["completed", "succeeded", "responded", "failed", "refused", "stopped", "cancelled"]);
+const FINAL_RUN_STATUSES = new Set(["completed", "succeeded", "responded", "failed", "refused", "stopped", "cancelled", "lost"]);
 
 function runEnded(detail: RunDetail): boolean {
   return detail.stop?.state === "revoked" || FINAL_RUN_STATUSES.has(detail.status.toLowerCase());
