@@ -1810,17 +1810,41 @@ run "enforces_sensitive_role_permissions" {
     error_message = "No role may hold a grant on a connection secret of ours: connection secrets live in AgentCore's token vault."
   }
 
+  # Any action pattern that covers CreateSecret or DeleteSecret (IAM matches case-insensitively, with wildcards)
+  # is allowed only to the connection provisioner, and only on AgentCore's managed provider secrets.
   assert {
     condition = alltrue(flatten([
       for role, policy in aws_iam_role_policy.execution : [
-        for statement in jsondecode(policy.policy).Statement : [
-          for action in statement.Action : contains(["secretsmanager:CreateSecret", "secretsmanager:DeleteSecret"], action) ? (
-            role == "connection_provisioner" && toset(statement.Resource) == toset([local.connection_managed_secret_arn_pattern])
-          ) : true
-        ]
+        for statement in jsondecode(policy.policy).Statement : !anytrue([
+          for pattern in statement.Action : anytrue([
+            for action in ["secretsmanager:createsecret", "secretsmanager:deletesecret"] :
+            length(regexall("^${replace(replace(lower(pattern), "*", ".*"), "?", ".")}$", action)) > 0
+          ])
+        ]) || (role == "connection_provisioner" && toset(statement.Resource) == toset([local.connection_managed_secret_arn_pattern]))
       ]
     ]))
     error_message = "Only the connection provisioner may create or delete a secret, and only AgentCore's managed provider secrets."
+  }
+
+  # The same rule refuses a wildcard, another case, another role or another resource, and accepts the one grant.
+  assert {
+    condition = [
+      for case in [
+        { role = "gateway", statement = { Action = ["secretsmanager:Create*"], Resource = ["arn:aws:secretsmanager:us-east-1:000000000000:secret:other"] } },
+        { role = "connection_provisioner", statement = { Action = ["secretsmanager:*Secret"], Resource = ["arn:aws:secretsmanager:us-east-1:000000000000:secret:other"] } },
+        { role = "connection_provisioner", statement = { Action = ["SecretsManager:createsecret"], Resource = ["*"] } },
+        { role = "connection_provisioner", statement = { Action = ["secretsmanager:*"], Resource = [local.connection_managed_secret_arn_pattern, "*"] } },
+        { role = "governor", statement = { Action = ["secretsmanager:Delete?ecret"], Resource = [local.connection_managed_secret_arn_pattern] } },
+        { role = "connection_provisioner", statement = { Action = ["secretsmanager:CreateSecret", "secretsmanager:DeleteSecret"], Resource = [local.connection_managed_secret_arn_pattern] } },
+        { role = "gateway", statement = { Action = ["secretsmanager:GetSecretValue"], Resource = [local.connection_managed_secret_arn_pattern] } },
+        ] : !anytrue([
+          for pattern in case.statement.Action : anytrue([
+            for action in ["secretsmanager:createsecret", "secretsmanager:deletesecret"] :
+            length(regexall("^${replace(replace(lower(pattern), "*", ".*"), "?", ".")}$", action)) > 0
+          ])
+      ]) || (case.role == "connection_provisioner" && toset(case.statement.Resource) == toset([local.connection_managed_secret_arn_pattern]))
+    ] == [false, false, false, false, false, true, true]
+    error_message = "The create-and-delete rule must refuse wildcard, other-case, other-role and other-resource grants."
   }
 
   assert {
@@ -1853,6 +1877,8 @@ run "enforces_sensitive_role_permissions" {
                 "lambda:CheckpointDurableExecution",
                 "lambda:GetDurableExecutionState",
                 "lambda:InvokeFunction",
+                "secretsmanager:CreateSecret",
+                "secretsmanager:DeleteSecret",
                 "secretsmanager:GetSecretValue",
                 "secretsmanager:PutSecretValue",
                 ] : [
@@ -1890,6 +1916,8 @@ run "enforces_sensitive_role_permissions" {
           ])
           connection_provisioner = [
             "Allow|kms:Decrypt|${aws_kms_key.connection[0].arn}",
+            "Allow|secretsmanager:CreateSecret|${local.connection_managed_secret_arn_pattern}",
+            "Allow|secretsmanager:DeleteSecret|${local.connection_managed_secret_arn_pattern}",
           ]
           governor_renewal = concat([
             "Allow|lambda:InvokeFunction|${local.connection_provisioner_function_arn}",
@@ -2043,6 +2071,8 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
                 "lambda:CheckpointDurableExecution",
                 "lambda:GetDurableExecutionState",
                 "lambda:InvokeFunction",
+                "secretsmanager:CreateSecret",
+                "secretsmanager:DeleteSecret",
                 "secretsmanager:GetSecretValue",
                 "secretsmanager:PutSecretValue",
                 ] : [
@@ -2079,6 +2109,8 @@ run "enforces_sensitive_role_permissions_without_kms_key" {
           ]
           connection_provisioner = [
             "Allow|kms:Decrypt|${aws_kms_key.connection[0].arn}",
+            "Allow|secretsmanager:CreateSecret|${local.connection_managed_secret_arn_pattern}",
+            "Allow|secretsmanager:DeleteSecret|${local.connection_managed_secret_arn_pattern}",
           ]
           governor_renewal = [
             "Allow|lambda:InvokeFunction|${local.connection_provisioner_function_arn}",

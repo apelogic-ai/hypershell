@@ -20,22 +20,31 @@ const FORBIDDEN: &[&str] = &[
     "\"EXTERNAL\"",
 ];
 
-/// The platform's own secrets, by file and call: the Governor credential, written at registration and enrollment.
-const ALLOWLIST: &[(&str, &str)] = &[
-    ("backends/agentcore/src/aws.rs", ".put_secret_value()"),
+/// The platform's own secrets, by file, call and exact number of occurrences: the Governor credential, written once
+/// at registration (aws.rs) and once at enrollment (private-enrollment.ts: its import, its type and its one call). A
+/// second write in either file changes the count and is refused like any other.
+const ALLOWLIST: &[(&str, &str, usize)] = &[
+    ("backends/agentcore/src/aws.rs", ".put_secret_value()", 1),
     (
         "apps/api/src/private-enrollment.ts",
         "PutSecretValueCommand",
+        3,
     ),
 ];
 
-/// Every forbidden call in one file, as "path: call", except the allowlisted ones.
+/// Every forbidden call in one file, as "path: call xN", unless the allowlist names exactly that file, call and
+/// count.
 fn findings(path: &str, contents: &str) -> Vec<String> {
     FORBIDDEN
         .iter()
-        .filter(|call| contents.contains(**call))
-        .filter(|call| !ALLOWLIST.contains(&(path, **call)))
-        .map(|call| format!("{path}: {call}"))
+        .filter_map(|call| {
+            let found = contents.matches(call).count();
+            let allowed = ALLOWLIST
+                .iter()
+                .find(|(file, allowed_call, _)| *file == path && allowed_call == call)
+                .map(|(_, _, count)| *count);
+            (found > 0 && allowed != Some(found)).then(|| format!("{path}: {call} x{found}"))
+        })
         .collect()
 }
 
@@ -119,14 +128,16 @@ fn no_code_stores_a_credential_outside_the_token_vault() {
 }
 
 #[test]
-fn the_allowlist_names_only_secrets_that_still_exist() {
+fn the_allowlist_names_only_secrets_that_still_exist_exactly() {
     let scanned = production_sources();
-    for (path, call) in ALLOWLIST {
-        assert!(
-            scanned
-                .iter()
-                .any(|(found, contents)| found == path && contents.contains(call)),
-            "{path} no longer calls {call}: remove it from the allowlist"
+    for (path, call, count) in ALLOWLIST {
+        let found = scanned
+            .iter()
+            .find(|(file, _)| file == path)
+            .map_or(0, |(_, contents)| contents.matches(call).count());
+        assert_eq!(
+            found, *count,
+            "{path} calls {call} {found} times, not {count}: update or remove the allowlist entry"
         );
     }
 }
@@ -152,10 +163,26 @@ fn the_guard_catches_a_planted_external_source_or_secret_write() {
         ),
         // An allowlisted call in any other file is still refused.
         ("backends/agentcore/src/discovery.rs", ".put_secret_value()"),
+        // A second write in an allowlisted file is refused too.
+        (
+            "backends/agentcore/src/aws.rs",
+            "client.put_secret_value().secret_id(a); client.put_secret_value().secret_id(b);",
+        ),
+        (
+            "apps/api/src/private-enrollment.ts",
+            "PutSecretValueCommand; PutSecretValueCommand; new PutSecretValueCommand({}); new PutSecretValueCommand({ SecretId: connection });",
+        ),
     ];
     for (path, line) in planted {
         assert!(!findings(path, line).is_empty(), "{path}: {line}");
     }
-    // The allowlisted platform secret is not.
+    // Exactly the allowlisted platform secret writes are not.
     assert!(findings("backends/agentcore/src/aws.rs", ".put_secret_value()").is_empty());
+    assert!(
+        findings(
+            "apps/api/src/private-enrollment.ts",
+            "PutSecretValueCommand, type PutSecretValueCommand; new PutSecretValueCommand({})"
+        )
+        .is_empty()
+    );
 }
