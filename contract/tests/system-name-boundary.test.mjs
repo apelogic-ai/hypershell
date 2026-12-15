@@ -94,6 +94,14 @@ function generatedOrGuardPath(path) {
   return guardPaths.has(path) || generatedPaths.has(path);
 }
 
+// A flow file is this deployment's own configuration, like a system adapter or recipe, and necessarily names the
+// systems it uses. Keep the exemption to YAML files directly in the one directory HyperShell reads flows from.
+const flowConfig = /^\.hypershell\/flows\/[A-Za-z0-9._-]+\.yaml$/u;
+
+function isFlowConfig(path) {
+  return flowConfig.test(path);
+}
+
 function belongsToSystem(path, system) {
   return (systemOwnedPaths[system] ?? []).some((root) => path === root || path.startsWith(`${root}/`));
 }
@@ -137,7 +145,7 @@ function repositoryFiles() {
 function scanSharedCode(files = repositoryFiles()) {
   const counts = emptyBaseline();
   for (const path of files) {
-    if (generatedOrGuardPath(path) || isReferencePath(path)) continue;
+    if (generatedOrGuardPath(path) || isReferencePath(path) || isFlowConfig(path)) continue;
     const absolutePath = join(repository, path);
     if (!existsSync(absolutePath) || !lstatSync(absolutePath).isFile()) continue;
     const content = readFileSync(absolutePath);
@@ -206,6 +214,25 @@ test("only exact files that name a system as a reference, not an integration, ar
   assert.equal(isReferencePath("apps/web/src/lib/onboarding.ts"), false);
   assert.equal(isReferencePath("backends/agentcore/src/Cargo.toml"), false);
   assert.equal(isReferencePath("apps/web/src/fonts"), false);
+});
+
+test("only direct .hypershell/flows YAML files are exempt, while shared code is still counted", () => {
+  for (const path of [".hypershell/flows/cve-fix.yaml", ".hypershell/flows/pr-iteration.yaml"]) {
+    assert.equal(isFlowConfig(path), true, path);
+  }
+  for (const path of [
+    ".hypershell/flows/sub/cve-fix.yaml",
+    ".hypershell/flows/cve-fix.yml",
+    ".hypershell/flows/cve-fix.yaml.bak",
+    ".hypershell/flows/cve-fix.ts",
+    ".hypershell/tools.yaml",
+    "src/flows/cve-fix.yaml",
+    "apps/api/.hypershell/flows/cve-fix.yaml",
+  ]) assert.equal(isFlowConfig(path), false, path);
+
+  assert.deepEqual(scanSharedCode([".hypershell/flows/cve-fix.yaml"]), emptyBaseline());
+  assert.deepEqual(countSystemNames("src/flows/cve-fix.yaml", "github.issue_read"), { github: 1 });
+  assert.deepEqual(countSystemNames("apps/api/src/flow.ts", "github.issue_read"), { github: 1 });
 });
 
 test("the guarded systems are the ownership map's systems, and the baseline names no other", () => {
