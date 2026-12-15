@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { BackendInventoryView } from "@/lib/backend-detail.ts";
 
-import { buildBackendMapModel, connectedNodeIds } from "./backend-map-model";
+import { buildBackendMapModel, connectedNodeIds, dimmedInGapsView } from "./backend-map-model";
 
 function view(): BackendInventoryView {
   return {
@@ -182,26 +182,126 @@ describe("backend map model", () => {
     expect(agent.href).toBe("/agents/arn%3Aexample%3Aagent%2Freview");
   });
 
-  it("places a dependency that only tool targets use after the tool targets, so its edge reads left to right", () => {
+  // A dependency that belongs to one node is a row on it; models and tools are sinks after the tool targets; anything
+  // else sits in its own row under the connected graph, unwired. The graph itself (and so the inventory and paths) is
+  // unchanged: this is how the map draws it.
+  function withDependencies() {
     const shown = view();
     const graph = shown.inventory.graph!;
     graph.nodes.push(
-      { id: "dependency:credential", role: "dependency", displayName: "Ticket sign-in", nativeKind: "Credential provider" },
-      { id: "dependency:shared", role: "dependency", displayName: "Shared store", nativeKind: "Store" },
+      { id: "agent:support", role: "agent", displayName: "Support agent", nativeKind: "Agent template" },
+      { id: "identity:review", role: "identity", displayName: "review-identity", nativeKind: "Workload identity" },
+      { id: "identity:role", role: "identity", displayName: "review-role", nativeKind: "Execution role" },
+      { id: "identity:orphan", role: "identity", displayName: "left-over-identity", nativeKind: "Workload identity" },
+      { id: "identity:gateway", role: "identity", displayName: "gateway-identity", nativeKind: "Workload identity" },
+      { id: "dependency:memory", role: "dependency", displayName: "Review notes", nativeKind: "Memory" },
+      { id: "dependency:shared-memory", role: "dependency", displayName: "Shared notes", nativeKind: "Memory" },
+      { id: "dependency:model", role: "dependency", displayName: "models.example.test", nativeKind: "Model endpoint" },
+      { id: "dependency:browser", role: "dependency", displayName: "Research browser", nativeKind: "Browser" },
+      { id: "dependency:key", role: "dependency", displayName: "tickets-key", nativeKind: "API key credential provider" },
+      { id: "dependency:environment", role: "dependency", displayName: "review-runtime", nativeKind: "Managed runtime environment" },
+      { id: "dependency:unmarked", role: "dependency", displayName: "Other store", nativeKind: "Store" },
     );
+    const depends = (id: string, source: string, target: string, use?: string) => ({
+      id, sourceNodeId: source, targetNodeId: target, relation: "dependsOn",
+      governance: { state: "notApplicable" }, ...(use === undefined ? {} : { detail: { dependency: use } }),
+    });
     graph.edges.push(
-      { id: "edge:credential", sourceNodeId: "target:tickets", targetNodeId: "dependency:credential", relation: "dependsOn", governance: { state: "notApplicable" } },
-      { id: "edge:shared-target", sourceNodeId: "target:tickets", targetNodeId: "dependency:shared", relation: "dependsOn", governance: { state: "notApplicable" } },
-      { id: "edge:shared-agent", sourceNodeId: "agent:review", targetNodeId: "dependency:shared", relation: "dependsOn", governance: { state: "notApplicable" } },
+      { id: "edge:identity", sourceNodeId: "agent:review", targetNodeId: "identity:review", relation: "runsAsIdentity", governance: { state: "notApplicable" } },
+      { id: "edge:role", sourceNodeId: "agent:review", targetNodeId: "identity:role", relation: "runsAsIdentity", governance: { state: "notApplicable" } },
+      { id: "edge:gateway-identity", sourceNodeId: "gateway:tools", targetNodeId: "identity:gateway", relation: "runsAsIdentity", governance: { state: "notApplicable" } },
+      depends("edge:memory", "agent:review", "dependency:memory", "memory"),
+      depends("edge:shared-review", "agent:review", "dependency:shared-memory", "memory"),
+      depends("edge:shared-support", "agent:support", "dependency:shared-memory", "memory"),
+      depends("edge:model-review", "agent:review", "dependency:model", "model"),
+      depends("edge:model-support", "agent:support", "dependency:model", "model"),
+      depends("edge:browser", "agent:support", "dependency:browser", "tool"),
+      depends("edge:key", "target:tickets", "dependency:key", "credential"),
+      depends("edge:environment", "agent:support", "dependency:environment", "environment"),
+      depends("edge:unmarked", "agent:review", "dependency:unmarked"),
     );
-    const model = buildBackendMapModel(shown);
+    return shown;
+  }
 
-    expect(model.nodeById["dependency:credential"]).toMatchObject({ kind: "dependency", column: "target-dependencies" });
-    // Also used by an agent: it stays in the dependency column.
-    expect(model.nodeById["dependency:shared"]?.column).toBe("dependencies");
-    expect(model.columns.map(({ id }) => id).slice(-2)).toEqual(["tool-targets", "target-dependencies"]);
-    // Without such a node the column is not shown.
-    expect(buildBackendMapModel(view()).columns.map(({ id }) => id)).not.toContain("target-dependencies");
+  it("shows an identity, execution role, memory or credential that belongs to one node as a row on that node", () => {
+    const model = buildBackendMapModel(withDependencies());
+    for (const folded of ["identity:review", "identity:role", "identity:gateway", "dependency:memory", "dependency:key"]) {
+      expect(model.nodeById[folded], folded).toBeUndefined();
+      expect(model.edges.some((edge) => edge.target === folded), folded).toBe(false);
+    }
+    expect(model.nodeById["agent:review"]?.facts).toEqual(expect.arrayContaining([
+      { label: "Workload identity", value: "review-identity" },
+      { label: "Execution role", value: "review-role" },
+      { label: "Memory", value: "Review notes" },
+    ]));
+    expect(model.nodeById["gateway:tools"]?.facts).toContainEqual({ label: "Workload identity", value: "gateway-identity" });
+    expect(model.nodeById["target:tickets"]?.facts).toContainEqual({ label: "API key credential provider", value: "tickets-key" });
+    // Key → value rows only: every fact is a plain label and value, never a nested grid.
+    for (const node of model.nodes) {
+      for (const fact of node.facts) expect(Object.keys(fact).sort()).toEqual(["label", "value"]);
+    }
+  });
+
+  it("draws models and tools as sinks after the tool targets, one not-checked edge per agent that uses them", () => {
+    const model = buildBackendMapModel(withDependencies());
+    expect(model.nodeById["dependency:model"]).toMatchObject({ kind: "sink", column: "sinks" });
+    expect(model.nodeById["dependency:browser"]).toMatchObject({ kind: "sink", column: "sinks" });
+    expect(model.columns.map(({ id }) => id).slice(-2)).toEqual(["tool-targets", "sinks"]);
+    const modelEdges = model.edges.filter((edge) => edge.target === "dependency:model");
+    expect(modelEdges.map((edge) => edge.source).sort()).toEqual(["agent:review", "agent:support"]);
+    for (const edge of [...modelEdges, ...model.edges.filter((candidate) => candidate.target === "dependency:browser")]) {
+      expect(edge).toEqual({ id: edge.id, source: edge.source, target: edge.target, governance: "unchecked" });
+    }
+  });
+
+  it("puts a shared memory, an identity no node owns, an environment and any unmarked dependency in their own row, unwired", () => {
+    const model = buildBackendMapModel(withDependencies());
+    // In the graph's order.
+    const standalone = ["identity:orphan", "dependency:shared-memory", "dependency:environment", "dependency:unmarked"];
+    expect(model.standalone).toEqual(standalone);
+    for (const id of standalone) {
+      expect(model.nodeById[id]).toMatchObject({ column: "standalone" });
+      expect(model.edges.some((edge) => edge.source === id || edge.target === id), id).toBe(false);
+    }
+    expect(model.columns.map(({ id }) => id)).not.toContain("standalone");
+    // The graph is untouched: the inventory still lists every node, and no edge's state changed.
+    const graph = withDependencies().inventory.graph!;
+    expect(graph.edges.find((edge) => edge.id === "edge:model-review")?.governance.state).toBe("notApplicable");
+  });
+
+  // Review of 5f2d7a27: the gaps view keeps an unchecked call bright, so it keeps both of its cards visible too, even
+  // when neither has a finding (on desktop and phone alike, which both use dimmedInGapsView).
+  it("keeps a model or tool call's cards visible in the gaps view, without either having a finding", () => {
+    const model = buildBackendMapModel(withDependencies());
+    const support = model.nodeById["agent:support"]!;
+    const browser = model.nodeById["dependency:browser"]!;
+    expect([support.gap, browser.gap]).toEqual([false, false]);
+    expect(dimmedInGapsView(support)).toBe(false);
+    expect(dimmedInGapsView(browser)).toBe(false);
+    // A card on no gap and no unchecked call still dims, as before.
+    expect(dimmedInGapsView(model.nodeById["dependency:environment"]!)).toBe(true);
+  });
+
+  it("keeps a row candidate with only an informational finding as a box, its finding listed and not a gap", () => {
+    const shown = withDependencies();
+    shown.inventory.graph!.findings.push({
+      code: "memory_note", severity: "info", state: "open", summary: "The memory keeps events for 30 days.",
+      capability: "inventory", nodeIds: ["dependency:memory"], fix: "Nothing to do.", evidence: {},
+    });
+    const model = buildBackendMapModel(shown);
+    expect(model.nodeById["dependency:memory"]).toMatchObject({ gap: false, gaps: ["The memory keeps events for 30 days."] });
+    expect(model.nodeById["agent:review"]?.facts).not.toContainEqual({ label: "Memory", value: "Review notes" });
+  });
+
+  it("keeps a node with its own finding as a box on the map instead of folding it away", () => {
+    const shown = withDependencies();
+    shown.inventory.graph!.findings.push({
+      code: "identity_unused", severity: "medium", state: "open", summary: "The identity is unused.",
+      capability: "identity", nodeIds: ["identity:review"], fix: "Remove it.", evidence: {},
+    });
+    const model = buildBackendMapModel(shown);
+    expect(model.nodeById["identity:review"]).toMatchObject({ column: "dependencies", gap: true });
+    expect(model.nodeById["agent:review"]?.facts).not.toContainEqual({ label: "Workload identity", value: "review-identity" });
   });
 
   it("finds the complete connected path", () => {
@@ -215,7 +315,7 @@ describe("backend map model", () => {
     const legacy = view();
     delete legacy.inventory.graph;
     legacy.inventory.graphStatus = { status: "notReported" };
-    expect(buildBackendMapModel(legacy)).toEqual({ columns: [], nodes: [], edges: [], nodeById: {} });
+    expect(buildBackendMapModel(legacy)).toEqual({ columns: [], nodes: [], edges: [], nodeById: {}, standalone: [] });
   });
 
   it("does not derive gateway slots from provider compatibility arrays", () => {

@@ -10,8 +10,10 @@ import {
 } from "@/lib/backend-detail.ts";
 
 export type MapColumnId =
-  | "callers" | "entry-gateways" | "agents" | "dependencies" | "tool-gateways" | "tool-targets" | "target-dependencies";
-export type MapNodeKind = "caller" | "entry-gateway" | "agent" | "dependency" | "resource" | "tool-gateway" | "tool-target" | "missing-entry";
+  | "callers" | "entry-gateways" | "agents" | "dependencies" | "tool-gateways" | "tool-targets" | "sinks" | "standalone";
+export type MapNodeKind =
+  | "caller" | "entry-gateway" | "agent" | "dependency" | "resource" | "tool-gateway" | "tool-target" | "sink"
+  | "missing-entry";
 export type MapGovernance = "enforced" | "audit" | "unchecked" | "not-applicable" | "unknown";
 export type MapSlotPosition = "request" | "response";
 
@@ -41,6 +43,13 @@ export interface BackendMapNode {
   slots?: MapGatewaySlot[];
   plans?: GovernancePlan[];
   href?: string;
+  /** An end of a model or tool call no gateway checks: shown in the gaps view with its bright, dashed edge. */
+  onUncheckedCall?: true;
+}
+
+/** Whether the gaps view dims this card: only one that is neither a gap nor an end of an unchecked call. */
+export function dimmedInGapsView(node: BackendMapNode): boolean {
+  return !node.gap && node.onUncheckedCall !== true;
 }
 
 export interface BackendMapEdge {
@@ -60,6 +69,8 @@ export interface BackendMapModel {
   nodes: BackendMapNode[];
   edges: BackendMapEdge[];
   nodeById: Record<string, BackendMapNode>;
+  /** Items that are on no path, drawn in their own row under the connected graph (column "standalone"). */
+  standalone: string[];
 }
 
 const columnDefinitions: Array<{ id: MapColumnId; label: string; optional?: boolean }> = [
@@ -69,16 +80,43 @@ const columnDefinitions: Array<{ id: MapColumnId; label: string; optional?: bool
   { id: "dependencies", label: "Dependencies", optional: true },
   { id: "tool-gateways", label: "Tool gateways" },
   { id: "tool-targets", label: "Tool targets" },
-  { id: "target-dependencies", label: "Used by tool targets", optional: true },
+  { id: "sinks", label: "Models and tools", optional: true },
 ];
 
-// A dependency that only tool targets use sits after them, so its edges read left to right instead of running back
-// across the map.
-function targetOnlyDependency(node: GovernanceNode, graph: GovernanceGraph): boolean {
-  if (node.role !== "dependency") return false;
-  const roles = new Map(graph.nodes.map((candidate) => [candidate.id, candidate.role]));
-  const sources = graph.edges.filter((edge) => edge.targetNodeId === node.id).map((edge) => roles.get(edge.sourceNodeId));
-  return sources.length > 0 && sources.every((role) => role === "toolTarget");
+// What a dependsOn edge says its dependency is for (detail.dependency); undefined when the backend doesn't say.
+function dependencyUse(edge: GovernanceEdge): string | undefined {
+  const use = edge.detail?.dependency;
+  return typeof use === "string" ? use : undefined;
+}
+
+// Where the map draws an identity or dependency, from the graph's relations (never from a display kind):
+// - one that belongs to exactly one node (an identity, a memory, or a credential of one tool target) is a row on it;
+// - a model or tool an agent uses is a sink after the tool targets, its edges drawn as not checked;
+// - anything else (an identity no node owns, a shared memory, an environment, an unmarked dependency) is on no path,
+//   and sits in its own row under the connected graph.
+type Disposition = { as: "row"; owner: string } | { as: "sink" } | { as: "standalone" } | { as: "box" };
+
+function disposition(node: GovernanceNode, graph: GovernanceGraph, roles: ReadonlyMap<string, string>,
+  hasFinding: boolean): Disposition {
+  if (node.role !== "identity" && node.role !== "dependency") return { as: "box" };
+  const incoming = graph.edges.filter((edge) => edge.targetNodeId === node.id);
+  const outgoing = graph.edges.some((edge) => edge.sourceNodeId === node.id);
+  if (node.role === "identity") {
+    const owners = [...new Set(incoming.filter((edge) => edge.relation === "runsAsIdentity").map((edge) => edge.sourceNodeId))];
+    if (hasFinding) return { as: "box" };
+    return owners.length === 1 && !outgoing && incoming.length === 1 ? { as: "row", owner: owners[0]! } : { as: "standalone" };
+  }
+  const uses = new Set(incoming.map(dependencyUse));
+  if (incoming.length > 0 && incoming.every((edge) => edge.relation === "dependsOn")
+    && [...uses].every((use) => use === "model" || use === "tool")) return { as: "sink" };
+  if (hasFinding) return { as: "box" };
+  const owners = [...new Set(incoming.map((edge) => edge.sourceNodeId))];
+  const single = owners.length === 1 && incoming.length === 1 && !outgoing && incoming[0]!.relation === "dependsOn";
+  const use = dependencyUse(incoming[0] ?? ({} as GovernanceEdge));
+  if (single && (use === "memory" || (use === "credential" && roles.get(owners[0]!) === "toolTarget"))) {
+    return { as: "row", owner: owners[0]! };
+  }
+  return { as: "standalone" };
 }
 
 function nodePlacement(role: string): { column: MapColumnId; kind: MapNodeKind } {
@@ -123,7 +161,7 @@ function nodeFacts(node: GovernanceNode): MapFact[] {
     { label: "Type", value: node.nativeKind },
     ...(node.status === undefined ? [] : [{ label: "Status", value: node.status }]),
     ...(node.identity === undefined ? [] : [
-      { label: "Identity", value: inventoryText(node.identity.mode) },
+      { label: "Identity mode", value: inventoryText(node.identity.mode) },
       { label: "Identity evidence", value: node.identity.note },
     ]),
     ...(node.control === undefined ? [] : [
@@ -215,15 +253,33 @@ function edgeLabel(edge: GovernanceEdge): string | undefined {
 
 export function buildBackendMapModel(view: BackendInventoryView): BackendMapModel {
   const graph = view.inventory.graphStatus?.status === "reported" ? view.inventory.graph : undefined;
-  if (graph === undefined) return { columns: [], nodes: [], edges: [], nodeById: {} };
+  if (graph === undefined) return { columns: [], nodes: [], edges: [], nodeById: {}, standalone: [] };
 
-  const nodes = graph.nodes.filter((node) => node.role !== "control").map((node): BackendMapNode => {
-    const placement = targetOnlyDependency(node, graph) ? { column: "target-dependencies" as const, kind: "dependency" as const }
-      : nodePlacement(node.role);
+  const roles = new Map(graph.nodes.map((node) => [node.id, node.role]));
+  const nodeFindings = (node: GovernanceNode) => {
     const evidenceNodeIds = new Set(graph.edges.flatMap((edge) =>
       edge.targetNodeId === node.id && edge.relation === "controls" ? [edge.sourceNodeId] : []));
-    const findings = graph.findings.filter((finding) =>
+    return graph.findings.filter((finding) =>
       finding.nodeIds.includes(node.id) || finding.nodeIds.some((id) => evidenceNodeIds.has(id)));
+  };
+  // Any finding of its own keeps a node a box, an informational one too, so its finding stays listed on the map.
+  const dispositions = new Map(graph.nodes.map((node) => [node.id,
+    disposition(node, graph, roles, nodeFindings(node).length > 0)]));
+  // Rows each owner gets from what belongs to it alone, in the graph's order.
+  const ownedRows = new Map<string, MapFact[]>();
+  for (const node of graph.nodes) {
+    const shown = dispositions.get(node.id);
+    if (shown?.as !== "row") continue;
+    ownedRows.set(shown.owner, [...(ownedRows.get(shown.owner) ?? []), { label: node.nativeKind, value: node.displayName }]);
+  }
+
+  const nodes = graph.nodes.filter((node) => node.role !== "control" && dispositions.get(node.id)?.as !== "row")
+    .map((node): BackendMapNode => {
+    const shown = dispositions.get(node.id)?.as;
+    const placement = shown === "sink" ? { column: "sinks" as const, kind: "sink" as const }
+      : shown === "standalone" ? { column: "standalone" as const, kind: nodePlacement(node.role).kind }
+        : nodePlacement(node.role);
+    const findings = nodeFindings(node);
     // An informational finding is listed, but does not mark the node as a gap.
     const gapCount = findings.filter((finding) => finding.severity !== "info").length;
     const slots = node.role === "entry" || node.role === "toolGateway"
@@ -241,7 +297,7 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       ],
       // A gateway whose request slot isn't HyperShell's check leaves its path unchecked, finding or not.
       gap: gapCount > 0 || (slots?.some((slot) => slot.position === "request" && slot.governance !== "enforced") ?? false),
-      facts: nodeFacts(node),
+      facts: [...nodeFacts(node), ...(ownedRows.get(node.id) ?? [])],
       gaps: findings.map((finding) => finding.summary),
       governance: weakestIncomingGovernance(
         node.id,
@@ -252,24 +308,33 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
       ...(node.role === "agent" ? { href: `/agents/${encodeURIComponent(node.nativeRef ?? node.id)}` } : {}),
     };
   });
-  const nodeIds = new Set(nodes.map((node) => node.id));
+  const nodeIds = new Set(nodes.filter((node) => node.column !== "standalone").map((node) => node.id));
   const edges = graph.edges
     .filter((edge) => nodeIds.has(edge.sourceNodeId) && nodeIds.has(edge.targetNodeId))
-    .map((edge): BackendMapEdge => ({
-      id: edge.id,
-      source: edge.sourceNodeId,
-      target: edge.targetNodeId,
-      governance: governanceStyle(edge.governance.state),
-      ...(edgeLabel(edge) === undefined ? {} : { label: edgeLabel(edge) }),
-      ...(edge.relation === "reachesToolsVia" ? { route: "tool-path" } : {}),
-      ...(edge.governance.state === "bypass" ? { path: "bypass" } : {}),
-    }));
+    .map((edge): BackendMapEdge => dispositions.get(edge.targetNodeId)?.as === "sink"
+      // A model or tool the agent calls directly, past any tool gateway: nothing checks that call, so it's drawn as
+      // not checked (the legend's dashed line). The graph keeps the edge as data (notApplicable), so paths and findings
+      // don't count it.
+      ? { id: edge.id, source: edge.sourceNodeId, target: edge.targetNodeId, governance: "unchecked" }
+      : {
+        id: edge.id,
+        source: edge.sourceNodeId,
+        target: edge.targetNodeId,
+        governance: governanceStyle(edge.governance.state),
+        ...(edgeLabel(edge) === undefined ? {} : { label: edgeLabel(edge) }),
+        ...(edge.relation === "reachesToolsVia" ? { route: "tool-path" } : {}),
+        ...(edge.governance.state === "bypass" ? { path: "bypass" } : {}),
+      });
+  const uncheckedCallEnds = new Set(edges.flatMap((edge) =>
+    dispositions.get(edge.target)?.as === "sink" ? [edge.source, edge.target] : []));
+  for (const node of nodes) if (uncheckedCallEnds.has(node.id)) node.onUncheckedCall = true;
   const nodeById = Object.fromEntries(nodes.map((node) => [node.id, node]));
   const columns = columnDefinitions
     .map(({ id, label, optional }) => ({ id, label, optional, nodeIds: nodes.filter((node) => node.column === id).map((node) => node.id) }))
     .filter(({ optional, nodeIds }) => optional !== true || nodeIds.length > 0)
     .map(({ id, label, nodeIds }) => ({ id, label, nodeIds }));
-  return { columns, nodes, edges, nodeById };
+  const standalone = nodes.filter((node) => node.column === "standalone").map((node) => node.id);
+  return { columns, nodes, edges, nodeById, standalone };
 }
 
 export function connectedNodeIds(nodeId: string, edges: readonly BackendMapEdge[]): Set<string> {

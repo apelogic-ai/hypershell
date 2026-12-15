@@ -974,6 +974,185 @@ fn governance_graph_shows_referenced_memory_built_in_tools_and_credential_provid
     );
 }
 
+// The map shows a dependency that belongs to one node as a row on that node, and places each by what it is for, so
+// the graph links each workload identity to its owner by exact ARN and marks every dependsOn edge with its use. Both
+// are data: every such edge stays notApplicable, so paths and findings don't change.
+#[test]
+fn governance_graph_links_identities_to_their_owner_and_marks_each_dependency_by_use() {
+    let mut report = inventory(true);
+    let identity_arn = |name: &str| {
+        format!("arn:aws:bedrock-agentcore:us-west-2:123456789012:workload-identity/{name}")
+    };
+    report.workload_identities = serde_json::from_value(serde_json::json!([
+        { "name": "example-runtime-identity", "workloadIdentityArn": identity_arn("runtime") },
+        { "name": "example-gateway-identity", "workloadIdentityArn": identity_arn("gateway") },
+        // Named like the gateway but not its ARN: never matched by name.
+        { "name": "example", "workloadIdentityArn": identity_arn("orphan") },
+    ]))
+    .expect("workload identities");
+    report.runtimes[0].workload_identity_arn = Some(identity_arn("runtime"));
+    report.gateways[0].workload_identity_arn = Some(identity_arn("gateway"));
+    let runtime_arn = report.runtimes[0].agent_runtime_arn.clone();
+    report.memories = Some(
+        serde_json::from_value(serde_json::json!([{
+            "resourceArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:memory/notes-m1",
+            "resourceId": "notes-m1", "name": "Triage notes", "status": "READY"
+        }]))
+        .expect("memories"),
+    );
+    report.browsers = Some(
+        serde_json::from_value(serde_json::json!([{
+            "resourceArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:browser/web-b1",
+            "resourceId": "web-b1", "name": "Research browser", "status": "READY"
+        }]))
+        .expect("browsers"),
+    );
+    let target_ref = format!("{}/target/example-target", report.gateways[0].gateway_arn);
+    report.credential_providers = Some(
+        serde_json::from_value(serde_json::json!([{
+            "credentialProviderArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:token-vault/default/apikeycredentialprovider/tickets",
+            "name": "tickets-key", "type": "API_KEY", "targetRefs": [target_ref]
+        }]))
+        .expect("credential providers"),
+    );
+    report.harnesses = Some(vec![
+        serde_json::from_value(serde_json::json!({
+            "harnessArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:harness/example",
+            "harnessId": "example",
+            "harnessName": "Example harness",
+            "status": "READY",
+            "executionRoleArn": "arn:aws:iam::123456789012:role/example-harness",
+            "environment": {
+                "type": "AGENTCORE_RUNTIME", "runtimeArn": runtime_arn, "runtimeId": "example",
+                "runtimeName": "example-runtime"
+            },
+            "model": { "provider": "Bedrock", "modelId": "example-model" },
+            "memory": {
+                "type": "AGENTCORE_MEMORY",
+                "memoryArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:memory/notes-m1"
+            },
+            "endpoints": [],
+            "hooks": [],
+            "tools": [
+                { "type": "AGENTCORE_BROWSER", "resourceArn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:browser/web-b1" },
+                { "type": "REMOTE_MCP", "name": "ticket-search", "endpointHost": "tickets.example.test" }
+            ],
+            "versions": []
+        }))
+        .expect("managed harness"),
+    ]);
+
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    let node_id = |name: &str| {
+        graph
+            .nodes
+            .iter()
+            .find(|node| node.display_name == name)
+            .unwrap_or_else(|| panic!("{name} node"))
+            .id
+            .clone()
+    };
+    let owners = |target: &str| {
+        let mut sources = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.target_node_id == target && edge.relation == "runsAsIdentity")
+            .map(|edge| edge.source_node_id.clone())
+            .collect::<Vec<_>>();
+        sources.sort();
+        sources
+    };
+    // The harness runs in the hidden runtime, so it owns that runtime's workload identity; the gateway owns its own.
+    assert_eq!(
+        owners(&node_id("example-runtime-identity")),
+        vec!["agent:harness:example"]
+    );
+    assert_eq!(
+        owners(&node_id("example-gateway-identity")),
+        vec!["gateway:example"]
+    );
+    assert!(
+        graph
+            .edges
+            .iter()
+            .all(|edge| edge.target_node_id != node_id("example")
+                && edge.source_node_id != node_id("example")),
+        "an identity is matched only by its ARN"
+    );
+
+    let used_as = |target: &str| {
+        graph
+            .edges
+            .iter()
+            .filter(|edge| edge.target_node_id == target && edge.relation == "dependsOn")
+            .map(|edge| {
+                edge.detail
+                    .get("dependency")
+                    .and_then(|value| value.as_str())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        used_as("dependency:harness:example:environment"),
+        vec![Some("environment")]
+    );
+    assert_eq!(
+        used_as("dependency:harness:example:model"),
+        vec![Some("model")]
+    );
+    assert_eq!(used_as(&node_id("Triage notes")), vec![Some("memory")]);
+    assert_eq!(used_as(&node_id("Research browser")), vec![Some("tool")]);
+    assert_eq!(used_as(&node_id("ticket-search")), vec![Some("tool")]);
+    assert_eq!(used_as(&node_id("tickets-key")), vec![Some("credential")]);
+    // Every dependency is marked, and none of these links is a governance boundary.
+    for edge in &graph.edges {
+        if edge.relation == "dependsOn" {
+            assert!(
+                edge.detail.contains_key("dependency"),
+                "{} is marked",
+                edge.id
+            );
+        }
+        if edge.relation == "dependsOn" || edge.relation == "runsAsIdentity" {
+            assert_eq!(
+                edge.governance.state.to_string(),
+                "notApplicable",
+                "{}",
+                edge.id
+            );
+        }
+    }
+}
+
+#[test]
+fn governance_graph_marks_a_runtime_model_endpoint_by_use() {
+    let mut report = inventory(true);
+    report.runtimes[0].inference = Some(
+        serde_json::from_value(serde_json::json!({
+            "endpoints": [{ "variableName": "MODEL_URL", "host": "models.example.test" }]
+        }))
+        .expect("inference"),
+    );
+
+    attach_governance_graph(&mut report);
+
+    let graph = report.graph.expect("valid neutral governance graph");
+    let model = graph
+        .edges
+        .iter()
+        .find(|edge| edge.source_node_id == "agent:runtime:example" && edge.relation == "dependsOn")
+        .expect("model edge");
+    assert_eq!(
+        model
+            .detail
+            .get("dependency")
+            .and_then(|value| value.as_str()),
+        Some("model")
+    );
+}
+
 #[test]
 fn governance_graph_names_caller_sets_for_the_resource_they_start() {
     let mut report = inventory(true);

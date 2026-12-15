@@ -371,13 +371,11 @@ fn build_governance_graph(
                         "host": endpoint.host
                     })),
                 });
-                graph.edges.push(edge(
+                graph.edges.push(dependency_edge(
                     format!("edge:{agent_id}:{dependency_id}:depends"),
                     &agent_id,
                     &dependency_id,
-                    "dependsOn",
-                    "notApplicable",
-                    None,
+                    "model",
                     "Dependency linkage is data, not a governance boundary.",
                 ));
             }
@@ -410,6 +408,21 @@ fn build_governance_graph(
             native_detail: gateway_detail(gateway),
         });
         native_to_node.insert(gateway.gateway_arn.clone(), gateway_id.clone());
+        if let Some(identity_id) = gateway
+            .workload_identity_arn
+            .as_ref()
+            .and_then(|arn| native_to_node.get(arn))
+        {
+            graph.edges.push(edge(
+                format!("edge:{gateway_id}:{identity_id}:workload-identity"),
+                &gateway_id,
+                identity_id,
+                "runsAsIdentity",
+                "notApplicable",
+                None,
+                "The backend reports this workload identity relationship.",
+            ));
+        }
 
         let (request_state, request_note) = request_control_state(gateway);
         let request_control_id = format!("control:gateway:{}:request", gateway.gateway_id);
@@ -679,16 +692,41 @@ fn build_governance_graph(
                 "Identity attribution is data, not a governance boundary.",
             ));
 
+            // The harness runs in its environment's runtime, which isn't drawn, so it owns that runtime's workload
+            // identity (matched by exact ARN).
+            if let Some(identity_id) = harness
+                .environment
+                .as_ref()
+                .and_then(|environment| {
+                    inventory.runtimes.iter().find(|runtime| {
+                        environment.runtime_arn.as_deref()
+                            == Some(runtime.agent_runtime_arn.as_str())
+                            || environment.runtime_id.as_deref()
+                                == Some(runtime.agent_runtime_id.as_str())
+                    })
+                })
+                .and_then(|runtime| runtime.workload_identity_arn.as_ref())
+                .and_then(|arn| native_to_node.get(arn))
+            {
+                graph.edges.push(edge(
+                    format!("edge:{agent_id}:{identity_id}:workload-identity"),
+                    &agent_id,
+                    identity_id,
+                    "runsAsIdentity",
+                    "notApplicable",
+                    None,
+                    "The backend reports this workload identity relationship.",
+                ));
+            }
+
             if harness.environment.is_some() {
                 let dependency_id =
                     format!("dependency:harness:{}:environment", harness.harness_id);
-                graph.edges.push(edge(
+                graph.edges.push(dependency_edge(
                     format!("edge:{agent_id}:{dependency_id}:environment"),
                     &agent_id,
                     &dependency_id,
-                    "dependsOn",
-                    "notApplicable",
-                    None,
+                    "environment",
                     "The harness runs in this managed environment.",
                 ));
             }
@@ -706,13 +744,11 @@ fn build_governance_graph(
                     native_ref: None,
                     native_detail: object(json!({ "endpointHost": model.endpoint_host })),
                 });
-                graph.edges.push(edge(
+                graph.edges.push(dependency_edge(
                     format!("edge:{agent_id}:{dependency_id}:depends"),
                     &agent_id,
                     &dependency_id,
-                    "dependsOn",
-                    "notApplicable",
-                    None,
+                    "model",
                     "Dependency linkage is data, not a governance boundary.",
                 ));
             }
@@ -729,7 +765,7 @@ fn build_governance_graph(
                     "Memory",
                     inventory.memories.as_deref(),
                 );
-                depend_once(&mut graph, &agent_id, &memory_id);
+                depend_once(&mut graph, &agent_id, &memory_id, "memory");
             }
 
             let mut tool_key_occurrences = HashMap::new();
@@ -785,7 +821,7 @@ fn build_governance_graph(
                         kind,
                         Some(resources),
                     );
-                    depend_once(&mut graph, &agent_id, &tool_node);
+                    depend_once(&mut graph, &agent_id, &tool_node, "tool");
                     continue;
                 }
                 let dependency_id =
@@ -801,13 +837,11 @@ fn build_governance_graph(
                     native_ref: tool.resource_arn.clone(),
                     native_detail: object(json!({ "endpointHost": tool.endpoint_host })),
                 });
-                graph.edges.push(edge(
+                graph.edges.push(dependency_edge(
                     format!("edge:{agent_id}:{dependency_id}:depends"),
                     &agent_id,
                     &dependency_id,
-                    "dependsOn",
-                    "notApplicable",
-                    None,
+                    "tool",
                     "Dependency linkage is data, not a governance boundary.",
                 ));
             }
@@ -859,7 +893,7 @@ fn build_governance_graph(
             );
         }
         for target in targets {
-            depend_once(&mut graph, &target, &provider_id);
+            depend_once(&mut graph, &target, &provider_id, "credential");
         }
     }
 
@@ -1046,20 +1080,39 @@ fn referenced_resource_node(
     id
 }
 
-fn depend_once(graph: &mut AgentInventoryGovernanceGraph, source_id: &str, target_id: &str) {
+fn depend_once(
+    graph: &mut AgentInventoryGovernanceGraph,
+    source_id: &str,
+    target_id: &str,
+    used_as: &str,
+) {
     let edge_id = format!("edge:{source_id}:{target_id}:depends");
     if graph.edges.iter().any(|edge| edge.id == edge_id) {
         return;
     }
-    graph.edges.push(edge(
+    graph.edges.push(dependency_edge(
         edge_id,
         source_id,
         target_id,
-        "dependsOn",
-        "notApplicable",
-        None,
+        used_as,
         "Dependency linkage is data, not a governance boundary.",
     ));
+}
+
+/// A dependsOn edge, marked with what the dependency is for (detail.dependency: model, tool, memory, credential or
+/// environment) so a view can place it without reading its display kind. It is data, never a governance boundary.
+fn dependency_edge(
+    id: String,
+    source: &str,
+    target: &str,
+    used_as: &str,
+    note: &str,
+) -> AgentInventoryGovernanceEdge {
+    let mut dependency = edge(id, source, target, "dependsOn", "notApplicable", None, note);
+    dependency
+        .detail
+        .insert("dependency".to_owned(), Value::String(used_as.to_owned()));
+    dependency
 }
 
 const fn credential_provider_kind(type_: &str) -> &'static str {
