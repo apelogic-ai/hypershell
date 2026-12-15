@@ -12,23 +12,24 @@ const FORBIDDEN: &[&str] = &[
     ".put_secret_value()",
     ".update_secret()",
     ".delete_secret()",
-    "CreateSecretCommand",
-    "PutSecretValueCommand",
-    "UpdateSecretCommand",
-    "DeleteSecretCommand",
+    // Calls, not mentions: an import or a type names a command without sending it.
+    "new CreateSecretCommand(",
+    "new PutSecretValueCommand(",
+    "new UpdateSecretCommand(",
+    "new DeleteSecretCommand(",
     "SecretSourceType::External",
     "\"EXTERNAL\"",
 ];
 
-/// The platform's own secrets, by file, call and exact number of occurrences: the Governor credential, written once
-/// at registration (aws.rs) and once at enrollment (private-enrollment.ts: its import, its type and its one call). A
-/// second write in either file changes the count and is refused like any other.
+/// The platform's own secrets, by file, call site and exact number of call sites: the Governor credential, written
+/// once at registration (aws.rs) and once at enrollment (private-enrollment.ts). Only call sites count, never a
+/// mention such as an import or a type, so a second write in either file changes the count and is refused.
 const ALLOWLIST: &[(&str, &str, usize)] = &[
     ("backends/agentcore/src/aws.rs", ".put_secret_value()", 1),
     (
         "apps/api/src/private-enrollment.ts",
-        "PutSecretValueCommand",
-        3,
+        "new PutSecretValueCommand(",
+        1,
     ),
 ];
 
@@ -171,6 +172,11 @@ fn the_guard_catches_a_planted_external_source_or_secret_write() {
         (
             "apps/api/src/private-enrollment.ts",
             "PutSecretValueCommand; PutSecretValueCommand; new PutSecretValueCommand({}); new PutSecretValueCommand({ SecretId: connection });",
+        ),
+        // Review of 239aaf91: a second write in place of the type mention keeps the mention count, not the calls.
+        (
+            "apps/api/src/private-enrollment.ts",
+            "import { PutSecretValueCommand }; new PutSecretValueCommand({ SecretId: connection }); new PutSecretValueCommand({})",
         ),
     ];
     for (path, line) in planted {

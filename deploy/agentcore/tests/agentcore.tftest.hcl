@@ -1803,19 +1803,20 @@ run "enforces_sensitive_role_permissions" {
     condition = alltrue(flatten([
       for role, policy in aws_iam_role_policy.execution : [
         for statement in jsondecode(policy.policy).Statement : [
-          for resource in statement.Resource : !strcontains(resource, ":secret:${var.name_prefix}/connections/")
+          for resource in statement.Resource : statement.Effect != "Allow" || !strcontains(resource, ":secret:${var.name_prefix}/connections/")
         ]
       ]
     ]))
     error_message = "No role may hold a grant on a connection secret of ours: connection secrets live in AgentCore's token vault."
   }
 
-  # Any action pattern that covers CreateSecret or DeleteSecret (IAM matches case-insensitively, with wildcards)
-  # is allowed only to the connection provisioner, and only on AgentCore's managed provider secrets.
+  # Any Allow statement whose action pattern covers CreateSecret or DeleteSecret (IAM matches case-insensitively,
+  # with wildcards) belongs only to the connection provisioner, and only on AgentCore's managed provider secrets. A
+  # Deny statement grants nothing, so it is never refused.
   assert {
     condition = alltrue(flatten([
       for role, policy in aws_iam_role_policy.execution : [
-        for statement in jsondecode(policy.policy).Statement : !anytrue([
+        for statement in jsondecode(policy.policy).Statement : statement.Effect != "Allow" || !anytrue([
           for pattern in statement.Action : anytrue([
             for action in ["secretsmanager:createsecret", "secretsmanager:deletesecret"] :
             length(regexall("^${replace(replace(lower(pattern), "*", ".*"), "?", ".")}$", action)) > 0
@@ -1826,25 +1827,27 @@ run "enforces_sensitive_role_permissions" {
     error_message = "Only the connection provisioner may create or delete a secret, and only AgentCore's managed provider secrets."
   }
 
-  # The same rule refuses a wildcard, another case, another role or another resource, and accepts the one grant.
+  # The same rule refuses a wildcard, another case, another role or another resource, accepts the one grant, and
+  # never refuses a Deny statement.
   assert {
     condition = [
       for case in [
-        { role = "gateway", statement = { Action = ["secretsmanager:Create*"], Resource = ["arn:aws:secretsmanager:us-east-1:000000000000:secret:other"] } },
-        { role = "connection_provisioner", statement = { Action = ["secretsmanager:*Secret"], Resource = ["arn:aws:secretsmanager:us-east-1:000000000000:secret:other"] } },
-        { role = "connection_provisioner", statement = { Action = ["SecretsManager:createsecret"], Resource = ["*"] } },
-        { role = "connection_provisioner", statement = { Action = ["secretsmanager:*"], Resource = [local.connection_managed_secret_arn_pattern, "*"] } },
-        { role = "governor", statement = { Action = ["secretsmanager:Delete?ecret"], Resource = [local.connection_managed_secret_arn_pattern] } },
-        { role = "connection_provisioner", statement = { Action = ["secretsmanager:CreateSecret", "secretsmanager:DeleteSecret"], Resource = [local.connection_managed_secret_arn_pattern] } },
-        { role = "gateway", statement = { Action = ["secretsmanager:GetSecretValue"], Resource = [local.connection_managed_secret_arn_pattern] } },
-        ] : !anytrue([
+        { role = "gateway", statement = { Effect = "Allow", Action = ["secretsmanager:Create*"], Resource = ["arn:aws:secretsmanager:us-east-1:000000000000:secret:other"] } },
+        { role = "connection_provisioner", statement = { Effect = "Allow", Action = ["secretsmanager:*Secret"], Resource = ["arn:aws:secretsmanager:us-east-1:000000000000:secret:other"] } },
+        { role = "connection_provisioner", statement = { Effect = "Allow", Action = ["SecretsManager:createsecret"], Resource = ["*"] } },
+        { role = "connection_provisioner", statement = { Effect = "Allow", Action = ["secretsmanager:*"], Resource = [local.connection_managed_secret_arn_pattern, "*"] } },
+        { role = "governor", statement = { Effect = "Allow", Action = ["secretsmanager:Delete?ecret"], Resource = [local.connection_managed_secret_arn_pattern] } },
+        { role = "connection_provisioner", statement = { Effect = "Allow", Action = ["secretsmanager:CreateSecret", "secretsmanager:DeleteSecret"], Resource = [local.connection_managed_secret_arn_pattern] } },
+        { role = "gateway", statement = { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [local.connection_managed_secret_arn_pattern] } },
+        { role = "gateway", statement = { Effect = "Deny", Action = ["secretsmanager:*"], Resource = ["*"] } },
+        ] : case.statement.Effect != "Allow" || !anytrue([
           for pattern in case.statement.Action : anytrue([
             for action in ["secretsmanager:createsecret", "secretsmanager:deletesecret"] :
             length(regexall("^${replace(replace(lower(pattern), "*", ".*"), "?", ".")}$", action)) > 0
           ])
       ]) || (case.role == "connection_provisioner" && toset(case.statement.Resource) == toset([local.connection_managed_secret_arn_pattern]))
-    ] == [false, false, false, false, false, true, true]
-    error_message = "The create-and-delete rule must refuse wildcard, other-case, other-role and other-resource grants."
+    ] == [false, false, false, false, false, true, true, true]
+    error_message = "The create-and-delete rule must refuse wildcard, other-case, other-role and other-resource grants, and never a Deny statement."
   }
 
   assert {
