@@ -73,6 +73,7 @@ variables {
     authority_admission_bearer_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     authority_key_id                  = "authority-key-1"
     authority_freshness_seconds       = 60
+    test_run_valid_seconds            = 900
     governor_lease_seconds            = 90
     ci_oidc_issuer                    = "https://token.actions.example.test"
     ci_oidc_audience                  = "hypershell-api"
@@ -200,6 +201,11 @@ run "hosts_the_api_with_managed_credentials" {
       !contains(keys(aws_lambda_function.api.environment[0].variables), "RUN_TOKEN_SIGNING_PRIVATE_KEY")
     )
     error_message = "Lambda must receive only secret coordinates, never database or signing credentials."
+  }
+
+  assert {
+    condition     = aws_lambda_function.api.environment[0].variables["TEST_RUN_VALID_FOR_SECONDS"] == tostring(var.runtime.test_run_valid_seconds)
+    error_message = "The API must receive the independently configured test run lifetime."
   }
 
   assert {

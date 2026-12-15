@@ -62,6 +62,7 @@ runtime = {
   authority_admission_bearer_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   authority_key_id                  = "authority-key-1"
   authority_freshness_seconds       = 60
+  test_run_valid_seconds            = 900
   governor_lease_seconds            = 90
   ci_oidc_issuer                    = "https://token.ci.example.test"
   ci_oidc_audience                  = "example-api"

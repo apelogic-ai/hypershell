@@ -98,6 +98,8 @@ export interface ApiConfig {
   authoritySigningKeyId: string;
   authorityOverlapKeys?: Readonly<Record<string, unknown>>;
   authorityFreshnessValidForSeconds: number;
+  // Lifetime of a test RunRequest. Defaults to fifteen minutes.
+  testRunValidForSeconds?: number;
   authorityAdmissionBearerDigest: Buffer;
   // Without a CI identity profile the API runs as usual and refuses every CI run admission.
   ciIdentity?: CiIdentityProfile;
@@ -4438,7 +4440,7 @@ class PortalStore {
       const requestId = randomUUID();
       const resourceVersion = randomUUID();
       const now = new Date();
-      const notAfter = new Date(now.getTime() + this.config.authorityFreshnessValidForSeconds * 1_000);
+      const notAfter = new Date(now.getTime() + (this.config.testRunValidForSeconds ?? 900) * 1_000);
       const resource: RunRequestResource = {
         apiVersion: "v0",
         kind: "RunRequest",

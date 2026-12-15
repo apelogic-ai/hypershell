@@ -8,6 +8,7 @@ import { PageHeader } from "./page-header.tsx";
 import { PendingRefresh } from "./pending-refresh.tsx";
 import { RunStop, type StopRunAction } from "./run-stop.tsx";
 import { ToneChip } from "./tone-chip.tsx";
+import { ViewerDateTime } from "./viewer-date-time.tsx";
 import type { Chip } from "@/lib/backend-detail.ts";
 
 const NOT_RECORDED = "Not recorded";
@@ -19,11 +20,6 @@ function display(value: string | undefined): string {
 function title(value: string): string {
   const words = value.replace(/([a-z0-9])([A-Z])/gu, "$1 $2").replace(/[_-]+/gu, " ").toLowerCase();
   return words.length === 0 ? words : `${words[0]!.toUpperCase()}${words.slice(1)}`;
-}
-
-function dateTime(value: string): string {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
 
 function nextPageHref(filters: RunFilters, cursor: string): string {
@@ -78,7 +74,7 @@ export function RunListView({ items, filters, nextCursor, viewer }: {
           <span key="harness" className="block truncate" title={run.harness}>{display(run.harness)}</span>,
           <span key="status">{run.status}</span>,
           <span key="result">{run.result === undefined ? NOT_RECORDED : title(run.result)}</span>,
-          <time key="started" dateTime={run.startedAt}>{dateTime(run.startedAt)}</time>,
+          <ViewerDateTime key="started" value={run.startedAt} />,
         ])}
       />
       {nextCursor === undefined ? null : (
@@ -103,7 +99,7 @@ export function PendingTestRunView({ request }: { request: TestRunRequest }) {
       <dl aria-label="Run facts" role="group" className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5">
         <Row label="Agent"><Link href={`/agents/${encodeURIComponent(request.agentId)}`}>{request.agentId}</Link></Row>
         <Row label="Status">{failed ? request.failureReason ?? "Failed" : title(request.phase)}</Row>
-        <Row label="Expires"><time dateTime={request.expiresAt}>{dateTime(request.expiresAt)}</time></Row>
+        <Row label="Expires"><ViewerDateTime value={request.expiresAt} /></Row>
       </dl>
     </>
   );
@@ -161,11 +157,13 @@ function runStatus(detail: RunDetail): Chip {
 }
 
 // The tools the run may call and when that ends: from the run token, or from the test run that started it.
-function grantText(detail: RunDetail): string {
+function grantText(detail: RunDetail): React.ReactNode {
   const grant = detail.runToken.tools === undefined ? detail.testRun : detail.runToken;
   if (grant?.tools === undefined) return NOT_RECORDED;
   const tools = grant.tools.length === 0 ? "No tools" : `Tools: ${grant.tools.join(", ")}`;
-  return grant.expiresAt === undefined ? tools : `${tools} · expires ${dateTime(grant.expiresAt)}`;
+  return grant.expiresAt === undefined
+    ? tools
+    : <ViewerDateTime value={grant.expiresAt} prefix={`${tools} · expires `} />;
 }
 
 // What the run's model calls cost, summed per currency from the events the backend reported, against a test run's
@@ -242,15 +240,18 @@ export function RunDetailView({ detail, events, requestStop, context = {} }: {
   const agentName = context.testRun?.agentName ?? detail.agentId;
   const startedBy = startedByText(detail, context);
   const grant = grantText(detail);
-  const tokenRows = ([
+  const tokenRows: Array<[string, React.ReactNode]> = ([
     ["Run", detail.runToken.runId],
     ["Envelope", detail.runToken.envelope],
     ["Agent", detail.runToken.agent],
     ["Launcher", detail.runToken.launcher],
     ["Harness", detail.runToken.harness],
     ["Tools", detail.runToken.tools?.length ? detail.runToken.tools.join(", ") : undefined],
-    ["Expires", detail.runToken.expiresAt === undefined ? undefined : dateTime(detail.runToken.expiresAt)],
-  ] as Array<[string, string | undefined]>).filter((row): row is [string, string] => row[1] !== undefined && row[1].length > 0);
+  ] as Array<[string, string | undefined]>)
+    .filter((row): row is [string, string] => row[1] !== undefined && row[1].length > 0);
+  if (detail.runToken.expiresAt !== undefined) {
+    tokenRows.push(["Expires", <ViewerDateTime key="expires" value={detail.runToken.expiresAt} />]);
+  }
   return (
     <>
       <PendingRefresh active={!runEnded(detail)} />
@@ -269,7 +270,7 @@ export function RunDetailView({ detail, events, requestStop, context = {} }: {
         {grant === NOT_RECORDED ? null : <Row label="Grant">{grant}</Row>}
         <Row label="Spend">{spendText(events, detail.testRun?.spendCap)}</Row>
         {detail.result === undefined ? null : <Row label="Result">{title(detail.result)}</Row>}
-        <Row label="Started"><time dateTime={detail.startedAt}>{dateTime(detail.startedAt)}</time></Row>
+        <Row label="Started"><ViewerDateTime value={detail.startedAt} /></Row>
       </dl>
       {detail.testRun === undefined ? null : (
         <section aria-label="Prompt" className="grid gap-2 rounded-card border border-border bg-background p-4">
@@ -305,7 +306,7 @@ export function RunDetailView({ detail, events, requestStop, context = {} }: {
               <ToneChip chip={{ label: verdict(call.effect), tone: call.effect === "allow" ? "good" : "warn" }} />
               {call.effect === "ask" ? null : <span>{call.reason}</span>}
               <span className="text-xs text-muted-foreground">
-                Outcome: {title(call.outcome)} · <time dateTime={event.occurredAt}>{dateTime(event.occurredAt)}</time>
+                Outcome: {title(call.outcome)} · <ViewerDateTime value={event.occurredAt} />
               </span>
             </span>,
           ])}
@@ -316,7 +317,7 @@ export function RunDetailView({ detail, events, requestStop, context = {} }: {
           <dl>
             <dt>Requested by</dt><dd>{detail.stop.requestedBy.id === context.viewer?.id ? context.viewer.name ?? "You" : detail.stop.requestedBy.id}</dd>
             <dt>Reason</dt><dd>{detail.stop.reason}</dd>
-            <dt>Requested</dt><dd><time dateTime={detail.stop.requestedAt}>{dateTime(detail.stop.requestedAt)}</time></dd>
+            <dt>Requested</dt><dd><ViewerDateTime value={detail.stop.requestedAt} /></dd>
           </dl>
         </Section>
       )}

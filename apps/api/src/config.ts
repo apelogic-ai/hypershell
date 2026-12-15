@@ -18,6 +18,7 @@ export interface ServerConfig {
   authoritySigningKeyId: string;
   authorityOverlapKeys?: Readonly<Record<string, unknown>>;
   authorityFreshnessValidForSeconds: number;
+  testRunValidForSeconds: number;
   authorityAdmissionBearerDigest: Buffer;
   ciIdentity?: CiIdentityProfile;
   runTokenSigningPrivateKeyFile: string;
@@ -381,6 +382,10 @@ export function readServerConfig(environment: Environment = process.env): Server
       "AUTHORITY_FRESHNESS_VALID_FOR_SECONDS",
       { minimum: 1 },
     ),
+    testRunValidForSeconds: integer(environment, "TEST_RUN_VALID_FOR_SECONDS", {
+      defaultValue: 900,
+      minimum: 1,
+    }),
     authorityAdmissionBearerDigest: Buffer.from(digest, "hex"),
     ...(configuredCiIdentity === undefined ? {} : { ciIdentity: configuredCiIdentity }),
     runTokenSigningPrivateKeyFile: requiredValue(

@@ -312,6 +312,7 @@ before(async () => {
     authoritySigningPrivateKeyFile: authorityKeyFile,
     authoritySigningKeyId: "authority-key-one",
     authorityFreshnessValidForSeconds: 60,
+    testRunValidForSeconds: 900,
     authorityAdmissionBearerDigest: hashSecret("admission-token"),
     ciIdentityVerifier: { async verify() { throw new Error("not used"); } },
     runTokenSigningPrivateKeyFile: tokenKeyFile,
@@ -1117,7 +1118,12 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
     spendCap: input.spendCap,
     notAfter: request.spec.notAfter,
   });
-  assert.ok(Date.parse(request.spec.notAfter) > Date.now());
+  const createdAt = Date.parse(request.metadata.createdAt);
+  assert.equal(Date.parse(request.spec.notAfter) - createdAt, 15 * 60 * 1_000);
+  assert.ok(
+    Date.parse(request.spec.notAfter) > createdAt + 5 * 60 * 1_000,
+    "a request created just after one Governor pickup remains fresh at the next pickup",
+  );
   assert.equal((await sql<Array<{ count: string }>>`
     SELECT count(*)::text AS count FROM authority_resources WHERE kind = 'FlowGrant'
   `)[0]?.count, "0");

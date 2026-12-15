@@ -211,6 +211,7 @@ variable "runtime" {
     authority_admission_bearer_sha256 = string
     authority_key_id                  = string
     authority_freshness_seconds       = number
+    test_run_valid_seconds            = optional(number, 900)
     governor_lease_seconds            = number
     # The CI identity tokens that admit runs, all optional: without an issuer and audience, CI run admission is off.
     # The keys URL defaults to the issuer's OpenID discovery; the algorithms and the claims naming the repository and
@@ -239,6 +240,7 @@ variable "runtime" {
     condition = (
       length(regexall("^[0-9a-f]{64}$", var.runtime.authority_admission_bearer_sha256)) == 1 &&
       var.runtime.authority_freshness_seconds > 0 &&
+      var.runtime.test_run_valid_seconds > 0 &&
       var.runtime.governor_lease_seconds > 0 &&
       var.runtime.run_token_valid_seconds > 0 &&
       var.runtime.portal_token_valid_seconds > 0 &&
