@@ -507,7 +507,7 @@ function testRunRequestSummary(request: {
     agentId: request.resource.spec.agentRef.id,
     backendId: request.backend_id,
     startedBy: { kind: "person", id: userRef.id, ...(request.starter_name === null ? {} : { name: request.starter_name }) },
-    status: request.resource.status.phase,
+    status: shownTestRunStatus(request.resource).phase,
     startedAt: request.resource.metadata.createdAt ?? request.created_at.toISOString(),
   };
 }
@@ -2681,15 +2681,26 @@ function testRunCreateRequest(value: unknown): TestRunCreateInput {
   return { tools, prompt, spendCap: money(input.spendCap, "spendCap") };
 }
 
+// A test run as the person sees it: one still waiting to start past its expiry has ended, whether or not a backend
+// reported it, so it never reads as Pending forever.
+function shownTestRunStatus(resource: RunRequestResource, now = Date.now()): { phase: string; failureReason?: string } {
+  if (["Pending", "Prepared"].includes(resource.status.phase) && new Date(resource.spec.notAfter).getTime() <= now) {
+    return { phase: "Failed", failureReason: "The test run expired before it started." };
+  }
+  return {
+    phase: resource.status.phase,
+    ...(resource.status.failureReason === undefined ? {} : { failureReason: resource.status.failureReason }),
+  };
+}
+
 function testRunView(resource: RunRequestResource): components["schemas"]["TestRunView"] {
   const runRef = record(resource.status.runRef);
   return {
     requestId: resource.metadata.id,
     agentId: resource.spec.agentRef.id,
-    phase: resource.status.phase,
+    ...shownTestRunStatus(resource),
     expiresAt: resource.spec.notAfter,
     ...(typeof runRef?.id === "string" ? { runId: runRef.id } : {}),
-    ...(resource.status.failureReason === undefined ? {} : { failureReason: resource.status.failureReason }),
   };
 }
 
@@ -4501,20 +4512,29 @@ class PortalStore {
       throw new ApiError(400, "INVALID_REQUEST", "The status field must be an object.");
     }
     const phase = status.phase;
-    if (phase !== "Prepared" && phase !== "Running" && phase !== "Succeeded") {
+    if (phase !== "Prepared" && phase !== "Running" && phase !== "Succeeded" && phase !== "Failed") {
       throw new ApiError(400, "INVALID_REQUEST", "The test run phase is not supported.");
     }
     exactProperties(status, [
       "observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId",
       ...(phase === "Succeeded" ? ["runRef"] : []),
+      ...(phase === "Failed" ? ["failureReason"] : []),
     ], "status");
+    // A test run that can't run ends with a plain reason the person sees, never the prompt or a provider's text.
+    const failureReason = phase === "Failed" ? requiredString(status.failureReason, "failureReason") : undefined;
+    if (failureReason !== undefined && failureReason.length > 300) {
+      throw new ApiError(400, "INVALID_REQUEST", "The failureReason field is too long.");
+    }
     if (!Number.isInteger(status.observedGeneration) || (status.observedGeneration as number) < 0) {
       throw new ApiError(400, "INVALID_REQUEST", "The observedGeneration field must be non-negative.");
     }
     if (!Array.isArray(status.conditions) || status.conditions.length !== 0) {
       throw new ApiError(400, "INVALID_REQUEST", "Test run status conditions must be empty.");
     }
-    const callerPrincipal = requiredString(status.callerPrincipal, "callerPrincipal");
+    // A request that ends Failed before it was prepared has no caller yet.
+    const callerPrincipal = phase === "Failed" && status.callerPrincipal === undefined
+      ? undefined
+      : requiredString(status.callerPrincipal, "callerPrincipal");
     const harnessId = status.harnessId === undefined ? undefined : requiredString(status.harnessId, "harnessId");
     const runRef = phase === "Succeeded" ? record(status.runRef) : undefined;
     if (phase === "Succeeded") {
@@ -4528,7 +4548,8 @@ class PortalStore {
       observedGeneration: status.observedGeneration as number,
       conditions: [],
       phase,
-      callerPrincipal,
+      ...(callerPrincipal === undefined ? {} : { callerPrincipal }),
+      ...(failureReason === undefined ? {} : { failureReason }),
       ...(harnessId === undefined ? {} : { harnessId }),
       ...(phase === "Succeeded"
         ? {
@@ -4562,7 +4583,7 @@ class PortalStore {
       if (row === undefined || row.backend_id !== backend.backend_id) {
         throw new ApiError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
       }
-      if (phase !== "Succeeded" && new Date(row.resource.spec.notAfter).getTime() <= Date.now()) {
+      if (phase !== "Succeeded" && phase !== "Failed" && new Date(row.resource.spec.notAfter).getTime() <= Date.now()) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request has expired.");
       }
       if (row.resource_version !== resourceVersion) {
@@ -4576,23 +4597,29 @@ class PortalStore {
       if (directRuntime && harnessId !== undefined) {
         throw new ApiError(400, "INVALID_REQUEST", "A runtime run as itself names no harness.");
       }
-      if (!directRuntime && harnessId === undefined) {
+      if (!directRuntime && harnessId === undefined && phase !== "Failed") {
         throw new ApiError(400, "INVALID_REQUEST", "The harnessId field is required.");
       }
       const invokerPrincipal = backend.backend_resource.spec.invokerPrincipal;
       if (invokerPrincipal === undefined) {
         throw new ApiError(409, "RESOURCE_CONFLICT", "The backend has not reported its invoker yet.");
       }
-      if (callerPrincipal !== invokerPrincipal) {
+      if (callerPrincipal !== undefined && callerPrincipal !== invokerPrincipal) {
         throw new ApiError(403, "PERMISSION_DENIED", "The caller principal is not the backend's reported invoker.");
       }
       if (phase !== "Prepared") {
-        const expectedPhase = phase === "Running" ? "Prepared" : "Running";
-        if (
-          row.resource.spec.flowGrantRef === undefined || row.resource.status.phase !== expectedPhase ||
-          row.resource.status.callerPrincipal !== callerPrincipal || row.resource.status.harnessId !== harnessId
-        ) {
-          throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request is not ready for that update.");
+        if (phase === "Failed") {
+          if (!["Pending", "Prepared", "Running"].includes(row.resource.status.phase)) {
+            throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request has already ended.");
+          }
+        } else {
+          const expectedPhase = phase === "Running" ? "Prepared" : "Running";
+          if (
+            row.resource.spec.flowGrantRef === undefined || row.resource.status.phase !== expectedPhase ||
+            row.resource.status.callerPrincipal !== callerPrincipal || row.resource.status.harnessId !== harnessId
+          ) {
+            throw new ApiError(409, "RESOURCE_CONFLICT", "The test run request is not ready for that update.");
+          }
         }
         if (phase === "Succeeded") {
           if (completedRunId !== requestId) {

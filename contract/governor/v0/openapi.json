@@ -3638,6 +3638,33 @@
                   },
                   "runRef": { "$ref": "./common.schema.json#/$defs/strictObjectReference" }
                 }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Strict because a test run that can't run may report only a plain reason, and the caller and harness it already had.",
+                "required": ["observedGeneration", "conditions", "phase", "failureReason"],
+                "properties": {
+                  "observedGeneration": { "type": "integer", "minimum": 0 },
+                  "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
+                  "phase": { "const": "Failed" },
+                  "failureReason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300,
+                    "description": "A plain, non-sensitive reason the person sees. It never includes the prompt or provider details."
+                  },
+                  "callerPrincipal": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The invoker the backend reported, when the request was already prepared."
+                  },
+                  "harnessId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The launcher's harness, when the request already named one."
+                  }
+                }
               }
             ]
           }

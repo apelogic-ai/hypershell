@@ -679,6 +679,73 @@ test("an owner test-runs a discovered runtime behind a governed entry with a dir
     }),
   });
   assert.equal(claimed.status, 200, await claimed.clone().text());
+  const running = await claimed.json() as Record<string, any>;
+
+  // A run the backend can't start ends Failed with a plain reason the person sees; nothing ends it twice.
+  const fail = (resource: Record<string, any>, status: Record<string, unknown>) => fetch(
+    `${baseUrl}/api/v1/governor/resources/RunRequest/${requestId}/status`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json", "x-request-id": randomUUID() },
+      body: JSON.stringify({
+        updateId: randomUUID(),
+        resourceVersion: resource.metadata.resourceVersion,
+        status: { observedGeneration: resource.metadata.generation, conditions: [], phase: "Failed",
+          callerPrincipal: backendPrincipal, ...status },
+      }),
+    },
+  );
+  assert.equal((await fail(running, { failureReason: "x".repeat(301) })).status, 400);
+  assert.equal((await fail(running, { failureReason: "The agent didn't start.", prompt: "secret" })).status, 400);
+  assert.equal((await fail(running, {})).status, 400);
+  const failed = await fail(running, { failureReason: "The agent didn't start." });
+  assert.equal(failed.status, 200, await failed.clone().text());
+  const view = await (await fetch(`${baseUrl}/api/v1/test-runs/${requestId}`, {
+    headers: portalHeaders(ownerToken, owner),
+  })).json() as Record<string, unknown>;
+  assert.equal(view.phase, "Failed");
+  assert.equal(view.failureReason, "The agent didn't start.");
+  const listed = (await (await fetch(`${baseUrl}/api/v1/runs`, { headers: portalHeaders(ownerToken, owner) }))
+    .json() as { items: Array<Record<string, unknown>> }).items.find((item) => item.runId === requestId);
+  assert.equal(listed?.status, "Failed");
+  const again = await fail(await failed.json() as Record<string, any>, { failureReason: "Again." });
+  assert.equal(again.status, 409, await again.clone().text());
+});
+
+test("a test run that waits past its expiry reads as Failed, whether or not the backend reports it", async () => {
+  const owner = randomUUID();
+  await sql`INSERT INTO end_users (user_id, tenant_id, created_at) VALUES (${sql.uuid(owner)}, 'tenant-one', now())`;
+  await sql`INSERT INTO tenant_owners (tenant_id, user_id, created_at) VALUES ('tenant-one', ${sql.uuid(owner)}, now())`;
+  const runtimeArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/expiring";
+  const backend = await insertAgentBackend("tenant-one", runtimeArn, [{ name: "issues.read", action: "read" }], "expiring-instance");
+  const [stored] = await sql<Array<{ inventory: AgentInventory }>>`
+    SELECT inventory FROM backend_inventories WHERE backend_id = ${backend.backendId}
+  `;
+  const inventory = structuredClone(stored!.inventory);
+  inventory.runtimes = [{ ...inventory.runtimes[0]!, governanceState: "governed" }];
+  await sql`UPDATE backend_inventories SET inventory = ${sql.json(inventory)} WHERE backend_id = ${backend.backendId}`;
+  await reportInvoker(backend.backendId, "arn:aws:iam::example-account:role/backend-runner");
+  const ownerToken = await userTokenFor(0, owner);
+  const accepted = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(runtimeArn)}/test-runs`, {
+    method: "POST",
+    headers: { ...portalHeaders(ownerToken, owner), "content-type": "application/json" },
+    body: JSON.stringify({ tools: [], prompt: "Say hello.", spendCap: { amount: "1.00", currency: "USD" } }),
+  });
+  assert.equal(accepted.status, 202, await accepted.clone().text());
+  const requestId = (await accepted.json() as { requestId: string }).requestId;
+  await sql`
+    UPDATE run_requests
+    SET resource = jsonb_set(resource, '{spec,notAfter}', to_jsonb('2020-01-01T00:00:00.000Z'::text))
+    WHERE request_id = ${requestId}
+  `;
+  const view = await (await fetch(`${baseUrl}/api/v1/test-runs/${requestId}`, {
+    headers: portalHeaders(ownerToken, owner),
+  })).json() as Record<string, unknown>;
+  assert.equal(view.phase, "Failed");
+  assert.equal(view.failureReason, "The test run expired before it started.");
+  const listed = (await (await fetch(`${baseUrl}/api/v1/runs`, { headers: portalHeaders(ownerToken, owner) }))
+    .json() as { items: Array<Record<string, unknown>> }).items.find((item) => item.runId === requestId);
+  assert.equal(listed?.status, "Failed");
 });
 
 test("an owner test-runs a discovered harness on its governed runtime, with the harness as its agent", async () => {

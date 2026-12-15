@@ -91,13 +91,13 @@ test("RunRequest binds the signed-in person, exact tools, prompt, budget and exp
   assert.equal(validate({ ...request, spec: { ...request.spec, unexpected: true } }), false);
 });
 
-test("the backend status separates preparation, atomic claim, and completion", () => {
+test("the backend status separates preparation, atomic claim, completion, and failure", () => {
   const update = openApi.components.schemas.RunRequestStatusUpdate;
   assert.equal(update.additionalProperties, false);
   assert.deepEqual(update.required.sort(), ["resourceVersion", "status", "updateId"]);
-  assert.equal(update.properties.status.oneOf.length, 3);
-  const [prepared, running, succeeded] = update.properties.status.oneOf;
-  for (const status of [prepared, running, succeeded]) {
+  assert.equal(update.properties.status.oneOf.length, 4);
+  const [prepared, running, succeeded, failed] = update.properties.status.oneOf;
+  for (const status of [prepared, running, succeeded, failed]) {
     assert.equal(status.additionalProperties, false);
     assert.equal(status.properties.prompt, undefined);
     // A runtime run as itself has no harness, so the backend leaves harnessId out. The update doesn't carry the
@@ -113,6 +113,12 @@ test("the backend status separates preparation, atomic claim, and completion", (
   assert.equal(succeeded.properties.phase.const, "Succeeded");
   assert.ok(succeeded.properties.runRef);
   assert.equal(succeeded.properties.resultText, undefined);
+  // A test run that can't run ends with only a plain reason; a request that was never prepared has no caller yet.
+  assert.equal(failed.properties.phase.const, "Failed");
+  assert.deepEqual(failed.required.sort(), ["conditions", "failureReason", "observedGeneration", "phase"]);
+  assert.equal(failed.properties.failureReason.maxLength, 300);
+  assert.equal(failed.properties.runRef, undefined);
+  assert.equal(failed.properties.resultText, undefined);
 });
 
 test("a FlowGrant can name the signed-in person separately from its transport caller", () => {

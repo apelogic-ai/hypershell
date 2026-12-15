@@ -90,6 +90,14 @@ pub trait TestRunControl: Send + Sync {
         request: &RunRequest,
         result: &EntryRunResult,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Ends a request that can't run: its status becomes Failed with a plain reason the person sees.
+    fn fail(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+        reason: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
 
 pub trait TestRunInvoker: Send + Sync {
@@ -133,71 +141,104 @@ where
         if request.spec.backend_ref.id != registration.backend_id {
             return Err(TestRunReconcileError::authority());
         }
-        // A discovered runtime run as itself names the same runtime as agent and launcher and has no harness.
-        let direct = request.spec.agent_ref.id == request.spec.launcher_ref.id;
-        match request.status.phase.as_str() {
-            "Pending" => {
-                require_fresh(&request)?;
-                let target = invoker
-                    .target(&request.spec.launcher_ref.id, !direct)
-                    .await
-                    .map_err(|_| TestRunReconcileError::catalog())?;
-                if target.invocation_path.is_empty() || target.harness_id.is_empty() != direct {
-                    return Err(TestRunReconcileError::catalog());
-                }
-                control
-                    .prepare(
-                        registration,
-                        &request,
-                        invoker_principal,
-                        (!direct).then_some(target.harness_id.as_str()),
-                    )
-                    .await
-                    .map_err(|_| TestRunReconcileError::control())?;
-            }
-            "Prepared" => {
-                require_fresh(&request)?;
-                if request.spec.flow_grant_ref.is_none()
-                    || request.status.caller_principal.as_deref() != Some(invoker_principal)
-                {
-                    return Err(TestRunReconcileError::authority());
-                }
-                let target = invoker
-                    .target(&request.spec.launcher_ref.id, !direct)
-                    .await
-                    .map_err(|_| TestRunReconcileError::catalog())?;
-                let expected_harness = (!direct).then_some(target.harness_id.as_str());
-                if request.status.harness_id.as_deref() != expected_harness
-                    || target.harness_id.is_empty() != direct
-                {
-                    return Err(TestRunReconcileError::authority());
-                }
-                let Some(claimed) = control
-                    .claim(registration, &request)
-                    .await
-                    .map_err(|_| TestRunReconcileError::control())?
-                else {
-                    continue;
-                };
-                let result = invoker
-                    .invoke(
-                        &target,
-                        (!direct).then_some(claimed.spec.agent_ref.id.as_str()),
-                        &claimed.spec.prompt,
-                    )
-                    .await
-                    .map_err(|_| TestRunReconcileError::invocation())?;
-                control
-                    .report(registration, &claimed, &result)
-                    .await
-                    .map_err(|_| TestRunReconcileError::control())?;
-                control
-                    .complete(registration, &claimed, &result)
-                    .await
-                    .map_err(|_| TestRunReconcileError::control())?;
-            }
-            _ => {}
+        // A request that can't run ends Failed with a plain reason, and the others still run; only a failure to reach
+        // the control plane stops the pass.
+        if let Err(error) =
+            reconcile_request(registration, invoker_principal, control, invoker, &request).await
+        {
+            let Some(reason) = error.person_reason() else {
+                return Err(error);
+            };
+            control
+                .fail(registration, &request, reason)
+                .await
+                .map_err(|_| TestRunReconcileError::control())?;
         }
+    }
+    Ok(())
+}
+
+async fn reconcile_request<C, I>(
+    registration: &RegistrationSecret,
+    invoker_principal: &str,
+    control: &C,
+    invoker: &I,
+    request: &RunRequest,
+) -> Result<(), TestRunReconcileError>
+where
+    C: TestRunControl,
+    I: TestRunInvoker,
+{
+    // A discovered runtime run as itself names the same runtime as agent and launcher and has no harness.
+    let direct = request.spec.agent_ref.id == request.spec.launcher_ref.id;
+    match request.status.phase.as_str() {
+        "Pending" => {
+            require_fresh(request)?;
+            let target = invoker
+                .target(&request.spec.launcher_ref.id, !direct)
+                .await
+                .map_err(|_| TestRunReconcileError::catalog())?;
+            if target.invocation_path.is_empty() || target.harness_id.is_empty() != direct {
+                return Err(TestRunReconcileError::catalog());
+            }
+            control
+                .prepare(
+                    registration,
+                    request,
+                    invoker_principal,
+                    (!direct).then_some(target.harness_id.as_str()),
+                )
+                .await
+                .map_err(|_| TestRunReconcileError::control())?;
+        }
+        "Prepared" => {
+            require_fresh(request)?;
+            if request.spec.flow_grant_ref.is_none()
+                || request.status.caller_principal.as_deref() != Some(invoker_principal)
+            {
+                return Err(TestRunReconcileError::authority());
+            }
+            let target = invoker
+                .target(&request.spec.launcher_ref.id, !direct)
+                .await
+                .map_err(|_| TestRunReconcileError::catalog())?;
+            let expected_harness = (!direct).then_some(target.harness_id.as_str());
+            if request.status.harness_id.as_deref() != expected_harness
+                || target.harness_id.is_empty() != direct
+            {
+                return Err(TestRunReconcileError::authority());
+            }
+            let Some(claimed) = control
+                .claim(registration, request)
+                .await
+                .map_err(|_| TestRunReconcileError::control())?
+            else {
+                return Ok(());
+            };
+            // A start that fails ends the claimed request, under the version the claim returned.
+            let Ok(result) = invoker
+                .invoke(
+                    &target,
+                    (!direct).then_some(claimed.spec.agent_ref.id.as_str()),
+                    &claimed.spec.prompt,
+                )
+                .await
+            else {
+                return control
+                    .fail(registration, &claimed, INVOCATION_FAILED)
+                    .await
+                    .map_err(|_| TestRunReconcileError::control());
+            };
+            control
+                .report(registration, &claimed, &result)
+                .await
+                .map_err(|_| TestRunReconcileError::control())?;
+            control
+                .complete(registration, &claimed, &result)
+                .await
+                .map_err(|_| TestRunReconcileError::control())?;
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -214,41 +255,57 @@ fn require_fresh(request: &RunRequest) -> Result<(), TestRunReconcileError> {
     Ok(())
 }
 
+// The reasons a person sees when a test run ends before it runs. Never a provider's error text.
+const AUTHORITY_MISMATCH: &str = "The test run's authority didn't match its request.";
+const NO_ENTRY: &str = "The backend has no checked entry for this agent.";
+const EXPIRED: &str = "The test run expired before it started.";
+const INVOCATION_FAILED: &str = "The agent didn't start.";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TestRunReconcileError {
     message: &'static str,
+    /// Set when the request itself can't run: it then ends Failed with this reason, and the pass goes on.
+    person_reason: Option<&'static str>,
 }
 
 impl TestRunReconcileError {
     const fn authority() -> Self {
         Self {
             message: "The test run authority is invalid.",
+            person_reason: Some(AUTHORITY_MISMATCH),
         }
     }
     const fn catalog() -> Self {
         Self {
             message: "The test run launcher is not available.",
+            person_reason: Some(NO_ENTRY),
         }
     }
     const fn control() -> Self {
         Self {
             message: "The test run request could not be updated.",
+            person_reason: None,
         }
     }
     const fn expired() -> Self {
         Self {
             message: "The test run request has expired.",
+            person_reason: Some(EXPIRED),
         }
     }
     const fn identity() -> Self {
         Self {
             message: "The backend invoker is not available.",
+            person_reason: None,
         }
     }
-    const fn invocation() -> Self {
-        Self {
-            message: "The test run could not be started.",
-        }
+}
+
+impl TestRunReconcileError {
+    /// The plain reason a request that can't run ends Failed with; None when the pass itself must stop.
+    #[must_use]
+    pub const fn person_reason(&self) -> Option<&'static str> {
+        self.person_reason
     }
 }
 
@@ -453,6 +510,29 @@ impl TestRunControl for HttpTestRunControl {
         }));
         let update_id = format!(
             "{}-{}-succeeded",
+            request.metadata.id, request.metadata.resource_version
+        );
+        async move {
+            self.update(registration, request, update_id, status)
+                .await?
+                .map(|_| ())
+                .ok_or(HttpTestRunError)
+        }
+    }
+
+    fn fail(
+        &self,
+        registration: &RegistrationSecret,
+        request: &RunRequest,
+        reason: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        let status = without_absent_harness(serde_json::json!({
+            "observedGeneration": request.metadata.generation.get(), "conditions": [], "phase": "Failed",
+            "failureReason": reason,
+            "callerPrincipal": request.status.caller_principal, "harnessId": request.status.harness_id,
+        }));
+        let update_id = format!(
+            "{}-{}-failed",
             request.metadata.id, request.metadata.resource_version
         );
         async move {

@@ -8,7 +8,7 @@ use hypershell_agentcore::{
     startup::RegistrationSecret,
     test_run::{
         ANSWER_PART_CHARS, EntryRunResult, HttpTestRunControl, RunTarget, TestRunControl,
-        TestRunInvoker, TestRunReconcileError, entry_result, reconcile_test_runs,
+        TestRunInvoker, entry_result, reconcile_test_runs,
     },
 };
 use hypershell_governor_core::generated::RunRequest;
@@ -65,7 +65,7 @@ impl TestRunControl for MemoryControl {
             "conditions": [], "phase": "Prepared", "callerPrincipal": caller, "harnessId": harness
         }))
         .unwrap();
-        *self.requests.lock().unwrap() = vec![next.clone()];
+        replace(&self.requests, next.clone());
         ready(Ok(next))
     }
 
@@ -75,15 +75,21 @@ impl TestRunControl for MemoryControl {
         request: &RunRequest,
     ) -> impl Future<Output = Result<Option<RunRequest>, Self::Error>> + Send {
         self.updates.lock().unwrap().push("Running".into());
-        let mut guard = self.requests.lock().unwrap();
-        if guard[0].status.phase != "Prepared" {
+        let current = self
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|item| item.metadata.id == request.metadata.id)
+            .cloned();
+        if current.is_none_or(|item| item.status.phase != "Prepared") {
             return ready(Ok(None));
         }
         let mut next = request.clone();
         next.metadata.resource_version = "version-running".into();
         next.status.phase = "Running".into();
         next.status.observed_generation = request.metadata.generation.get();
-        guard[0] = next.clone();
+        replace(&self.requests, next.clone());
         ready(Ok(Some(next)))
     }
 
@@ -98,7 +104,23 @@ impl TestRunControl for MemoryControl {
         next.status.phase = "Succeeded".into();
         next.status.run_ref =
             Some(serde_json::from_value(json!({ "id": request.metadata.id })).unwrap());
-        self.requests.lock().unwrap()[0] = next;
+        replace(&self.requests, next);
+        ready(Ok(()))
+    }
+
+    fn fail(
+        &self,
+        _: &RegistrationSecret,
+        request: &RunRequest,
+        reason: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        self.updates
+            .lock()
+            .unwrap()
+            .push(format!("Failed: {reason}"));
+        let mut next = request.clone();
+        next.status.phase = "Failed".into();
+        replace(&self.requests, next);
         ready(Ok(()))
     }
 
@@ -110,6 +132,16 @@ impl TestRunControl for MemoryControl {
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
         self.updates.lock().unwrap().push("Reported".into());
         ready(Ok(()))
+    }
+}
+
+fn replace(requests: &Mutex<Vec<RunRequest>>, next: RunRequest) {
+    let mut guard = requests.lock().unwrap();
+    if let Some(item) = guard
+        .iter_mut()
+        .find(|item| item.metadata.id == next.metadata.id)
+    {
+        *item = next;
     }
 }
 
@@ -241,40 +273,72 @@ async fn a_runtime_run_as_itself_is_prepared_without_a_harness_and_invoked_witho
 }
 
 #[tokio::test]
-async fn refuses_a_runtime_run_that_names_a_harness_or_a_launcher_run_without_one() {
+async fn a_run_that_names_a_harness_wrongly_ends_failed_without_starting() {
     let invoker_principal = "arn:aws:iam::123456789012:role/invoker";
     // A runtime run as itself whose status names a harness.
     let mut named = direct_request("Prepared");
     named.status.harness_id = Some("harness-one".into());
     let control = MemoryControl::new(named);
     let invoker = direct_invoker();
-    assert!(
-        reconcile_test_runs(&registration(), invoker_principal, &control, &invoker)
-            .await
-            .is_err()
-    );
+    reconcile_test_runs(&registration(), invoker_principal, &control, &invoker)
+        .await
+        .unwrap();
     assert!(invoker.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        *control.updates.lock().unwrap(),
+        ["Failed: The test run's authority didn't match its request."]
+    );
 
     // A registered agent's launcher run whose launcher reports no harness.
     let control = MemoryControl::new(request("Pending", "2099-01-01T00:00:00Z"));
     let invoker = direct_invoker();
-    assert!(
-        reconcile_test_runs(&registration(), invoker_principal, &control, &invoker)
-            .await
-            .is_err()
-    );
+    reconcile_test_runs(&registration(), invoker_principal, &control, &invoker)
+        .await
+        .unwrap();
     assert_eq!(*invoker.lookups.lock().unwrap(), [true]);
-    assert!(control.updates.lock().unwrap().is_empty());
+    assert_eq!(
+        *control.updates.lock().unwrap(),
+        ["Failed: The backend has no checked entry for this agent."]
+    );
 
     // A runtime run as itself whose lookup still reports a harness.
     let control = MemoryControl::new(direct_request("Pending"));
     let with_harness = self::invoker();
-    assert!(
-        reconcile_test_runs(&registration(), invoker_principal, &control, &with_harness)
-            .await
-            .is_err()
+    reconcile_test_runs(&registration(), invoker_principal, &control, &with_harness)
+        .await
+        .unwrap();
+    assert_eq!(
+        *control.updates.lock().unwrap(),
+        ["Failed: The backend has no checked entry for this agent."]
     );
-    assert!(control.updates.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_that_ends_failed_never_holds_up_the_next() {
+    let mut expired = request("Prepared", "2020-01-01T00:00:00Z");
+    expired.metadata.id = "request-expired".into();
+    let control = MemoryControl::new(expired);
+    control
+        .requests
+        .lock()
+        .unwrap()
+        .push(request("Pending", "2099-01-01T00:00:00Z"));
+    let invoker = invoker();
+    reconcile_test_runs(
+        &registration(),
+        "arn:aws:iam::123456789012:role/invoker",
+        &control,
+        &invoker,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *control.updates.lock().unwrap(),
+        [
+            "Failed: The test run expired before it started.",
+            "Prepared"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -321,22 +385,25 @@ async fn prepared_request_is_claimed_then_invoked_once_across_replays() {
 }
 
 #[tokio::test]
-async fn refuses_mismatched_or_expired_authority_without_invoking() {
-    for (principal, harness, expires) in [
+async fn mismatched_or_expired_authority_ends_failed_without_invoking() {
+    for (principal, harness, expires, reason) in [
         (
             "arn:aws:iam::123456789012:role/other",
             "harness-one",
             "2099-01-01T00:00:00Z",
+            "The test run's authority didn't match its request.",
         ),
         (
             "arn:aws:iam::123456789012:role/invoker",
             "harness-other",
             "2099-01-01T00:00:00Z",
+            "The test run's authority didn't match its request.",
         ),
         (
             "arn:aws:iam::123456789012:role/invoker",
             "harness-one",
             "2020-01-01T00:00:00Z",
+            "The test run expired before it started.",
         ),
     ] {
         let mut value = request("Prepared", expires);
@@ -344,17 +411,18 @@ async fn refuses_mismatched_or_expired_authority_without_invoking() {
         value.status.harness_id = Some(harness.into());
         let control = MemoryControl::new(value);
         let invoker = invoker();
-        let error = reconcile_test_runs(
+        reconcile_test_runs(
             &registration(),
             "arn:aws:iam::123456789012:role/invoker",
             &control,
             &invoker,
         )
         .await
-        .expect_err("request is refused");
+        .unwrap();
         assert!(invoker.calls.lock().unwrap().is_empty());
-        assert!(!error.to_string().contains("private prompt"));
-        assert!(matches!(error, TestRunReconcileError { .. }));
+        let updates = control.updates.lock().unwrap().clone();
+        assert_eq!(updates, [format!("Failed: {reason}")]);
+        assert!(!updates.concat().contains("private prompt"));
     }
 }
 
@@ -426,6 +494,104 @@ async fn a_runtime_run_as_itself_sends_status_updates_without_a_harness_field() 
     assert!(calls[0].get("harnessId").is_none(), "{}", calls[0]);
     assert!(calls[1].get("harnessId").is_none(), "{}", calls[1]);
     assert_eq!(calls[2]["harnessId"], "harness-one");
+}
+
+#[tokio::test]
+async fn ending_a_request_failed_sends_only_its_plain_reason() {
+    let calls: StatusCalls = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route(
+            "/api/v1/governor/resources/RunRequest/{id}/status",
+            put(capture_status),
+        )
+        .with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let control = HttpTestRunControl::new(format!("http://{address}"));
+
+    control
+        .fail(
+            &registration(),
+            &direct_request("Pending"),
+            "The test run expired before it started.",
+        )
+        .await
+        .unwrap();
+    control
+        .fail(
+            &registration(),
+            &request("Running", "2099-01-01T00:00:00Z"),
+            "The agent didn't start.",
+        )
+        .await
+        .unwrap();
+    server.abort();
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["phase"], "Failed");
+    assert_eq!(
+        calls[0]["failureReason"],
+        "The test run expired before it started."
+    );
+    assert!(calls[0].get("harnessId").is_none(), "{}", calls[0]);
+    assert_eq!(calls[1]["failureReason"], "The agent didn't start.");
+    assert_eq!(calls[1]["harnessId"], "harness-one");
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.to_string().contains("private prompt"))
+    );
+}
+
+#[derive(Clone)]
+struct BrokenInvoker(FixedInvoker);
+
+impl TestRunInvoker for BrokenInvoker {
+    type Error = std::io::Error;
+
+    fn target(
+        &self,
+        launcher: &str,
+        with_harness: bool,
+    ) -> impl Future<Output = Result<RunTarget, Self::Error>> + Send {
+        let target = self.0.target.clone();
+        self.0.lookups.lock().unwrap().push(with_harness);
+        let _ = launcher;
+        ready(Ok(target))
+    }
+
+    fn invoke(
+        &self,
+        _: &RunTarget,
+        _: Option<&str>,
+        _: &str,
+    ) -> impl Future<Output = Result<EntryRunResult, Self::Error>> + Send {
+        ready(Err(std::io::Error::other("provider detail")))
+    }
+}
+
+#[tokio::test]
+async fn a_start_that_fails_ends_the_claimed_request_failed() {
+    let control = MemoryControl::new(request("Prepared", "2099-01-01T00:00:00Z"));
+    let invoker = BrokenInvoker(invoker());
+    reconcile_test_runs(
+        &registration(),
+        "arn:aws:iam::123456789012:role/invoker",
+        &control,
+        &invoker,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *control.updates.lock().unwrap(),
+        ["Running", "Failed: The agent didn't start."]
+    );
+    let requests = control.requests.lock().unwrap();
+    assert_eq!(requests[0].status.phase, "Failed");
+    // Under the version the claim returned, not the one it replaced.
+    assert_eq!(requests[0].metadata.resource_version, "version-running");
 }
 
 #[tokio::test]

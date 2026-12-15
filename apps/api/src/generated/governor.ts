@@ -3568,6 +3568,17 @@ export interface components {
                 /** @description The launcher's harness. Absent when the request starts a runtime as itself. */
                 harnessId?: string;
                 runRef: components["schemas"]["strictObjectReference"];
+            } | {
+                observedGeneration: number;
+                conditions: components["schemas"]["condition"][];
+                /** @constant */
+                phase: "Failed";
+                /** @description A plain, non-sensitive reason the person sees. It never includes the prompt or provider details. */
+                failureReason: string;
+                /** @description The invoker the backend reported, when the request was already prepared. */
+                callerPrincipal?: string;
+                /** @description The launcher's harness, when the request already named one. */
+                harnessId?: string;
             };
         };
         EncryptedAuthorizationMaterial: components["schemas"]["ConnectionCreateRequest"]["encryptedValue"];
