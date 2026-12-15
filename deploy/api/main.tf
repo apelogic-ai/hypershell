@@ -259,6 +259,7 @@ resource "aws_lambda_function" "api" {
       GOVERNOR_LEASE_DURATION_SECONDS          = tostring(var.runtime.governor_lease_seconds)
       AUTHORITY_SIGNING_KEY_ID                 = var.runtime.authority_key_id
       AUTHORITY_FRESHNESS_VALID_FOR_SECONDS    = tostring(var.runtime.authority_freshness_seconds)
+      TEST_RUN_VALID_FOR_SECONDS               = tostring(var.runtime.test_run_valid_seconds)
       AUTHORITY_ADMISSION_BEARER_SHA256        = var.runtime.authority_admission_bearer_sha256
       RUN_TOKEN_SIGNING_KEY_ID                 = var.runtime.run_token_key_id
       RUN_TOKEN_AUDIENCE                       = var.runtime.run_token_audience

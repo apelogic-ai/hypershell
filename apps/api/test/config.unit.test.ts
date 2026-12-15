@@ -57,6 +57,7 @@ test("server configuration reads required values and defaults only optional sett
       authoritySigningPrivateKeyFile: authorityEnvironment.AUTHORITY_SIGNING_PRIVATE_KEY_FILE,
       authoritySigningKeyId: authorityEnvironment.AUTHORITY_SIGNING_KEY_ID,
       authorityFreshnessValidForSeconds: 60,
+      testRunValidForSeconds: 900,
       authorityAdmissionBearerDigest: Buffer.from(
         authorityEnvironment.AUTHORITY_ADMISSION_BEARER_SHA256,
         "hex",
@@ -124,6 +125,22 @@ test("server configuration reads an optional enrollment code lifetime", () => {
       ...authorityEnvironment,
     }),
     /ENROLLMENT_TOKEN_TTL_SECONDS must be an integer of at least 1/,
+  );
+});
+
+test("server configuration reads a dedicated test run lifetime", () => {
+  const environment = {
+    DATABASE_URL: databaseUrl,
+    GOVERNOR_LEASE_DURATION_SECONDS: "90",
+    ...authorityEnvironment,
+  };
+  assert.equal(
+    readServerConfig({ ...environment, TEST_RUN_VALID_FOR_SECONDS: "1200" }).testRunValidForSeconds,
+    1200,
+  );
+  assert.throws(
+    () => readServerConfig({ ...environment, TEST_RUN_VALID_FOR_SECONDS: "0" }),
+    /TEST_RUN_VALID_FOR_SECONDS must be an integer of at least 1/u,
   );
 });
 
