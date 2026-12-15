@@ -199,7 +199,6 @@ type MadeTarget = (String, String, String, Vec<String>, TargetGrant);
 #[derive(Default)]
 struct FakeStore {
     calls: Mutex<Vec<String>>,
-    secrets: Mutex<Vec<(String, String)>>,
     providers: Mutex<Vec<(String, String, String)>>,
     targets: Mutex<Vec<MadeTarget>>,
     fail: Mutex<Option<(&'static str, StoreError)>>,
@@ -234,14 +233,6 @@ impl FakeStore {
 }
 
 impl ConnectionStore for FakeStore {
-    async fn put_secret(&self, name: &str, value: &SecretString) -> Result<String, StoreError> {
-        self.step("put_secret", name)?;
-        let mut secrets = self.secrets.lock().expect("secrets");
-        secrets.retain(|(existing, _)| existing != name);
-        secrets.push((name.to_owned(), value.expose().to_owned()));
-        Ok(format!("secret-ref:{name}"))
-    }
-
     async fn find_provider(&self, name: &str) -> Result<Option<ProvisionedProvider>, StoreError> {
         self.step("find_provider", name)?;
         Ok(self
@@ -261,13 +252,13 @@ impl ConnectionStore for FakeStore {
         &self,
         name: &str,
         client_id: &str,
-        secret_ref: &str,
+        client_secret: &SecretString,
     ) -> Result<ProvisionedProvider, StoreError> {
         self.step("create_provider", name)?;
         self.providers.lock().expect("providers").push((
             name.to_owned(),
             client_id.to_owned(),
-            secret_ref.to_owned(),
+            client_secret.expose().to_owned(),
         ));
         Ok(ProvisionedProvider {
             reference: format!("provider-ref:{name}"),
@@ -327,15 +318,6 @@ impl ConnectionStore for FakeStore {
             .lock()
             .expect("providers")
             .retain(|(existing, _, _)| existing != name);
-        Ok(())
-    }
-
-    async fn delete_secret(&self, name: &str) -> Result<(), StoreError> {
-        self.step("delete_secret", name)?;
-        self.secrets
-            .lock()
-            .expect("secrets")
-            .retain(|(existing, _)| existing != name);
         Ok(())
     }
 }
@@ -924,8 +906,27 @@ fn each_side_and_its_deployment_policy_share_the_exact_action_set() {
         manifest["recipe"],
         json!(AwsConnectionStore::required_iam_actions())
     );
-    // Provider creation reads the client secret through the caller's permission after it is stored.
-    assert!(AwsConnectionStore::required_iam_actions().contains(&"secretsmanager:GetSecretValue"));
+    // The client secret is passed inline to a managed provider: nothing of ours stores, reads, or rewrites it. AWS
+    // creates and deletes the provider's own managed secret as the caller, so those two stay (on AgentCore's
+    // managed path only, as iam.tf grants them).
+    for refused in [
+        "secretsmanager:PutSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:TagResource",
+        "secretsmanager:GetSecretValue",
+    ] {
+        assert!(
+            !AwsConnectionStore::required_iam_actions().contains(&refused),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        AwsConnectionStore::required_iam_actions()
+            .into_iter()
+            .filter(|action| action.starts_with("secretsmanager:"))
+            .collect::<Vec<_>>(),
+        ["secretsmanager:CreateSecret", "secretsmanager:DeleteSecret"]
+    );
     assert_eq!(
         AwsConnectionStore::required_iam_actions()
             .into_iter()
@@ -958,31 +959,23 @@ async fn a_jira_service_connection_is_set_up_from_its_recipe_and_nothing_else() 
             target_ref: format!("target-ref:{}", names.target),
         }
     );
-    // In order: the secret, then the provider (looked for first), then the target (looked for first).
+    // In order: the provider (looked for first), then the target (looked for first). No secret of ours.
     assert_eq!(
         store.calls(),
         [
-            format!("put_secret {}", names.secret),
             format!("find_provider {}", names.provider),
             format!("create_provider {}", names.provider),
             format!("find_target {}", names.target),
             format!("create_target {}", names.target),
         ]
     );
-    // The secret store holds only the client secret; the provider gets the client ID and a reference to it.
-    assert_eq!(
-        *store.secrets.lock().expect("secrets"),
-        [(
-            names.secret.clone(),
-            r#"{"client_secret":"s3cr3t-never-shown"}"#.to_owned()
-        )]
-    );
+    // The provider gets the client ID and the client secret itself, which AgentCore keeps (managed, inline).
     assert_eq!(
         *store.providers.lock().expect("providers"),
         [(
             names.provider.clone(),
             "client-id-1".to_owned(),
-            format!("secret-ref:{}", names.secret)
+            "s3cr3t-never-shown".to_owned()
         )]
     );
     let targets = store.targets.lock().expect("targets");
@@ -999,16 +992,13 @@ async fn a_jira_service_connection_is_set_up_from_its_recipe_and_nothing_else() 
         names,
         ResourceNames::for_connection(PREFIX, "7f3c2a10-4b8e-4c1d-9a2f-5e6b7c8d9e02")
     );
-    for name in [&names.secret, &names.provider, &names.target] {
+    for name in [&names.provider, &names.target] {
         assert!(
             !name.contains("main") && !name.contains("jira") && !name.contains(CLOUD_ID),
             "{name}"
         );
     }
-    assert!(
-        names.secret.starts_with("example/connections/")
-            && names.provider.starts_with("example-connection-")
-    );
+    assert!(names.provider.starts_with("example-connection-"));
 }
 
 #[tokio::test]
@@ -1182,7 +1172,7 @@ async fn a_second_attempt_adopts_what_the_first_one_made() {
     assert_eq!(store.providers.lock().expect("providers").len(), 1);
     assert!(store.targets.lock().expect("targets").is_empty());
 
-    // The next pass finds the provider, makes only the target, and stores the secret under the same name.
+    // The next pass finds the provider and makes only the target.
     store.heal();
     store.calls.lock().expect("calls").clear();
     let outcome = run(&example, RECIPES, &TestKey::new(), &store).await;
@@ -1190,14 +1180,12 @@ async fn a_second_attempt_adopts_what_the_first_one_made() {
     assert_eq!(
         store.calls(),
         [
-            format!("put_secret {}", names.secret),
             format!("find_provider {}", names.provider),
             format!("find_target {}", names.target),
             format!("create_target {}", names.target),
         ]
     );
     assert_eq!(store.providers.lock().expect("providers").len(), 1);
-    assert_eq!(store.secrets.lock().expect("secrets").len(), 1);
 
     // A third pass, with everything there, makes nothing and answers the same references.
     store.calls.lock().expect("calls").clear();
@@ -1243,7 +1231,6 @@ async fn deletion_uses_only_derived_names_and_retries_from_the_first_resource_le
         "the completed first step stays complete"
     );
     assert!(!store.providers.lock().expect("providers").is_empty());
-    assert!(!store.secrets.lock().expect("secrets").is_empty());
 
     store.heal();
     store.calls.lock().expect("calls").clear();
@@ -1257,12 +1244,10 @@ async fn deletion_uses_only_derived_names_and_retries_from_the_first_resource_le
             format!("find_target {}", names.target),
             format!("find_provider {}", names.provider),
             format!("delete_provider {}", names.provider),
-            format!("delete_secret {}", names.secret),
         ],
     );
     assert!(store.targets.lock().expect("targets").is_empty());
     assert!(store.providers.lock().expect("providers").is_empty());
-    assert!(store.secrets.lock().expect("secrets").is_empty());
 
     store.calls.lock().expect("calls").clear();
     assert_eq!(
@@ -1275,7 +1260,6 @@ async fn deletion_uses_only_derived_names_and_retries_from_the_first_resource_le
         [
             format!("find_target {}", names.target),
             format!("find_provider {}", names.provider),
-            format!("delete_secret {}", names.secret),
         ],
     );
     assert!(
@@ -1290,7 +1274,6 @@ async fn deletion_uses_only_derived_names_and_retries_from_the_first_resource_le
 async fn each_kind_of_failure_ends_as_a_retry_or_a_fixed_plain_reason() {
     let example = jira();
     for call in [
-        "put_secret",
         "find_provider",
         "create_provider",
         "find_target",

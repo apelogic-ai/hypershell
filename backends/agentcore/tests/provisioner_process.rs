@@ -281,7 +281,7 @@ fn runtime_and_aws(
 }
 
 #[test]
-fn a_value_opened_by_the_deployed_provisioner_leaves_it_only_for_the_secret_store() {
+fn a_value_opened_by_the_deployed_provisioner_goes_only_to_agentcore_identity() {
     use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
     use base64::{
         Engine as _,
@@ -358,11 +358,19 @@ fn a_value_opened_by_the_deployed_provisioner_leaves_it_only_for_the_secret_stor
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let calls = called.try_iter().collect::<Vec<_>>();
 
-    // The value was really opened (the key service was asked) and the recipe went on to its first step, the
-    // secret store, which refused: the answer is the fixed reason for that, not the service's text.
+    // The value was really opened (the key service was asked) and the recipe went on to its first step,
+    // AgentCore Identity (where the provider will keep the client secret), which refused: the answer is the fixed
+    // reason for that, not the service's text. No secret store of ours is ever called.
+    assert!(
+        !calls.iter().any(|call| call.contains("secretsmanager")),
+        "{calls:?}"
+    );
     assert_eq!(
         calls,
-        ["kms:Decrypt", "secretsmanager.createsecret"],
+        [
+            "kms:Decrypt",
+            "POST /identities/GetOauth2CredentialProvider HTTP/1.1"
+        ],
         "{stdout}\n{stderr}"
     );
     assert!(answer.ends_with(
