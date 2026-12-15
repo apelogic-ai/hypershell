@@ -3,12 +3,27 @@ import { describe, expect, it, vi } from "vitest";
 
 const pathname = vi.hoisted(() => ({ value: "/backends" }));
 vi.mock("next/navigation", () => ({ usePathname: () => pathname.value }));
+// Each sidebar link's prefetch setting, by its href: a page loads only its own data, never every destination's.
+const prefetches = vi.hoisted(() => new Map<string, unknown>());
+vi.mock("next/link", () => ({
+  default: ({ prefetch, href, ...props }: { prefetch?: unknown; href: string } & Record<string, unknown>) => {
+    prefetches.set(href, prefetch);
+    return <a href={href} {...props} />;
+  },
+}));
 
 import { SidebarNav } from "./sidebar-nav";
 import { TenantCard } from "./tenant-card";
 import { UserFooter } from "./user-footer";
 
 describe("SidebarNav", () => {
+  it("prefetches no destination, so a page loads only its own data", () => {
+    prefetches.clear();
+    render(<><SidebarNav /><UserFooter name="Example Person" role="member" /></>);
+    expect(prefetches.size).toBeGreaterThan(5);
+    expect([...prefetches].filter(([, prefetch]) => prefetch !== false).map(([href]) => href)).toEqual([]);
+  });
+
   it("groups the screens that exist, in the prototype's order and labels", () => {
     render(<SidebarNav />);
     const groups = screen.getAllByRole("navigation").map((nav) => nav.getAttribute("aria-label"));

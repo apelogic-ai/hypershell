@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
@@ -88,4 +89,32 @@ test.describe("at desktop width", () => {
       await page.screenshot({ path: join(screenshotDirectory, "fixed-sidebar-desktop.png") });
     }
   });
+});
+
+test("a page loads only its own data; the sidebar prefetches no other destination", async ({ page }) => {
+  const requested: string[] = [];
+  page.on("request", (request) => requested.push(request.url()));
+  await page.goto("/runs");
+  await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
+  // Long enough for viewport prefetching, which Next starts as soon as links render.
+  await page.waitForTimeout(2_000);
+  // The sidebar's destinations, as its links name them.
+  const destinations = await page.locator("aside a[href], nav a[href]").evaluateAll((links) =>
+    [...new Set(links.map((link) => new URL((link as HTMLAnchorElement).href).pathname))]);
+  expect(destinations.length).toBeGreaterThan(4);
+  const prefetched = requested
+    .map((url) => new URL(url))
+    .filter((url) => url.searchParams.has("_rsc"))
+    .map((url) => url.pathname)
+    .filter((path) => path !== "/runs" && destinations.includes(path));
+  expect(prefetched).toEqual([]);
+  if (screenshotDirectory !== undefined) {
+    // The evidence: every request the page made, in order (path and the RSC marker only).
+    const list = requested.map((url) => {
+      const parsed = new URL(url);
+      return `${parsed.pathname}${parsed.searchParams.has("_rsc") ? " (_rsc)" : ""}`;
+    });
+    writeFileSync(join(screenshotDirectory, "network-runs.txt"), `${list.join("\n")}\n`);
+    await page.screenshot({ path: join(screenshotDirectory, "network-runs-desktop.png"), fullPage: true });
+  }
 });

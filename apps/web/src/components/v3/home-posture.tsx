@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 import type { ReactNode } from "react";
 
 import { initials } from "@/components/shell/initials.ts";

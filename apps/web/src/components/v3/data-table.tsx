@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 import { Fragment, type CSSProperties, type ReactNode } from "react";
 
 export interface DataTableRow {

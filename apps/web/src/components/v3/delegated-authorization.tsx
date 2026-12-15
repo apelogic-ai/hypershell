@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 import { useRouter } from "next/navigation";
 
 import { useNotifications } from "@/components/notifications.tsx";

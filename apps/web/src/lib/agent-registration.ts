@@ -60,7 +60,7 @@ export interface AgentTestRunInput {
 
 export type AgentTestRunResult =
   | { kind: "started"; requestId: string; status: "Pending" }
-  | { kind: "refused"; message: string };
+  | { kind: "refused"; message: string; findings?: true };
 
 export function agentLaunchers(
   backends: AgentBackendList,

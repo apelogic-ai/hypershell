@@ -1,7 +1,10 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { PendingTestRunView, RunDetailView, RunListView } from "./runs";
+import { PENDING_REFRESH_MS, PendingTestRunView, RunDetailView, RunListView } from "./runs";
+
+const navigation = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => navigation }));
 
 const run = {
   runId: "run-one",
@@ -422,6 +425,44 @@ describe("tool calls the gateway reported", () => {
   });
 });
 
+describe("a run's live status", () => {
+  it("refreshes a running run's page until it ends", () => {
+    vi.useFakeTimers();
+    try {
+      const running = detailOf({ status: "Running" });
+      const { rerender } = render(<RunDetailView detail={running} events={[]} />);
+      vi.advanceTimersByTime(PENDING_REFRESH_MS * 2);
+      expect(navigation.refresh).toHaveBeenCalledTimes(2);
+      navigation.refresh.mockClear();
+      for (const status of ["Completed", "Failed", "Refused", "Lost"]) {
+        rerender(<RunDetailView detail={detailOf({ status })} events={[]} />);
+        vi.advanceTimersByTime(PENDING_REFRESH_MS * 2);
+      }
+      expect(navigation.refresh).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the run list's live status", () => {
+  it("refreshes while any listed run hasn't ended, and not once all have", () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(<RunListView items={[run, { ...run, runId: "request-two", status: "Pending" }]} filters={{}} />);
+      vi.advanceTimersByTime(PENDING_REFRESH_MS);
+      expect(navigation.refresh).toHaveBeenCalledTimes(1);
+      navigation.refresh.mockClear();
+      rerender(<RunListView items={[{ ...run, status: "Completed" }, { ...run, runId: "request-two", status: "Failed" },
+        { ...run, runId: "run-three", status: "Lost" }]} filters={{}} />);
+      vi.advanceTimersByTime(PENDING_REFRESH_MS * 2);
+      expect(navigation.refresh).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("PendingTestRunView", () => {
   it("shows the safe request status while the same-ID run is not materialized", () => {
     render(<PendingTestRunView request={{
@@ -431,9 +472,28 @@ describe("PendingTestRunView", () => {
       expiresAt: "2026-12-12T04:01:00.000Z",
     }} />);
 
-    expect(screen.getByRole("heading", { name: "Run" })).toBeVisible();
-    expect(screen.getByText("Waiting for the backend…")).toBeVisible();
-    expect(screen.getByText("Pending")).toBeVisible();
-    expect(screen.getByText("run-request-1")).toBeVisible();
+    // The same form as a started run's page: one fact per row, never a grid of cells.
+    expect(screen.getByRole("heading", { name: "run-request-1" })).toBeVisible();
+    const facts = screen.getByRole("group", { name: "Run facts" });
+    expect(facts.tagName).toBe("DL");
+    expect([...facts.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Agent", "Status", "Expires"]);
+    expect(within(facts).getByText("Pending")).toBeVisible();
+    expect(document.body).not.toHaveTextContent(/Refresh this page|Waiting for the backend/u);
+  });
+
+  it("refreshes itself while the run hasn't started, and stops once it fails", () => {
+    vi.useFakeTimers();
+    try {
+      const request = { requestId: "run-request-1", agentId: "agent-one", phase: "Pending", expiresAt: "2026-12-12T04:01:00.000Z" };
+      const { rerender } = render(<PendingTestRunView request={request} />);
+      vi.advanceTimersByTime(PENDING_REFRESH_MS * 2);
+      expect(navigation.refresh).toHaveBeenCalledTimes(2);
+      navigation.refresh.mockClear();
+      rerender(<PendingTestRunView request={{ ...request, phase: "Failed", failureReason: "The backend could not prepare this run." }} />);
+      vi.advanceTimersByTime(PENDING_REFRESH_MS * 2);
+      expect(navigation.refresh).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

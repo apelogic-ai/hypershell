@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 import { notFound } from "next/navigation";
 import { Page } from "@/components/page.tsx";
 

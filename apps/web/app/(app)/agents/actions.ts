@@ -124,8 +124,15 @@ export async function startAgentTestRun(
     if (error instanceof UserApiError && error.status === 400) {
       return { kind: "refused", message: "Choose tools from this agent's tools, then try again." };
     }
+    if (error instanceof UserApiError && error.status === 409 && error.code === "BACKEND_UNAVAILABLE") {
+      return { kind: "refused", message: "This agent's backend doesn't start test runs." };
+    }
     if (error instanceof UserApiError && error.status === 409) {
-      return { kind: "refused", message: "This agent can't be test-run until its starts go through a checked entry." };
+      return {
+        kind: "refused",
+        message: "This agent can't be test-run until its starts go through a checked entry.",
+        findings: true,
+      };
     }
     return { kind: "refused", message: "The test run could not be started. Try again." };
   }

@@ -39,6 +39,20 @@ test("an API refusal keeps its status and never exposes the response body", asyn
   );
 });
 
+test("an API refusal carries the API's error code, never its reason text", async () => {
+  await assert.rejects(
+    userApiRequest(config, session, "/api/v1/agents/a/test-runs", undefined, 1_000, async () =>
+      Response.json({ code: "BACKEND_UNAVAILABLE", reason: "internal detail" }, { status: 409 })),
+    (error: unknown) => error instanceof UserApiError && error.status === 409 && error.code === "BACKEND_UNAVAILABLE" &&
+      !JSON.stringify({ ...error, message: error.message }).includes("internal detail"),
+  );
+  await assert.rejects(
+    userApiRequest(config, session, "/api/v1/agents", undefined, 1_000, async () =>
+      new Response("not json", { status: 502 })),
+    (error: unknown) => error instanceof UserApiError && error.status === 502 && error.code === undefined,
+  );
+});
+
 test("an expired user token requires sign-in before any request", async () => {
   let requests = 0;
   await assert.rejects(

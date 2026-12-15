@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 import { Suspense } from "react";
 
 import { Page } from "@/components/page.tsx";

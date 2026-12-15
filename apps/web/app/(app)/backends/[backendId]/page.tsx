@@ -1,5 +1,5 @@
 import { cache, Suspense } from "react";
-import Link from "next/link";
+import Link from "@/components/link.tsx";
 
 import { Page } from "@/components/page.tsx";
 import { SectionBoundary } from "@/components/section-boundary.tsx";
