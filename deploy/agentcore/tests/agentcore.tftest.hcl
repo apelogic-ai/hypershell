@@ -2891,6 +2891,7 @@ run "plans_entry_admission_and_runtime_closure" {
   assert {
     condition = (
       aws_bedrockagentcore_gateway_target.entry[0].gateway_identifier == aws_bedrockagentcore_gateway.entry[0].gateway_id &&
+      aws_bedrockagentcore_gateway_target.entry[0].description == "HyperShell governed entry" &&
       aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].agentcore_runtime[0].arn == aws_bedrockagentcore_agent_runtime.agent[0].agent_runtime_arn &&
       aws_bedrockagentcore_gateway_target.entry[0].target_configuration[0].http[0].agentcore_runtime[0].qualifier == "DEFAULT" &&
       length(aws_bedrockagentcore_gateway_target.entry[0].credential_provider_configuration[0].gateway_iam_role) == 1 &&
@@ -2975,6 +2976,8 @@ run "governs_two_existing_runtimes_without_creating_one" {
   assert {
     condition = (
       length(aws_bedrockagentcore_gateway_target.governed) == 2 &&
+      # Set explicitly: without one, AWS fills in the runtime's own description and every apply reports drift.
+      alltrue([for target in aws_bedrockagentcore_gateway_target.governed : target.description == "HyperShell governed entry"]) &&
       aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].agentcore_runtime[0].arn == "arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first" &&
       aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].target_configuration[0].http[0].agentcore_runtime[0].qualifier == "DEFAULT" &&
       one(aws_bedrockagentcore_gateway_target.governed["arn:aws:bedrock-agentcore:us-east-2:123456789012:runtime/first"].credential_provider_configuration[0].gateway_iam_role).service == null &&
