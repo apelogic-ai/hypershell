@@ -29,6 +29,7 @@ import { cardTone, graphNotReportedText, type BackendInventoryView } from "@/lib
 import {
   buildBackendMapModel,
   connectedNodeIds,
+  dimmedInGapsView,
   type BackendMapEdge,
   type BackendMapModel,
   type BackendMapNode,
@@ -439,7 +440,7 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
     data: {
       ...node.data,
       selected: node.id === selected,
-      dimmed: (active !== undefined && !active.has(node.id)) || (filter === "gaps" && !node.data.item.gap),
+      dimmed: (active !== undefined && !active.has(node.id)) || (filter === "gaps" && dimmedInGapsView(node.data.item)),
     },
   }));
   const reset = useCallback(() => {
@@ -505,7 +506,7 @@ function MobileColumn({ label, nodes, selected, active, gapsOnly, onSelect }: {
               <NodeCard
                 item={node}
                 selected={selected === node.id}
-                dimmed={(active !== undefined && !active.has(node.id)) || (gapsOnly && !node.gap)}
+                dimmed={(active !== undefined && !active.has(node.id)) || (gapsOnly && dimmedInGapsView(node))}
                 onFocus={() => {}}
                 showHandles={false}
                 showChips

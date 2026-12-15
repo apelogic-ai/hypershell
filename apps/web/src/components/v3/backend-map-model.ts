@@ -43,6 +43,13 @@ export interface BackendMapNode {
   slots?: MapGatewaySlot[];
   plans?: GovernancePlan[];
   href?: string;
+  /** An end of a model or tool call no gateway checks: shown in the gaps view with its bright, dashed edge. */
+  onUncheckedCall?: true;
+}
+
+/** Whether the gaps view dims this card: only one that is neither a gap nor an end of an unchecked call. */
+export function dimmedInGapsView(node: BackendMapNode): boolean {
+  return !node.gap && node.onUncheckedCall !== true;
 }
 
 export interface BackendMapEdge {
@@ -255,8 +262,9 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
     return graph.findings.filter((finding) =>
       finding.nodeIds.includes(node.id) || finding.nodeIds.some((id) => evidenceNodeIds.has(id)));
   };
+  // Any finding of its own keeps a node a box, an informational one too, so its finding stays listed on the map.
   const dispositions = new Map(graph.nodes.map((node) => [node.id,
-    disposition(node, graph, roles, nodeFindings(node).some((finding) => finding.severity !== "info"))]));
+    disposition(node, graph, roles, nodeFindings(node).length > 0)]));
   // Rows each owner gets from what belongs to it alone, in the graph's order.
   const ownedRows = new Map<string, MapFact[]>();
   for (const node of graph.nodes) {
@@ -317,6 +325,9 @@ export function buildBackendMapModel(view: BackendInventoryView): BackendMapMode
         ...(edge.relation === "reachesToolsVia" ? { route: "tool-path" } : {}),
         ...(edge.governance.state === "bypass" ? { path: "bypass" } : {}),
       });
+  const uncheckedCallEnds = new Set(edges.flatMap((edge) =>
+    dispositions.get(edge.target)?.as === "sink" ? [edge.source, edge.target] : []));
+  for (const node of nodes) if (uncheckedCallEnds.has(node.id)) node.onUncheckedCall = true;
   const nodeById = Object.fromEntries(nodes.map((node) => [node.id, node]));
   const columns = columnDefinitions
     .map(({ id, label, optional }) => ({ id, label, optional, nodeIds: nodes.filter((node) => node.column === id).map((node) => node.id) }))

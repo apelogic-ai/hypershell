@@ -159,6 +159,8 @@ test("the backend opens on the complete neutral relationship map", async ({ page
   // A gateway whose request slot isn't HyperShell's check stays lit; one with the check dims when nothing else is wrong.
   await expect(unknownGateway).toHaveAttribute("data-dimmed", "false");
   await expect(canvas.getByRole("button", { name: "Entry gateway triage-entry" })).toHaveAttribute("data-dimmed", "true");
+  // The agent's model call isn't checked: its model stays lit with the call, though it has no finding of its own.
+  await expect(canvas.getByRole("button", { name: "Model or tool litellm.example.test" })).toHaveAttribute("data-dimmed", "false");
   if (screenshotDirectory !== undefined) {
     await page.screenshot({ path: join(screenshotDirectory, "map-gaps-only-desktop.png"), fullPage: true });
   }
@@ -431,6 +433,7 @@ test.describe("at phone width", () => {
     }
     await page.getByRole("button", { name: "Gaps only" }).click();
     await expect(mobile.getByRole("button", { name: "Entry gateway triage-entry" })).toHaveAttribute("data-dimmed", "false");
+    await expect(mobile.getByRole("button", { name: "Model or tool litellm.example.test" })).toHaveAttribute("data-dimmed", "false");
     if (screenshotDirectory !== undefined) {
       await page.screenshot({ path: join(screenshotDirectory, "map-gaps-only-phone.png"), fullPage: true });
     }

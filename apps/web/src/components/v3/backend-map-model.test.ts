@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { BackendInventoryView } from "@/lib/backend-detail.ts";
 
-import { buildBackendMapModel, connectedNodeIds } from "./backend-map-model";
+import { buildBackendMapModel, connectedNodeIds, dimmedInGapsView } from "./backend-map-model";
 
 function view(): BackendInventoryView {
   return {
@@ -267,6 +267,30 @@ describe("backend map model", () => {
     // The graph is untouched: the inventory still lists every node, and no edge's state changed.
     const graph = withDependencies().inventory.graph!;
     expect(graph.edges.find((edge) => edge.id === "edge:model-review")?.governance.state).toBe("notApplicable");
+  });
+
+  // Review of 5f2d7a27: the gaps view keeps an unchecked call bright, so it keeps both of its cards visible too, even
+  // when neither has a finding (on desktop and phone alike, which both use dimmedInGapsView).
+  it("keeps a model or tool call's cards visible in the gaps view, without either having a finding", () => {
+    const model = buildBackendMapModel(withDependencies());
+    const support = model.nodeById["agent:support"]!;
+    const browser = model.nodeById["dependency:browser"]!;
+    expect([support.gap, browser.gap]).toEqual([false, false]);
+    expect(dimmedInGapsView(support)).toBe(false);
+    expect(dimmedInGapsView(browser)).toBe(false);
+    // A card on no gap and no unchecked call still dims, as before.
+    expect(dimmedInGapsView(model.nodeById["dependency:environment"]!)).toBe(true);
+  });
+
+  it("keeps a row candidate with only an informational finding as a box, its finding listed and not a gap", () => {
+    const shown = withDependencies();
+    shown.inventory.graph!.findings.push({
+      code: "memory_note", severity: "info", state: "open", summary: "The memory keeps events for 30 days.",
+      capability: "inventory", nodeIds: ["dependency:memory"], fix: "Nothing to do.", evidence: {},
+    });
+    const model = buildBackendMapModel(shown);
+    expect(model.nodeById["dependency:memory"]).toMatchObject({ gap: false, gaps: ["The memory keeps events for 30 days."] });
+    expect(model.nodeById["agent:review"]?.facts).not.toContainEqual({ label: "Memory", value: "Review notes" });
   });
 
   it("keeps a node with its own finding as a box on the map instead of folding it away", () => {
