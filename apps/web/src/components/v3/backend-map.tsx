@@ -72,6 +72,7 @@ const KINDS: Record<MapNodeKind, string> = {
   resource: "Resource",
   "tool-gateway": "Tool gateway",
   "tool-target": "Tool target",
+  sink: "Model or tool",
   "missing-entry": "Missing entry gateway",
 };
 const GOVERNANCE_BORDER: Record<MapGovernance, string> = {
@@ -91,6 +92,7 @@ function TypeIcon({ kind }: { kind: MapNodeKind }) {
       case "dependency": return <><path d="m8 2.5 5.5 5.5L8 13.5 2.5 8z" /><path d="M5.2 8h5.6" /></>;
       case "tool-gateway": return <><path d="M2.5 4.5h4v7h-4zM9.5 2.5h4v4h-4zM9.5 9.5h4v4h-4zM6.5 8h3" /></>;
       case "tool-target": return <><circle cx="8" cy="8" r="5.5" /><circle cx="8" cy="8" r="2" /></>;
+      case "sink": return <><path d="M8 2.5 13.5 5.5v5L8 13.5 2.5 10.5v-5z" /><path d="M2.5 5.5 8 8.5l5.5-3M8 8.5v5" /></>;
       case "missing-entry": return <><path d="M8 2.5 14 13H2z" /><path d="M8 6v3M8 11h.01" /></>;
       default: return <><circle cx="8" cy="8" r="5.5" /><path d="M6.5 6.5a1.7 1.7 0 1 1 2.3 1.6c-.8.3-.8.8-.8 1.4M8 11.5h.01" /></>;
     }
@@ -186,6 +188,24 @@ function ToolPathEdge({ sourceX, sourceY, targetX, targetY, markerEnd, style }: 
 
 const edgeTypes = { bypass: BypassEdge, "tool-path": ToolPathEdge };
 
+// The tallest column's node count, and how many rows the items on no path take under it (as many per row as there are
+// columns, so the row is no wider than the graph above it).
+const columnRows = (model: BackendMapModel) => Math.max(1, ...model.columns.map((column) => column.nodeIds.length));
+const standaloneRows = (model: BackendMapModel) =>
+  Math.ceil(model.standalone.length / Math.max(1, model.columns.length));
+const STANDALONE_GAP = 32;
+
+// An item on no path sits in its own row under the connected graph, left to right, never wired into it.
+function standalonePosition(model: BackendMapModel, id: string): { x: number; y: number } {
+  const index = model.standalone.indexOf(id);
+  const perRow = Math.max(1, model.columns.length);
+  return {
+    x: COLUMN_LEFT + (index % perRow) * (NODE_WIDTH + COLUMN_GAP),
+    y: COLUMN_TOP + columnRows(model) * (NODE_HEIGHT + ROW_GAP) + STANDALONE_GAP
+      + Math.floor(index / perRow) * (NODE_HEIGHT + ROW_GAP),
+  };
+}
+
 function fallbackNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"]): FlowNode[] {
   const rows = new Map<MapColumnId, number>();
   return model.nodes.map((item) => {
@@ -194,7 +214,7 @@ function fallbackNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"]):
     return {
       id: item.id,
       type: "map",
-      position: {
+      position: item.column === "standalone" ? standalonePosition(model, item.id) : {
         x: COLUMN_LEFT + columnIndex(model, item.column) * (NODE_WIDTH + COLUMN_GAP),
         y: COLUMN_TOP + row * (NODE_HEIGHT + ROW_GAP),
       },
@@ -219,7 +239,7 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
       "elk.layered.spacing.nodeNodeBetweenLayers": "24",
       "elk.padding": `[top=${COLUMN_TOP},left=${COLUMN_LEFT},bottom=30,right=${COLUMN_LEFT}]`,
     },
-    children: model.nodes.map((item) => ({
+    children: model.nodes.filter((item) => item.column !== "standalone").map((item) => ({
       id: item.id,
       width: NODE_WIDTH,
       height: NODE_HEIGHT,
@@ -240,7 +260,7 @@ async function elkNodes(model: BackendMapModel, onFocus: MapNodeData["onFocus"])
     return {
       id: item.id,
       type: "map",
-      position: {
+      position: item.column === "standalone" ? standalonePosition(model, item.id) : {
         x: COLUMN_LEFT + columnIndex(model, item.column) * (NODE_WIDTH + COLUMN_GAP),
         y: COLUMN_TOP + (rowById.get(item.id) ?? 0) * (NODE_HEIGHT + ROW_GAP),
       },
@@ -288,6 +308,7 @@ const LEGEND_KINDS: Array<{ kind: MapNodeKind; label: string; count: (model: Bac
   { kind: "dependency", label: "Dependency", count: (model) => model.nodes.filter((node) => node.kind === "dependency" || node.kind === "resource").length },
   { kind: "tool-gateway", label: "Tool gateway", count: (model) => model.nodes.filter((node) => node.kind === "tool-gateway").length },
   { kind: "tool-target", label: "Tool target", count: (model) => model.nodes.filter((node) => node.kind === "tool-target").length },
+  { kind: "sink", label: "Model or tool", count: (model) => model.nodes.filter((node) => node.kind === "sink").length },
 ];
 
 function MapLegend({ model }: { model: BackendMapModel }) {
@@ -348,8 +369,10 @@ function BackendMapCanvas({ model, selected, hovered, filter, onSelect, onHover,
   const [layout, setLayout] = useState<FlowNode[]>(initial);
   const canvasRef = useRef<HTMLDivElement>(null);
   const flowRef = useRef<HTMLDivElement>(null);
-  const rowCount = Math.max(1, ...model.columns.map((column) => column.nodeIds.length));
-  const minimumCanvasHeight = Math.max(220, COLUMN_TOP + rowCount * NODE_HEIGHT + (rowCount - 1) * ROW_GAP + 90);
+  const rowCount = columnRows(model);
+  const extraRows = standaloneRows(model);
+  const minimumCanvasHeight = Math.max(220, COLUMN_TOP + rowCount * NODE_HEIGHT + (rowCount - 1) * ROW_GAP + 90
+    + (extraRows === 0 ? 0 : STANDALONE_GAP + extraRows * (NODE_HEIGHT + ROW_GAP)));
   const [canvasHeight, setCanvasHeight] = useState(minimumCanvasHeight);
 
   useEffect(() => {
@@ -508,8 +531,8 @@ function DetailPanel({ backendId, node, onClose }: { backendId: string; node: Ba
       <div className="flex flex-wrap gap-1.5">{node.chips.map((chip) => <ToneChip key={chip.label} chip={chip} />)}</div>
       {/* The page-wide two-column list layout does not fit these label-and-value rows. */}
       <dl className="m-0 !block">
-        {node.facts.map((fact) => (
-          <div key={fact.label} className="flex justify-between gap-3 border-t border-row-line py-2 text-xs">
+        {node.facts.map((fact, index) => (
+          <div key={`${index}:${fact.label}`} className="flex justify-between gap-3 border-t border-row-line py-2 text-xs">
             <dt className="text-muted-foreground">{fact.label}</dt><dd className="m-0 text-right [overflow-wrap:anywhere]">{fact.value}</dd>
           </div>
         ))}
@@ -649,6 +672,16 @@ export function BackendMap({ view }: { view: BackendInventoryView }) {
               onSelect={setSelected}
             />
           ))}
+          {model.standalone.length === 0 ? null : (
+            <MobileColumn
+              label="Not on any path"
+              nodes={model.standalone.map((id) => model.nodeById[id]!)}
+              selected={selected}
+              active={active}
+              gapsOnly={filter === "gaps"}
+              onSelect={setSelected}
+            />
+          )}
         </div>
         <div className="hidden min-w-0 md:block">
           <ReactFlowProvider>

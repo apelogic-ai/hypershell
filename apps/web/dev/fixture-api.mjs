@@ -153,6 +153,7 @@ function governanceGraph(inventory) {
         targetNodeId: dependencyId,
         relation: "dependsOn",
         governance: { state: "notApplicable" },
+        detail: { dependency: "model" },
       });
     }
   }
@@ -198,6 +199,7 @@ function governanceGraph(inventory) {
         targetNodeId: environmentId,
         relation: "dependsOn",
         governance: { state: "notApplicable" },
+        detail: { dependency: "environment" },
       });
       runtimeNodeIds.set(harness.environment.runtimeArn, environmentId);
       nativeNodeIds.set(harness.environment.runtimeArn, environmentId);
@@ -217,18 +219,19 @@ function governanceGraph(inventory) {
         targetNodeId: modelId,
         relation: "dependsOn",
         governance: { state: "notApplicable" },
+        detail: { dependency: "model" },
       });
     }
     // Referenced memory and built-in tools, as the AgentCore driver draws them: one shared node each.
     const referenced = [
-      ...(harness.memory?.memoryArn === undefined ? [] : [{ arn: harness.memory.memoryArn, kind: "Memory", list: inventory.memories }]),
+      ...(harness.memory?.memoryArn === undefined ? [] : [{ arn: harness.memory.memoryArn, kind: "Memory", list: inventory.memories, use: "memory" }]),
       ...(harness.tools ?? []).flatMap((tool) => {
-        if (inventory.browsers?.some((item) => item.resourceArn === tool.resourceArn)) return [{ arn: tool.resourceArn, kind: "Browser", list: inventory.browsers }];
-        if (inventory.codeInterpreters?.some((item) => item.resourceArn === tool.resourceArn)) return [{ arn: tool.resourceArn, kind: "Code interpreter", list: inventory.codeInterpreters }];
+        if (inventory.browsers?.some((item) => item.resourceArn === tool.resourceArn)) return [{ arn: tool.resourceArn, kind: "Browser", list: inventory.browsers, use: "tool" }];
+        if (inventory.codeInterpreters?.some((item) => item.resourceArn === tool.resourceArn)) return [{ arn: tool.resourceArn, kind: "Code interpreter", list: inventory.codeInterpreters, use: "tool" }];
         return [];
       }),
     ];
-    for (const { arn: resourceArn, kind, list } of referenced) {
+    for (const { arn: resourceArn, kind, list, use } of referenced) {
       const resource = list?.find((item) => item.resourceArn === resourceArn);
       const dependencyId = `dependency:resource:${resourceArn}`;
       if (!nodes.some((node) => node.id === dependencyId)) {
@@ -247,6 +250,7 @@ function governanceGraph(inventory) {
         targetNodeId: dependencyId,
         relation: "dependsOn",
         governance: { state: "notApplicable" },
+        detail: { dependency: use },
       });
     }
   }
@@ -399,6 +403,40 @@ function governanceGraph(inventory) {
   }
 
   // A credential provider is drawn only when a tool target on the map uses it.
+  // Workload identities, as the AgentCore driver draws them: one node each, linked to its owner by exact ARN (a runtime,
+  // a gateway, or the harness whose environment runtime has it).
+  for (const workloadIdentity of inventory.workloadIdentities ?? []) {
+    const identityId = `identity:native:${workloadIdentity.workloadIdentityArn}`;
+    nodes.push({
+      id: identityId,
+      role: "identity",
+      displayName: workloadIdentity.name,
+      nativeKind: "Workload identity",
+      identity: { mode: "attested", note: "The backend reports this workload identity." },
+      nativeRef: workloadIdentity.workloadIdentityArn,
+    });
+    // A runtime a harness runs in isn't drawn: the harness owns its identity.
+    const runtimeOwner = (runtime) => {
+      const harness = (inventory.harnesses ?? []).find((candidate) => candidate.environment?.runtimeArn === runtime.agentRuntimeArn);
+      return harness === undefined ? `agent:runtime:${runtime.agentRuntimeId}` : `agent:harness:${harness.harnessId}`;
+    };
+    const owners = [
+      ...inventory.runtimes.filter((runtime) => runtime.workloadIdentityArn === workloadIdentity.workloadIdentityArn)
+        .map(runtimeOwner),
+      ...inventory.gateways.filter((gateway) => gateway.workloadIdentityArn === workloadIdentity.workloadIdentityArn)
+        .map((gateway) => `gateway:${gateway.gatewayId}`),
+    ].filter((owner) => nodes.some((node) => node.id === owner));
+    for (const owner of owners) {
+      edges.push({
+        id: `edge:${owner}:${identityId}:workload-identity`,
+        sourceNodeId: owner,
+        targetNodeId: identityId,
+        relation: "runsAsIdentity",
+        governance: { state: "notApplicable" },
+      });
+    }
+  }
+
   for (const provider of inventory.credentialProviders ?? []) {
     const targets = provider.targetRefs.flatMap((ref) => {
       const [gatewayArn, targetId] = ref.split("/target/");
@@ -423,6 +461,7 @@ function governanceGraph(inventory) {
         targetNodeId: providerId,
         relation: "dependsOn",
         governance: { state: "notApplicable" },
+        detail: { dependency: "credential" },
       });
     }
   }
@@ -585,6 +624,8 @@ function productionInventory() {
     endpoints: [{ agentRuntimeEndpointArn: `${arn("runtime", agent.agentRuntimeId)}/runtime-endpoint/DEFAULT`, id: "DEFAULT", name: "DEFAULT", status: "READY", liveVersion: "1" }],
   }));
   const [support, triage] = runtimes;
+  support.workloadIdentityArn = arn("workload-identity", "support-agent-identity");
+  triage.workloadIdentityArn = arn("workload-identity", "triage-agent-identity");
   if (state.inventory === "harness") {
     triage.governanceState = "ungoverned";
     triage.governanceGaps = [{
@@ -709,7 +750,7 @@ function productionInventory() {
         }] : []),
         {
           gatewayArn: arn("gateway", "ticket-tools-m7"), gatewayId: "ticket-tools-m7", name: "ticket-tools", status: "READY",
-          authorizerType: "NONE", interceptors: [],
+          authorizerType: "NONE", interceptors: [], workloadIdentityArn: arn("workload-identity", "ticket-tools-identity"),
           interceptorSlots: {
             request: { classification: "unknown", reason: "The configured request function could not be verified." },
             response: { classification: "unknown", reason: "The configured response function could not be verified." },
@@ -723,7 +764,14 @@ function productionInventory() {
           ],
         },
       ],
-      policyEngines: [], workloadIdentities: [],
+      policyEngines: [],
+      // One per runtime and gateway (AgentCore creates them), and one no resource uses any more.
+      workloadIdentities: [
+        { name: "support-agent-identity", workloadIdentityArn: arn("workload-identity", "support-agent-identity") },
+        { name: "triage-agent-identity", workloadIdentityArn: arn("workload-identity", "triage-agent-identity") },
+        { name: "ticket-tools-identity", workloadIdentityArn: arn("workload-identity", "ticket-tools-identity") },
+        { name: "retired-agent-identity", workloadIdentityArn: arn("workload-identity", "retired-agent-identity") },
+      ],
       memories: [{ resourceArn: arn("memory", "managed-triage-memory-m6"), resourceId: "managed-triage-memory-m6", name: "Triage memory", status: "ACTIVE" }],
       browsers: [{ resourceArn: arn("browser", "managed-browser-b2"), resourceId: "managed-browser-b2", name: "Research browser", status: "READY" }],
       codeInterpreters: [{ resourceArn: arn("code-interpreter", "managed-code-c4"), resourceId: "managed-code-c4", name: "Analysis sandbox", status: "READY" }],

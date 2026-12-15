@@ -50,7 +50,7 @@ async function expectReadOnly(page: Page) {
   const buttons = page.locator("main").getByRole("button");
   await expect(buttons.filter({ hasText: "Scan now" })).toHaveCount(1);
   for (const label of await buttons.evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") || item.textContent?.trim()))) {
-    expect(label).toMatch(/^(Scan now|Scanning…|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Caller|Entry gateway|Agent|Dependency|Resource|Tool gateway|Tool target) .+)$/u);
+    expect(label).toMatch(/^(Scan now|Scanning…|All paths|Gaps only|Zoom ([Ii]n|[Oo]ut)|Reset layout|Close|(Caller|Entry gateway|Agent|Dependency|Resource|Tool gateway|Tool target|Model or tool) .+)$/u);
   }
 }
 
@@ -96,15 +96,19 @@ test("the backend opens on the complete neutral relationship map", async ({ page
   await expect(metadata.getByText("Mode", { exact: true }).locator("+ dd")).toHaveText("Discovery and governance");
 
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
-  await expect(tabs.getByRole("link")).toHaveText(["Map", "Inventory 25", "Findings 6", "Governor"]);
+  await expect(tabs.getByRole("link")).toHaveText(["Map", "Inventory 29", "Findings 6", "Governor"]);
   await expect(tabs.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
 
   const canvas = page.getByTestId("backend-map-canvas");
   await expect(page.getByRole("application", { name: "Backend relationship map" })).toBeVisible();
   await expect(canvas.locator(".react-flow__node")).toHaveCount(13);
-  await expect(canvas.locator(".react-flow__edge")).toHaveCount(10);
+  await expect(canvas.locator(".react-flow__edge")).toHaveCount(9);
   await expect(canvas.getByRole("button", { name: "Agent Customer support agent" })).toContainText("AgentCore runtime");
-  await expect(canvas.getByRole("button", { name: "Dependency litellm.example.test" })).toContainText("Model endpoint");
+  // A model is a sink after the tool targets; the agent's call to it is not checked.
+  await expect(canvas.getByRole("button", { name: "Model or tool litellm.example.test" })).toContainText("Model endpoint");
+  // An identity that belongs to one resource is a row in its details, not a box; one no resource uses sits on its own.
+  await expect(canvas.getByRole("button", { name: /support-agent-identity|ticket-tools-identity/u })).toHaveCount(0);
+  await expect(canvas.getByRole("button", { name: "Dependency retired-agent-identity" })).toBeVisible();
   await expect(canvas.getByRole("button", { name: /Inventory evidence|Runtime start boundary/u })).toHaveCount(0);
   const centerY = async (locator: Locator) => {
     const box = await locator.boundingBox();
@@ -120,7 +124,7 @@ test("the backend opens on the complete neutral relationship map", async ({ page
   await expect(canvas.getByRole("button", { name: "Tool target tickets" })).toContainText("OPEN_API_SCHEMA");
 
   const legend = page.getByLabel("Map legend");
-  await expect(legend).toHaveText(/Caller4.*Entry gateway2.*Agent2.*Dependency2.*Tool gateway1.*Tool target2/u);
+  await expect(legend).toHaveText(/Caller4.*Entry gateway2.*Agent2.*Dependency1.*Tool gateway1.*Tool target2.*Model or tool1/u);
   await expect(legend).toHaveText(/Enforced.*Audit only \/ fails open.*Not checked \/ bypass.*Not applicable/u);
   await expect(page.getByTestId("backend-map-column-labels")).toHaveCount(0);
   const freeEntry = canvas.getByRole("button", { name: "Entry gateway support-entry" });
@@ -178,11 +182,11 @@ for (const inventory of ["reported", "harness"]) {
 test("the Inventory tab lists resources, coverage and details", async ({ page }) => {
   await page.goto(`${PRODUCTION}?tab=inventory`);
   const tabs = page.getByRole("navigation", { name: "Backend sections" });
-  await expect(tabs.getByRole("link", { name: "Inventory 25" })).toHaveAttribute("aria-current", "page");
+  await expect(tabs.getByRole("link", { name: "Inventory 29" })).toHaveAttribute("aria-current", "page");
 
   const resources = page.getByRole("table", { name: "Resources" });
   await expect(resources.getByRole("columnheader")).toHaveText(["Resource", "Role", "Type", "Status", "Findings"]);
-  await expect(resources.getByRole("row")).toHaveCount(26);
+  await expect(resources.getByRole("row")).toHaveCount(30);
   const rows = await Promise.all(await rowTexts(resources));
   expect(rows.find((cells) => cells[0]?.includes("Customer support agent"))?.slice(1)).toEqual([
     "Agent", "AgentCore runtime", "Ready", "1",
@@ -236,7 +240,7 @@ test("Scan now keeps the current neutral tab and refreshes its count", async ({ 
   await expect(page.getByRole("button", { name: "Scanning…" })).toHaveAttribute("data-scan", "waiting");
   await setFixture("scan=done&inventory=callers");
   await expect(page.getByRole("button", { name: "Scan now" })).toBeEnabled({ timeout: 15_000 });
-  await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link", { name: "Inventory 30" }))
+  await expect(page.getByRole("navigation", { name: "Backend sections" }).getByRole("link", { name: "Inventory 34" }))
     .toHaveAttribute("aria-current", "page");
   expect(page.url()).toBe(address);
 });
@@ -298,16 +302,21 @@ test("the managed-harness map keeps bypass, type and gateway-slot cues readable 
   await expectSmoothEdges(canvas);
   const toolPath = canvas.locator('[data-testid="rf__edge-edge:agent:harness:managed-triage-h3:gateway:ticket-tools-m7:tools"]');
   await expect(toolPath).toBeVisible();
-  // Referenced memory, built-in tools and the tool target's credential provider are drawn; nothing unreferenced is.
+  // Built-in tools the harness calls are sinks; its own memory and identity, and the tool target's only credential
+  // provider, are rows on them; nothing unreferenced is drawn.
   for (const [name, kind] of [
-    ["Triage memory", "Memory"],
     ["Research browser", "Browser"],
     ["Analysis sandbox", "Code interpreter"],
-    ["tickets-oauth", "OAuth credential provider"],
   ] as const) {
-    await expect(canvas.getByRole("button", { name: `Dependency ${name}` })).toContainText(kind);
+    await expect(canvas.getByRole("button", { name: `Model or tool ${name}` })).toContainText(kind);
   }
-  await expect(canvas.getByRole("button", { name: "Dependency unused-key" })).toHaveCount(0);
+  await expect(canvas.getByRole("button", { name: /Triage memory|tickets-oauth|unused-key|triage-agent-identity/u })).toHaveCount(0);
+  await harness.click();
+  const harnessPanel = page.getByRole("complementary", { name: "Managed ticket triage details" });
+  for (const [label, value] of [["Memory", "Triage memory"], ["Workload identity", "triage-agent-identity"]] as const) {
+    await expect(harnessPanel.getByText(label, { exact: true }).locator("+ dd")).toHaveText(value);
+  }
+  await page.keyboard.press("Escape");
   const entry = canvas.getByRole("button", { name: "Entry gateway triage-entry" });
   await expect(entry).toContainText("request◆");
   await expect(entry).toContainText("response○");
@@ -369,9 +378,10 @@ test.describe("at phone width", () => {
     const mobile = page.getByTestId("backend-map-mobile");
     await expect(mobile.getByRole("region", { name: "Callers" }).getByRole("button")).toHaveCount(4);
     await expect(mobile.getByRole("region", { name: "Agents" }).getByRole("button")).toHaveCount(2);
-    await expect(mobile.getByRole("region", { name: "Dependencies" }).getByRole("button")).toHaveCount(1);
-    // The credential provider only a tool target uses sits after the tool targets.
-    await expect(mobile.getByRole("region", { name: "Used by tool targets" }).getByRole("button")).toHaveCount(1);
+    // The model is a sink; the identity no resource uses has its own section; the rest are rows on their owners.
+    await expect(mobile.getByRole("region", { name: "Models and tools" }).getByRole("button")).toHaveCount(1);
+    await expect(mobile.getByRole("region", { name: "Not on any path" }).getByRole("button")).toHaveCount(1);
+    await expect(mobile.getByRole("region", { name: "Dependencies" })).toHaveCount(0);
     await mobile.getByRole("button", { name: "Agent Customer support agent" }).click();
     await expect(page.getByRole("complementary", { name: "Customer support agent details" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

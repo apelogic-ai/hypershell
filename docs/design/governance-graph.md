@@ -85,13 +85,15 @@ Known relations have these directions. Relations remain open strings, so another
 | --- | --- | --- | --- |
 | `starts` | `caller` or `entry` | `entry` or `agent` | The source can begin execution through the target. Known paths are caller to entry, caller directly to agent, and entry to agent. |
 | `reachesToolsVia` | `agent` or `instance` | `toolGateway` | The agent or instance reaches tools through this gateway. |
-| `dependsOn` | `agent` or `instance` | `dependency` | The source uses the model, image, memory, workspace, or other dependency. |
-| `runsAsIdentity` | `agent` or `instance` | `identity` | The source executes with the target identity. |
+| `dependsOn` | `agent`, `instance`, or `toolTarget` | `dependency` | The source uses the model, image, memory, workspace, or other dependency. |
+| `runsAsIdentity` | `agent`, `instance`, `entry`, or `toolGateway` | `identity` | The source executes with the target identity. |
 | `instanceOf` | `instance` | `agent` | The execution instance belongs to the durable agent. |
 | `controls` | `control` | `entry`, `agent`, `instance`, `toolGateway`, `toolTarget`, `dependency`, or `identity` | The control is attached to the target resource. A governed path still names that control directly with `checkNodeId`; consumers do not infer path enforcement from this relation alone. |
 | `targets` | `toolGateway` | `toolTarget` | The gateway routes requests to the target behind it. |
 
 Known relations include `starts`, `reachesToolsVia`, `dependsOn`, `runsAsIdentity`, `instanceOf`, `controls`, and `targets`. Every edge carries a governance state, including edges that are merely descriptive.
+
+A `dependsOn` edge may say what its dependency is for in `detail.dependency`: `model`, `tool`, `memory`, `credential`, or `environment`. It is data, like the edge itself (`notApplicable`), and lets a view place a dependency without reading its display kind. The web map draws a model or tool as a sink the source acts on; a memory, credential, or identity that only one resource uses as a row on that resource; and anything else, including an unmarked dependency, apart from the paths. Consumers must handle a missing or unknown value.
 
 | State | Required semantics | Generic example |
 | --- | --- | --- |
