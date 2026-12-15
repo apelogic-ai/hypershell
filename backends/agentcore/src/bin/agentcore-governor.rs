@@ -193,7 +193,6 @@ async fn main() -> Result<(), lambda_runtime::Error> {
         };
         let setup = target.map(|(gateway_id, prefix)| {
             let store = AwsConnectionStore::new(
-                SecretsClient::new(&sdk_config),
                 ControlClient::new(&sdk_config),
                 gateway_id,
                 prefix.clone(),

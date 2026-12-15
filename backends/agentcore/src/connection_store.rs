@@ -1,5 +1,6 @@
-//! Where a recipe's resources are made on AWS: the secret in Secrets Manager, the credential provider in
-//! AgentCore Identity, and the target on the install's one tool gateway. Every name comes from the caller, which
+//! Where a recipe's resources are made on AWS: the credential provider in AgentCore Identity, which keeps the
+//! client secret itself (managed, passed inline), and the target on the install's one tool gateway. There is no
+//! secret of ours: AgentCore's token vault is the one credential store. Every name comes from the caller, which
 //! derives it from the connection's ID; the gateway and the tag come from the install's configuration.
 
 use aws_sdk_bedrockagentcorecontrol::{
@@ -8,10 +9,9 @@ use aws_sdk_bedrockagentcorecontrol::{
         ApiSchemaConfiguration, AtlassianOauth2ProviderConfigInput, CredentialProvider,
         CredentialProviderConfiguration, CredentialProviderType, CredentialProviderVendorType,
         McpTargetConfiguration, OAuthCredentialProvider, OAuthGrantType, Oauth2ProviderConfigInput,
-        SecretReference, SecretSourceType, TargetConfiguration,
+        SecretSourceType, TargetConfiguration,
     },
 };
-use aws_sdk_secretsmanager::{Client as SecretsClient, types::Tag};
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use hypershell_governor_core::SecretString;
 
@@ -20,7 +20,6 @@ use crate::connection_recipe::{ConnectionStore, StoreError, TargetGrant};
 /// The tag every resource of a connection carries, with the install's name prefix as its value. The
 /// provisioner's permissions to create are conditioned on it.
 pub const INSTALL_TAG: &str = "hypershell-install";
-const SECRET_JSON_KEY: &str = "client_secret";
 
 /// Sorts an AWS failure by its error code alone; the message is never read.
 #[must_use]
@@ -66,14 +65,8 @@ fn provider_belongs_to_install(
         == Some(install)
 }
 
-fn secret_belongs_to_install(tags: &[Tag], install: &str) -> bool {
-    tags.iter()
-        .any(|tag| tag.key() == Some(INSTALL_TAG) && tag.value() == Some(install))
-}
-
 #[derive(Clone)]
 pub struct AwsConnectionStore {
-    secrets: SecretsClient,
     control: ControlClient,
     gateway_id: String,
     install: String,
@@ -87,14 +80,8 @@ pub struct AwsConnectionProviderCleanup {
 
 impl AwsConnectionStore {
     #[must_use]
-    pub fn new(
-        secrets: SecretsClient,
-        control: ControlClient,
-        gateway_id: String,
-        install: String,
-    ) -> Self {
+    pub fn new(control: ControlClient, gateway_id: String, install: String) -> Self {
         Self {
-            secrets,
             control,
             gateway_id,
             install,
@@ -104,15 +91,12 @@ impl AwsConnectionStore {
     /// The IAM actions this type calls or AWS enforces as dependencies. The deployment policy is
     /// tested against this list.
     #[must_use]
-    pub const fn required_iam_actions() -> [&'static str; 16] {
+    pub const fn required_iam_actions() -> [&'static str; 12] {
         [
+            // Not called here: AgentCore creates and deletes a managed provider's own secret as the caller, on its
+            // managed path only (bedrock-agentcore-identity!default/oauth2/<provider>-*). Nothing of ours is stored.
             "secretsmanager:CreateSecret",
-            "secretsmanager:PutSecretValue",
-            "secretsmanager:DescribeSecret",
-            "secretsmanager:TagResource",
             "secretsmanager:DeleteSecret",
-            // Provider creation reads the client secret through the caller's permission.
-            "secretsmanager:GetSecretValue",
             "bedrock-agentcore:CreateOauth2CredentialProvider",
             // AWS enforces this for provider creation although its service-authorization reference omits it.
             "bedrock-agentcore:CreateTokenVault",
@@ -201,40 +185,6 @@ async fn delete_owned_provider(
 }
 
 impl ConnectionStore for AwsConnectionStore {
-    async fn put_secret(&self, name: &str, value: &SecretString) -> Result<String, StoreError> {
-        let tag = Tag::builder().key(INSTALL_TAG).value(&self.install).build();
-        match self
-            .secrets
-            .create_secret()
-            .name(name)
-            .secret_string(value.expose())
-            .tags(tag)
-            .send()
-            .await
-        {
-            Ok(created) => created.arn.ok_or(StoreError::Unavailable),
-            Err(error) if error.code() == Some("ResourceExistsException") => {
-                // An earlier attempt made it: the value is replaced, and its reference read back.
-                self.secrets
-                    .put_secret_value()
-                    .secret_id(name)
-                    .secret_string(value.expose())
-                    .send()
-                    .await
-                    .map_err(|error| failed(&error))?;
-                self.secrets
-                    .describe_secret()
-                    .secret_id(name)
-                    .send()
-                    .await
-                    .map_err(|error| failed(&error))?
-                    .arn
-                    .ok_or(StoreError::Unavailable)
-            }
-            Err(error) => Err(failed(&error)),
-        }
-    }
-
     async fn find_provider(
         &self,
         name: &str,
@@ -259,18 +209,13 @@ impl ConnectionStore for AwsConnectionStore {
         &self,
         name: &str,
         client_id: &str,
-        secret_ref: &str,
+        client_secret: &SecretString,
     ) -> Result<crate::connection_recipe::ProvisionedProvider, StoreError> {
-        let secret = SecretReference::builder()
-            .secret_id(secret_ref)
-            .json_key(SECRET_JSON_KEY)
-            .build()
-            .map_err(|_| StoreError::Refused)?;
-        // The client secret is read by AgentCore from the secret store; it is not sent here.
+        // The client secret goes to AgentCore inline, and AgentCore keeps it (managed): no store of ours holds it.
         let config = AtlassianOauth2ProviderConfigInput::builder()
             .client_id(client_id)
-            .client_secret_source(SecretSourceType::External)
-            .client_secret_config(secret)
+            .client_secret(client_secret.expose())
+            .client_secret_source(SecretSourceType::Managed)
             .build()
             .map_err(|_| StoreError::Refused)?;
         let created = self
@@ -373,40 +318,13 @@ impl ConnectionStore for AwsConnectionStore {
     async fn delete_provider(&self, name: &str, provider_ref: &str) -> Result<(), StoreError> {
         delete_owned_provider(&self.control, &self.install, name, provider_ref).await
     }
-
-    async fn delete_secret(&self, name: &str) -> Result<(), StoreError> {
-        let found = match self.secrets.describe_secret().secret_id(name).send().await {
-            Ok(found) => found,
-            Err(error) if error.code() == Some("ResourceNotFoundException") => return Ok(()),
-            Err(error) => return Err(failed(&error)),
-        };
-        if !secret_belongs_to_install(found.tags(), &self.install) {
-            return Err(StoreError::Refused);
-        }
-        match self
-            .secrets
-            .delete_secret()
-            .secret_id(name)
-            .force_delete_without_recovery(true)
-            .send()
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) if error.code() == Some("ResourceNotFoundException") => Ok(()),
-            Err(error) => Err(failed(&error)),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
-    use aws_sdk_secretsmanager::types::Tag;
-
-    use super::{
-        INSTALL_TAG, provider_belongs_to_install, secret_belongs_to_install, target_is_exact,
-    };
+    use super::{INSTALL_TAG, provider_belongs_to_install, target_is_exact};
 
     #[test]
     fn target_deletion_requires_the_reference_found_under_the_derived_name_in_this_gateway() {
@@ -423,16 +341,5 @@ mod tests {
         tags.clear();
         assert!(!provider_belongs_to_install(Some(&tags), "this-install"));
         assert!(!provider_belongs_to_install(None, "this-install"));
-    }
-
-    #[test]
-    fn secret_deletion_refuses_a_missing_or_different_install_tag() {
-        let tags = [Tag::builder()
-            .key(INSTALL_TAG)
-            .value("this-install")
-            .build()];
-        assert!(secret_belongs_to_install(&tags, "this-install"));
-        assert!(!secret_belongs_to_install(&tags, "another-install"));
-        assert!(!secret_belongs_to_install(&[], "this-install"));
     }
 }

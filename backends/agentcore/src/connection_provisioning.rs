@@ -311,10 +311,7 @@ pub async fn delete_connection(
         Ok(None) => {}
         Err(error) => return DeleteOutcome::from_store(error),
     }
-    match store.delete_secret(&names.secret).await {
-        Ok(()) => DeleteOutcome::Deleted,
-        Err(error) => DeleteOutcome::from_store(error),
-    }
+    DeleteOutcome::Deleted
 }
 
 /// Unwraps data keys with the install's connection key in KMS. The private key never leaves KMS.

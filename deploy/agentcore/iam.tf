@@ -142,11 +142,12 @@ locals {
   runtime_log_group_arn    = local.create_install_runtime ? "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/runtimes/${local.names.runtime}-*" : ""
 
   # What a connection recipe makes, by the names the provisioner derives: the install's prefix, then a part of
-  # a hash of the connection's ID (backends/agentcore/src/connection_recipe.rs). The tool gateway's role reads
-  # the same secrets and providers when a governed run calls a connection's tool.
+  # a hash of the connection's ID (backends/agentcore/src/connection_recipe.rs). A provider keeps its client
+  # secret itself (managed): AgentCore stores it at bedrock-agentcore-identity!default/oauth2/<provider>-*, and the
+  # tool gateway's role reads it there when a governed run calls a connection's tool. No secret of ours exists.
   connection_arn_prefix                        = "arn:${data.aws_partition.current.partition}"
   connection_account                           = "${var.aws_region}:${data.aws_caller_identity.current.account_id}"
-  connection_secret_arn_pattern                = "${local.connection_arn_prefix}:secretsmanager:${local.connection_account}:secret:${var.name_prefix}/connections/*"
+  connection_managed_secret_arn_pattern        = "${local.connection_arn_prefix}:secretsmanager:${local.connection_account}:secret:bedrock-agentcore-identity!default/oauth2/${var.name_prefix}-connection-*"
   connection_token_vault_arn                   = "${local.connection_arn_prefix}:bedrock-agentcore:${local.connection_account}:token-vault/default"
   connection_provider_arn_pattern              = "${local.connection_token_vault_arn}/oauth2credentialprovider/${var.name_prefix}-connection-*"
   connection_gateway_arn_pattern               = var.discovery_only ? "" : "${local.connection_arn_prefix}:bedrock-agentcore:${local.connection_account}:gateway/${local.names.gateway}-*"
@@ -478,31 +479,15 @@ locals {
           }
         },
         ],
-        # What a recipe makes: a secret under the install's own path, a credential provider under the install's
-        # own name, and a target on the install's one tool gateway. A live provider-creation proof confirmed
-        # AgentCore Identity retrieves the external client secret through a forward access session, so the
-        # read is limited to requests that AWS records as called through AgentCore.
+        # What a recipe makes: a credential provider under the install's own name, holding its client secret
+        # itself (managed, passed inline), and a target on the install's one tool gateway. AgentCore creates and
+        # deletes the provider's own secret as the caller, so the provisioner may do exactly that, on AgentCore's
+        # managed path for the install's providers only. It writes, reads and keeps no secret of its own.
         [
           {
-            Effect = "Allow"
-            Action = [
-              "secretsmanager:CreateSecret",
-              "secretsmanager:PutSecretValue",
-              "secretsmanager:DescribeSecret",
-              "secretsmanager:TagResource",
-              "secretsmanager:DeleteSecret",
-            ]
-            Resource = [local.connection_secret_arn_pattern]
-          },
-          {
             Effect   = "Allow"
-            Action   = ["secretsmanager:GetSecretValue"]
-            Resource = [local.connection_secret_arn_pattern]
-            Condition = {
-              "ForAnyValue:StringEquals" = {
-                "aws:CalledVia" = ["bedrock-agentcore.amazonaws.com"]
-              }
-            }
+            Action   = ["secretsmanager:CreateSecret", "secretsmanager:DeleteSecret"]
+            Resource = [local.connection_managed_secret_arn_pattern]
           },
           {
             Effect   = "Allow"
@@ -600,9 +585,10 @@ locals {
             ]
           },
           {
+            # AgentCore reads a managed provider's client secret with the gateway's credentials at call time.
             Effect   = "Allow"
             Action   = ["secretsmanager:GetSecretValue"]
-            Resource = [local.connection_secret_arn_pattern]
+            Resource = [local.connection_managed_secret_arn_pattern]
           },
       ])
     }

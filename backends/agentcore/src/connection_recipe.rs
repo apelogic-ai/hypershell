@@ -221,10 +221,6 @@ pub fn configured_recipes(listed: Option<&str>) -> Vec<Recipe> {
 pub struct NoStore;
 
 impl ConnectionStore for NoStore {
-    async fn put_secret(&self, _: &str, _: &SecretString) -> Result<String, StoreError> {
-        Err(StoreError::NotAllowed)
-    }
-
     async fn find_provider(&self, _: &str) -> Result<Option<ProvisionedProvider>, StoreError> {
         Err(StoreError::NotAllowed)
     }
@@ -233,7 +229,7 @@ impl ConnectionStore for NoStore {
         &self,
         _: &str,
         _: &str,
-        _: &str,
+        _: &SecretString,
     ) -> Result<ProvisionedProvider, StoreError> {
         Err(StoreError::NotAllowed)
     }
@@ -258,10 +254,6 @@ impl ConnectionStore for NoStore {
     }
 
     async fn delete_provider(&self, _: &str, _: &str) -> Result<(), StoreError> {
-        Err(StoreError::NotAllowed)
-    }
-
-    async fn delete_secret(&self, _: &str) -> Result<(), StoreError> {
         Err(StoreError::NotAllowed)
     }
 }
@@ -371,7 +363,6 @@ pub fn connection_declarations(recipes: &[Recipe]) -> Vec<Value> {
 /// The names of a connection's resources, derived from its ID and the install's prefix and from nothing else.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResourceNames {
-    pub secret: String,
     pub provider: String,
     pub target: String,
 }
@@ -385,7 +376,6 @@ impl ResourceNames {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         Self {
-            secret: format!("{prefix}/connections/{short}"),
             provider: format!("{prefix}-connection-{short}"),
             target: format!("connection-{short}"),
         }
@@ -403,15 +393,10 @@ pub enum StoreError {
     Refused,
 }
 
-/// Where a recipe's resources are made. Each call names the resource; none takes a name from a request.
+/// Where a recipe's resources are made. Each call names the resource; none takes a name from a request. The one
+/// credential store is AgentCore's: a client secret goes to the provider inline and is kept there (managed), never
+/// in a store of ours.
 pub trait ConnectionStore: Send + Sync {
-    /// Stores the secret under the name, replacing the value when the name exists. Returns its reference.
-    fn put_secret(
-        &self,
-        name: &str,
-        value: &SecretString,
-    ) -> impl Future<Output = Result<String, StoreError>> + Send;
-
     fn find_provider(
         &self,
         name: &str,
@@ -421,7 +406,7 @@ pub trait ConnectionStore: Send + Sync {
         &self,
         name: &str,
         client_id: &str,
-        secret_ref: &str,
+        client_secret: &SecretString,
     ) -> impl Future<Output = Result<ProvisionedProvider, StoreError>> + Send;
 
     fn find_target(
@@ -446,15 +431,12 @@ pub trait ConnectionStore: Send + Sync {
         target_ref: &str,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
-    /// Deletes the exact tagged provider found under the derived name.
+    /// Deletes the exact tagged provider found under the derived name, and with it the secret AgentCore keeps.
     fn delete_provider(
         &self,
         name: &str,
         provider_ref: &str,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
-
-    /// Deletes the tagged secret under the derived name; an absent secret is already deleted.
-    fn delete_secret(&self, name: &str) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
 /// The opaque references a provisioned connection reports.
@@ -514,20 +496,16 @@ pub async fn set_up(
     let client_secret = fields
         .get("clientSecret")
         .ok_or(SetupError::Refused(Refusal::WrongFields))?;
-    // The secret store holds the secret from here on; nothing below this line needs it.
-    let stored = SecretString::new(json!({ "client_secret": client_secret.expose() }).to_string());
-    let secret_ref = store.put_secret(&names.secret, &stored).await?;
-    drop(stored);
-    drop(fields);
-
+    // AgentCore keeps the client secret with the provider (managed, inline); nothing below this needs it.
     let provider = match store.find_provider(&names.provider).await? {
         Some(existing) => existing,
         None => {
             store
-                .create_provider(&names.provider, &client_id, &secret_ref)
+                .create_provider(&names.provider, &client_id, client_secret)
                 .await?
         }
     };
+    drop(fields);
     let target_ref = match store.find_target(&names.target).await? {
         Some(existing) => existing,
         None => {
