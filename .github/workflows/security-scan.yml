@@ -1,0 +1,64 @@
+name: Security scan
+
+# Scans backends/Cargo.lock (cargo deny; the repository has no deny.toml, so nothing is ignored) and both bun
+# lockfiles (bun audit: the root and apps/web) with the shared workflow in apelogic-ai/steward-run, which
+# keeps one issue per advisory and package, labelled `security` and `severity:*`; the security fix flow
+# (.hypershell/flows/cve-fix.yaml) works those issues. The plan job runs for pull requests and any ref but main with
+# a read-only token and only prints the plan; the sync job, the only one that can write issues, runs only on main
+# (push, the hourly schedule, or a manual run). Both run only in this repository: mirrors and forks that copy its
+# workflows don't scan or open issues. Pass the same steward-run commit in `uses:` and `scan-ref`.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# Runs that change issues never overlap, so a push and the schedule can't both open the same issue.
+concurrency:
+  group: security-scan-${{ github.event_name == 'pull_request' && github.ref || 'sync' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: security scan / plan
+    if: >-
+      github.repository == 'apelogic-ai/hypershell'
+      && (github.ref != 'refs/heads/main' || github.event_name == 'pull_request')
+    permissions:
+      contents: read
+    uses: apelogic-ai/steward-run/.github/workflows/security-scan.yml@9a7bbbfd727322e9aa660809376c9aaa44bd1d2f # v0.8.12
+    with:
+      repository: apelogic-ai/hypershell
+      mode: plan
+      scan-ref: 9a7bbbfd727322e9aa660809376c9aaa44bd1d2f
+      cargo-manifests: backends/Cargo.toml
+      bun-lockfile: |
+        bun.lock
+        apps/web/bun.lock
+      # Keep in step with the other workflows' Bun.
+      bun-version: "1.4.5"
+
+  sync:
+    name: security scan / sync issues
+    if: >-
+      github.repository == 'apelogic-ai/hypershell'
+      && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      issues: write
+    uses: apelogic-ai/steward-run/.github/workflows/security-scan.yml@9a7bbbfd727322e9aa660809376c9aaa44bd1d2f # v0.8.12
+    with:
+      repository: apelogic-ai/hypershell
+      mode: sync
+      scan-ref: 9a7bbbfd727322e9aa660809376c9aaa44bd1d2f
+      cargo-manifests: backends/Cargo.toml
+      bun-lockfile: |
+        bun.lock
+        apps/web/bun.lock
+      # Keep in step with the other workflows' Bun.
+      bun-version: "1.4.5"
