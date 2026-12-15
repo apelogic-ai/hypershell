@@ -91,15 +91,17 @@ test("RunRequest binds the signed-in person, exact tools, prompt, budget and exp
   assert.equal(validate({ ...request, spec: { ...request.spec, unexpected: true } }), false);
 });
 
-test("the backend status separates preparation, atomic claim, and completion", () => {
+test("the backend status separates preparation, atomic claim, completion, and failure", () => {
   const update = openApi.components.schemas.RunRequestStatusUpdate;
   assert.equal(update.additionalProperties, false);
   assert.deepEqual(update.required.sort(), ["resourceVersion", "status", "updateId"]);
-  assert.equal(update.properties.status.oneOf.length, 3);
-  const [prepared, running, succeeded] = update.properties.status.oneOf;
-  for (const status of [prepared, running, succeeded]) {
+  assert.equal(update.properties.status.oneOf.length, 4);
+  const [prepared, running, succeeded, failed] = update.properties.status.oneOf;
+  for (const status of [prepared, running, succeeded, failed]) {
     assert.equal(status.additionalProperties, false);
     assert.equal(status.properties.prompt, undefined);
+  }
+  for (const status of [prepared, running, succeeded]) {
     // A runtime run as itself has no harness, so the backend leaves harnessId out. The update doesn't carry the
     // run's shape, so the schema can't require harnessId for a launcher run; the API refuses a launcher run's
     // update without one (apps/api portal integration tests).
@@ -113,6 +115,24 @@ test("the backend status separates preparation, atomic claim, and completion", (
   assert.equal(succeeded.properties.phase.const, "Succeeded");
   assert.ok(succeeded.properties.runRef);
   assert.equal(succeeded.properties.resultText, undefined);
+  // A test run that can't run ends with only a plain reason. It claims no authority (no caller, no harness), so a
+  // request whose recorded caller is no longer the backend's invoker can still end.
+  assert.equal(failed.properties.phase.const, "Failed");
+  assert.deepEqual(failed.required.sort(), ["conditions", "failureReason", "observedGeneration", "phase"]);
+  assert.deepEqual(Object.keys(failed.properties).sort(), ["conditions", "failureReason", "observedGeneration", "phase"]);
+  assert.equal(failed.properties.failureReason.maxLength, 300);
+  assert.equal(failed.properties.runRef, undefined);
+  assert.equal(failed.properties.resultText, undefined);
+});
+
+test("the shared Failed vector is exactly what the Failed update allows", async () => {
+  // The Governor's tests and the API's integration tests both use this vector, so the body one sends is the body the
+  // other accepts.
+  const vector = JSON.parse(await readFile(new URL("vectors/run-request/failed-status-update.json", contract), "utf8"));
+  const failed = openApi.components.schemas.RunRequestStatusUpdate.properties.status.oneOf[3];
+  assert.deepEqual(Object.keys(vector.status).sort(), Object.keys(failed.properties).sort());
+  assert.equal(vector.status.phase, "Failed");
+  assert.ok(vector.status.failureReason.length <= failed.properties.failureReason.maxLength);
 });
 
 test("a FlowGrant can name the signed-in person separately from its transport caller", () => {

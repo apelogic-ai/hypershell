@@ -3638,6 +3638,23 @@
                   },
                   "runRef": { "$ref": "./common.schema.json#/$defs/strictObjectReference" }
                 }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Strict because a test run that can't run reports only a plain reason. It claims no authority (no caller, no harness), so a request whose recorded caller is no longer the backend's invoker can still end; the request keeps the caller and harness it had.",
+                "required": ["observedGeneration", "conditions", "phase", "failureReason"],
+                "properties": {
+                  "observedGeneration": { "type": "integer", "minimum": 0 },
+                  "conditions": { "type": "array", "items": { "$ref": "./common.schema.json#/$defs/condition" } },
+                  "phase": { "const": "Failed" },
+                  "failureReason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300,
+                    "description": "A plain, non-sensitive reason the person sees. It never includes the prompt or provider details."
+                  }
+                }
               }
             ]
           }
