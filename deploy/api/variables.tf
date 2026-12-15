@@ -241,6 +241,7 @@ variable "runtime" {
       length(regexall("^[0-9a-f]{64}$", var.runtime.authority_admission_bearer_sha256)) == 1 &&
       var.runtime.authority_freshness_seconds > 0 &&
       var.runtime.test_run_valid_seconds > 0 &&
+      floor(var.runtime.test_run_valid_seconds) == var.runtime.test_run_valid_seconds &&
       var.runtime.governor_lease_seconds > 0 &&
       var.runtime.run_token_valid_seconds > 0 &&
       var.runtime.portal_token_valid_seconds > 0 &&
@@ -255,7 +256,7 @@ variable "runtime" {
         ] : trimspace(value) != ""
       ])
     )
-    error_message = "runtime must contain non-empty identifiers, distinct token audiences, positive durations, and a lowercase SHA-256 admission digest."
+    error_message = "runtime must contain non-empty identifiers, distinct token audiences, positive durations, a whole-second test run lifetime, and a lowercase SHA-256 admission digest."
   }
 
   # The CI identity profile is the admin's; these checks are only its format. The issuer and audience come together,

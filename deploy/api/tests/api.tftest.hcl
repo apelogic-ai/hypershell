@@ -418,6 +418,16 @@ run "hosts_the_api_with_managed_credentials" {
 
 }
 
+run "refuses_a_fractional_test_run_lifetime" {
+  command = plan
+
+  variables {
+    runtime = merge(var.runtime, { test_run_valid_seconds = 900.5 })
+  }
+
+  expect_failures = [var.runtime]
+}
+
 run "preserves_logs_indefinitely_by_default" {
   command = plan
 

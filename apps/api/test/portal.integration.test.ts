@@ -312,7 +312,7 @@ before(async () => {
     authoritySigningPrivateKeyFile: authorityKeyFile,
     authoritySigningKeyId: "authority-key-one",
     authorityFreshnessValidForSeconds: 60,
-    testRunValidForSeconds: 900,
+    testRunValidForSeconds: 1200,
     authorityAdmissionBearerDigest: hashSecret("admission-token"),
     ciIdentityVerifier: { async verify() { throw new Error("not used"); } },
     runTokenSigningPrivateKeyFile: tokenKeyFile,
@@ -1119,7 +1119,7 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
     notAfter: request.spec.notAfter,
   });
   const createdAt = Date.parse(request.metadata.createdAt);
-  assert.equal(Date.parse(request.spec.notAfter) - createdAt, 15 * 60 * 1_000);
+  assert.equal(Date.parse(request.spec.notAfter) - createdAt, 20 * 60 * 1_000);
   assert.ok(
     Date.parse(request.spec.notAfter) > createdAt + 5 * 60 * 1_000,
     "a request created just after one Governor pickup remains fresh at the next pickup",
