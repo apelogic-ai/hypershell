@@ -380,6 +380,9 @@ resource "aws_bedrockagentcore_gateway_target" "entry" {
   gateway_identifier = aws_bedrockagentcore_gateway.entry[0].gateway_id
   name               = local.names.entry_gateway_target
 
+  # Set explicitly: without one, AWS fills in the runtime's own description and every apply reports drift.
+  description = "HyperShell governed entry"
+
   credential_provider_configuration {
     gateway_iam_role {}
   }
@@ -405,6 +408,9 @@ resource "aws_bedrockagentcore_gateway_target" "governed" {
 
   gateway_identifier = aws_bedrockagentcore_gateway.entry[0].gateway_id
   name               = each.value.target_name
+
+  # Set explicitly: without one, AWS fills in the runtime's own description and every apply reports drift.
+  description = "HyperShell governed entry"
 
   credential_provider_configuration {
     gateway_iam_role {}
