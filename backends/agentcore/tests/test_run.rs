@@ -535,14 +535,58 @@ async fn ending_a_request_failed_sends_only_its_plain_reason() {
         calls[0]["failureReason"],
         "The test run expired before it started."
     );
-    assert!(calls[0].get("harnessId").is_none(), "{}", calls[0]);
     assert_eq!(calls[1]["failureReason"], "The agent didn't start.");
-    assert_eq!(calls[1]["harnessId"], "harness-one");
+    // A Failed update claims no authority, even for a request that recorded a caller and a harness.
+    for call in calls.iter() {
+        assert!(call.get("callerPrincipal").is_none(), "{call}");
+        assert!(call.get("harnessId").is_none(), "{call}");
+    }
     assert!(
         !calls
             .iter()
             .any(|call| call.to_string().contains("private prompt"))
     );
+}
+
+// The API refuses any caller that isn't the backend's current invoker, so a Prepared request whose recorded caller is
+// stale could never end if its Failed update named that caller. The update the Governor sends is the shared vector
+// the API's integration tests send through the real API.
+#[tokio::test]
+async fn a_prepared_request_with_a_stale_caller_ends_failed_with_the_shared_vector() {
+    let vector: Value = serde_json::from_str(include_str!(
+        "../../../contract/governor/v0/vectors/run-request/failed-status-update.json"
+    ))
+    .unwrap();
+    let mut prepared = request("Prepared", "2099-01-01T00:00:00Z");
+    prepared.status.caller_principal =
+        Some("arn:aws:iam::123456789012:role/previous-invoker".into());
+    let calls: StatusCalls = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route(
+            "/api/v1/governor/resources/RunRequest/{id}/status",
+            put(capture_status),
+        )
+        .with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let control = HttpTestRunControl::new(format!("http://{address}"));
+
+    // The reason is the one reconcile gives a stale caller (mismatched_or_expired_authority_ends_failed_without_invoking).
+    control
+        .fail(
+            &registration(),
+            &prepared,
+            "The test run's authority didn't match its request.",
+        )
+        .await
+        .unwrap();
+    server.abort();
+
+    let calls = calls.lock().unwrap();
+    let mut expected = vector["status"].clone();
+    expected["observedGeneration"] = json!(prepared.metadata.generation.get());
+    assert_eq!(calls.as_slice(), [expected]);
 }
 
 #[derive(Clone)]

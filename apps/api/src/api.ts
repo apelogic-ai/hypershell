@@ -4515,11 +4515,14 @@ class PortalStore {
     if (phase !== "Prepared" && phase !== "Running" && phase !== "Succeeded" && phase !== "Failed") {
       throw new ApiError(400, "INVALID_REQUEST", "The test run phase is not supported.");
     }
-    exactProperties(status, [
-      "observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId",
-      ...(phase === "Succeeded" ? ["runRef"] : []),
-      ...(phase === "Failed" ? ["failureReason"] : []),
-    ], "status");
+    // A Failed update claims no authority (no caller, no harness), so a request whose recorded caller is no longer the
+    // backend's invoker can still end.
+    exactProperties(status, phase === "Failed"
+      ? ["observedGeneration", "conditions", "phase", "failureReason"]
+      : [
+        "observedGeneration", "conditions", "phase", "callerPrincipal", "harnessId",
+        ...(phase === "Succeeded" ? ["runRef"] : []),
+      ], "status");
     // A test run that can't run ends with a plain reason the person sees, never the prompt or a provider's text.
     const failureReason = phase === "Failed" ? requiredString(status.failureReason, "failureReason") : undefined;
     if (failureReason !== undefined && failureReason.length > 300) {
@@ -4531,10 +4534,7 @@ class PortalStore {
     if (!Array.isArray(status.conditions) || status.conditions.length !== 0) {
       throw new ApiError(400, "INVALID_REQUEST", "Test run status conditions must be empty.");
     }
-    // A request that ends Failed before it was prepared has no caller yet.
-    const callerPrincipal = phase === "Failed" && status.callerPrincipal === undefined
-      ? undefined
-      : requiredString(status.callerPrincipal, "callerPrincipal");
+    const callerPrincipal = phase === "Failed" ? undefined : requiredString(status.callerPrincipal, "callerPrincipal");
     const harnessId = status.harnessId === undefined ? undefined : requiredString(status.harnessId, "harnessId");
     const runRef = phase === "Succeeded" ? record(status.runRef) : undefined;
     if (phase === "Succeeded") {
@@ -4600,12 +4600,14 @@ class PortalStore {
       if (!directRuntime && harnessId === undefined && phase !== "Failed") {
         throw new ApiError(400, "INVALID_REQUEST", "The harnessId field is required.");
       }
-      const invokerPrincipal = backend.backend_resource.spec.invokerPrincipal;
-      if (invokerPrincipal === undefined) {
-        throw new ApiError(409, "RESOURCE_CONFLICT", "The backend has not reported its invoker yet.");
-      }
-      if (callerPrincipal !== undefined && callerPrincipal !== invokerPrincipal) {
-        throw new ApiError(403, "PERMISSION_DENIED", "The caller principal is not the backend's reported invoker.");
+      if (callerPrincipal !== undefined) {
+        const invokerPrincipal = backend.backend_resource.spec.invokerPrincipal;
+        if (invokerPrincipal === undefined) {
+          throw new ApiError(409, "RESOURCE_CONFLICT", "The backend has not reported its invoker yet.");
+        }
+        if (callerPrincipal !== invokerPrincipal) {
+          throw new ApiError(403, "PERMISSION_DENIED", "The caller principal is not the backend's reported invoker.");
+        }
       }
       if (phase !== "Prepared") {
         if (phase === "Failed") {
@@ -4645,10 +4647,18 @@ class PortalStore {
         }
         const nextVersion = randomUUID();
         const now = new Date();
+        // A Failed request keeps the caller and harness it had; the update itself named none.
+        const previous = row.resource.status;
         const resource: RunRequestResource = {
           ...row.resource,
           metadata: { ...row.resource.metadata, resourceVersion: nextVersion, updatedAt: now.toISOString() },
-          status: normalizedStatus,
+          status: phase === "Failed"
+            ? {
+              ...normalizedStatus,
+              ...(previous.callerPrincipal === undefined ? {} : { callerPrincipal: previous.callerPrincipal }),
+              ...(previous.harnessId === undefined ? {} : { harnessId: previous.harnessId }),
+            }
+            : normalizedStatus,
         };
         await transaction`
           UPDATE run_requests

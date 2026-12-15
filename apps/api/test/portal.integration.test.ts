@@ -690,14 +690,17 @@ test("an owner test-runs a discovered runtime behind a governed entry with a dir
       body: JSON.stringify({
         updateId: randomUUID(),
         resourceVersion: resource.metadata.resourceVersion,
-        status: { observedGeneration: resource.metadata.generation, conditions: [], phase: "Failed",
-          callerPrincipal: backendPrincipal, ...status },
+        status: { observedGeneration: resource.metadata.generation, conditions: [], phase: "Failed", ...status },
       }),
     },
   );
   assert.equal((await fail(running, { failureReason: "x".repeat(301) })).status, 400);
   assert.equal((await fail(running, { failureReason: "The agent didn't start.", prompt: "secret" })).status, 400);
   assert.equal((await fail(running, {})).status, 400);
+  // A Failed update claims no authority: one that names a caller or a harness is refused.
+  assert.equal((await fail(running, { failureReason: "The agent didn't start.", callerPrincipal: backendPrincipal }))
+    .status, 400);
+  assert.equal((await fail(running, { failureReason: "The agent didn't start.", harnessId: "some-harness" })).status, 400);
   const failed = await fail(running, { failureReason: "The agent didn't start." });
   assert.equal(failed.status, 200, await failed.clone().text());
   const view = await (await fetch(`${baseUrl}/api/v1/test-runs/${requestId}`, {
@@ -710,6 +713,84 @@ test("an owner test-runs a discovered runtime behind a governed entry with a dir
   assert.equal(listed?.status, "Failed");
   const again = await fail(await failed.json() as Record<string, any>, { failureReason: "Again." });
   assert.equal(again.status, 409, await again.clone().text());
+});
+
+test("a prepared test run whose caller is no longer the backend's invoker ends Failed and never holds up the next", async () => {
+  // The Governor's own tests pin that it sends exactly this vector for such a request.
+  const vector = JSON.parse(readFileSync(
+    new URL("../../../contract/governor/v0/vectors/run-request/failed-status-update.json", import.meta.url),
+    "utf8",
+  )) as { status: Record<string, unknown> };
+  const owner = randomUUID();
+  await sql`INSERT INTO end_users (user_id, tenant_id, created_at) VALUES (${sql.uuid(owner)}, 'tenant-one', now())`;
+  await sql`INSERT INTO tenant_owners (tenant_id, user_id, created_at) VALUES ('tenant-one', ${sql.uuid(owner)}, now())`;
+  const runtimeArn = "arn:aws:bedrock-agentcore:example-region:example-account:runtime/stale-caller";
+  const backend = await insertAgentBackend("tenant-one", runtimeArn, [{ name: "issues.read", action: "read" }], "stale-caller-instance");
+  const [stored] = await sql<Array<{ inventory: AgentInventory }>>`
+    SELECT inventory FROM backend_inventories WHERE backend_id = ${backend.backendId}
+  `;
+  const inventory = structuredClone(stored!.inventory);
+  inventory.runtimes = [{ ...inventory.runtimes[0]!, governanceState: "governed" }];
+  await sql`UPDATE backend_inventories SET inventory = ${sql.json(inventory)} WHERE backend_id = ${backend.backendId}`;
+  const previousInvoker = "arn:aws:iam::example-account:role/previous-runner";
+  const currentInvoker = "arn:aws:iam::example-account:role/current-runner";
+  await reportInvoker(backend.backendId, previousInvoker);
+  const ownerToken = await userTokenFor(0, owner);
+  const create = async () => {
+    const accepted = await fetch(`${baseUrl}/api/v1/agents/${encodeURIComponent(runtimeArn)}/test-runs`, {
+      method: "POST",
+      headers: { ...portalHeaders(ownerToken, owner), "content-type": "application/json" },
+      body: JSON.stringify({ tools: [], prompt: "Say hello.", spendCap: { amount: "1.00", currency: "USD" } }),
+    });
+    assert.equal(accepted.status, 202, await accepted.clone().text());
+    const requestId = (await accepted.json() as { requestId: string }).requestId;
+    const [row] = await sql<Array<{ resource: Record<string, any> }>>`
+      SELECT resource FROM run_requests WHERE request_id = ${requestId}
+    `;
+    return { requestId, resource: row!.resource };
+  };
+  const update = (requestId: string, resource: Record<string, any>, status: Record<string, unknown>) => fetch(
+    `${baseUrl}/api/v1/governor/resources/RunRequest/${requestId}/status`,
+    {
+      method: "PUT",
+      headers: { ...governorHeaders(backend), "content-type": "application/json", "x-request-id": randomUUID() },
+      body: JSON.stringify({ updateId: randomUUID(), resourceVersion: resource.metadata.resourceVersion, status }),
+    },
+  );
+
+  const first = await create();
+  const prepared = await update(first.requestId, first.resource, {
+    observedGeneration: first.resource.metadata.generation, conditions: [], phase: "Prepared",
+    callerPrincipal: previousInvoker,
+  });
+  assert.equal(prepared.status, 200, await prepared.clone().text());
+  const preparedRequest = await prepared.json() as Record<string, any>;
+  // The backend now starts test runs as another principal, so the prepared request's caller is stale.
+  await reportInvoker(backend.backendId, currentInvoker);
+  const stale = await update(first.requestId, preparedRequest, {
+    observedGeneration: preparedRequest.metadata.generation, conditions: [], phase: "Running",
+    callerPrincipal: previousInvoker,
+  });
+  assert.equal(stale.status, 403, await stale.clone().text());
+
+  const failed = await update(first.requestId, preparedRequest, {
+    ...vector.status, observedGeneration: preparedRequest.metadata.generation,
+  });
+  assert.equal(failed.status, 200, await failed.clone().text());
+  // The record keeps the caller it had; the Failed update granted nothing new.
+  assert.equal((await failed.json() as Record<string, any>).status.callerPrincipal, previousInvoker);
+  const view = await (await fetch(`${baseUrl}/api/v1/test-runs/${first.requestId}`, {
+    headers: portalHeaders(ownerToken, owner),
+  })).json() as Record<string, unknown>;
+  assert.equal(view.phase, "Failed");
+  assert.equal(view.failureReason, vector.status.failureReason);
+
+  const second = await create();
+  const next = await update(second.requestId, second.resource, {
+    observedGeneration: second.resource.metadata.generation, conditions: [], phase: "Prepared",
+    callerPrincipal: currentInvoker,
+  });
+  assert.equal(next.status, 200, await next.clone().text());
 });
 
 test("a test run that waits past its expiry reads as Failed, whether or not the backend reports it", async () => {

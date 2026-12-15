@@ -526,11 +526,12 @@ impl TestRunControl for HttpTestRunControl {
         request: &RunRequest,
         reason: &str,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        let status = without_absent_harness(serde_json::json!({
+        // A Failed update claims no authority: no caller and no harness. A request whose recorded caller is no longer the
+        // backend's invoker must still end, and the control plane refuses any caller that isn't the current one.
+        let status = serde_json::json!({
             "observedGeneration": request.metadata.generation.get(), "conditions": [], "phase": "Failed",
             "failureReason": reason,
-            "callerPrincipal": request.status.caller_principal, "harnessId": request.status.harness_id,
-        }));
+        });
         let update_id = format!(
             "{}-{}-failed",
             request.metadata.id, request.metadata.resource_version

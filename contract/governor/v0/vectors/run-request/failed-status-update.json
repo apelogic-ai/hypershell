@@ -1,0 +1,9 @@
+{
+  "description": "What a Governor sends to end a Prepared request whose recorded caller is no longer the backend's invoker. A Failed update claims no authority: it names no caller and no harness, so a request with stale authority can still end.",
+  "status": {
+    "observedGeneration": 1,
+    "conditions": [],
+    "phase": "Failed",
+    "failureReason": "The test run's authority didn't match its request."
+  }
+}

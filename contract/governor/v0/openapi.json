@@ -3642,7 +3642,7 @@
               {
                 "type": "object",
                 "additionalProperties": false,
-                "description": "Strict because a test run that can't run may report only a plain reason, and the caller and harness it already had.",
+                "description": "Strict because a test run that can't run reports only a plain reason. It claims no authority (no caller, no harness), so a request whose recorded caller is no longer the backend's invoker can still end; the request keeps the caller and harness it had.",
                 "required": ["observedGeneration", "conditions", "phase", "failureReason"],
                 "properties": {
                   "observedGeneration": { "type": "integer", "minimum": 0 },
@@ -3653,16 +3653,6 @@
                     "minLength": 1,
                     "maxLength": 300,
                     "description": "A plain, non-sensitive reason the person sees. It never includes the prompt or provider details."
-                  },
-                  "callerPrincipal": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "The invoker the backend reported, when the request was already prepared."
-                  },
-                  "harnessId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "The launcher's harness, when the request already named one."
                   }
                 }
               }
