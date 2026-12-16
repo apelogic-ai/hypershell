@@ -171,6 +171,10 @@ response side to streaming mode on every renewal, because the Terraform provider
 cannot express that mode. A plan after a clean install therefore shows no change
 to the entry Gateway.
 
+The throwaway [Gateway elicitation probe](../../docs/design/elicitation-probe.md)
+records the response shape AgentCore sends to a `RESPONSE` interceptor, alongside
+an unchanged ordinary response and a request-side refusal.
+
 The entry REQUEST interceptor removes any caller-supplied run-token handoff
 header and replaces it with the token minted for the admitted run. The entry
 Gateway invokes the IAM-authenticated Runtime through a native Runtime target
