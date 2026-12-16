@@ -57,7 +57,9 @@ AWS_REGION=us-east-1 deploy/agentcore/scripts/probe-elicitation-gateway.sh --run
 Success prints three `PASS` lines and `LEFTOVER none`. The script does not print
 raw Gateway responses or CloudWatch events. Keep the three pass/fail findings
 and the final leftover line as the recorded evidence; do not publish raw AWS
-output.
+output. On a consent-shape mismatch it prints only result keys and value types,
+the `isError` boolean when present, and booleans for URL presence and the
+response-interceptor observation.
 
 ## Recorded finding
 

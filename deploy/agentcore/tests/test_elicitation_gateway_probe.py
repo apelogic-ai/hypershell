@@ -226,6 +226,11 @@ if key == "logs filter-log-events" and any("-target" in value for value in args)
         {"message": "PROBE " + json.dumps({"id":8801,"case":"normal"})},
         {"message": "PROBE " + json.dumps({"id":8802,"case":"consent"})},
     ]}
+if key == "logs filter-log-events" and os.environ.get("FAKE_INTERCEPTOR_CONSENT_RESULT") == "true" and not any("-target" in value for value in args):
+    responses[key]["events"][3] = {"message": "PROBE " + json.dumps({
+        "point":"RESPONSE","id":8802,"case":"consent",
+        "response_kind":"result","response_code":None,"has_url":False,
+    })}
 if os.environ.get("FAKE_NULL_GATEWAY_ID") == "true":
     responses["bedrock-agentcore-control create-gateway"]["gatewayId"] = None
     if key == "bedrock-agentcore-control list-gateways":
@@ -276,6 +281,11 @@ if method == "tools/call" and name == "normal" and os.environ.get("FAKE_BAD_NORM
     value["result"]["content"][0]["text"] = "private-value"
     value["result"]["extra"] = "private-result"
     value["extra"] = "private-top"
+if method == "tools/call" and name == "consent" and os.environ.get("FAKE_CONSENT_RESULT") == "true":
+    value = {"jsonrpc":"2.0","id":request["id"],"result":{
+        "content":[{"type":"text","text":"private-value https://consent.example.invalid/continue"}],
+        "isError":True,
+    }}
 content_type = "text/event-stream" if os.environ.get("FAKE_SSE") == "true" else "application/json"
 encoded = "" if value is None else json.dumps(value)
 if value is not None and content_type == "text/event-stream":
@@ -443,6 +453,25 @@ elif "--output" not in args:
         self.assertNotIn("private-value", result.stdout + result.stderr)
         self.assertNotIn("private-result", result.stdout + result.stderr)
         self.assertNotIn("private-top", result.stdout + result.stderr)
+        self.assertIn("LEFTOVER none", result.stdout)
+
+    def test_consent_result_reports_only_shape_and_observation_booleans(self) -> None:
+        result = self.run_probe(
+            "--run",
+            FAKE_CONSENT_RESULT="true",
+            FAKE_INTERCEPTOR_CONSENT_RESULT="true",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SAFE_SHAPE consent", result.stderr)
+        self.assertIn('"key":"isError","type":"boolean"', result.stderr)
+        self.assertIn('"key":"text","type":"string"', result.stderr)
+        self.assertIn('"is_error":true', result.stderr)
+        self.assertIn(
+            "SAFE_CONSENT caller_has_url=true interceptor_saw_error_32042=false interceptor_saw_result=true",
+            result.stderr,
+        )
+        self.assertNotIn("private-value", result.stdout + result.stderr)
+        self.assertNotIn("consent.example.invalid/continue", result.stdout + result.stderr)
         self.assertIn("LEFTOVER none", result.stdout)
 
     def test_sigterm_runs_cleanup_for_every_resource_created_so_far(self) -> None:

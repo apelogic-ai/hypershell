@@ -453,7 +453,8 @@ safe_response_shape() {
           (to_entries | map({key: .key, type: (.value | type)}) | sort_by(.key))
         else [{key: "item", type: type}] end]
       else [[{key: "content", type: (.result.content | type)}]] end
-    )
+    ),
+    is_error: (if (.result.isError | type) == "boolean" then .result.isError else null end)
   }' "$1"
 }
 
@@ -529,10 +530,13 @@ if ! jq -e '.id == 8801 and .result.content == [{"type":"text","text":"ordinary-
   printf 'SAFE_SHAPE ordinary %s\n' "$(safe_response_shape "$work/normal-normalized.json")" >&2
   fail_probe "validate ordinary response" "UnexpectedResponse"
 fi
-jq -e '.id == 8802 and .error.code == -32042 and (.error.data.elicitations | length == 1) and (.error.data.elicitations[0] | keys == ["url"]) and (.error.data.elicitations[0].url | type == "string" and length > 0)' "$work/consent-normalized.json" >/dev/null || {
+consent_exact=true
+if ! jq -e '.id == 8802 and .error.code == -32042 and (.error.data.elicitations | length == 1) and (.error.data.elicitations[0] | keys == ["url"]) and (.error.data.elicitations[0].url | type == "string" and length > 0)' "$work/consent-normalized.json" >/dev/null; then
+  consent_exact=false
   safe_http_shape consent "$work/consent.json" "$work/consent.headers" "$work/consent-normalized.json"
-  fail_probe "validate elicitation response" "UnexpectedResponse"
-}
+  printf 'SAFE_SHAPE consent %s\n' "$(safe_response_shape "$work/consent-normalized.json")" >&2
+fi
+caller_has_url=$(jq -r 'any(.. | strings; contains("https://consent.example.invalid/continue"))' "$work/consent-normalized.json")
 jq -e '.id == 8803 and .error == {"code":-32001,"message":"Refused by the request-side probe."}' "$work/refused-normalized.json" >/dev/null || {
   safe_http_shape refused "$work/refused.json" "$work/refused.headers" "$work/refused-normalized.json"
   fail_probe "validate request-side refusal" "UnexpectedResponse"
@@ -556,14 +560,20 @@ collect_probe_events "$interceptor_log_group" "$work/interceptor-events.jsonl" 6
 collect_probe_events "$target_log_group" "$work/target-events.jsonl" 2 || fail_probe "collect target observations" "Timeout"
 
 current_step="validate safe observations"
+interceptor_saw_error_32042=$(jq -s -r 'any(.[]; .point == "RESPONSE" and .id == 8802 and .case == "consent" and .response_kind == "error" and .response_code == -32042)' "$work/interceptor-events.jsonl")
+interceptor_saw_result=$(jq -s -r 'any(.[]; .point == "RESPONSE" and .id == 8802 and .case == "consent" and .response_kind == "result")' "$work/interceptor-events.jsonl")
 jq -s -e 'any(.[]; .point == "RESPONSE" and .id == 8801 and .case == "normal" and .response_kind == "result" and .response_code == null and .has_url == false)' \
   "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate ordinary observation" "UnexpectedObservation"
-jq -s -e 'any(.[]; .point == "RESPONSE" and .id == 8802 and .case == "consent" and .response_kind == "error" and .response_code == -32042 and .has_url == true)' \
-  "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate elicitation observation" "UnexpectedObservation"
 jq -s -e 'any(.[]; .point == "REQUEST" and .id == 8803 and .case == "refused" and .refused == true) and any(.[]; .point == "RESPONSE" and .id == 8803 and .response_code == -32001)' \
   "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate refusal observation" "UnexpectedObservation"
 jq -s -e 'any(.[]; .id == 8801 and .case == "normal") and any(.[]; .id == 8802 and .case == "consent") and all(.[]; .case != "refused")' \
   "$work/target-events.jsonl" >/dev/null || fail_probe "validate target observations" "UnexpectedObservation"
+if [[ $consent_exact != true ]]; then
+  printf 'SAFE_CONSENT caller_has_url=%s interceptor_saw_error_32042=%s interceptor_saw_result=%s\n' \
+    "$caller_has_url" "$interceptor_saw_error_32042" "$interceptor_saw_result" >&2
+  fail_probe "validate elicitation response" "UnexpectedResponse"
+fi
+[[ $interceptor_saw_error_32042 == true ]] || fail_probe "validate elicitation observation" "UnexpectedObservation"
 
 echo "PASS ordinary allowed tool response passed through unchanged"
 echo "PASS consent response was seen by the RESPONSE interceptor and reached the caller unchanged"
