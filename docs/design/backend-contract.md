@@ -387,6 +387,53 @@ it does not grant runtime authority or answer where policy envelopes bind.
 Packaging and verification must not assume a particular registry, deployment
 system, or customer environment.
 
+## Proposal: tool calls that ask for input
+
+**This section is a proposal awaiting owner sign-off. It is not part of the
+decided backend contract yet, and it does not authorize implementation.**
+
+An ask is a tool call that a runtime or adapter can positively identify as
+requesting input or consent before doing the requested work. A generic tool
+failure is not an ask. In particular, an `isError` result alone is insufficient
+evidence because it can represent an unrelated failure.
+
+For an autonomous Run, an observed ask ends that tool call with the existing
+run-event verdict `ask` and execution outcome `notExecuted`. The Run does not
+pause and later resume the same tool call. A `tools/call` request carrying
+`inputResponses` is refused before execution, and an adapter that already
+rewrites the request body removes any elicitation capability from `_meta`.
+These controls prevent a tool from turning an autonomous Run into an
+unreviewed interactive exchange.
+
+Approval starts a new Run with new Run and attempt identities, following the
+existing retry rule. Approval is not a resume token and is not converted into
+`inputResponses` on the earlier call. The new Run may supply approved input in
+its own declared context, but the tool can ask the same question again. This
+proposal does not claim that approval guarantees execution.
+
+A person-started Run needs a different contract: a later Governor design may
+park the Run while retaining the tool's opaque request state and show the
+question to the person in the portal. Resumption, expiry, cancellation,
+storage, and authorization for that parked state are deliberately deferred.
+Until that contract exists, a person-started Run does not gain an implicit
+same-call resume path from this proposal.
+
+The catalog does not declare a hand-set “may ask” capability because vendor
+tool schemas do not provide reliable evidence for one. Instead, the platform
+records an ask only when one is observed. The Run page shows that occurrence,
+and the catalog may summarize the tool as “Has asked for input.” This history
+is evidence about past behavior, not an allowlist or a promise about future
+calls.
+
+The [Gateway elicitation probe](elicitation-probe.md#recorded-finding) limits
+where an ask can be observed. On the probed Gateway path, the target's
+elicitation error became an `isError` result and its URL was removed before
+response interception. Neither the raw error nor the URL reached downstream
+code. Therefore a response interceptor on that path cannot emit `ask`, must
+not treat every `isError` as an ask, and must not reconstruct the removed URL.
+An implementation for that path needs a separately proven signal that
+identifies the ask without exposing its contents.
+
 ## Open questions
 
 The following decisions are intentionally not made by this contract:
