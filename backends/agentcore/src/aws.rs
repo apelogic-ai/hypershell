@@ -5,7 +5,9 @@ use crate::{
     grant_source::{FlowGrantStore, GrantReadError, GrantSnapshot},
     grant_sync::GrantSnapshotWriter,
     held_run::{HeldRunError, HeldRunStore},
-    interceptor::{AuthorityStore, CallRecorder, HeldRunAuthority, StoreError, ToolVerdict},
+    interceptor::{
+        AuthorityStore, CallRecorder, HeldRunAuthority, StoreError, ToolVerdict, ToolVerdictEffect,
+    },
     run_admission_report::{AdmittedRun, AdmittedRunStore, RunReportError},
     run_status::{
         RefusedRunWriter, RunRecord, RunState, RunStatusError, RunStatusReader, RunStatusWriter,
@@ -1184,7 +1186,10 @@ impl CallRecorder for DynamoAuthorityStore {
                 "tool".to_owned(),
                 AttributeValue::S(verdict.tool_name.clone()),
             ),
-            ("allowed".to_owned(), AttributeValue::Bool(verdict.allowed)),
+            (
+                "effect".to_owned(),
+                AttributeValue::S(verdict.effect.as_str().to_owned()),
+            ),
             (
                 "reason".to_owned(),
                 AttributeValue::S(verdict.reason.clone()),
@@ -1240,9 +1245,19 @@ fn pending_verdicts_of(item: &HashMap<String, AttributeValue>) -> Option<Pending
         .take(VERDICTS_PER_RUN_PASS)
         .map(|entry| {
             let entry = entry.as_m().ok()?;
+            let effect = match entry.get("effect") {
+                Some(value) => ToolVerdictEffect::from_str(value.as_s().ok()?)?,
+                None => {
+                    if *entry.get("allowed")?.as_bool().ok()? {
+                        ToolVerdictEffect::Allow
+                    } else {
+                        ToolVerdictEffect::Deny
+                    }
+                }
+            };
             Some(ToolVerdict {
                 tool_name: entry.get("tool")?.as_s().ok()?.clone(),
-                allowed: *entry.get("allowed")?.as_bool().ok()?,
+                effect,
                 reason: entry.get("reason")?.as_s().ok()?.clone(),
                 occurred_at: entry.get("at")?.as_n().ok()?.parse().ok()?,
             })

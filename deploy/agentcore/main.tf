@@ -623,7 +623,7 @@ resource "aws_bedrockagentcore_gateway" "tools" {
   }
 
   interceptor_configuration {
-    interception_points = ["REQUEST"]
+    interception_points = ["REQUEST", "RESPONSE"]
 
     interceptor {
       lambda {

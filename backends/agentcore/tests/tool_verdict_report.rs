@@ -10,7 +10,7 @@ use aws_smithy_types::body::SdkBody;
 use http::{Request, Response};
 use hypershell_agentcore::{
     aws::{DynamoAuthorityStore, VERDICTS_PER_RUN_PASS},
-    interceptor::{CallRecorder, ToolVerdict},
+    interceptor::{CallRecorder, ToolVerdict, ToolVerdictEffect},
     startup::RegistrationSecret,
     tool_verdict_report::{
         PendingVerdicts, ToolVerdictReporter, ToolVerdictStore, VerdictReportError,
@@ -29,14 +29,14 @@ fn registration() -> RegistrationSecret {
     }
 }
 
-fn verdict(tool: &str, allowed: bool) -> ToolVerdict {
+fn verdict(tool: &str, effect: ToolVerdictEffect) -> ToolVerdict {
     ToolVerdict {
         tool_name: tool.to_owned(),
-        allowed,
-        reason: if allowed {
-            "The tool is in the run's tools."
-        } else {
-            "Not in this run's tools."
+        effect,
+        reason: match effect {
+            ToolVerdictEffect::Allow => "The tool is in the run's tools.",
+            ToolVerdictEffect::Deny => "Not in this run's tools.",
+            ToolVerdictEffect::Ask => "Consent is required.",
         }
         .to_owned(),
         occurred_at: 1_800_000_000,
@@ -101,7 +101,11 @@ fn a_batch_carries_only_the_tool_its_verdict_the_reason_and_the_time() {
     let batch = verdict_batch(&PendingVerdicts {
         run_id: "run-one".into(),
         start: 2,
-        verdicts: vec![verdict("getIssue", true), verdict("searchIssues", false)],
+        verdicts: vec![
+            verdict("getIssue", ToolVerdictEffect::Allow),
+            verdict("searchIssues", ToolVerdictEffect::Deny),
+            verdict("updateIssue", ToolVerdictEffect::Ask),
+        ],
     })
     .unwrap();
     assert_eq!(
@@ -109,6 +113,7 @@ fn a_batch_carries_only_the_tool_its_verdict_the_reason_and_the_time() {
         json!({ "verdicts": [
             { "callId": "3", "toolName": "getIssue", "effect": "allow", "reason": "The tool is in the run's tools.", "occurredAt": "2027-01-15T08:00:00Z" },
             { "callId": "4", "toolName": "searchIssues", "effect": "deny", "reason": "Not in this run's tools.", "occurredAt": "2027-01-15T08:00:00Z" },
+            { "callId": "5", "toolName": "updateIssue", "effect": "ask", "reason": "Consent is required.", "occurredAt": "2027-01-15T08:00:00Z" },
         ]})
     );
 }
@@ -120,12 +125,15 @@ async fn each_runs_new_verdicts_are_sent_once_then_marked_and_a_refusal_is_tried
             PendingVerdicts {
                 run_id: "run-one".into(),
                 start: 0,
-                verdicts: vec![verdict("getIssue", true)],
+                verdicts: vec![verdict("getIssue", ToolVerdictEffect::Allow)],
             },
             PendingVerdicts {
                 run_id: "run-two".into(),
                 start: 1,
-                verdicts: vec![verdict("searchIssues", false), verdict("getIssue", true)],
+                verdicts: vec![
+                    verdict("searchIssues", ToolVerdictEffect::Deny),
+                    verdict("getIssue", ToolVerdictEffect::Allow),
+                ],
             },
         ],
         ..Store::default()
@@ -187,7 +195,7 @@ async fn a_verdict_is_one_append_to_its_existing_runs_row_and_carries_no_argumen
     let http = StaticReplayClient::new(vec![dynamo_event(200, &json!({}))]);
     let store = DynamoAuthorityStore::new(dynamo(http.clone()), "authority");
     store
-        .record("run-1", &verdict("getIssue", false))
+        .record("run-1", &verdict("getIssue", ToolVerdictEffect::Deny))
         .await
         .unwrap();
 
@@ -201,7 +209,7 @@ async fn a_verdict_is_one_append_to_its_existing_runs_row_and_carries_no_argumen
     assert_eq!(
         request["ExpressionAttributeValues"][":verdict"],
         json!({ "L": [{ "M": {
-            "tool": { "S": "getIssue" }, "allowed": { "BOOL": false },
+            "tool": { "S": "getIssue" }, "effect": { "S": "deny" },
             "reason": { "S": "Not in this run's tools." }, "at": { "N": "1800000000" }
         } }] })
     );
@@ -211,6 +219,13 @@ fn entry(tool: &str, allowed: bool) -> Value {
     json!({ "M": {
         "tool": { "S": tool }, "allowed": { "BOOL": allowed },
         "reason": { "S": "The tool is in the run's tools." }, "at": { "N": "1800000000" }
+    } })
+}
+
+fn effect_entry(tool: &str, effect: &str) -> Value {
+    json!({ "M": {
+        "tool": { "S": tool }, "effect": { "S": effect },
+        "reason": { "S": "Consent is required." }, "at": { "N": "1800000000" }
     } })
 }
 
@@ -227,7 +242,8 @@ async fn pending_verdicts_number_on_from_those_already_reported_and_marking_remo
             // A verdict the store cannot read: the run is skipped whole, never renumbered.
             { "run_id": { "S": "run-2" }, "tool_verdicts": { "L": [{ "M": { "tool": { "S": "x" } } }] } },
             { "run_id": { "S": "run-3" }, "tool_verdicts": { "L": [entry("getIssue", true)] } },
-        ], "Count": 3, "ScannedCount": 3 }),
+            { "run_id": { "S": "run-4" }, "tool_verdicts": { "L": [effect_entry("updateIssue", "ask")] } },
+        ], "Count": 4, "ScannedCount": 4 }),
         ),
         dynamo_event(200, &json!({})),
         dynamo_event(200, &json!({})),
@@ -240,8 +256,17 @@ async fn pending_verdicts_number_on_from_those_already_reported_and_marking_remo
             .iter()
             .map(|run| (run.run_id.as_str(), run.start, run.verdicts.len()))
             .collect::<Vec<_>>(),
-        [("run-1", 1, 2), ("run-3", 0, 1)]
+        [("run-1", 1, 2), ("run-3", 0, 1), ("run-4", 0, 1)]
     );
+    assert_eq!(
+        pending[0]
+            .verdicts
+            .iter()
+            .map(|verdict| verdict.effect)
+            .collect::<Vec<_>>(),
+        [ToolVerdictEffect::Deny, ToolVerdictEffect::Allow]
+    );
+    assert_eq!(pending[2].verdicts[0].effect, ToolVerdictEffect::Ask);
     assert_eq!(
         verdict_batch(&pending[0]).unwrap()["verdicts"][0]["callId"],
         "2"
@@ -351,7 +376,7 @@ impl ToolVerdictStore for Row {
 async fn every_call_of_a_long_run_is_reported_once_numbered_in_order_and_the_row_empties() {
     let row = Row::default();
     *row.verdicts.lock().unwrap() = (0..250)
-        .map(|index| verdict(&format!("tool-{index}"), true))
+        .map(|index| verdict(&format!("tool-{index}"), ToolVerdictEffect::Allow))
         .collect();
     let reporter = Reporter::default();
     for _ in 0..3 {

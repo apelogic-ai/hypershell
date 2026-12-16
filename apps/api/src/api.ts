@@ -7392,8 +7392,8 @@ class RunStore {
 
 const CALL_ID = /^[1-9][0-9]*$/u;
 
-// The gateway's verdicts as toolCall events: the tool, allowed or refused, the reason and the time, never the call's
-// arguments. An allowed call was forwarded to the tool and its result not observed; a refused one was not executed.
+// The gateway's verdicts as toolCall events: the tool, allowed, refused or awaiting consent, the reason and the time,
+// never the call's arguments. An allowed call was forwarded; every other outcome was not executed.
 function toolVerdictEvents(
   batch: Record<string, unknown>,
   runId: string,
@@ -7411,9 +7411,9 @@ function toolVerdictEvents(
     exactProperties(verdict, ["callId", "toolName", "effect", "reason", "occurredAt"], "tool verdict");
     const callId = requiredString(verdict.callId, "callId");
     const occurredAt = requiredString(verdict.occurredAt, "occurredAt");
-    if (!CALL_ID.test(callId) || !["allow", "deny"].includes(String(verdict.effect)) ||
+    if (!CALL_ID.test(callId) || !["allow", "deny", "ask"].includes(String(verdict.effect)) ||
       !Number.isFinite(new Date(occurredAt).getTime())) {
-      throw new ApiError(400, "INVALID_REQUEST", "Each verdict needs a call number, allow or deny, and a time.");
+      throw new ApiError(400, "INVALID_REQUEST", "Each verdict needs a call number, allow, deny or ask, and a time.");
     }
     return {
       apiVersion: "v0",

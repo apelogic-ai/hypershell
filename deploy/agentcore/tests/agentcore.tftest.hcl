@@ -647,8 +647,8 @@ run "plans_smallest_agentcore_path" {
   }
 
   assert {
-    condition     = length(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration) == 1 && length(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == 1 && contains(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points, "REQUEST")
-    error_message = "The Gateway must have exactly one REQUEST interception point."
+    condition     = length(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration) == 1 && toset(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == toset(["REQUEST", "RESPONSE"])
+    error_message = "The Gateway must have exactly the REQUEST and RESPONSE interception points."
   }
 
   assert {
@@ -1228,7 +1228,7 @@ run "plans_alias_rollback_without_gateway_reconfiguration" {
       aws_bedrockagentcore_gateway.tools[0].authorizer_type == "CUSTOM_JWT" &&
       aws_bedrockagentcore_gateway.tools[0].role_arn == aws_iam_role.execution["gateway"].arn &&
       aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].input_configuration[0].pass_request_headers &&
-      toset(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
+      toset(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == toset(["REQUEST", "RESPONSE"]) &&
       aws_bedrockagentcore_gateway.entry[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.admission[0].arn &&
       aws_bedrockagentcore_gateway.entry[0].protocol_type == null &&
       aws_bedrockagentcore_gateway.entry[0].authorizer_type == "NONE" &&
@@ -3499,7 +3499,7 @@ run "preserves_legacy_full_profile_resources" {
       aws_bedrockagentcore_gateway.tools[0].authorizer_type == "CUSTOM_JWT" &&
       aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == local.run_token_discovery_url &&
       toset(aws_bedrockagentcore_gateway.tools[0].authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience) == toset([var.run_token_authorizer.tool_gateway_audience]) &&
-      toset(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == toset(["REQUEST"]) &&
+      toset(aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interception_points) == toset(["REQUEST", "RESPONSE"]) &&
       aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_alias.interceptor[0].arn &&
       aws_bedrockagentcore_gateway.tools[0].interceptor_configuration[0].input_configuration[0].pass_request_headers &&
       length(aws_bedrockagentcore_gateway.tools[0].policy_engine_configuration) == 0

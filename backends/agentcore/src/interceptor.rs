@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{error::Error, fmt, future::Future, time::Duration};
 
 pub(crate) const DENIED_MESSAGE: &str = "This tool call is not authorized.";
+pub(crate) const CONSENT_REQUIRED_MESSAGE: &str = "Consent is required before this tool can run.";
 
 pub trait AuthorityStore: Send + Sync {
     fn held_authority(
@@ -27,14 +28,41 @@ pub struct HeldRunAuthority {
     pub allowed_tools: Vec<String>,
 }
 
-/// One decision on a tool call, as the run's page shows it: the tool, allowed or refused, why, and when. Never the
-/// call's arguments: a customer's tool data stays in their account.
+/// One decision on a tool call, as the run's page shows it: the tool, allowed, refused or awaiting consent, why, and
+/// when. Never the call's arguments: a customer's tool data stays in their account.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ToolVerdict {
     pub tool_name: String,
-    pub allowed: bool,
+    pub effect: ToolVerdictEffect,
     pub reason: String,
     pub occurred_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolVerdictEffect {
+    Allow,
+    Deny,
+    Ask,
+}
+
+impl ToolVerdictEffect {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+            Self::Ask => "ask",
+        }
+    }
+
+    pub(crate) fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "allow" => Some(Self::Allow),
+            "deny" => Some(Self::Deny),
+            "ask" => Some(Self::Ask),
+            _ => None,
+        }
+    }
 }
 
 /// Keeps each verdict with its run so the renewal can report it.
@@ -63,6 +91,7 @@ pub const RECORD_TIMEOUT: Duration = Duration::from_millis(100);
 const ALLOWED_REASON: &str = "The tool is in the run's tools.";
 const NOT_GRANTED_REASON: &str = "Not in this run's tools.";
 const MALFORMED_REASON: &str = "The call was not in the expected form.";
+const CONSENT_REQUIRED_REASON: &str = "Consent is required.";
 
 #[derive(Clone, Debug)]
 pub struct StoreError;
@@ -145,10 +174,16 @@ where
     R: CallRecorder,
 {
     // Best-effort and bounded: the decision never waits longer than RECORD_TIMEOUT for its record.
-    async fn record(&self, run_id: &str, tool_name: &str, allowed: bool, reason: &'static str) {
+    async fn record(
+        &self,
+        run_id: &str,
+        tool_name: &str,
+        effect: ToolVerdictEffect,
+        reason: &'static str,
+    ) {
         let verdict = ToolVerdict {
             tool_name: tool_name.to_owned(),
-            allowed,
+            effect,
             reason: reason.to_owned(),
             occurred_at: jiff::Timestamp::now().as_second(),
         };
@@ -184,28 +219,49 @@ where
         let Some(body) = body else {
             return Ok(deny(request_id));
         };
+        if let Some(response) = event
+            .pointer("/mcp/gatewayResponse")
+            .filter(|response| !response.is_null())
+        {
+            if body.get("method").and_then(Value::as_str) != Some("tools/call") {
+                return if is_consent_url_response(response) {
+                    Ok(deny(request_id))
+                } else {
+                    Ok(response_passthrough())
+                };
+            }
+            let Some(tool) = body.pointer("/params/name").and_then(Value::as_str) else {
+                return Ok(deny(request_id));
+            };
+            if let Some(reason) = call_refusal_reason(body, tool, &held.allowed_tools) {
+                self.record(claims.run_id(), tool, ToolVerdictEffect::Deny, reason)
+                    .await;
+                return Ok(deny(request_id));
+            }
+            if is_consent_url_response(response) {
+                self.record(
+                    claims.run_id(),
+                    tool,
+                    ToolVerdictEffect::Ask,
+                    CONSENT_REQUIRED_REASON,
+                )
+                .await;
+                return Ok(consent_required(request_id));
+            }
+            self.record(
+                claims.run_id(),
+                tool,
+                ToolVerdictEffect::Allow,
+                ALLOWED_REASON,
+            )
+            .await;
+            return Ok(response_passthrough());
+        }
         match body.get("method").and_then(Value::as_str) {
             // Discovery remains available to an admitted run. The Gateway
             // applies its configured discovery behavior before the response.
             Some("tools/list") => Ok(passthrough(body.clone())),
-            Some("tools/call") => {
-                let decision = authorize_call(body, claims.run_id(), &held.allowed_tools);
-                if let Some(tool) = body.pointer("/params/name").and_then(Value::as_str) {
-                    let (allowed, reason) = match &decision {
-                        Ok(output)
-                            if output.pointer("/mcp/transformedGatewayRequest").is_some() =>
-                        {
-                            (true, ALLOWED_REASON)
-                        }
-                        _ if held.allowed_tools.iter().any(|allowed| allowed == tool) => {
-                            (false, MALFORMED_REASON)
-                        }
-                        _ => (false, NOT_GRANTED_REASON),
-                    };
-                    self.record(claims.run_id(), tool, allowed, reason).await;
-                }
-                decision
-            }
+            Some("tools/call") => authorize_call(body, claims.run_id(), &held.allowed_tools),
             _ => Ok(deny(request_id)),
         }
     }
@@ -250,12 +306,63 @@ fn authorize_call(
     Ok(passthrough(transformed))
 }
 
+fn call_refusal_reason(body: &Value, tool: &str, allowed_tools: &[String]) -> Option<&'static str> {
+    if !allowed_tools.iter().any(|allowed| allowed == tool) {
+        return Some(NOT_GRANTED_REASON);
+    }
+    body.pointer("/params/arguments")
+        .and_then(Value::as_object)
+        .is_none()
+        .then_some(MALFORMED_REASON)
+}
+
 fn passthrough(body: Value) -> Value {
     json!({
         "interceptorOutputVersion": "1.0",
         "mcp": {
             "transformedGatewayRequest": {
                 "body": body
+            }
+        }
+    })
+}
+
+fn response_passthrough() -> Value {
+    json!({
+        "interceptorOutputVersion": "1.0",
+        "mcp": {}
+    })
+}
+
+fn is_consent_url_response(response: &Value) -> bool {
+    response.pointer("/body/error/code").and_then(Value::as_i64) == Some(-32042)
+        && response
+            .pointer("/body/error/data/elicitations")
+            .and_then(Value::as_array)
+            .is_some_and(|elicitations| {
+                elicitations.iter().any(|elicitation| {
+                    elicitation
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .is_some_and(|url| !url.is_empty())
+                })
+            })
+}
+
+fn consent_required(request_id: Option<Value>) -> Value {
+    json!({
+        "interceptorOutputVersion": "1.0",
+        "mcp": {
+            "transformedGatewayResponse": {
+                "statusCode": 200,
+                "body": {
+                    "jsonrpc": "2.0",
+                    "id": request_id.unwrap_or(Value::Null),
+                    "error": {
+                        "code": -32001,
+                        "message": CONSENT_REQUIRED_MESSAGE
+                    }
+                }
             }
         }
     })

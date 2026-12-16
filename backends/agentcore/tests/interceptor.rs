@@ -6,7 +6,7 @@ use aws_lc_rs::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hypershell_agentcore::interceptor::{
     AuthorityStore, CallRecorder, HeldRunAuthority, Interceptor, RECORD_TIMEOUT, StoreError,
-    ToolVerdict,
+    ToolVerdict, ToolVerdictEffect,
 };
 use hypershell_agentcore::run_status::RunState;
 use serde_json::{Value, json};
@@ -133,6 +133,15 @@ fn event_with_method(token: &str, method: &str) -> Value {
     *event
         .pointer_mut("/mcp/gatewayRequest/body/method")
         .expect("method") = json!(method);
+    event
+}
+
+fn response_event(token: &str, tool: &str, body: Value) -> Value {
+    let mut event = call_event(token, tool);
+    event["mcp"]["gatewayResponse"] = json!({
+        "statusCode": 200,
+        "body": body,
+    });
     event
 }
 
@@ -467,6 +476,146 @@ fn recording(
 }
 
 #[tokio::test]
+async fn replaces_a_consent_url_response_and_records_only_an_ask_for_the_tool() {
+    let (public_key, token) = token_fixture();
+    let recorder = Recorded::default();
+    let interceptor = recording(
+        public_key,
+        MemoryStore(Some(stored(GRANT_DIGEST))),
+        recorder.clone(),
+    );
+    let private_url = "https://consent.example.invalid/session/private-value";
+
+    let output = interceptor
+        .handle(response_event(
+            &token,
+            "allowed-tool",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "error": {
+                    "code": -32042,
+                    "message": "Open the consent page.",
+                    "data": { "elicitations": [{ "url": private_url }] }
+                }
+            }),
+        ))
+        .await
+        .expect("response is handled");
+
+    assert_eq!(
+        output,
+        json!({
+            "interceptorOutputVersion": "1.0",
+            "mcp": { "transformedGatewayResponse": {
+                "statusCode": 200,
+                "body": {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "error": {
+                        "code": -32001,
+                        "message": "Consent is required before this tool can run."
+                    }
+                }
+            }}
+        })
+    );
+    let verdicts = recorder.verdicts.lock().unwrap().clone();
+    assert_eq!(verdicts.len(), 1);
+    assert_eq!(verdicts[0].0, "run-1");
+    assert_eq!(verdicts[0].1.tool_name, "allowed-tool");
+    assert_eq!(verdicts[0].1.effect, ToolVerdictEffect::Ask);
+    assert_eq!(verdicts[0].1.reason, "Consent is required.");
+    assert!(!format!("{output:?}{verdicts:?}").contains(private_url));
+}
+
+#[tokio::test]
+async fn passes_other_responses_and_records_one_allow_for_each_original_call() {
+    let (public_key, token) = token_fixture();
+    let recorder = Recorded::default();
+    let interceptor = recording(
+        public_key,
+        MemoryStore(Some(stored(GRANT_DIGEST))),
+        recorder.clone(),
+    );
+    let responses = [
+        json!({
+            "jsonrpc": "2.0", "id": 7,
+            "error": { "code": -32042, "data": { "elicitations": [{ "message": "No URL" }] } }
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": 7,
+            "error": { "code": -32000, "data": { "elicitations": [{ "url": "https://example.invalid" }] } }
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": 7,
+            "result": { "content": [{ "type": "text", "text": "https://example.invalid" }] }
+        }),
+    ];
+
+    for body in responses {
+        let output = interceptor
+            .handle(response_event(&token, "allowed-tool", body))
+            .await
+            .expect("response passes");
+        assert_eq!(
+            output,
+            json!({ "interceptorOutputVersion": "1.0", "mcp": {} })
+        );
+    }
+    let verdicts = recorder.verdicts.lock().unwrap();
+    assert_eq!(verdicts.len(), 3);
+    assert!(verdicts.iter().all(|(run, verdict)| run == "run-1"
+        && verdict.tool_name == "allowed-tool"
+        && verdict.effect == ToolVerdictEffect::Allow));
+}
+
+#[tokio::test]
+async fn an_unverified_or_mismatched_response_cannot_record_an_ask_or_leak_its_url() {
+    let (public_key, token) = token_fixture();
+    let (_, foreign_token) = token_fixture();
+    let recorder = Recorded::default();
+    let consent = json!({
+        "jsonrpc": "2.0", "id": 7,
+        "error": {
+            "code": -32042,
+            "data": { "elicitations": [{ "url": "https://consent.example.invalid/private" }] }
+        }
+    });
+    let cases = [
+        recording(
+            public_key.clone(),
+            MemoryStore(Some(stored(GRANT_DIGEST))),
+            recorder.clone(),
+        )
+        .handle(response_event(
+            &foreign_token,
+            "allowed-tool",
+            consent.clone(),
+        ))
+        .await
+        .unwrap(),
+        recording(
+            public_key,
+            MemoryStore(Some(stored("sha256:other-grant"))),
+            recorder.clone(),
+        )
+        .handle(response_event(&token, "allowed-tool", consent))
+        .await
+        .unwrap(),
+    ];
+
+    for output in cases {
+        assert_eq!(
+            output.pointer("/mcp/transformedGatewayResponse/body/error/message"),
+            Some(&json!("This tool call is not authorized."))
+        );
+        assert!(!output.to_string().contains("https://"));
+    }
+    assert!(recorder.verdicts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn records_each_tool_verdict_of_a_verified_run_and_never_its_arguments() {
     let (public_key, token) = token_fixture();
     let recorder = Recorded::default();
@@ -476,15 +625,47 @@ async fn records_each_tool_verdict_of_a_verified_run_and_never_its_arguments() {
         recorder.clone(),
     );
 
-    let allowed = interceptor
+    let allowed_request = interceptor
         .handle(call_event(&token, "allowed-tool"))
         .await
         .unwrap();
-    let refused = interceptor
+    let allowed = interceptor
+        .handle(response_event(
+            &token,
+            "allowed-tool",
+            json!({ "jsonrpc": "2.0", "id": 7, "result": { "content": [] } }),
+        ))
+        .await
+        .unwrap();
+    let refused_request = interceptor
         .handle(call_event(&token, "other-tool"))
         .await
         .unwrap();
-    assert!(allowed.pointer("/mcp/transformedGatewayRequest").is_some());
+    let refused = interceptor
+        .handle(response_event(
+            &token,
+            "other-tool",
+            json!({
+                "jsonrpc": "2.0", "id": 7,
+                "error": { "code": -32001, "message": "This tool call is not authorized." }
+            }),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        allowed_request
+            .pointer("/mcp/transformedGatewayRequest")
+            .is_some()
+    );
+    assert_eq!(
+        allowed,
+        json!({ "interceptorOutputVersion": "1.0", "mcp": {} })
+    );
+    assert!(
+        refused_request
+            .pointer("/mcp/transformedGatewayResponse")
+            .is_some()
+    );
     assert!(refused.pointer("/mcp/transformedGatewayResponse").is_some());
 
     let verdicts = recorder.verdicts.lock().unwrap().clone();
@@ -494,7 +675,7 @@ async fn records_each_tool_verdict_of_a_verified_run_and_never_its_arguments() {
             .map(|(run, verdict)| (
                 run.as_str(),
                 verdict.tool_name.as_str(),
-                verdict.allowed,
+                verdict.effect,
                 verdict.reason.as_str()
             ))
             .collect::<Vec<_>>(),
@@ -502,10 +683,15 @@ async fn records_each_tool_verdict_of_a_verified_run_and_never_its_arguments() {
             (
                 "run-1",
                 "allowed-tool",
-                true,
+                ToolVerdictEffect::Allow,
                 "The tool is in the run's tools."
             ),
-            ("run-1", "other-tool", false, "Not in this run's tools."),
+            (
+                "run-1",
+                "other-tool",
+                ToolVerdictEffect::Deny,
+                "Not in this run's tools."
+            ),
         ]
     );
     // The call's arguments ("hello") never reach a record.
@@ -587,14 +773,28 @@ async fn a_failed_or_slow_record_never_changes_or_holds_the_decision() {
         );
         let started = std::time::Instant::now();
         let allowed = interceptor
-            .handle(call_event(&token, "allowed-tool"))
+            .handle(response_event(
+                &token,
+                "allowed-tool",
+                json!({ "jsonrpc": "2.0", "id": 7, "result": { "content": [] } }),
+            ))
             .await
             .unwrap();
         let refused = interceptor
-            .handle(call_event(&token, "other-tool"))
+            .handle(response_event(
+                &token,
+                "other-tool",
+                json!({
+                    "jsonrpc": "2.0", "id": 7,
+                    "error": { "code": -32001, "message": "This tool call is not authorized." }
+                }),
+            ))
             .await
             .unwrap();
-        assert!(allowed.pointer("/mcp/transformedGatewayRequest").is_some());
+        assert_eq!(
+            allowed,
+            json!({ "interceptorOutputVersion": "1.0", "mcp": {} })
+        );
         assert!(refused.pointer("/mcp/transformedGatewayResponse").is_some());
         // Two decisions, each waiting at most the record bound.
         assert!(started.elapsed() < RECORD_TIMEOUT * 2 + std::time::Duration::from_millis(400));

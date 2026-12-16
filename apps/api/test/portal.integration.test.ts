@@ -1329,7 +1329,7 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
     const refused = await postEvents(answerEvent(4, "extra", part, parts));
     assert.equal(refused.status, 400, label);
   }
-  // The gateway's verdicts: the tool, allowed or refused, the reason and the time. Never the arguments.
+  // The gateway's verdicts: the tool, allowed, refused or awaiting consent, the reason and the time. Never arguments.
   const postVerdicts = (requestKey: string, verdicts: unknown[]) => fetch(`${baseUrl}/api/v1/governor/runs/${requestId}/tool-verdicts`, {
     method: "POST",
     headers: { ...governorHeaders(backend), "content-type": "application/json", "x-request-id": requestKey },
@@ -1359,19 +1359,23 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
     { callId: "1", toolName: "issues.read", effect: "allow", reason: "The tool is in the run's tools.", occurredAt },
     // A refused call may name a tool outside the grant: a refusal claims no authority.
     { callId: "2", toolName: "issues.delete", effect: "deny", reason: "Not in this run's tools.", occurredAt },
+    { callId: "3", toolName: "issues.read", effect: "ask", reason: "Consent is required.", occurredAt },
   ];
   const recorded = await postVerdicts(`verdicts-${requestId}`, verdicts);
   assert.equal(recorded.status, 200, await recorded.clone().text());
   const recordedIds = (await recorded.json() as { acceptedEventIds: string[] }).acceptedEventIds;
-  assert.deepEqual(recordedIds, ["gateway-call-1", "gateway-call-2"]);
+  assert.deepEqual(recordedIds, ["gateway-call-1", "gateway-call-2", "gateway-call-3"]);
   // The same request again is the same answer, not a second record.
   assert.deepEqual(await (await postVerdicts(`verdicts-${requestId}`, verdicts)).json(), { acceptedEventIds: recordedIds });
   // Refused: an allowed call outside the grant, a verdict carrying arguments, and a call already recorded.
   assert.equal((await postVerdicts(`outside-${requestId}`, [
-    { callId: "3", toolName: "issues.delete", effect: "allow", reason: "Allowed.", occurredAt },
+    { callId: "4", toolName: "issues.delete", effect: "allow", reason: "Allowed.", occurredAt },
   ])).status, 403);
   assert.equal((await postVerdicts(`arguments-${requestId}`, [
-    { callId: "3", toolName: "issues.read", effect: "allow", reason: "Allowed.", occurredAt, arguments: { text: "private" } },
+    { callId: "4", toolName: "issues.read", effect: "allow", reason: "Allowed.", occurredAt, arguments: { text: "private" } },
+  ])).status, 400);
+  assert.equal((await postVerdicts(`unknown-${requestId}`, [
+    { callId: "4", toolName: "issues.read", effect: "future", reason: "Unknown.", occurredAt },
   ])).status, 400);
   assert.equal((await postVerdicts(`again-${requestId}`, [verdicts[0]])).status, 409);
   const completed = await updateStatus(runningRequest.metadata.resourceVersion, "Succeeded", {
@@ -1472,6 +1476,12 @@ test("an owner creates an exact-tool RunRequest and the enrolled backend prepare
       toolName: "issues.delete",
       source: "gateway",
       decision: { effect: "deny", reason: "Not in this run's tools." },
+      outcome: { status: "notExecuted" },
+    },
+    {
+      toolName: "issues.read",
+      source: "gateway",
+      decision: { effect: "ask", reason: "Consent is required." },
       outcome: { status: "notExecuted" },
     },
   ]);

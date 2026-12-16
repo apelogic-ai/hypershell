@@ -1,6 +1,6 @@
 # AgentCore backend
 
-This crate provides the AgentCore REQUEST interceptor, durable Governor,
+This crate provides the AgentCore request and response interceptor, durable Governor,
 minimal tool target, and deterministic Runtime probe. The Lambda handlers build
 for `arm64` on the `provided.al2023` runtime with `bootstrap` as the handler.
 
@@ -17,6 +17,11 @@ checks the requested tool against the held allowed-tool list. An admitted call
 gets a fresh `_hypershell.runId`, overwriting any caller value. A refusal
 returns an MCP JSON-RPC error without calling the target. The enforcement path
 never calls the control-plane API.
+
+The same verified run context is required on the response path. A `tools/call` response with JSON-RPC error code
+`-32042` and a URL in `error.data.elicitations` is replaced with a fixed consent-required error before it reaches the
+agent. The URL and upstream error data are neither returned nor recorded. The interceptor records an `ask` verdict
+for the tool; renewal reports it as a `toolCall` event with a `notExecuted` outcome. Other responses pass unchanged.
 
 The authority table has a String partition key named `run_id`, no sort key or
 secondary index, and DynamoDB TTL on the Number attribute `expires_at`. The
@@ -204,6 +209,19 @@ The probe requires:
 - `HYPERSHELL_GATEWAY_URL`
 - `HYPERSHELL_ALLOWED_TOOL`
 - `HYPERSHELL_REFUSED_TOOL`
+
+To confirm the vendor response-interception path before using the consent control, configure one test tool to return
+JSON-RPC error `-32042` with a URL in `error.data.elicitations`, then run:
+
+```sh
+HYPERSHELL_GATEWAY_URL='<tool Gateway MCP URL>' \
+HYPERSHELL_RUN_TOKEN='<a current run token that grants the test tool>' \
+HYPERSHELL_CONSENT_TOOL='<the Gateway-visible test tool name>' \
+  deploy/agentcore/scripts/probe-consent-response.sh
+```
+
+The probe prints only a fixed pass or failure message. It succeeds only when the Gateway returns the interceptor's
+exact safe replacement with no URL or upstream response data.
 
 The values are deployment configuration. Tool names must be the exact
 Gateway-visible names; neither name is embedded in platform code.

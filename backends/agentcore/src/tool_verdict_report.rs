@@ -1,7 +1,7 @@
 //! Reports the gateway's tool verdicts to the control plane from the renewal, so each run's page lists its tool
-//! calls: the tool, allowed or refused, the reason and the time. Never the call's arguments. The interceptor keeps
-//! the verdicts on the run's row in the authority table; this sends the ones not reported yet, in order, and marks
-//! them reported only after the control plane took them.
+//! calls: the tool, allowed, refused or awaiting consent, the reason and the time. Never the call's arguments. The
+//! interceptor keeps the verdicts on the run's row in the authority table; this sends the ones not reported yet and
+//! marks them reported only after the control plane took them.
 
 use crate::{interceptor::ToolVerdict, startup::RegistrationSecret};
 use reqwest::{Client as HttpClient, Url};
@@ -59,7 +59,7 @@ pub fn verdict_batch(pending: &PendingVerdicts) -> Result<Value, VerdictReportEr
             Ok(json!({
                 "callId": (pending.start + index + 1).to_string(),
                 "toolName": verdict.tool_name,
-                "effect": if verdict.allowed { "allow" } else { "deny" },
+                "effect": verdict.effect.as_str(),
                 "reason": verdict.reason,
                 "occurredAt": occurred_at,
             }))
