@@ -74,4 +74,10 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         "response_code": response_code,
         "has_url": has_url,
     })
-    return {"interceptorOutputVersion": "1.0", "mcp": {}}
+    return {
+        "interceptorOutputVersion": "1.0",
+        "mcp": {"transformedGatewayResponse": {
+            "statusCode": gateway_response.get("statusCode", 200),
+            "body": response_body,
+        }},
+    }

@@ -89,7 +89,15 @@ class ElicitationProbeAssetsTest(unittest.TestCase):
 
         with self.assertLogs(level="INFO") as records:
             output = interceptor.handler(response_event, Context())
-        self.assertEqual(output, {"interceptorOutputVersion": "1.0", "mcp": {}})
+        # These are the production envelopes in backends/agentcore/src/interceptor.rs:
+        # passthrough() for requests and deny() for responses.
+        self.assertEqual(output, {
+            "interceptorOutputVersion": "1.0",
+            "mcp": {"transformedGatewayResponse": {
+                "statusCode": 200,
+                "body": consent,
+            }},
+        })
         recorded = "\n".join(records.output)
         self.assertIn('"point":"RESPONSE"', recorded)
         self.assertIn('"response_code":-32042', recorded)
@@ -111,10 +119,12 @@ class ElicitationProbeAssetsTest(unittest.TestCase):
         allowed_request["mcp"]["gatewayRequest"]["body"]["id"] = 8801
         allowed_request["mcp"]["gatewayRequest"]["body"]["params"]["name"] = "probe-target___normal"
         allowed = interceptor.handler(allowed_request, Context())
-        self.assertEqual(
-            allowed["mcp"]["transformedGatewayRequest"]["body"],
-            allowed_request["mcp"]["gatewayRequest"]["body"],
-        )
+        self.assertEqual(allowed, {
+            "interceptorOutputVersion": "1.0",
+            "mcp": {"transformedGatewayRequest": {
+                "body": allowed_request["mcp"]["gatewayRequest"]["body"],
+            }},
+        })
 
         refused_request = json.loads(json.dumps(response_event))
         refused_request["mcp"]["gatewayResponse"] = None
