@@ -102,6 +102,7 @@ class ElicitationProbeAssetsTest(unittest.TestCase):
         self.assertIn('"point":"RESPONSE"', recorded)
         self.assertIn('"response_code":-32042', recorded)
         self.assertIn('"has_url":true', recorded)
+        self.assertIn('"is_error":false', recorded)
         self.assertNotIn("private-value", recorded)
         self.assertNotIn("do-not-record", recorded)
 
@@ -229,8 +230,13 @@ if key == "logs filter-log-events" and any("-target" in value for value in args)
 if key == "logs filter-log-events" and os.environ.get("FAKE_INTERCEPTOR_CONSENT_RESULT") == "true" and not any("-target" in value for value in args):
     responses[key]["events"][3] = {"message": "PROBE " + json.dumps({
         "point":"RESPONSE","id":8802,"case":"consent",
-        "response_kind":"result","response_code":None,"has_url":False,
+        "response_kind":"result","response_code":None,"has_url":False,"is_error":True,
     })}
+if key == "logs filter-log-events" and os.environ.get("FAKE_TARGET_MISMATCH") == "true" and any("-target" in value for value in args):
+    responses[key] = {"events": [
+        {"message": "PROBE " + json.dumps({"id":8801,"case":"normal"})},
+        {"message": "PROBE " + json.dumps({"id":8801,"case":"normal"})},
+    ]}
 if os.environ.get("FAKE_NULL_GATEWAY_ID") == "true":
     responses["bedrock-agentcore-control create-gateway"]["gatewayId"] = None
     if key == "bedrock-agentcore-control list-gateways":
@@ -460,6 +466,7 @@ elif "--output" not in args:
             "--run",
             FAKE_CONSENT_RESULT="true",
             FAKE_INTERCEPTOR_CONSENT_RESULT="true",
+            FAKE_TARGET_MISMATCH="true",
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SAFE_SHAPE consent", result.stderr)
@@ -467,9 +474,10 @@ elif "--output" not in args:
         self.assertIn('"key":"text","type":"string"', result.stderr)
         self.assertIn('"is_error":true', result.stderr)
         self.assertIn(
-            "SAFE_CONSENT caller_has_url=true interceptor_saw_error_32042=false interceptor_saw_result=true",
+            "SAFE_CONSENT caller_has_url=true interceptor_saw_error_32042=false interceptor_saw_result=true interceptor_saw_result_is_error=true",
             result.stderr,
         )
+        self.assertIn("SAFE_TARGET normal=true consent=false refused=false", result.stderr)
         self.assertNotIn("private-value", result.stdout + result.stderr)
         self.assertNotIn("consent.example.invalid/continue", result.stdout + result.stderr)
         self.assertIn("LEFTOVER none", result.stdout)

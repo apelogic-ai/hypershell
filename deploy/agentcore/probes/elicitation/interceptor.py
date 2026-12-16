@@ -66,6 +66,8 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         isinstance(item, dict) and isinstance(item.get("url"), str) and bool(item.get("url"))
         for item in elicitations
     )
+    result = response_body.get("result") if isinstance(response_body.get("result"), dict) else {}
+    is_error = result.get("isError") is True
     _log_shape({
         "point": "RESPONSE",
         "id": recorded_id,
@@ -73,6 +75,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         "response_kind": "error" if error is not None else "result",
         "response_code": response_code,
         "has_url": has_url,
+        "is_error": is_error,
     })
     return {
         "interceptorOutputVersion": "1.0",

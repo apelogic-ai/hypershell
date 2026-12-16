@@ -562,18 +562,31 @@ collect_probe_events "$target_log_group" "$work/target-events.jsonl" 2 || fail_p
 current_step="validate safe observations"
 interceptor_saw_error_32042=$(jq -s -r 'any(.[]; .point == "RESPONSE" and .id == 8802 and .case == "consent" and .response_kind == "error" and .response_code == -32042)' "$work/interceptor-events.jsonl")
 interceptor_saw_result=$(jq -s -r 'any(.[]; .point == "RESPONSE" and .id == 8802 and .case == "consent" and .response_kind == "result")' "$work/interceptor-events.jsonl")
+interceptor_saw_result_is_error=$(jq -s -r 'any(.[]; .point == "RESPONSE" and .id == 8802 and .case == "consent" and .response_kind == "result" and .is_error == true)' "$work/interceptor-events.jsonl")
+target_saw_normal=$(jq -s -r 'any(.[]; .id == 8801 and .case == "normal")' "$work/target-events.jsonl")
+target_saw_consent=$(jq -s -r 'any(.[]; .id == 8802 and .case == "consent")' "$work/target-events.jsonl")
+target_saw_refused=$(jq -s -r 'any(.[]; .case == "refused")' "$work/target-events.jsonl")
+target_observations_ok=false
+if [[ $target_saw_normal == true && $target_saw_consent == true && $target_saw_refused == false ]]; then
+  target_observations_ok=true
+fi
+if [[ $consent_exact != true ]]; then
+  printf 'SAFE_CONSENT caller_has_url=%s interceptor_saw_error_32042=%s interceptor_saw_result=%s interceptor_saw_result_is_error=%s\n' \
+    "$caller_has_url" "$interceptor_saw_error_32042" "$interceptor_saw_result" "$interceptor_saw_result_is_error" >&2
+fi
+if [[ $target_observations_ok != true ]]; then
+  printf 'SAFE_TARGET normal=%s consent=%s refused=%s\n' \
+    "$target_saw_normal" "$target_saw_consent" "$target_saw_refused" >&2
+fi
 jq -s -e 'any(.[]; .point == "RESPONSE" and .id == 8801 and .case == "normal" and .response_kind == "result" and .response_code == null and .has_url == false)' \
   "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate ordinary observation" "UnexpectedObservation"
 jq -s -e 'any(.[]; .point == "REQUEST" and .id == 8803 and .case == "refused" and .refused == true) and any(.[]; .point == "RESPONSE" and .id == 8803 and .response_code == -32001)' \
   "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate refusal observation" "UnexpectedObservation"
-jq -s -e 'any(.[]; .id == 8801 and .case == "normal") and any(.[]; .id == 8802 and .case == "consent") and all(.[]; .case != "refused")' \
-  "$work/target-events.jsonl" >/dev/null || fail_probe "validate target observations" "UnexpectedObservation"
 if [[ $consent_exact != true ]]; then
-  printf 'SAFE_CONSENT caller_has_url=%s interceptor_saw_error_32042=%s interceptor_saw_result=%s\n' \
-    "$caller_has_url" "$interceptor_saw_error_32042" "$interceptor_saw_result" >&2
   fail_probe "validate elicitation response" "UnexpectedResponse"
 fi
 [[ $interceptor_saw_error_32042 == true ]] || fail_probe "validate elicitation observation" "UnexpectedObservation"
+[[ $target_observations_ok == true ]] || fail_probe "validate target observations" "UnexpectedObservation"
 
 echo "PASS ordinary allowed tool response passed through unchanged"
 echo "PASS consent response was seen by the RESPONSE interceptor and reached the caller unchanged"
