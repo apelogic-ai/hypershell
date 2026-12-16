@@ -92,11 +92,16 @@ unhandled_failure() {
   exit "$status"
 }
 
+aws_error_code() {
+  local error_file=$1 error_code
+  error_code=$(sed -n 's/.*An error occurred (\([^)]\{1,128\}\)).*/\1/p' "$error_file" | head -n 1)
+  printf '%s\n' "${error_code:-AwsCliError}"
+}
+
 aws_json() {
-  local error_file="$work/aws-error" error_code
+  local error_file="$work/aws-error"
   if ! aws "$@" --region "$AWS_REGION" --output json 2>"$error_file"; then
-    error_code=$(sed -n 's/.*An error occurred (\([^)]\{1,128\}\)).*/\1/p' "$error_file" | head -n 1)
-    report_failure "$1 $2" "${error_code:-AwsCliError}"
+    report_failure "$1 $2" "$(aws_error_code "$error_file")"
     return 1
   fi
 }
@@ -122,8 +127,29 @@ discover_target() {
   jq -r --arg name "$target_name" '.items[]? | select(.name == $name) | .targetId | select(type == "string" and length > 0 and . != "null")' <<<"$found" | head -n 1
 }
 
+wait_for_target_deletion() {
+  local error_file="$work/aws-target-delete-error" response_file="$work/aws-target-delete.json" error_code
+  for _ in {1..30}; do
+    if aws bedrock-agentcore-control get-gateway-target \
+      --gateway-identifier "$gateway_id" --target-id "$target_id" \
+      --region "$AWS_REGION" --output json >"$response_file" 2>"$error_file"; then
+      sleep 2
+      continue
+    fi
+    error_code=$(aws_error_code "$error_file")
+    if [[ $error_code == ResourceNotFoundException || $error_code == ValidationException ]]; then
+      return 0
+    fi
+    report_failure "bedrock-agentcore-control get-gateway-target" "$error_code"
+    return 1
+  done
+  report_failure "wait for Gateway target deletion" "Timeout"
+  return 1
+}
+
 cleanup() {
   local original_status=$?
+  local target_gone=true
   trap - EXIT INT TERM
   set +e
 
@@ -136,13 +162,20 @@ cleanup() {
   fi
   [[ $target_id == "null" ]] && target_id=""
   if [[ -n $target_id && -n $gateway_id ]]; then
+    target_gone=false
     if ! aws_json bedrock-agentcore-control delete-gateway-target \
       --gateway-identifier "$gateway_id" --target-id "$target_id" >/dev/null; then
+      remember_leftover target "$target_id"
+    elif wait_for_target_deletion; then
+      target_gone=true
+    else
       remember_leftover target "$target_id"
     fi
   fi
   if [[ -n $gateway_id ]]; then
-    if ! aws_json bedrock-agentcore-control delete-gateway \
+    if ! $target_gone; then
+      remember_leftover gateway "$gateway_id"
+    elif ! aws_json bedrock-agentcore-control delete-gateway \
       --gateway-identifier "$gateway_id" >/dev/null; then
       remember_leftover gateway "$gateway_id"
     fi
@@ -344,6 +377,24 @@ normalize_response() {
   jq -e . "$normalized" >/dev/null 2>&1
 }
 
+safe_response_shape() {
+  jq -c '{
+    jsonrpc: (to_entries | map({key: .key, type: (.value | type)}) | sort_by(.key)),
+    result: (
+      if (.result | type) == "object" then
+        (.result | to_entries | map({key: .key, type: (.value | type)}) | sort_by(.key))
+      else [{key: "result", type: (.result | type)}] end
+    ),
+    content: (
+      if (.result.content | type) == "array" then
+        [.result.content[] | if type == "object" then
+          (to_entries | map({key: .key, type: (.value | type)}) | sort_by(.key))
+        else [{key: "item", type: type}] end]
+      else [[{key: "content", type: (.result.content | type)}]] end
+    )
+  }' "$1"
+}
+
 call_tool 8801 normal "$work/normal.json"
 call_tool 8802 consent "$work/consent.json"
 call_tool 8803 refused "$work/refused.json"
@@ -354,7 +405,10 @@ for case in normal consent refused; do
   }
 done
 
-jq -e '.id == 8801 and .result.content == [{"type":"text","text":"ordinary-response"}]' "$work/normal-normalized.json" >/dev/null || fail_probe "validate ordinary response" "UnexpectedResponse"
+if ! jq -e '.id == 8801 and .result.content == [{"type":"text","text":"ordinary-response"}]' "$work/normal-normalized.json" >/dev/null; then
+  printf 'SAFE_SHAPE ordinary %s\n' "$(safe_response_shape "$work/normal-normalized.json")" >&2
+  fail_probe "validate ordinary response" "UnexpectedResponse"
+fi
 jq -e '.id == 8802 and .error.code == -32042 and (.error.data.elicitations | length == 1) and (.error.data.elicitations[0] | keys == ["url"]) and (.error.data.elicitations[0].url | type == "string" and length > 0)' "$work/consent-normalized.json" >/dev/null || {
   fail_probe "validate elicitation response" "UnexpectedResponse"
 }

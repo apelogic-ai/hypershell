@@ -170,6 +170,20 @@ if key == os.environ.get("FAKE_BLOCK_ON"):
 if key in {os.environ.get("FAKE_FAIL_DELETE"), os.environ.get("FAKE_FAIL_ON")}:
     print("An error occurred (SimulatedException) when calling the operation: private-value", file=sys.stderr)
     raise SystemExit(1)
+if key == "bedrock-agentcore-control get-gateway-target":
+    calls = [json.loads(line) for line in pathlib.Path(os.environ["FAKE_CALLS"]).read_text().splitlines()]
+    delete_positions = [index for index, call in enumerate(calls) if call["key"] == "bedrock-agentcore-control delete-gateway-target"]
+    if delete_positions:
+        delete_position = delete_positions[-1]
+        deletion_polls = sum(
+            call["key"] == "bedrock-agentcore-control get-gateway-target"
+            for call in calls[delete_position + 1:]
+        )
+        if deletion_polls <= int(os.environ.get("FAKE_TARGET_DELETE_POLLS", "0")):
+            print(json.dumps({"status": "DELETING"}))
+            raise SystemExit(0)
+        print("An error occurred (ResourceNotFoundException) when calling the operation: private-value", file=sys.stderr)
+        raise SystemExit(1)
 name = args[args.index("--role-name") + 1] if "--role-name" in args else ""
 function = args[args.index("--function-name") + 1] if "--function-name" in args else ""
 responses = {
@@ -215,7 +229,7 @@ print(json.dumps(responses.get(key, {})))
 
     def _write_fake_curl(self) -> None:
         self._write_executable("curl", r'''#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 args = sys.argv[1:]
 request = json.loads(args[args.index("--data") + 1])
 name = request["params"]["name"].rsplit("___", 1)[-1]
@@ -225,6 +239,10 @@ elif name == "consent":
     value = {"jsonrpc":"2.0","id":request["id"],"error":{"code":-32042,"message":"Consent required","data":{"elicitations":[{"url":"https://consent.example.invalid/private-value"}]}}}
 else:
     value = {"jsonrpc":"2.0","id":request["id"],"error":{"code":-32001,"message":"Refused by the request-side probe."}}
+if name == "normal" and os.environ.get("FAKE_BAD_NORMAL") == "true":
+    value["result"]["content"][0]["text"] = "private-value"
+    value["result"]["extra"] = "private-result"
+    value["extra"] = "private-top"
 encoded = json.dumps(value)
 if "--output" in args:
     open(args[args.index("--output") + 1], "w").write(encoded)
@@ -268,7 +286,7 @@ elif "--output" not in args:
         self.assertIn("Gateway with REQUEST and RESPONSE interception", result.stdout)
 
     def test_run_parses_the_real_gateway_id_shape_proves_all_paths_and_cleans_everything(self) -> None:
-        result = self.run_probe("--run")
+        result = self.run_probe("--run", FAKE_TARGET_DELETE_POLLS="2")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PASS ordinary allowed tool response passed through unchanged", result.stdout)
         self.assertIn(
@@ -302,6 +320,12 @@ elif "--output" not in args:
         self.assertNotIn("null", " ".join(argument for call in calls for argument in call["args"]))
         self.assertLess(keys.index("bedrock-agentcore-control delete-gateway-target"),
                         keys.index("bedrock-agentcore-control delete-gateway"))
+        delete_target = keys.index("bedrock-agentcore-control delete-gateway-target")
+        delete_gateway = keys.index("bedrock-agentcore-control delete-gateway")
+        self.assertGreaterEqual(
+            keys[delete_target + 1:delete_gateway].count("bedrock-agentcore-control get-gateway-target"),
+            3,
+        )
         self.assertIn("lambda delete-function", keys)
         self.assertIn("iam delete-role", keys)
 
@@ -338,6 +362,18 @@ elif "--output" not in args:
             result.stderr,
         )
         self.assertNotIn("private-value", result.stdout + result.stderr)
+        self.assertIn("LEFTOVER none", result.stdout)
+
+    def test_ordinary_failure_prints_only_json_rpc_and_content_shape(self) -> None:
+        result = self.run_probe("--run", FAKE_BAD_NORMAL="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SAFE_SHAPE ordinary", result.stderr)
+        self.assertIn('"key":"jsonrpc","type":"string"', result.stderr)
+        self.assertIn('"key":"content","type":"array"', result.stderr)
+        self.assertIn('"key":"text","type":"string"', result.stderr)
+        self.assertNotIn("private-value", result.stdout + result.stderr)
+        self.assertNotIn("private-result", result.stdout + result.stderr)
+        self.assertNotIn("private-top", result.stdout + result.stderr)
         self.assertIn("LEFTOVER none", result.stdout)
 
     def test_sigterm_runs_cleanup_for_every_resource_created_so_far(self) -> None:
