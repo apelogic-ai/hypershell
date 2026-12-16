@@ -387,10 +387,10 @@ it does not grant runtime authority or answer where policy envelopes bind.
 Packaging and verification must not assume a particular registry, deployment
 system, or customer environment.
 
-## Proposal: tool calls that ask for input
+## Tool calls that ask for input
 
-**This section is a proposal awaiting owner sign-off. It is not part of the
-decided backend contract yet, and it does not authorize implementation.**
+**Decision (2026-12-16; [#335](https://github.com/apelogic-ai/hypershell/pull/335)):
+this section is part of the backend contract. Implementation is separate.**
 
 An ask is a tool call that a runtime or adapter can positively identify as
 requesting input or consent before doing the requested work. A generic tool
@@ -431,8 +431,8 @@ elicitation error became an `isError` result and its URL was removed before
 response interception. Neither the raw error nor the URL reached downstream
 code. Therefore a response interceptor on that path cannot emit `ask`, must
 not treat every `isError` as an ask, and must not reconstruct the removed URL.
-An implementation for that path needs a separately proven signal that
-identifies the ask without exposing its contents.
+**Gateway path:** no ask detection until a reliable signal is proven. That
+signal must identify the ask without exposing its contents.
 
 ## Open questions
 
@@ -441,7 +441,6 @@ The following decisions are intentionally not made by this contract:
 - which durable executor, if any, the Governor core uses;
 - whether the intended serverless deployment, including Lambda, provides the
   Rust support these components require;
-- the model for checking individual tool calls;
 - where runtime policy envelopes are bound; and
 - the design and ownership of stand-in kits used before a backend is ready.
 
