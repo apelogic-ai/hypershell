@@ -409,14 +409,14 @@ Approval starts a new Run with new Run and attempt identities, following the
 existing retry rule. Approval is not a resume token and is not converted into
 `inputResponses` on the earlier call. The new Run may supply approved input in
 its own declared context, but the tool can ask the same question again. This
-proposal does not claim that approval guarantees execution.
+contract does not claim that approval guarantees execution.
 
 A person-started Run needs a different contract: a later Governor design may
 park the Run while retaining the tool's opaque request state and show the
 question to the person in the portal. Resumption, expiry, cancellation,
 storage, and authorization for that parked state are deliberately deferred.
 Until that contract exists, a person-started Run does not gain an implicit
-same-call resume path from this proposal.
+same-call resume path from this contract.
 
 The catalog does not declare a hand-set “may ask” capability because vendor
 tool schemas do not provide reliable evidence for one. Instead, the platform
