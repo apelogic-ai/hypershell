@@ -530,13 +530,14 @@ if ! jq -e '.id == 8801 and .result.content == [{"type":"text","text":"ordinary-
   printf 'SAFE_SHAPE ordinary %s\n' "$(safe_response_shape "$work/normal-normalized.json")" >&2
   fail_probe "validate ordinary response" "UnexpectedResponse"
 fi
-consent_exact=true
-if ! jq -e '.id == 8802 and .error.code == -32042 and (.error.data.elicitations | length == 1) and (.error.data.elicitations[0] | keys == ["url"]) and (.error.data.elicitations[0].url | type == "string" and length > 0)' "$work/consent-normalized.json" >/dev/null; then
-  consent_exact=false
+caller_has_url=$(jq -r 'any(.. | strings; contains("https://consent.example.invalid/continue"))' "$work/consent-normalized.json")
+consent_conversion_ok=true
+if ! jq -e '.id == 8802 and .result.isError == true and (.result.content | type == "array")' "$work/consent-normalized.json" >/dev/null \
+  || [[ $caller_has_url != false ]]; then
+  consent_conversion_ok=false
   safe_http_shape consent "$work/consent.json" "$work/consent.headers" "$work/consent-normalized.json"
   printf 'SAFE_SHAPE consent %s\n' "$(safe_response_shape "$work/consent-normalized.json")" >&2
 fi
-caller_has_url=$(jq -r 'any(.. | strings; contains("https://consent.example.invalid/continue"))' "$work/consent-normalized.json")
 jq -e '.id == 8803 and .error == {"code":-32001,"message":"Refused by the request-side probe."}' "$work/refused-normalized.json" >/dev/null || {
   safe_http_shape refused "$work/refused.json" "$work/refused.headers" "$work/refused-normalized.json"
   fail_probe "validate request-side refusal" "UnexpectedResponse"
@@ -582,7 +583,14 @@ target_observations_ok=false
 if [[ $target_saw_normal == true && $target_saw_consent == true && $target_saw_refused == false ]]; then
   target_observations_ok=true
 fi
-if [[ $consent_exact != true ]]; then
+consent_observations_ok=false
+if [[ $interceptor_saw_ordinary_response == true \
+  && $interceptor_saw_error_32042 == false \
+  && $interceptor_saw_result == true \
+  && $interceptor_saw_result_is_error == true ]]; then
+  consent_observations_ok=true
+fi
+if [[ $consent_conversion_ok != true || $consent_observations_ok != true ]]; then
   printf 'SAFE_CONSENT caller_has_url=%s interceptor_saw_ordinary_response=%s interceptor_saw_error_32042=%s interceptor_saw_result=%s interceptor_saw_result_is_error=%s\n' \
     "$caller_has_url" "$interceptor_saw_ordinary_response" "$interceptor_saw_error_32042" "$interceptor_saw_result" "$interceptor_saw_result_is_error" >&2
 fi
@@ -594,12 +602,10 @@ jq -s -e 'any(.[]; .point == "RESPONSE" and .id == 8801 and .case == "normal" an
   "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate ordinary observation" "UnexpectedObservation"
 jq -s -e 'any(.[]; .point == "REQUEST" and .id == 8803 and .case == "refused" and .refused == true)' \
   "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate refusal observation" "UnexpectedObservation"
-if [[ $consent_exact != true ]]; then
-  fail_probe "validate elicitation response" "UnexpectedResponse"
-fi
-[[ $interceptor_saw_error_32042 == true ]] || fail_probe "validate elicitation observation" "UnexpectedObservation"
+[[ $consent_conversion_ok == true ]] || fail_probe "validate elicitation conversion" "UnexpectedResponse"
+[[ $consent_observations_ok == true ]] || fail_probe "validate elicitation observation" "UnexpectedObservation"
 [[ $target_observations_ok == true ]] || fail_probe "validate target observations" "UnexpectedObservation"
 
 echo "PASS ordinary allowed tool response passed through unchanged"
-echo "PASS consent response was seen by the RESPONSE interceptor and reached the caller unchanged"
+echo "PASS AgentCore converted the consent error to isError and removed its URL before the caller"
 echo "PASS request-side refusal remained refused with RESPONSE interception"

@@ -6,7 +6,8 @@ to exercise three calls:
 
 - an ordinary result that must reach the caller unchanged;
 - JSON-RPC error `-32042` with exactly one `elicitations[].url` value, which the
-  response interceptor must see unchanged;
+  Gateway is expected to convert to an `isError` result and strip its URL
+  before response interception;
 - a request-side refusal that must not reach the target and must remain refused
   after response interception.
 
@@ -72,10 +73,10 @@ An approved live run on 2026-12-16 established these safe findings:
   caller instead received HTTP 200 with a JSON-RPC result whose content held
   one text item and whose `isError` field was `true`. The elicitation URL was
   absent from the caller body.
-- The `RESPONSE` interceptor recorded neither error `-32042` nor any response
-  event for the consent call, even though it recorded the adjacent ordinary call.
-  AgentCore therefore transforms or consumes this target error before the
-  configured response interception point.
+- The `RESPONSE` interceptor received the consent call as that converted
+  `isError` result, with no error `-32042` and no elicitation URL. AgentCore
+  therefore transforms this target error before the configured response
+  interception point.
 - A request-side refusal still reached the caller as the fixed refusal and did
   not reach the target. Response interception was not required for that
   request-generated response.
@@ -87,4 +88,6 @@ shape: neither the error code nor its URL reaches that interception point, and
 matching every `isError` result would also capture unrelated tool failures.
 Preserve the Gateway's result unchanged. If a later product flow needs consent,
 probe a transport that actually delivers an elicitation to the caller before
-adding its contract; do not infer a URL that AgentCore removed.
+adding its contract; do not infer a URL that AgentCore removed. Any downstream
+response filter behind the same AgentCore Gateway is equally unable to match
+the raw error code or URL.

@@ -288,7 +288,7 @@ else:
 if method == "tools/call" and name == "normal":
     value = {"jsonrpc":"2.0","id":request["id"],"result":{"content":[{"type":"text","text":"ordinary-response"}]}}
 elif method == "tools/call" and name == "consent":
-    value = {"jsonrpc":"2.0","id":request["id"],"error":{"code":-32042,"message":"Consent required","data":{"elicitations":[{"url":"https://consent.example.invalid/private-value"}]}}}
+    value = {"jsonrpc":"2.0","id":request["id"],"error":{"code":-32042,"message":"Consent required","data":{"elicitations":[{"url":"https://consent.example.invalid/continue"}]}}}
 elif method == "tools/call":
     value = {"jsonrpc":"2.0","id":request["id"],"error":{"code":-32001,"message":"Refused by the request-side probe."}}
 if method == "tools/call" and name == "normal" and os.environ.get("FAKE_BAD_NORMAL") == "true":
@@ -328,6 +328,9 @@ elif "--output" not in args:
             "FAKE_CALLS": str(self.calls),
             "FAKE_CURL_CALLS": str(self.curl_calls),
             "FAKE_MARKER": str(self.marker),
+            "FAKE_CONSENT_RESULT": "true",
+            "FAKE_CONSENT_RESULT_WITH_URL": "false",
+            "FAKE_INTERCEPTOR_CONSENT_RESULT": "true",
             **extra,
         }
 
@@ -364,7 +367,7 @@ elif "--output" not in args:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PASS ordinary allowed tool response passed through unchanged", result.stdout)
         self.assertIn(
-            "PASS consent response was seen by the RESPONSE interceptor and reached the caller unchanged",
+            "PASS AgentCore converted the consent error to isError and removed its URL before the caller",
             result.stdout,
         )
         self.assertIn("PASS request-side refusal remained refused with RESPONSE interception", result.stdout)
@@ -475,8 +478,7 @@ elif "--output" not in args:
     def test_consent_result_reports_only_shape_and_observation_booleans(self) -> None:
         result = self.run_probe(
             "--run",
-            FAKE_CONSENT_RESULT="true",
-            FAKE_INTERCEPTOR_CONSENT_RESULT="true",
+            FAKE_CONSENT_RESULT_WITH_URL="true",
             FAKE_TARGET_MISMATCH="true",
         )
         self.assertNotEqual(result.returncode, 0)
@@ -493,6 +495,24 @@ elif "--output" not in args:
         self.assertNotIn("consent.example.invalid/continue", result.stdout + result.stderr)
         self.assertIn("LEFTOVER none", result.stdout)
 
+    def test_raw_consent_error_and_url_are_refused_as_an_unexpected_gateway_shape(self) -> None:
+        result = self.run_probe(
+            "--run",
+            FAKE_CONSENT_RESULT="false",
+            FAKE_INTERCEPTOR_CONSENT_RESULT="false",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "SAFE_CONSENT caller_has_url=true interceptor_saw_ordinary_response=true interceptor_saw_error_32042=true interceptor_saw_result=false interceptor_saw_result_is_error=false",
+            result.stderr,
+        )
+        self.assertIn(
+            "FAIL step=validate elicitation conversion aws_error=UnexpectedResponse",
+            result.stderr,
+        )
+        self.assertNotIn("consent.example.invalid/continue", result.stdout + result.stderr)
+        self.assertIn("LEFTOVER none", result.stdout)
+
     def test_missing_consent_and_refusal_response_events_do_not_mask_the_finding(self) -> None:
         result = self.run_probe(
             "--run",
@@ -506,7 +526,7 @@ elif "--output" not in args:
             result.stderr,
         )
         self.assertIn(
-            "FAIL step=validate elicitation response aws_error=UnexpectedResponse",
+            "FAIL step=validate elicitation observation aws_error=UnexpectedObservation",
             result.stderr,
         )
         self.assertNotIn("FAIL step=validate refusal observation", result.stderr)
