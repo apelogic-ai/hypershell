@@ -543,23 +543,35 @@ jq -e '.id == 8803 and .error == {"code":-32001,"message":"Refused by the reques
 }
 
 collect_probe_events() {
-  local group=$1 output=$2 minimum=$3 count
+  local group=$1 output=$2 required=$3 settled=0
   for _ in {1..30}; do
     aws_json logs filter-log-events --log-group-name "$group" --start-time "$started_at_ms" \
       --filter-pattern '"PROBE"' >"$work/logs.json"
     jq -r '.events[]?.message | split("PROBE ")[1] // empty' "$work/logs.json" >"$output"
-    count=$(wc -l <"$output")
-    ((count >= minimum)) && return 0
+    if jq -s -e "$required" "$output" >/dev/null; then
+      settled=$((settled + 1))
+      ((settled >= 5)) && return 0
+    else
+      settled=0
+    fi
     sleep 2
   done
   return 1
 }
 
 current_step="collect safe observations"
-collect_probe_events "$interceptor_log_group" "$work/interceptor-events.jsonl" 6 || fail_probe "collect interceptor observations" "Timeout"
-collect_probe_events "$target_log_group" "$work/target-events.jsonl" 2 || fail_probe "collect target observations" "Timeout"
+collect_probe_events "$interceptor_log_group" "$work/interceptor-events.jsonl" '
+  any(.[]; .point == "RESPONSE" and .id == 8801 and .case == "normal") and
+  any(.[]; .point == "REQUEST" and .id == 8802 and .case == "consent") and
+  any(.[]; .point == "REQUEST" and .id == 8803 and .case == "refused")
+' || true
+collect_probe_events "$target_log_group" "$work/target-events.jsonl" '
+  any(.[]; .id == 8801 and .case == "normal") and
+  any(.[]; .id == 8802 and .case == "consent")
+' || true
 
 current_step="validate safe observations"
+interceptor_saw_ordinary_response=$(jq -s -r 'any(.[]; .point == "RESPONSE" and .id == 8801 and .case == "normal" and .response_kind == "result")' "$work/interceptor-events.jsonl")
 interceptor_saw_error_32042=$(jq -s -r 'any(.[]; .point == "RESPONSE" and .id == 8802 and .case == "consent" and .response_kind == "error" and .response_code == -32042)' "$work/interceptor-events.jsonl")
 interceptor_saw_result=$(jq -s -r 'any(.[]; .point == "RESPONSE" and .id == 8802 and .case == "consent" and .response_kind == "result")' "$work/interceptor-events.jsonl")
 interceptor_saw_result_is_error=$(jq -s -r 'any(.[]; .point == "RESPONSE" and .id == 8802 and .case == "consent" and .response_kind == "result" and .is_error == true)' "$work/interceptor-events.jsonl")
@@ -571,8 +583,8 @@ if [[ $target_saw_normal == true && $target_saw_consent == true && $target_saw_r
   target_observations_ok=true
 fi
 if [[ $consent_exact != true ]]; then
-  printf 'SAFE_CONSENT caller_has_url=%s interceptor_saw_error_32042=%s interceptor_saw_result=%s interceptor_saw_result_is_error=%s\n' \
-    "$caller_has_url" "$interceptor_saw_error_32042" "$interceptor_saw_result" "$interceptor_saw_result_is_error" >&2
+  printf 'SAFE_CONSENT caller_has_url=%s interceptor_saw_ordinary_response=%s interceptor_saw_error_32042=%s interceptor_saw_result=%s interceptor_saw_result_is_error=%s\n' \
+    "$caller_has_url" "$interceptor_saw_ordinary_response" "$interceptor_saw_error_32042" "$interceptor_saw_result" "$interceptor_saw_result_is_error" >&2
 fi
 if [[ $target_observations_ok != true ]]; then
   printf 'SAFE_TARGET normal=%s consent=%s refused=%s\n' \
@@ -580,7 +592,7 @@ if [[ $target_observations_ok != true ]]; then
 fi
 jq -s -e 'any(.[]; .point == "RESPONSE" and .id == 8801 and .case == "normal" and .response_kind == "result" and .response_code == null and .has_url == false)' \
   "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate ordinary observation" "UnexpectedObservation"
-jq -s -e 'any(.[]; .point == "REQUEST" and .id == 8803 and .case == "refused" and .refused == true) and any(.[]; .point == "RESPONSE" and .id == 8803 and .response_code == -32001)' \
+jq -s -e 'any(.[]; .point == "REQUEST" and .id == 8803 and .case == "refused" and .refused == true)' \
   "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate refusal observation" "UnexpectedObservation"
 if [[ $consent_exact != true ]]; then
   fail_probe "validate elicitation response" "UnexpectedResponse"

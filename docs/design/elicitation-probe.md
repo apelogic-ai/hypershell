@@ -63,6 +63,28 @@ response-interceptor observation.
 
 ## Recorded finding
 
-No live run has been recorded yet. Record the date, region, the three safe
-pass/fail findings, and the final leftover line after an approved run. Do not
-record account IDs, resource IDs, URLs, credentials, or raw response bodies.
+An approved live run on 2026-12-16 established these safe findings:
+
+- MCP initialization, the initialized notification, and tool discovery
+  succeeded. An ordinary tool result reached the caller unchanged, and the
+  `RESPONSE` interceptor observed that ordinary result.
+- The target returned JSON-RPC error `-32042` with one elicitation URL. The
+  caller instead received HTTP 200 with a JSON-RPC result whose content held
+  one text item and whose `isError` field was `true`. The elicitation URL was
+  absent from the caller body.
+- The `RESPONSE` interceptor recorded neither error `-32042` nor any response
+  event for the consent call, even though it recorded the adjacent ordinary call.
+  AgentCore therefore transforms or consumes this target error before the
+  configured response interception point.
+- A request-side refusal still reached the caller as the fixed refusal and did
+  not reach the target. Response interception was not required for that
+  request-generated response.
+- Cleanup reported `LEFTOVER none` and a separate inventory check found no
+  probe resources.
+
+The Gateway path should not add a consent-specific response filter for this
+shape: neither the error code nor its URL reaches that interception point, and
+matching every `isError` result would also capture unrelated tool failures.
+Preserve the Gateway's result unchanged. If a later product flow needs consent,
+probe a transport that actually delivers an elicitation to the caller before
+adding its contract; do not infer a URL that AgentCore removed.

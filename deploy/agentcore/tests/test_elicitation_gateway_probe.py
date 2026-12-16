@@ -232,6 +232,14 @@ if key == "logs filter-log-events" and os.environ.get("FAKE_INTERCEPTOR_CONSENT_
         "point":"RESPONSE","id":8802,"case":"consent",
         "response_kind":"result","response_code":None,"has_url":False,"is_error":True,
     })}
+if key == "logs filter-log-events" and os.environ.get("FAKE_DROP_OPTIONAL_RESPONSES") == "true" and not any("-target" in value for value in args):
+    responses[key]["events"] = [
+        event for event in responses[key]["events"]
+        if not (
+            (payload := json.loads(event["message"].split("PROBE ", 1)[1]))["point"] == "RESPONSE"
+            and payload["id"] in {8802, 8803}
+        )
+    ]
 if key == "logs filter-log-events" and os.environ.get("FAKE_TARGET_MISMATCH") == "true" and any("-target" in value for value in args):
     responses[key] = {"events": [
         {"message": "PROBE " + json.dumps({"id":8801,"case":"normal"})},
@@ -288,8 +296,11 @@ if method == "tools/call" and name == "normal" and os.environ.get("FAKE_BAD_NORM
     value["result"]["extra"] = "private-result"
     value["extra"] = "private-top"
 if method == "tools/call" and name == "consent" and os.environ.get("FAKE_CONSENT_RESULT") == "true":
+    consent_text = "private-value"
+    if os.environ.get("FAKE_CONSENT_RESULT_WITH_URL", "true") == "true":
+        consent_text += " https://consent.example.invalid/continue"
     value = {"jsonrpc":"2.0","id":request["id"],"result":{
-        "content":[{"type":"text","text":"private-value https://consent.example.invalid/continue"}],
+        "content":[{"type":"text","text":consent_text}],
         "isError":True,
     }}
 content_type = "text/event-stream" if os.environ.get("FAKE_SSE") == "true" else "application/json"
@@ -474,12 +485,32 @@ elif "--output" not in args:
         self.assertIn('"key":"text","type":"string"', result.stderr)
         self.assertIn('"is_error":true', result.stderr)
         self.assertIn(
-            "SAFE_CONSENT caller_has_url=true interceptor_saw_error_32042=false interceptor_saw_result=true interceptor_saw_result_is_error=true",
+            "SAFE_CONSENT caller_has_url=true interceptor_saw_ordinary_response=true interceptor_saw_error_32042=false interceptor_saw_result=true interceptor_saw_result_is_error=true",
             result.stderr,
         )
         self.assertIn("SAFE_TARGET normal=true consent=false refused=false", result.stderr)
         self.assertNotIn("private-value", result.stdout + result.stderr)
         self.assertNotIn("consent.example.invalid/continue", result.stdout + result.stderr)
+        self.assertIn("LEFTOVER none", result.stdout)
+
+    def test_missing_consent_and_refusal_response_events_do_not_mask_the_finding(self) -> None:
+        result = self.run_probe(
+            "--run",
+            FAKE_CONSENT_RESULT="true",
+            FAKE_CONSENT_RESULT_WITH_URL="false",
+            FAKE_DROP_OPTIONAL_RESPONSES="true",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "SAFE_CONSENT caller_has_url=false interceptor_saw_ordinary_response=true interceptor_saw_error_32042=false interceptor_saw_result=false interceptor_saw_result_is_error=false",
+            result.stderr,
+        )
+        self.assertIn(
+            "FAIL step=validate elicitation response aws_error=UnexpectedResponse",
+            result.stderr,
+        )
+        self.assertNotIn("FAIL step=validate refusal observation", result.stderr)
+        self.assertNotIn("private-value", result.stdout + result.stderr)
         self.assertIn("LEFTOVER none", result.stdout)
 
     def test_sigterm_runs_cleanup_for_every_resource_created_so_far(self) -> None:
