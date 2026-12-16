@@ -167,8 +167,8 @@ with pathlib.Path(os.environ["FAKE_CALLS"]).open("a") as output:
 if key == os.environ.get("FAKE_BLOCK_ON"):
     pathlib.Path(os.environ["FAKE_MARKER"]).write_text("blocked")
     time.sleep(30)
-if key == os.environ.get("FAKE_FAIL_DELETE"):
-    print("simulated deletion failure", file=sys.stderr)
+if key in {os.environ.get("FAKE_FAIL_DELETE"), os.environ.get("FAKE_FAIL_ON")}:
+    print("An error occurred (SimulatedException) when calling the operation: private-value", file=sys.stderr)
     raise SystemExit(1)
 name = args[args.index("--role-name") + 1] if "--role-name" in args else ""
 function = args[args.index("--function-name") + 1] if "--function-name" in args else ""
@@ -180,7 +180,7 @@ responses = {
     "lambda create-alias": {"AliasArn": "arn:aws:lambda:us-east-1:aws:function:" + function + ":live"},
     "lambda create-function-url-config": {"FunctionUrl": "https://target.example.invalid/"},
     "bedrock-agentcore-control create-gateway": {
-        "gatewayIdentifier": "probe-gateway-abcdefghij",
+        "gatewayId": "probe-gateway-abcdefghij",
         "gatewayUrl": "https://gateway.example.invalid/mcp",
         "status": "READY",
     },
@@ -201,6 +201,15 @@ if key == "logs filter-log-events" and any("-target" in value for value in args)
         {"message": "PROBE " + json.dumps({"id":8801,"case":"normal"})},
         {"message": "PROBE " + json.dumps({"id":8802,"case":"consent"})},
     ]}
+if os.environ.get("FAKE_NULL_GATEWAY_ID") == "true":
+    responses["bedrock-agentcore-control create-gateway"]["gatewayId"] = None
+    if key == "bedrock-agentcore-control list-gateways":
+        calls = [json.loads(line) for line in pathlib.Path(os.environ["FAKE_CALLS"]).read_text().splitlines()]
+        created = next(call for call in calls if call["key"] == "bedrock-agentcore-control create-gateway")
+        responses[key] = {"items": [{
+            "name": created["input"]["name"],
+            "gatewayId": "probe-gateway-abcdefghij",
+        }]}
 print(json.dumps(responses.get(key, {})))
 ''')
 
@@ -258,7 +267,7 @@ elif "--output" not in args:
         self.assertIn("--run", result.stdout)
         self.assertIn("Gateway with REQUEST and RESPONSE interception", result.stdout)
 
-    def test_run_proves_all_three_paths_and_cleans_everything(self) -> None:
+    def test_run_parses_the_real_gateway_id_shape_proves_all_paths_and_cleans_everything(self) -> None:
         result = self.run_probe("--run")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PASS ordinary allowed tool response passed through unchanged", result.stdout)
@@ -285,6 +294,12 @@ elif "--output" not in args:
         ]
         self.assertEqual(permissions, ["lambda:InvokeFunctionUrl", "lambda:InvokeFunction"])
         keys = [call["key"] for call in calls]
+        get_gateway = next(call for call in calls if call["key"] == "bedrock-agentcore-control get-gateway")
+        self.assertEqual(
+            get_gateway["args"][get_gateway["args"].index("--gateway-identifier") + 1],
+            "probe-gateway-abcdefghij",
+        )
+        self.assertNotIn("null", " ".join(argument for call in calls for argument in call["args"]))
         self.assertLess(keys.index("bedrock-agentcore-control delete-gateway-target"),
                         keys.index("bedrock-agentcore-control delete-gateway"))
         self.assertIn("lambda delete-function", keys)
@@ -295,11 +310,35 @@ elif "--output" not in args:
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.recorded_calls(), [])
 
+    def test_null_gateway_id_is_treated_as_unknown_and_discovered_by_name(self) -> None:
+        result = self.run_probe("--run", FAKE_NULL_GATEWAY_ID="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.recorded_calls()
+        self.assertIn("bedrock-agentcore-control list-gateways", [call["key"] for call in calls])
+        self.assertNotIn("null", " ".join(argument for call in calls for argument in call["args"]))
+
     def test_cleanup_failure_is_reported_with_only_the_leftover_identifier(self) -> None:
         result = self.run_probe("--run", FAKE_FAIL_DELETE="bedrock-agentcore-control delete-gateway")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("LEFTOVER gateway probe-gateway-abcdefghij", result.stdout)
+        self.assertIn(
+            "FAIL step=bedrock-agentcore-control delete-gateway aws_error=SimulatedException",
+            result.stderr,
+        )
         self.assertNotIn("private-value", result.stdout + result.stderr)
+
+    def test_aws_failure_reports_only_the_step_and_error_code_before_cleanup(self) -> None:
+        result = self.run_probe(
+            "--run",
+            FAKE_FAIL_ON="bedrock-agentcore-control create-gateway-target",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "FAIL step=bedrock-agentcore-control create-gateway-target aws_error=SimulatedException",
+            result.stderr,
+        )
+        self.assertNotIn("private-value", result.stdout + result.stderr)
+        self.assertIn("LEFTOVER none", result.stdout)
 
     def test_sigterm_runs_cleanup_for_every_resource_created_so_far(self) -> None:
         process = subprocess.Popen(

@@ -69,12 +69,40 @@ gateway_policy_created=false
 target_log_created=false
 interceptor_log_created=false
 leftovers=()
+current_step="prepare probe"
+failure_marker="$work/failure-reported"
+
+report_failure() {
+  printf 'FAIL step=%s aws_error=%s\n' "$1" "$2" >&2
+  : >"$failure_marker"
+}
+
+fail_probe() {
+  if [[ ! -e $failure_marker ]]; then
+    report_failure "$1" "$2"
+  fi
+  exit 1
+}
+
+unhandled_failure() {
+  local status=$?
+  if [[ ! -e $failure_marker ]]; then
+    report_failure "$current_step" "NotApplicable"
+  fi
+  exit "$status"
+}
 
 aws_json() {
-  local error_file="$work/aws-error"
+  local error_file="$work/aws-error" error_code
   if ! aws "$@" --region "$AWS_REGION" --output json 2>"$error_file"; then
+    error_code=$(sed -n 's/.*An error occurred (\([^)]\{1,128\}\)).*/\1/p' "$error_file" | head -n 1)
+    report_failure "$1 $2" "${error_code:-AwsCliError}"
     return 1
   fi
+}
+
+identifier() {
+  jq -r "$1 | if type == \"string\" and length > 0 and . != \"null\" then . else empty end"
 }
 
 remember_leftover() {
@@ -84,14 +112,14 @@ remember_leftover() {
 discover_gateway() {
   local found
   found=$(aws_json bedrock-agentcore-control list-gateways 2>/dev/null || true)
-  jq -r --arg name "$prefix" '.items[]? | select(.name == $name) | .gatewayId' <<<"$found" | head -n 1
+  jq -r --arg name "$prefix" '.items[]? | select(.name == $name) | .gatewayId | select(type == "string" and length > 0 and . != "null")' <<<"$found" | head -n 1
 }
 
 discover_target() {
   local found
   [[ -n $gateway_id ]] || return 0
   found=$(aws_json bedrock-agentcore-control list-gateway-targets --gateway-identifier "$gateway_id" 2>/dev/null || true)
-  jq -r --arg name "$target_name" '.items[]? | select(.name == $name) | .targetId' <<<"$found" | head -n 1
+  jq -r --arg name "$target_name" '.items[]? | select(.name == $name) | .targetId | select(type == "string" and length > 0 and . != "null")' <<<"$found" | head -n 1
 }
 
 cleanup() {
@@ -102,9 +130,11 @@ cleanup() {
   if [[ -z $gateway_id && $gateway_create_started == true ]]; then
     gateway_id=$(discover_gateway)
   fi
+  [[ $gateway_id == "null" ]] && gateway_id=""
   if [[ -z $target_id && $target_create_started == true ]]; then
     target_id=$(discover_target)
   fi
+  [[ $target_id == "null" ]] && target_id=""
   if [[ -n $target_id && -n $gateway_id ]]; then
     if ! aws_json bedrock-agentcore-control delete-gateway-target \
       --gateway-identifier "$gateway_id" --target-id "$target_id" >/dev/null; then
@@ -163,12 +193,11 @@ cleanup() {
 }
 
 trap cleanup EXIT
+trap unhandled_failure ERR
 trap 'exit 130' INT TERM
 
-account_id=$(aws_json sts get-caller-identity | jq -er '.Account') || {
-  echo "Could not identify the AWS account." >&2
-  exit 1
-}
+current_step="identify AWS account"
+account_id=$(aws_json sts get-caller-identity | jq -er '.Account') || fail_probe "parse caller identity" "InvalidResponse"
 
 cat >"$work/lambda-trust.json" <<'EOF'
 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}
@@ -177,18 +206,19 @@ cat >"$work/gateway-trust.json" <<'EOF'
 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"bedrock-agentcore.amazonaws.com"},"Action":"sts:AssumeRole"}]}
 EOF
 
+current_step="create temporary roles"
 aws_json iam create-role --role-name "$target_role" \
   --assume-role-policy-document "file://$work/lambda-trust.json" >"$work/target-role.json"
 target_role_created=true
-target_role_arn=$(jq -er '.Role.Arn' "$work/target-role.json")
+target_role_arn=$(jq -er '.Role.Arn' "$work/target-role.json") || fail_probe "parse target role response" "InvalidResponse"
 aws_json iam create-role --role-name "$interceptor_role" \
   --assume-role-policy-document "file://$work/lambda-trust.json" >"$work/interceptor-role.json"
 interceptor_role_created=true
-interceptor_role_arn=$(jq -er '.Role.Arn' "$work/interceptor-role.json")
+interceptor_role_arn=$(jq -er '.Role.Arn' "$work/interceptor-role.json") || fail_probe "parse interceptor role response" "InvalidResponse"
 aws_json iam create-role --role-name "$gateway_role" \
   --assume-role-policy-document "file://$work/gateway-trust.json" >"$work/gateway-role.json"
 gateway_role_created=true
-gateway_role_arn=$(jq -er '.Role.Arn' "$work/gateway-role.json")
+gateway_role_arn=$(jq -er '.Role.Arn' "$work/gateway-role.json") || fail_probe "parse gateway role response" "InvalidResponse"
 
 cat >"$work/target-logs.json" <<EOF
 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:$partition:logs:$AWS_REGION:$account_id:log-group:$target_log_group:*"}]}
@@ -212,26 +242,27 @@ interceptor_log_created=true
 )
 sleep 10
 
+current_step="create temporary functions"
 aws_json lambda create-function \
   --function-name "$target_name" --runtime python3.13 --handler target.handler \
   --role "$target_role_arn" --zip-file "fileb://$work/target.zip" \
   --environment "Variables={PROBE_PATH=$private_path}" >"$work/target-function.json"
 target_function_created=true
-jq -e '.FunctionArn' "$work/target-function.json" >/dev/null
+jq -e '.FunctionArn' "$work/target-function.json" >/dev/null || fail_probe "parse target function response" "InvalidResponse"
 aws_json lambda create-function \
   --function-name "$interceptor_name" --runtime python3.13 --handler interceptor.handler \
   --role "$interceptor_role_arn" --zip-file "fileb://$work/interceptor.zip" >"$work/interceptor-function.json"
 interceptor_function_created=true
-jq -e '.FunctionArn' "$work/interceptor-function.json" >/dev/null
+jq -e '.FunctionArn' "$work/interceptor-function.json" >/dev/null || fail_probe "parse interceptor function response" "InvalidResponse"
 
 aws_json lambda wait function-active-v2 --function-name "$target_name" >/dev/null
 aws_json lambda wait function-active-v2 --function-name "$interceptor_name" >/dev/null
-version=$(aws_json lambda publish-version --function-name "$interceptor_name" | jq -er '.Version')
+version=$(aws_json lambda publish-version --function-name "$interceptor_name" | jq -er '.Version') || fail_probe "parse published function version" "InvalidResponse"
 interceptor_alias_arn=$(aws_json lambda create-alias --function-name "$interceptor_name" \
-  --name live --function-version "$version" | jq -er '.AliasArn')
+  --name live --function-version "$version" | jq -er '.AliasArn') || fail_probe "parse interceptor alias response" "InvalidResponse"
 
 target_url=$(aws_json lambda create-function-url-config --function-name "$target_name" \
-  --auth-type NONE | jq -er '.FunctionUrl')
+  --auth-type NONE | jq -er '.FunctionUrl') || fail_probe "parse function URL response" "InvalidResponse"
 aws_json lambda add-permission --function-name "$target_name" --statement-id function-url \
   --action lambda:InvokeFunctionUrl --principal '*' --function-url-auth-type NONE >/dev/null
 aws_json lambda add-permission --function-name "$target_name" --statement-id function-url-invoke \
@@ -251,18 +282,24 @@ jq -n \
   --arg interceptor "$interceptor_alias_arn" \
   '{name:$name,description:"Temporary elicitation response probe",roleArn:$role,protocolType:"MCP",authorizerType:"NONE",interceptorConfigurations:[{interceptor:{lambda:{arn:$interceptor}},interceptionPoints:["REQUEST","RESPONSE"],inputConfiguration:{passRequestHeaders:false}}]}' \
   >"$work/gateway-input.json"
+current_step="create temporary Gateway"
 gateway_create_started=true
 gateway_result=$(aws_json bedrock-agentcore-control create-gateway --cli-input-json "file://$work/gateway-input.json")
-gateway_id=$(jq -er '.gatewayIdentifier' <<<"$gateway_result")
-gateway_url=$(jq -er '.gatewayUrl' <<<"$gateway_result")
+gateway_id=$(identifier '.gatewayId' <<<"$gateway_result")
+if [[ -z $gateway_id ]]; then
+  gateway_id=$(discover_gateway)
+fi
+[[ -n $gateway_id ]] || fail_probe "parse create-gateway response" "InvalidResponse"
+gateway_url=$(jq -r '.gatewayUrl | select(type == "string" and length > 0)' <<<"$gateway_result")
+[[ -n $gateway_url ]] || fail_probe "parse create-gateway URL" "InvalidResponse"
 
 for _ in {1..30}; do
   status=$(aws_json bedrock-agentcore-control get-gateway --gateway-identifier "$gateway_id" | jq -r '.status // ""')
   [[ $status == READY ]] && break
-  [[ $status == FAILED ]] && { echo "Gateway creation failed." >&2; exit 1; }
+  [[ $status == FAILED ]] && fail_probe "wait for Gateway" "GatewayFailed"
   sleep 2
 done
-[[ $status == READY ]] || { echo "Gateway did not become ready." >&2; exit 1; }
+[[ $status == READY ]] || fail_probe "wait for Gateway" "Timeout"
 
 jq -n \
   --arg gateway "$gateway_id" \
@@ -271,25 +308,31 @@ jq -n \
   '{gatewayIdentifier:$gateway,name:$name,description:"Temporary elicitation MCP target",targetConfiguration:{mcp:{mcpServer:{endpoint:$endpoint}}}}' \
   >"$work/target-input.json"
 target_create_started=true
+current_step="create temporary Gateway target"
 target_result=$(aws_json bedrock-agentcore-control create-gateway-target --cli-input-json "file://$work/target-input.json")
-target_id=$(jq -er '.targetId' <<<"$target_result")
+target_id=$(identifier '.targetId' <<<"$target_result")
+if [[ -z $target_id ]]; then
+  target_id=$(discover_target)
+fi
+[[ -n $target_id ]] || fail_probe "parse create-gateway-target response" "InvalidResponse"
 for _ in {1..30}; do
   status=$(aws_json bedrock-agentcore-control get-gateway-target \
     --gateway-identifier "$gateway_id" --target-id "$target_id" | jq -r '.status // ""')
   [[ $status == READY ]] && break
-  [[ $status == FAILED ]] && { echo "Gateway target creation failed." >&2; exit 1; }
+  [[ $status == FAILED ]] && fail_probe "wait for Gateway target" "TargetFailed"
   sleep 2
 done
-[[ $status == READY ]] || { echo "Gateway target did not become ready." >&2; exit 1; }
+[[ $status == READY ]] || fail_probe "wait for Gateway target" "Timeout"
 
 started_at_ms=$(($(date +%s) * 1000))
+current_step="call probe tools"
 call_tool() {
   local request_id=$1 tool=$2 output=$3 status_code
   status_code=$(curl --silent --request POST --header 'content-type: application/json' \
     --header 'accept: application/json, text/event-stream' \
     --data "{\"jsonrpc\":\"2.0\",\"id\":$request_id,\"method\":\"tools/call\",\"params\":{\"name\":\"${target_name}___${tool}\",\"arguments\":{}}}" \
     --output "$output" --write-out '%{http_code}' "$gateway_url")
-  [[ $status_code == 200 ]] || { echo "Gateway call failed with HTTP $status_code." >&2; exit 1; }
+  [[ $status_code == 200 ]] || fail_probe "call $tool tool" "HttpError"
 }
 
 normalize_response() {
@@ -307,18 +350,16 @@ call_tool 8803 refused "$work/refused.json"
 for case in normal consent refused; do
   normalize_response "$work/$case.json" "$work/$case-normalized.json" || {
     echo "Gateway returned a non-JSON $case response." >&2
-    exit 1
+    fail_probe "parse $case response" "InvalidResponse"
   }
 done
 
-jq -e '.id == 8801 and .result.content == [{"type":"text","text":"ordinary-response"}]' "$work/normal-normalized.json" >/dev/null || {
-  echo "Ordinary response changed." >&2; exit 1;
-}
+jq -e '.id == 8801 and .result.content == [{"type":"text","text":"ordinary-response"}]' "$work/normal-normalized.json" >/dev/null || fail_probe "validate ordinary response" "UnexpectedResponse"
 jq -e '.id == 8802 and .error.code == -32042 and (.error.data.elicitations | length == 1) and (.error.data.elicitations[0] | keys == ["url"]) and (.error.data.elicitations[0].url | type == "string" and length > 0)' "$work/consent-normalized.json" >/dev/null || {
-  echo "Elicitation response shape changed." >&2; exit 1;
+  fail_probe "validate elicitation response" "UnexpectedResponse"
 }
 jq -e '.id == 8803 and .error == {"code":-32001,"message":"Refused by the request-side probe."}' "$work/refused-normalized.json" >/dev/null || {
-  echo "Request-side refusal did not reach the caller." >&2; exit 1;
+  fail_probe "validate request-side refusal" "UnexpectedResponse"
 }
 
 collect_probe_events() {
@@ -334,21 +375,19 @@ collect_probe_events() {
   return 1
 }
 
-collect_probe_events "$interceptor_log_group" "$work/interceptor-events.jsonl" 6 || {
-  echo "Interceptor observations were not available." >&2; exit 1;
-}
-collect_probe_events "$target_log_group" "$work/target-events.jsonl" 2 || {
-  echo "Target observations were not available." >&2; exit 1;
-}
+current_step="collect safe observations"
+collect_probe_events "$interceptor_log_group" "$work/interceptor-events.jsonl" 6 || fail_probe "collect interceptor observations" "Timeout"
+collect_probe_events "$target_log_group" "$work/target-events.jsonl" 2 || fail_probe "collect target observations" "Timeout"
 
+current_step="validate safe observations"
 jq -s -e 'any(.[]; .point == "RESPONSE" and .id == 8801 and .case == "normal" and .response_kind == "result" and .response_code == null and .has_url == false)' \
-  "$work/interceptor-events.jsonl" >/dev/null || { echo "Normal response was not observed safely." >&2; exit 1; }
+  "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate ordinary observation" "UnexpectedObservation"
 jq -s -e 'any(.[]; .point == "RESPONSE" and .id == 8802 and .case == "consent" and .response_kind == "error" and .response_code == -32042 and .has_url == true)' \
-  "$work/interceptor-events.jsonl" >/dev/null || { echo "Elicitation response was not observed safely." >&2; exit 1; }
+  "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate elicitation observation" "UnexpectedObservation"
 jq -s -e 'any(.[]; .point == "REQUEST" and .id == 8803 and .case == "refused" and .refused == true) and any(.[]; .point == "RESPONSE" and .id == 8803 and .response_code == -32001)' \
-  "$work/interceptor-events.jsonl" >/dev/null || { echo "Refusal was not observed at both interception points." >&2; exit 1; }
+  "$work/interceptor-events.jsonl" >/dev/null || fail_probe "validate refusal observation" "UnexpectedObservation"
 jq -s -e 'any(.[]; .id == 8801 and .case == "normal") and any(.[]; .id == 8802 and .case == "consent") and all(.[]; .case != "refused")' \
-  "$work/target-events.jsonl" >/dev/null || { echo "Target reachability observations were unexpected." >&2; exit 1; }
+  "$work/target-events.jsonl" >/dev/null || fail_probe "validate target observations" "UnexpectedObservation"
 
 echo "PASS ordinary allowed tool response passed through unchanged"
 echo "PASS consent response was seen by the RESPONSE interceptor and reached the caller unchanged"
