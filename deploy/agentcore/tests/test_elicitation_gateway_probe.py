@@ -298,11 +298,13 @@ if method == "tools/call" and name == "normal" and os.environ.get("FAKE_BAD_NORM
 if method == "tools/call" and name == "consent" and os.environ.get("FAKE_CONSENT_RESULT") == "true":
     consent_text = "private-value"
     if os.environ.get("FAKE_CONSENT_RESULT_WITH_URL", "true") == "true":
-        consent_text += " https://consent.example.invalid/continue"
+        consent_text += " https://different.example.invalid/path"
     value = {"jsonrpc":"2.0","id":request["id"],"result":{
         "content":[{"type":"text","text":consent_text}],
         "isError":True,
     }}
+    if os.environ.get("FAKE_CONSENT_RESULT_WITH_ERROR") == "true":
+        value["error"] = {"code":-32042,"message":"Consent required"}
 content_type = "text/event-stream" if os.environ.get("FAKE_SSE") == "true" else "application/json"
 encoded = "" if value is None else json.dumps(value)
 if value is not None and content_type == "text/event-stream":
@@ -475,11 +477,10 @@ elif "--output" not in args:
         self.assertNotIn("private-top", result.stdout + result.stderr)
         self.assertIn("LEFTOVER none", result.stdout)
 
-    def test_consent_result_reports_only_shape_and_observation_booleans(self) -> None:
+    def test_any_url_shaped_string_in_the_caller_body_is_refused(self) -> None:
         result = self.run_probe(
             "--run",
             FAKE_CONSENT_RESULT_WITH_URL="true",
-            FAKE_TARGET_MISMATCH="true",
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SAFE_SHAPE consent", result.stderr)
@@ -487,23 +488,21 @@ elif "--output" not in args:
         self.assertIn('"key":"text","type":"string"', result.stderr)
         self.assertIn('"is_error":true', result.stderr)
         self.assertIn(
-            "SAFE_CONSENT caller_has_url=true interceptor_saw_ordinary_response=true interceptor_saw_error_32042=false interceptor_saw_result=true interceptor_saw_result_is_error=true",
+            "SAFE_CONSENT caller_has_jsonrpc_error=false caller_has_url=true interceptor_saw_ordinary_response=true interceptor_saw_error_32042=false interceptor_saw_result=true interceptor_saw_result_is_error=true",
             result.stderr,
         )
-        self.assertIn("SAFE_TARGET normal=true consent=false refused=false", result.stderr)
         self.assertNotIn("private-value", result.stdout + result.stderr)
-        self.assertNotIn("consent.example.invalid/continue", result.stdout + result.stderr)
+        self.assertNotIn("different.example.invalid/path", result.stdout + result.stderr)
         self.assertIn("LEFTOVER none", result.stdout)
 
-    def test_raw_consent_error_and_url_are_refused_as_an_unexpected_gateway_shape(self) -> None:
+    def test_any_json_rpc_error_in_an_otherwise_valid_converted_result_is_refused(self) -> None:
         result = self.run_probe(
             "--run",
-            FAKE_CONSENT_RESULT="false",
-            FAKE_INTERCEPTOR_CONSENT_RESULT="false",
+            FAKE_CONSENT_RESULT_WITH_ERROR="true",
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
-            "SAFE_CONSENT caller_has_url=true interceptor_saw_ordinary_response=true interceptor_saw_error_32042=true interceptor_saw_result=false interceptor_saw_result_is_error=false",
+            "SAFE_CONSENT caller_has_jsonrpc_error=true caller_has_url=false interceptor_saw_ordinary_response=true interceptor_saw_error_32042=false interceptor_saw_result=true interceptor_saw_result_is_error=true",
             result.stderr,
         )
         self.assertIn(
@@ -522,7 +521,7 @@ elif "--output" not in args:
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
-            "SAFE_CONSENT caller_has_url=false interceptor_saw_ordinary_response=true interceptor_saw_error_32042=false interceptor_saw_result=false interceptor_saw_result_is_error=false",
+            "SAFE_CONSENT caller_has_jsonrpc_error=false caller_has_url=false interceptor_saw_ordinary_response=true interceptor_saw_error_32042=false interceptor_saw_result=false interceptor_saw_result_is_error=false",
             result.stderr,
         )
         self.assertIn(
