@@ -359,22 +359,84 @@ done
 
 started_at_ms=$(($(date +%s) * 1000))
 current_step="call probe tools"
-call_tool() {
-  local request_id=$1 tool=$2 output=$3 status_code
-  status_code=$(curl --silent --request POST --header 'content-type: application/json' \
-    --header 'accept: application/json, text/event-stream' \
-    --data "{\"jsonrpc\":\"2.0\",\"id\":$request_id,\"method\":\"tools/call\",\"params\":{\"name\":\"${target_name}___${tool}\",\"arguments\":{}}}" \
-    --output "$output" --write-out '%{http_code}' "$gateway_url")
-  [[ $status_code == 200 ]] || fail_probe "call $tool tool" "HttpError"
+session_id=""
+protocol_version=""
+
+request_gateway() {
+  local request=$1 output=$2 headers=$3 status_code
+  local curl_args=(
+    --silent --request POST
+    --header 'content-type: application/json'
+    --header 'accept: application/json, text/event-stream'
+    --data "$request"
+    --dump-header "$headers"
+    --output "$output"
+    --write-out '%{http_code}'
+  )
+  if [[ -n $session_id ]]; then
+    curl_args+=(--header "mcp-session-id: $session_id")
+  fi
+  if [[ -n $protocol_version ]]; then
+    curl_args+=(--header "mcp-protocol-version: $protocol_version")
+  fi
+  status_code=$(curl "${curl_args[@]}" "$gateway_url")
+  printf '%s\n' "$status_code" >"$output.status"
+}
+
+response_header() {
+  local headers=$1 name=$2
+  awk -F ':' -v wanted="$name" '
+    tolower($1) == tolower(wanted) {
+      sub(/^[^:]*:[[:space:]]*/, "")
+      sub(/\r$/, "")
+      value=$0
+    }
+    END { print value }
+  ' "$headers"
+}
+
+response_content_type() {
+  local value
+  value=$(response_header "$1" content-type)
+  value=${value%%;*}
+  value=$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+  if [[ $value =~ ^[a-z0-9.+-]+/[a-z0-9.+-]+$ ]]; then
+    printf '%s\n' "$value"
+  else
+    printf '%s\n' "missing-or-invalid"
+  fi
 }
 
 normalize_response() {
-  local source=$1 normalized=$2
-  if jq -e . "$source" >"$normalized" 2>/dev/null; then
-    return 0
+  local source=$1 headers=$2 normalized=$3 content_type
+  content_type=$(response_content_type "$headers")
+  case "$content_type" in
+    application/json)
+      jq -e . "$source" >"$normalized" 2>/dev/null
+      ;;
+    text/event-stream)
+      sed -n 's/^data:[[:space:]]*\({.*}\)[[:space:]]*$/\1/p' "$source" | tail -n 1 >"$normalized"
+      jq -e . "$normalized" >/dev/null 2>&1
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+safe_http_shape() {
+  local label=$1 source=$2 headers=$3 normalized=$4 status content_type top_keys
+  status=$(tr -cd '0-9' <"$source.status")
+  content_type=$(response_content_type "$headers")
+  if [[ -s $normalized ]]; then
+    top_keys=$(jq -c 'if type == "object" then keys | sort else [] end' "$normalized" 2>/dev/null || printf '[]')
+  elif jq -e . "$source" >/dev/null 2>&1; then
+    top_keys=$(jq -c 'if type == "object" then keys | sort else [] end' "$source")
+  else
+    top_keys='[]'
   fi
-  sed -n 's/^data:[[:space:]]*//p' "$source" | tail -n 1 >"$normalized"
-  jq -e . "$normalized" >/dev/null 2>&1
+  printf 'SAFE_HTTP %s status=%s content_type=%s top_keys=%s\n' \
+    "$label" "${status:-unknown}" "$content_type" "$top_keys" >&2
 }
 
 safe_response_shape() {
@@ -395,24 +457,84 @@ safe_response_shape() {
   }' "$1"
 }
 
+initialize_request=$(jq -cn '{
+  jsonrpc: "2.0",
+  id: 8701,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-11-25",
+    capabilities: {},
+    clientInfo: {name: "elicitation-probe", version: "1"}
+  }
+}')
+request_gateway "$initialize_request" "$work/initialize.json" "$work/initialize.headers"
+initialize_status=$(<"$work/initialize.json.status")
+if ! normalize_response "$work/initialize.json" "$work/initialize.headers" "$work/initialize-normalized.json" \
+  || [[ $initialize_status != 200 ]] \
+  || ! jq -e '.id == 8701 and (.result.protocolVersion | type == "string")' "$work/initialize-normalized.json" >/dev/null; then
+  safe_http_shape initialize "$work/initialize.json" "$work/initialize.headers" "$work/initialize-normalized.json"
+  fail_probe "initialize MCP session" "UnexpectedResponse"
+fi
+session_id=$(response_header "$work/initialize.headers" mcp-session-id)
+protocol_version=$(jq -r '.result.protocolVersion' "$work/initialize-normalized.json")
+
+initialized_request='{"jsonrpc":"2.0","method":"notifications/initialized"}'
+request_gateway "$initialized_request" "$work/initialized.json" "$work/initialized.headers"
+initialized_status=$(<"$work/initialized.json.status")
+if [[ $initialized_status != 200 && $initialized_status != 202 ]]; then
+  safe_http_shape initialized "$work/initialized.json" "$work/initialized.headers" "$work/initialized-normalized.json"
+  fail_probe "send initialized notification" "HttpError"
+fi
+
+list_request='{"jsonrpc":"2.0","id":8702,"method":"tools/list","params":{}}'
+request_gateway "$list_request" "$work/list.json" "$work/list.headers"
+list_status=$(<"$work/list.json.status")
+if ! normalize_response "$work/list.json" "$work/list.headers" "$work/list-normalized.json" \
+  || [[ $list_status != 200 ]] \
+  || ! jq -e --arg normal "${target_name}___normal" --arg consent "${target_name}___consent" --arg refused "${target_name}___refused" '
+    [.result.tools[]?.name] as $names |
+    ($names | index($normal)) != null and
+    ($names | index($consent)) != null and
+    ($names | index($refused)) != null
+  ' "$work/list-normalized.json" >/dev/null; then
+  safe_http_shape tools-list "$work/list.json" "$work/list.headers" "$work/list-normalized.json"
+  fail_probe "list MCP tools" "UnexpectedResponse"
+fi
+
+call_tool() {
+  local request_id=$1 tool=$2 output=$3 request
+  request=$(jq -cn --argjson id "$request_id" --arg name "${target_name}___${tool}" '{
+    jsonrpc: "2.0", id: $id, method: "tools/call", params: {name: $name, arguments: {}}
+  }')
+  request_gateway "$request" "$output" "$work/$tool.headers"
+}
+
 call_tool 8801 normal "$work/normal.json"
 call_tool 8802 consent "$work/consent.json"
 call_tool 8803 refused "$work/refused.json"
 for case in normal consent refused; do
-  normalize_response "$work/$case.json" "$work/$case-normalized.json" || {
-    echo "Gateway returned a non-JSON $case response." >&2
+  if ! normalize_response "$work/$case.json" "$work/$case.headers" "$work/$case-normalized.json"; then
+    safe_http_shape "$case" "$work/$case.json" "$work/$case.headers" "$work/$case-normalized.json"
     fail_probe "parse $case response" "InvalidResponse"
-  }
+  fi
+  case_status=$(<"$work/$case.json.status")
+  if [[ $case_status != 200 ]]; then
+    safe_http_shape "$case" "$work/$case.json" "$work/$case.headers" "$work/$case-normalized.json"
+    fail_probe "call $case tool" "HttpError"
+  fi
 done
 
 if ! jq -e '.id == 8801 and .result.content == [{"type":"text","text":"ordinary-response"}]' "$work/normal-normalized.json" >/dev/null; then
+  safe_http_shape ordinary "$work/normal.json" "$work/normal.headers" "$work/normal-normalized.json"
   printf 'SAFE_SHAPE ordinary %s\n' "$(safe_response_shape "$work/normal-normalized.json")" >&2
   fail_probe "validate ordinary response" "UnexpectedResponse"
 fi
 jq -e '.id == 8802 and .error.code == -32042 and (.error.data.elicitations | length == 1) and (.error.data.elicitations[0] | keys == ["url"]) and (.error.data.elicitations[0].url | type == "string" and length > 0)' "$work/consent-normalized.json" >/dev/null || {
+  safe_http_shape consent "$work/consent.json" "$work/consent.headers" "$work/consent-normalized.json"
   fail_probe "validate elicitation response" "UnexpectedResponse"
 }
 jq -e '.id == 8803 and .error == {"code":-32001,"message":"Refused by the request-side probe."}' "$work/refused-normalized.json" >/dev/null || {
+  safe_http_shape refused "$work/refused.json" "$work/refused.headers" "$work/refused-normalized.json"
   fail_probe "validate request-side refusal" "UnexpectedResponse"
 }
 

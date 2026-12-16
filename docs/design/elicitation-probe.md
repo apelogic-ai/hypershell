@@ -10,6 +10,11 @@ to exercise three calls:
 - a request-side refusal that must not reach the target and must remain refused
   after response interception.
 
+The probe first completes the MCP `initialize` and `notifications/initialized`
+handshake, retains any negotiated session and protocol-version headers, and
+confirms all three tools through `tools/list`. It decodes each later response as
+JSON or server-sent events according to its HTTP content type.
+
 The interceptor logs only the interception point, numeric request ID, probe
 case, response kind, response code, whether an elicitation URL is present, and
 whether the request was refused. It never logs request arguments, a URL, a

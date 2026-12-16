@@ -134,6 +134,7 @@ class ElicitationGatewayProbeScriptTest(unittest.TestCase):
         self.bin = self.directory / "bin"
         self.bin.mkdir()
         self.calls = self.directory / "calls.jsonl"
+        self.curl_calls = self.directory / "curl-calls.jsonl"
         self.marker = self.directory / "blocked"
         self._write_fake_aws()
         self._write_fake_curl()
@@ -229,25 +230,55 @@ print(json.dumps(responses.get(key, {})))
 
     def _write_fake_curl(self) -> None:
         self._write_executable("curl", r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, pathlib, sys
 args = sys.argv[1:]
 request = json.loads(args[args.index("--data") + 1])
-name = request["params"]["name"].rsplit("___", 1)[-1]
-if name == "normal":
-    value = {"jsonrpc":"2.0","id":request["id"],"result":{"content":[{"type":"text","text":"ordinary-response"}]}}
-elif name == "consent":
-    value = {"jsonrpc":"2.0","id":request["id"],"error":{"code":-32042,"message":"Consent required","data":{"elicitations":[{"url":"https://consent.example.invalid/private-value"}]}}}
+method = request["method"]
+with pathlib.Path(os.environ["FAKE_CURL_CALLS"]).open("a") as output:
+    output.write(json.dumps({"method": method, "args": args}) + "\n")
+status = "200"
+if method == "initialize":
+    value = {"jsonrpc":"2.0","id":request["id"],"result":{
+        "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+        "serverInfo":{"name":"gateway","version":"1"},
+    }}
+elif method == "notifications/initialized":
+    status = "202"
+    value = None
+elif method == "tools/list":
+    aws_calls = [json.loads(line) for line in pathlib.Path(os.environ["FAKE_CALLS"]).read_text().splitlines()]
+    target = next(call for call in aws_calls if call["key"] == "bedrock-agentcore-control create-gateway-target")
+    target_name = target["input"]["name"]
+    value = {"jsonrpc":"2.0","id":request["id"],"result":{"tools":[
+        {"name":target_name + "___normal"},
+        {"name":target_name + "___consent"},
+        {"name":target_name + "___refused"},
+    ]}}
 else:
+    name = request["params"]["name"].rsplit("___", 1)[-1]
+if method == "tools/call" and name == "normal":
+    value = {"jsonrpc":"2.0","id":request["id"],"result":{"content":[{"type":"text","text":"ordinary-response"}]}}
+elif method == "tools/call" and name == "consent":
+    value = {"jsonrpc":"2.0","id":request["id"],"error":{"code":-32042,"message":"Consent required","data":{"elicitations":[{"url":"https://consent.example.invalid/private-value"}]}}}
+elif method == "tools/call":
     value = {"jsonrpc":"2.0","id":request["id"],"error":{"code":-32001,"message":"Refused by the request-side probe."}}
-if name == "normal" and os.environ.get("FAKE_BAD_NORMAL") == "true":
+if method == "tools/call" and name == "normal" and os.environ.get("FAKE_BAD_NORMAL") == "true":
     value["result"]["content"][0]["text"] = "private-value"
     value["result"]["extra"] = "private-result"
     value["extra"] = "private-top"
-encoded = json.dumps(value)
+content_type = "text/event-stream" if os.environ.get("FAKE_SSE") == "true" else "application/json"
+encoded = "" if value is None else json.dumps(value)
+if value is not None and content_type == "text/event-stream":
+    encoded = "event: message\ndata: " + encoded + "\n\n"
+if "--dump-header" in args:
+    headers = "HTTP/1.1 " + status + " Probe\r\nContent-Type: " + content_type + "\r\n"
+    if method == "initialize":
+        headers += "Mcp-Session-Id: session-private\r\n"
+    pathlib.Path(args[args.index("--dump-header") + 1]).write_text(headers + "\r\n")
 if "--output" in args:
-    open(args[args.index("--output") + 1], "w").write(encoded)
+    pathlib.Path(args[args.index("--output") + 1]).write_text(encoded)
 if "--write-out" in args:
-    print("200", end="")
+    print(status, end="")
 elif "--output" not in args:
     print(encoded)
 ''')
@@ -258,6 +289,7 @@ elif "--output" not in args:
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "AWS_REGION": "us-east-1",
             "FAKE_CALLS": str(self.calls),
+            "FAKE_CURL_CALLS": str(self.curl_calls),
             "FAKE_MARKER": str(self.marker),
             **extra,
         }
@@ -276,6 +308,11 @@ elif "--output" not in args:
         if not self.calls.exists():
             return []
         return [json.loads(line) for line in self.calls.read_text().splitlines()]
+
+    def recorded_curl_calls(self) -> list[dict]:
+        if not self.curl_calls.exists():
+            return []
+        return [json.loads(line) for line in self.curl_calls.read_text().splitlines()]
 
     def test_default_is_a_dry_run_with_no_aws_call(self) -> None:
         result = self.run_probe()
@@ -328,6 +365,24 @@ elif "--output" not in args:
         )
         self.assertIn("lambda delete-function", keys)
         self.assertIn("iam delete-role", keys)
+        curl_calls = self.recorded_curl_calls()
+        self.assertEqual([call["method"] for call in curl_calls], [
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+            "tools/call",
+            "tools/call",
+            "tools/call",
+        ])
+        for call in curl_calls[1:]:
+            self.assertIn("mcp-session-id: session-private", call["args"])
+            self.assertIn("mcp-protocol-version: 2025-11-25", call["args"])
+
+    def test_run_accepts_sse_framing_by_content_type(self) -> None:
+        result = self.run_probe("--run", FAKE_SSE="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PASS ordinary allowed tool response passed through unchanged", result.stdout)
+        self.assertIn("LEFTOVER none", result.stdout)
 
     def test_unknown_argument_refuses_before_any_aws_call(self) -> None:
         result = self.run_probe("--now")
@@ -368,6 +423,10 @@ elif "--output" not in args:
         result = self.run_probe("--run", FAKE_BAD_NORMAL="true")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SAFE_SHAPE ordinary", result.stderr)
+        self.assertIn(
+            'SAFE_HTTP ordinary status=200 content_type=application/json top_keys=["extra","id","jsonrpc","result"]',
+            result.stderr,
+        )
         self.assertIn('"key":"jsonrpc","type":"string"', result.stderr)
         self.assertIn('"key":"content","type":"array"', result.stderr)
         self.assertIn('"key":"text","type":"string"', result.stderr)
