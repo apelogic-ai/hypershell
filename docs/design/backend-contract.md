@@ -389,8 +389,8 @@ system, or customer environment.
 
 ## Tool calls that ask for input
 
-**Decision (2026-12-16; [#335](https://github.com/apelogic-ai/hypershell/pull/335)):
-this section is part of the backend contract. Implementation is separate.**
+**Decision (2026-12-16; #335): this section is part of the backend contract.
+Implementation is separate.**
 
 An ask is a tool call that a runtime or adapter can positively identify as
 requesting input or consent before doing the requested work. A generic tool
